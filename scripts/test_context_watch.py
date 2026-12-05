@@ -64,6 +64,15 @@ class ContextWatchTests(unittest.TestCase):
         self.write(reply(201_000))
         self.assertIn("write the session's handoff", context_watch.context(self.event()))
 
+    def test_synthetic_replies_do_not_start_the_levels_over(self):
+        self.write(reply(210_000))
+        self.assertIsNotNone(context_watch.context(self.event()))
+        self.write({"type": "assistant", "isSidechain": False,
+                    "message": {"model": "<synthetic>", "usage": {"input_tokens": 0, "output_tokens": 0}}})
+        self.assertIsNone(context_watch.context(self.event()))
+        self.write(reply(212_000))
+        self.assertIsNone(context_watch.context(self.event()))
+
     def test_subagent_replies_and_hooks_are_ignored(self):
         self.write(reply(100_000), reply(390_000, sidechain=True))
         self.assertIsNone(context_watch.context(self.event()))

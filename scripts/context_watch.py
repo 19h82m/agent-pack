@@ -2,10 +2,10 @@
 """Claude Code hook: ask the agent to write or update its handoff when the context fills up.
 
 The pack's .claude/settings.json calls it on PostToolUse (every tool) and UserPromptSubmit. It reads
-the usage of the last main-conversation reply in the session's transcript (input, cache read and
-cache creation tokens: what the context holds now) and compares it with the context window. When
+the usage of the last main-conversation reply in the session's transcript (input, cache read, cache
+creation and output tokens: what the context holds now; synthetic replies with no usage are skipped) and compares it with the context window. When
 the context first reaches a level of AGENT_PACK_HANDOFF_AT (percent, default "50,75"), the agent
-gets added context: run /ap-handoff now and update today's handoff of the topic when one exists.
+gets added context: run /ap-handoff now, updating the handoff this session already wrote today.
 Each level is named once per session; when the context drops below the lowest level again (after
 a compaction), the levels start over. State: a 0600 file in the temp directory.
 
@@ -69,7 +69,9 @@ def used_tokens(transcript):
         if not isinstance(usage, dict):
             continue
         keys = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens")
-        return sum(int(usage.get(key) or 0) for key in keys)
+        total = sum(int(usage.get(key) or 0) for key in keys)
+        if total:  # Claude Code's synthetic replies (limits, API errors) carry zero usage
+            return total
     return None
 
 
@@ -87,10 +89,12 @@ def read_state(path):
 
 
 def write_state(path, fired):
+    temporary = path.with_name(f"{path.name}.{os.getpid()}")
     try:
-        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(descriptor, "w") as stream:
             json.dump(sorted(fired), stream)
+        os.replace(temporary, path)  # a parallel hook never reads a half-written file
     except OSError:
         pass
 
@@ -120,8 +124,9 @@ def context(event):
     first = not fired
     action = ("write the session's handoff" if first else "update the session's handoff")
     return (f"Context is at about {percent:.0f} % ({tokens:,} of {size:,} tokens). Per /ap-handoff, {action} now: "
-            "when a handoff for this topic from today already exists in docs/agent-memory/sessions/, update that "
-            "file instead of writing a new one. Say so to the person in one line, then go on with the task.")
+            "when this session already wrote today's handoff for the topic in docs/agent-memory/sessions/, update "
+            "that file instead of writing a new one (never another session's file). Say so to the person in one "
+            "line, then go on with the task.")
 
 
 def main():
