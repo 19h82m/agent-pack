@@ -10,6 +10,15 @@
             "timeout": 8
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PROJECT_DIR}/scripts/context_watch.py\" --hook",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "SessionStart": [
@@ -63,6 +72,17 @@
           {
             "type": "command",
             "command": "python3 \"${CLAUDE_PROJECT_DIR}/scripts/notify.py\" --hook",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PROJECT_DIR}/scripts/context_watch.py\" --hook",
             "timeout": 5
           }
         ]

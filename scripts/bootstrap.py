@@ -44,7 +44,10 @@ HOOKS = (('.claude/settings.json', 'PostToolUse', 'scripts/sync_agents.py',
          ('.claude/settings.json', 'PreToolUse', 'scripts/note_context.py',
           'python3 "${CLAUDE_PROJECT_DIR}/scripts/note_context.py" --hook'),
          *(('.claude/settings.json', event, 'scripts/notify.py', 'python3 "${CLAUDE_PROJECT_DIR}/scripts/notify.py" --hook')
-           for event in ('PreToolUse', 'Notification', 'Stop')))
+           for event in ('PreToolUse', 'Notification', 'Stop')),
+         *(('.claude/settings.json', event, 'scripts/context_watch.py',
+            'python3 "${CLAUDE_PROJECT_DIR}/scripts/context_watch.py" --hook')
+           for event in ('PostToolUse', 'UserPromptSubmit')))
 LEGACY_HOOKS = ('sync_claude_rules.py', '.cursor/hooks/bootstrap_claude_memory.py')
 IGNORED = ('__pycache__', '*.pyc', '.env', '.env.*', '*.local.*')
 

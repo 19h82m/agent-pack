@@ -125,7 +125,9 @@ class DoctorTests(DoctorTestCase):
             '.claude/settings.json: add a PreToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/note_context.py" --hook',
             '.claude/settings.json: add a PreToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/notify.py" --hook',
             '.claude/settings.json: add a Notification hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/notify.py" --hook',
-            '.claude/settings.json: add a Stop hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/notify.py" --hook'])
+            '.claude/settings.json: add a Stop hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/notify.py" --hook',
+            '.claude/settings.json: add a PostToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/context_watch.py" --hook',
+            '.claude/settings.json: add a UserPromptSubmit hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/context_watch.py" --hook'])
 
     def test_a_left_task_workflow_config_warns(self):
         self.assertEqual(self.levels('task workflow'), [])

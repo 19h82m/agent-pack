@@ -1,0 +1,103 @@
+"""The context hook asks for a handoff once per level, only for the main conversation, and never blocks."""
+import io
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import context_watch
+
+
+def reply(tokens, sidechain=False):
+    usage = {"input_tokens": 2, "cache_read_input_tokens": tokens - 2, "cache_creation_input_tokens": 0,
+             "output_tokens": 0}
+    return {"type": "assistant", "isSidechain": sidechain, "message": {"usage": usage}}
+
+
+class ContextWatchTests(unittest.TestCase):
+    def setUp(self):
+        env = patch.dict(os.environ, {"AGENT_PACK_CONTEXT_WINDOW": "400000"})
+        env.start()
+        self.addCleanup(env.stop)
+        for key in ("AGENT_PACK_HANDOFF_AT", "AGENT_PACK_CONTEXT_WATCH"):
+            os.environ.pop(key, None)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.dir = Path(folder.name)
+        self.transcript = self.dir / "session.jsonl"
+        self.session = f"s-{id(self)}"
+        state = patch.object(context_watch.tempfile, "gettempdir", return_value=str(self.dir))
+        state.start()
+        self.addCleanup(state.stop)
+
+    def write(self, *entries):
+        with self.transcript.open("a") as stream:
+            for entry in entries:
+                stream.write(json.dumps(entry) + "\n")
+
+    def event(self, **extra):
+        return {"session_id": self.session, "transcript_path": str(self.transcript),
+                "hook_event_name": "PostToolUse", **extra}
+
+    def test_below_the_first_level_says_nothing(self):
+        self.write(reply(150_000))
+        self.assertIsNone(context_watch.context(self.event()))
+
+    def test_each_level_is_named_once(self):
+        self.write(reply(205_000))
+        first = context_watch.context(self.event())
+        self.assertIn("write the session's handoff", first)
+        self.assertIn("51 %", first)
+        self.assertIsNone(context_watch.context(self.event()))
+        self.write(reply(310_000))
+        second = context_watch.context(self.event())
+        self.assertIn("update the session's handoff", second)
+        self.assertIsNone(context_watch.context(self.event()))
+
+    def test_a_compaction_starts_the_levels_over(self):
+        self.write(reply(210_000))
+        self.assertIsNotNone(context_watch.context(self.event()))
+        self.write(reply(40_000))
+        self.assertIsNone(context_watch.context(self.event()))
+        self.write(reply(201_000))
+        self.assertIn("write the session's handoff", context_watch.context(self.event()))
+
+    def test_subagent_replies_and_hooks_are_ignored(self):
+        self.write(reply(100_000), reply(390_000, sidechain=True))
+        self.assertIsNone(context_watch.context(self.event()))
+        self.write(reply(390_000))
+        self.assertIsNone(context_watch.context(self.event(agent_id="a1")))
+
+    def test_settings_change_the_window_the_levels_and_turn_it_off(self):
+        self.write(reply(120_000))
+        with patch.dict(os.environ, {"AGENT_PACK_CONTEXT_WINDOW": "200000"}):
+            self.assertIn("60 %", context_watch.context(self.event()))
+        with patch.dict(os.environ, {"AGENT_PACK_HANDOFF_AT": "25", "AGENT_PACK_CONTEXT_WINDOW": "400000"}):
+            self.session += "-b"
+            self.assertIn("30 %", context_watch.context(self.event()))
+        with patch.dict(os.environ, {"AGENT_PACK_CONTEXT_WATCH": "0"}):
+            self.session += "-c"
+            self.assertIsNone(context_watch.context(self.event()))
+
+    def test_missing_or_broken_transcript_never_blocks(self):
+        for stdin in ('{"session_id": "x", "transcript_path": "/nonexistent.jsonl"}', "not json", ""):
+            with patch("sys.stdin", io.StringIO(stdin)), patch("sys.stdout", new_callable=io.StringIO) as out, \
+                    patch("sys.argv", ["context_watch.py", "--hook"]):
+                self.assertEqual(context_watch.main(), 0)
+                self.assertEqual(json.loads(out.getvalue()), {})
+
+    def test_hook_output_names_the_event(self):
+        self.write(reply(250_000))
+        stdin = json.dumps(self.event(hook_event_name="UserPromptSubmit"))
+        with patch("sys.stdin", io.StringIO(stdin)), patch("sys.stdout", new_callable=io.StringIO) as out, \
+                patch("sys.argv", ["context_watch.py", "--hook"]):
+            context_watch.main()
+        output = json.loads(out.getvalue())["hookSpecificOutput"]
+        self.assertEqual(output["hookEventName"], "UserPromptSubmit")
+        self.assertIn("/ap-handoff", output["additionalContext"])
+
+
+if __name__ == "__main__":
+    unittest.main()

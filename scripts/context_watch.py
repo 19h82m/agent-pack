@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""Claude Code hook: ask the agent to write or update its handoff when the context fills up.
+
+The pack's .claude/settings.json calls it on PostToolUse (every tool) and UserPromptSubmit. It reads
+the usage of the last main-conversation reply in the session's transcript (input, cache read and
+cache creation tokens: what the context holds now) and compares it with the context window. When
+the context first reaches a level of AGENT_PACK_HANDOFF_AT (percent, default "50,75"), the agent
+gets added context: run /ap-handoff now and update today's handoff of the topic when one exists.
+Each level is named once per session; when the context drops below the lowest level again (after
+a compaction), the levels start over. State: a 0600 file in the temp directory.
+
+The window is AGENT_PACK_CONTEXT_WINDOW tokens (default 200000), for example 400000 in the env of
+~/.claude/settings.json; the transcript does not record it. AGENT_PACK_CONTEXT_WATCH=0 turns the
+hook off. Hooks inside subagents (agent_id in the input) are ignored. Codex, OpenCode and
+Antigravity have no such hook; /ap-handoff tells them to write one at about 50 %.
+The hook never blocks: on any problem it prints {} and exits 0.
+
+Usage:
+  python3 scripts/context_watch.py --hook   # stdin: the hook's JSON input
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+DEFAULT_WINDOW = 200_000
+DEFAULT_LEVELS = (50, 75)
+TAIL_BYTES = 4 * 1024 * 1024
+
+
+def window():
+    try:
+        value = int(os.environ.get("AGENT_PACK_CONTEXT_WINDOW", DEFAULT_WINDOW))
+    except ValueError:
+        return DEFAULT_WINDOW
+    return value if value > 0 else DEFAULT_WINDOW
+
+
+def levels():
+    raw = os.environ.get("AGENT_PACK_HANDOFF_AT")
+    if raw is None:
+        return DEFAULT_LEVELS
+    try:
+        found = sorted({int(part) for part in raw.split(",") if part.strip()})
+    except ValueError:
+        return DEFAULT_LEVELS
+    return tuple(level for level in found if 0 < level < 100) or DEFAULT_LEVELS
+
+
+def used_tokens(transcript):
+    """Tokens in the context after the last main-conversation reply, or None when unknown."""
+    path = Path(transcript)
+    with path.open("rb") as stream:
+        size = stream.seek(0, os.SEEK_END)
+        stream.seek(max(0, size - TAIL_BYTES))
+        lines = stream.read().splitlines()
+    for line in reversed(lines):
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue  # the first line of the tail may be cut
+        if not isinstance(entry, dict) or entry.get("type") != "assistant" or entry.get("isSidechain"):
+            continue
+        usage = (entry.get("message") or {}).get("usage")
+        if not isinstance(usage, dict):
+            continue
+        keys = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens")
+        return sum(int(usage.get(key) or 0) for key in keys)
+    return None
+
+
+def state_file(session):
+    name = hashlib.sha256(f"context-watch\0{session}".encode()).hexdigest()[:32]
+    return Path(tempfile.gettempdir()) / f"agent-pack-context-{name}.json"
+
+
+def read_state(path):
+    try:
+        data = json.loads(path.read_text())
+        return {int(level) for level in data} if isinstance(data, list) else set()
+    except (OSError, ValueError, TypeError):
+        return set()
+
+
+def write_state(path, fired):
+    try:
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(descriptor, "w") as stream:
+            json.dump(sorted(fired), stream)
+    except OSError:
+        pass
+
+
+def context(event):
+    """additionalContext for this event, or None; records the levels already named."""
+    if os.environ.get("AGENT_PACK_CONTEXT_WATCH") == "0" or event.get("agent_id"):
+        return None
+    session, transcript = event.get("session_id"), event.get("transcript_path")
+    if not (isinstance(session, str) and session and isinstance(transcript, str) and transcript):
+        return None
+    tokens = used_tokens(transcript)
+    if tokens is None:
+        return None
+    size, marks = window(), levels()
+    percent = tokens * 100 / size
+    state = state_file(session)
+    fired = read_state(state)
+    if percent < marks[0]:
+        if fired:
+            write_state(state, set())
+        return None
+    reached = [level for level in marks if percent >= level and level not in fired]
+    if not reached:
+        return None
+    write_state(state, fired | set(reached))
+    first = not fired
+    action = ("write the session's handoff" if first else "update the session's handoff")
+    return (f"Context is at about {percent:.0f} % ({tokens:,} of {size:,} tokens). Per /ap-handoff, {action} now: "
+            "when a handoff for this topic from today already exists in docs/agent-memory/sessions/, update that "
+            "file instead of writing a new one. Say so to the person in one line, then go on with the task.")
+
+
+def main():
+    if sys.argv[1:] != ["--hook"]:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    output = {}
+    try:
+        event = json.loads(sys.stdin.read() or "{}")
+        text = context(event) if isinstance(event, dict) else None
+        if text:
+            name = event.get("hook_event_name") or "PostToolUse"
+            output = {"hookSpecificOutput": {"hookEventName": name, "additionalContext": text}}
+    except Exception:  # a hook must never block the agent
+        output = {}
+    print(json.dumps(output))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
