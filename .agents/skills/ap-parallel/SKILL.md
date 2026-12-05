@@ -40,6 +40,7 @@ Check, and stop with the reason when one fails:
 - The tracked tree is clean (`git diff HEAD --quiet`). Worktrees start from commits; uncommitted changes would not reach the workers.
 - Claude Code: worker worktrees start from the current `HEAD` only with the setting `worktree.baseRef: "head"`; the default `"fresh"` uses the remote default branch. If no settings file sets it, say how: `"worktree": {"baseRef": "head"}` in `.claude/settings.local.json`, or start the session with `claude --settings '{"worktree":{"baseRef":"head"}}'`. Do not write settings yourself.
 - `.claude/worktrees/` is ignored by Git.
+- The base is current: run `git fetch origin`; when the current branch is behind its upstream (`git rev-list --count HEAD..@{u}` above 0), stop and say so, so the person can fast-forward it (`git pull --ff-only`) or name another base. Worktrees made from a stale base start without the work merged since.
 - Record the base: `git rev-parse HEAD` and the branch.
 
 Then say what the run costs: each worker is a separate session; at most `max_groups_per_wave` groups of a wave run at once (`config/parallel.json`, default 3; the other groups of the wave start as running ones end); their permission prompts appear in this session. Each second-agent review (section 5) adds a few minutes and the tokens of two agents, because round 0 of cross-check runs both.
@@ -140,7 +141,7 @@ A line is one worktree and one branch; its tasks run one after another, one comm
 
 ### 7.4 Preflight and approval
 
-Preflight as in section 3, except that `worktree.baseRef` does not matter: this session creates the line worktrees itself. The tracked tree is clean; record the base commit and branch; each branch name is free (`git rev-parse --verify` fails) and each worktree folder is absent.
+Preflight as in section 3, except that `worktree.baseRef` does not matter: this session creates the line worktrees itself. The tracked tree is clean; run `git fetch origin`; the base is `origin/<pr_base>` when `pr_base` is set and the person named no other base (the current branch otherwise, which must not be behind its upstream); record the base commit and branch; each branch name is free (`git rev-parse --verify` fails) and each worktree folder is absent.
 
 Show the plan in the user's language: the classification table (ID, class, line, why), the lines (branch, worktree, tasks in order), the BLOCKED and EXTERNAL tasks with the question each one waits on, the waiting tasks with their event, the settings used (with `autostart`, `fill_slots`, `review_routing`, the `line_setup` / `line_teardown` commands and `line_env` filled in for one line, and the prechecks), and the cost: one background agent per task plus one reviewer per task and one per agent precheck, at most `max_lines` lines at once. Ask for approval once (Claude Code: plan mode and ExitPlanMode; other clients: wait for a yes). The approval allows: creating the worktrees and branches, running `line_setup` and `line_teardown`, task agents committing on their line's branch, the reviews and prechecks, what `autostart` and `fill_slots` start, the watchers of waiting tasks, and pushes only when `push` is `backup`. Nothing is merged, no pull request is opened, no held branch is pushed.
 

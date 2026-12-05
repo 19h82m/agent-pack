@@ -13,6 +13,7 @@ The pack version is in config/agent-pack.version; bootstrap records it in config
 ### Changed
 
 - `/ap-handoff`: write one unasked at about 50 % of the context (was 60 %); one file per topic and day within a session.
+- `/ap-parallel` starts from a current base: preflight runs `git fetch origin` and stops while the current branch is behind its upstream; `--queue` lines start from `origin/<pr_base>` when `pr_base` is set and the person named no other base, so a line never begins without the work merged since the session's last pull.
 
 ## [0.96.0] - 2026-12-04
 
