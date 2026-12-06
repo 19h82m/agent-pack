@@ -6,6 +6,11 @@ The pack version is in config/agent-pack.version; bootstrap records it in config
 
 ## [0.97.0] - 2026-12-05
 
+### Changed
+
+- The pack moved to github.com/19h82m/agent-pack with a new history; the GitLab repository is retired. Its CI is .github/workflows/pack-ci.yml (Python 3.11 and 3.14 from uv, ruff, the tests, the plugin tests, the public-content guard, memory and synchronization from a fresh checkout) on every push to main and pull request; .gitlab-ci.yml is gone and scripts/local_ci.py mirrors the new workflow.
+- ci/check_public.py (pack only, not copied into projects) refuses personal e-mail addresses, private machine paths, real-looking tokens and the words of an optional untracked deny list (.private-words) in tracked files.
+
 ### Added
 
 - Claude Code hook `scripts/context_watch.py` on PostToolUse (every tool) and UserPromptSubmit: when the context first reaches 50 % and again 75 % of the window, the agent is told to write or update the session's handoff with `/ap-handoff` now, updating the file this session already wrote today (never another session's). The used tokens come from the last main-conversation reply in the transcript; the window is `AGENT_PACK_CONTEXT_WINDOW` (default 200000, the transcript does not record it), the levels `AGENT_PACK_HANDOFF_AT` (default `50,75`), `AGENT_PACK_CONTEXT_WATCH=0` turns it off. Each level once per session, again after a compaction; subagents ignored; never blocks. An existing project adds the two hooks to its own `.claude/settings.json` (MANUAL MERGE, doctor). Tests: 8 new (context_watch), 2 updated (bootstrap, doctor).

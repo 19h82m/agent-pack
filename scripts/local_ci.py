@@ -2,8 +2,8 @@
 """The pack's CI checks on this machine, before a push. From a clean checkout of HEAD (what a push sends, not the working
 tree), each Python in VERSIONS (the oldest supported and the newest stable, through uv, which fetches them) runs the
 unit tests, then the memory checker, the synchronization check and a check that the checkout stayed clean, as
-.gitlab-ci.yml does; the versions run side by side, each in its own checkout. ruff runs where the project has
-ruff.toml. GitLab CI then only runs one job, on pushes to main. Exit 0 when every step passed; a step that could not
+.github/workflows/pack-ci.yml does; the versions run side by side, each in its own checkout. ruff runs where the
+project has ruff.toml. Exit 0 when every step passed; a step that could not
 run (no uv) is NOT RUN and fails the run. Standard library only."""
 import argparse
 import shutil
@@ -17,8 +17,9 @@ ROOT = Path(__file__).resolve().parents[1]
 # The oldest supported Python and the newest stable one; raise the second when a new Python is released.
 VERSIONS = ('3.11', '3.14')
 RUFF = 'ruff@0.15.0'
-# The pack's plugin tests; a project that bootstrap copied this into has no plugins/.
+# The pack's plugin tests and public-content guard; a project that bootstrap copied this into has neither.
 PLUGIN_TESTS = 'plugins/fleet-board/scripts'
+PUBLIC_CHECK = 'ci'
 
 
 def step(argv, cwd):
@@ -29,10 +30,13 @@ def step(argv, cwd):
 
 
 def steps(python):
-    """(name, argv) of what one Python runs, in order; the last four are .gitlab-ci.yml's .after-tests."""
+    """(name, argv) of what one Python runs, in order; the last four are pack-ci.yml's fresh-checkout checks."""
     plugins = [('plugin tests', [*python, '-B', '-m', 'unittest', 'discover', '-s', PLUGIN_TESTS, '-p', 'test_*.py'])]
+    public = [('guard tests', [*python, '-B', '-m', 'unittest', 'discover', '-s', PUBLIC_CHECK, '-p', 'test_*.py']),
+              ('public check', [*python, '-B', f'{PUBLIC_CHECK}/check_public.py'])]
     return [('tests', [*python, '-B', '-m', 'unittest', 'discover', '-s', 'scripts', '-p', 'test_*.py']),
             *(plugins if (ROOT / PLUGIN_TESTS).is_dir() else []),
+            *(public if (ROOT / PUBLIC_CHECK / 'check_public.py').is_file() else []),
             ('memory', [*python, '-B', 'scripts/check_memory.py']),
             ('sync', [*python, '-B', 'scripts/sync_agents.py', '--check']),
             ('clean tree', ['git', 'diff', '--exit-code']),

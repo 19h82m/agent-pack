@@ -23,3 +23,4 @@ reports/cross-check/*/*
 .env.*
 !.env.example
 
+.private-words

@@ -8,21 +8,23 @@ import local_ci
 
 
 class LocalCiTests(unittest.TestCase):
-    def test_each_python_runs_the_tests_then_the_checks_of_gitlab_ci(self):
+    def test_each_python_runs_the_tests_then_the_checks_of_pack_ci(self):
         names = [name for name, _ in local_ci.steps(['py'])]
-        plugins = ['plugin tests'] if (Path(local_ci.__file__).parents[1] / local_ci.PLUGIN_TESTS).is_dir() else []
-        self.assertEqual(names, ['tests', *plugins, 'memory', 'sync', 'clean tree', 'no new files'])
-        self.assertEqual(local_ci.VERSIONS[0], '3.11')
         root = Path(local_ci.__file__).parents[1]
-        path = root / '.gitlab-ci.yml'
+        plugins = ['plugin tests'] if (root / local_ci.PLUGIN_TESTS).is_dir() else []
+        public = ['guard tests', 'public check'] if (root / local_ci.PUBLIC_CHECK / 'check_public.py').is_file() else []
+        self.assertEqual(names, ['tests', *plugins, *public, 'memory', 'sync', 'clean tree', 'no new files'])
+        self.assertEqual(local_ci.VERSIONS[0], '3.11')
+        path = root / '.github/workflows/pack-ci.yml'
         if not path.is_file() or (root / 'config/agent-pack.lock.json').is_file():
             return  # a project bootstrap copied this into (it has a lock); its own CI is not the pack's
         ci = path.read_text()
         for command in ('scripts/check_memory.py', 'scripts/sync_agents.py --check', 'git diff --exit-code',
                         'git ls-files --others --exclude-standard', "unittest discover -s scripts -p 'test_*.py'",
-                        "unittest discover -s plugins/fleet-board/scripts -p 'test_*.py'"):
+                        "unittest discover -s plugins/fleet-board/scripts -p 'test_*.py'",
+                        "unittest discover -s ci -p 'test_*.py'", 'ci/check_public.py'):
             self.assertIn(command, ci)
-        self.assertIn('image: python:3.11', ci)
+        self.assertIn("python-version: ['3.11',", ci)
 
     def test_a_python_stops_at_its_first_failing_step(self):
         calls = []

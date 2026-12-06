@@ -1,0 +1,44 @@
+name: Pack CI
+# The pack's own checks, on every push to main and every pull request: ruff, the unit tests, the plugin tests, the
+# public-content guard (ci/), the memory checker and synchronization from a fresh checkout, with the oldest supported
+# Python and the newest stable one, both from uv. Before a push, scripts/local_ci.py runs the same steps on this
+# machine. Not a pack file: bootstrap copies only .github/workflows/agent-pack.yml into projects.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.11', '3.14']
+    steps:
+      # Actions are pinned to commit SHAs; the comment names the tag.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
+      - name: Python ${{ matrix.python-version }} from uv as python3
+        run: |
+          uv python install ${{ matrix.python-version }}
+          dirname "$(uv python find --no-project ${{ matrix.python-version }})" >> "$GITHUB_PATH"
+      - run: python3 --version
+      # ruff pinned, so a new ruff release does not fail an unchanged commit; it runs outside the checkout.
+      - run: uvx ruff@0.15.0 check scripts plugins ci
+      - run: python3 -B -m unittest discover -s scripts -p 'test_*.py'
+      - run: python3 -B -m unittest discover -s plugins/fleet-board/scripts -p 'test_*.py'
+      - run: python3 -B -m unittest discover -s ci -p 'test_*.py'
+      - run: python3 -B ci/check_public.py
+      - run: python3 -B scripts/check_memory.py
+      - name: Verify synchronization from a fresh checkout
+        run: |
+          python3 -B scripts/sync_agents.py --check
+          git diff --exit-code
+          test -z "$(git ls-files --others --exclude-standard)"
