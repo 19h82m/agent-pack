@@ -2,6 +2,7 @@
 import contextlib
 import io
 import json
+import subprocess
 import sys
 import tempfile
 import time
@@ -118,6 +119,50 @@ class PreflightTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'must be a positive number'):
                 preflight.run_check(root, {'name': 'bad', 'command': 'true', 'timeout_seconds': 0})
 
+
+    def test_conflicts_fail_on_the_base_and_warn_on_open_pull_requests(self):
+        real_run = subprocess.run
+
+        def git(cwd, *args):
+            real_run(['git', '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', *args], cwd=cwd, check=True,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        def commit(cwd, name, text):
+            (cwd / name).write_text(text)
+            git(cwd, 'add', name)
+            git(cwd, 'commit', '-q', '-m', name)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            origin, root = Path(tmp) / 'origin.git', Path(tmp) / 'work'
+            git(tmp, 'init', '-q', '--bare', '-b', 'main', str(origin))
+            git(tmp, 'clone', '-q', str(origin), str(root))
+            git(root, 'checkout', '-q', '-b', 'main')
+            commit(root, 'CHANGELOG.md', '# Changelog\n\n## [Unreleased]\n')
+            git(root, 'push', '-q', 'origin', 'main')
+            # Another open pull request (#7) adds its entry under [Unreleased].
+            git(root, 'checkout', '-q', '-b', 'other')
+            commit(root, 'CHANGELOG.md', '# Changelog\n\n## [Unreleased]\n\n- other\n')
+            git(root, 'push', '-q', 'origin', 'other:refs/pull/7/head')
+            git(root, 'checkout', '-q', '-b', 'mine', 'main')
+            commit(root, 'CHANGELOG.md', '# Changelog\n\n## [Unreleased]\n\n- mine\n')
+            prs = [{'number': 7, 'headRefName': 'other'}, {'number': 8, 'headRefName': 'mine'}]
+
+            def fake_run(argv, **kwargs):
+                if argv[0] == 'gh':
+                    return subprocess.CompletedProcess(argv, 0, json.dumps(prs))
+                return real_run(argv, **kwargs)
+
+            with patch.object(preflight.subprocess, 'run', side_effect=fake_run):
+                code, lines = preflight.check_conflicts(root)
+                self.assertEqual(code, 0)
+                self.assertTrue(lines[0].startswith('WARN: overlaps PR #7 (other): CHANGELOG.md'), lines)
+                self.assertIn('1 other open pull request(s) checked', lines[-1])
+                # #7 merges first: now the base conflicts, and preflight fails until the branch is rebased.
+                git(root, 'push', '-q', 'origin', 'other:main')
+                prs.pop(0)
+                code, lines = preflight.check_conflicts(root)
+                self.assertEqual(code, 1)
+                self.assertTrue(lines[0].startswith('CONFLICT with origin/main: CHANGELOG.md'), lines)
 
 if __name__ == '__main__':
     unittest.main()
