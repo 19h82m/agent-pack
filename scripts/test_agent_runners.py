@@ -223,19 +223,37 @@ class RunnerTests(unittest.TestCase):
         self.assertFalse(ar.session_lost(ar.Result(['claude'], 2, 'nonzero', '', 'boom\n')))
         # A limit stays a limit, also with a lost session's words in the output.
         self.assertFalse(ar.session_lost(ar.Result(['claude'], 1, 'limit', '', 'no conversation found; usage limit')))
+        # The agent's own work in the stream may quote those words (a file it read): only the client's errors count.
+        read = json.dumps({'type': 'item.completed', 'item': {'type': 'command_execution', 'status': 'completed',
+                                                              'aggregated_output': 'NO_SESSION: no rollout found'}})
+        self.assertFalse(ar.session_lost(ar.Result(['codex'], 1, 'nonzero', read, 'stream disconnected\n')))
+        failed = json.dumps({'type': 'error', 'message': 'no rollout found for thread id x'})
+        self.assertTrue(ar.session_lost(ar.Result(['codex'], 1, 'nonzero', read + '\n' + failed, '')))
+        said = json.dumps({'event': 'step_update', 'step_update': {'text': 'conversation "x" not found'}})
+        self.assertFalse(ar.session_lost(ar.Result(['agy'], 1, 'nonzero', said, 'error: boom\n')))
+        gone = json.dumps({'event': 'result', 'result': {'status': 'ERROR', 'error': 'conversation "x" not found'}})
+        self.assertTrue(ar.session_lost(ar.Result(['agy'], 1, 'nonzero', gone, '')))
 
-    def test_an_opencode_session_is_looked_up_isolated(self):
+    def test_an_opencode_session_is_missing_only_when_opencode_says_so(self):
         with tempfile.TemporaryDirectory() as tmp:
             fake = Path(tmp) / 'opencode'
-            fake.write_text(f'#!{sys.executable}\nimport json, os, sys\n'
+            fake.write_text(f'#!{sys.executable}\nimport json, os, sys, time\n'
                             f'open({str(Path(tmp) / "seen")!r}, "w").write(json.dumps([sys.argv[1:], '
                             'os.environ.get("XDG_CONFIG_HOME"), os.environ.get("OPENCODE_DISABLE_PROJECT_CONFIG")]))\n'
+                            'if sys.argv[-1] == "ses_slow": time.sleep(5)\n'
+                            'if sys.argv[-1] == "ses_gone": print(f"Session not found: {sys.argv[-1]}", file=sys.stderr)\n'
+                            'if sys.argv[-1] == "ses_locked": print("database is locked", file=sys.stderr)\n'
                             'sys.exit(0 if sys.argv[-1] == "ses_ok" else 1)\n')
             fake.chmod(0o755)
             with patch.dict(os.environ, {'PATH': f"{tmp}:{os.environ['PATH']}"}):
-                self.assertTrue(ar.opencode_session_exists('ses_ok', '/w', ['PATH']))
+                self.assertFalse(ar.opencode_session_missing('ses_ok', '/w', ['PATH']))
                 argv, config_home, isolated = json.loads((Path(tmp) / 'seen').read_text())
-                self.assertFalse(ar.opencode_session_exists('ses_gone', '/w', ['PATH']))
+                self.assertTrue(ar.opencode_session_missing('ses_gone', '/w', ['PATH']))
+                # Any other failure says nothing about the session: the run itself finds out.
+                self.assertFalse(ar.opencode_session_missing('ses_locked', '/w', ['PATH']))
+                self.assertFalse(ar.opencode_session_missing('ses_slow', '/w', ['PATH'], timeout=1))
+            with patch.dict(os.environ, {'PATH': tmp + '/none'}):
+                self.assertFalse(ar.opencode_session_missing('ses_gone', '/w', ['PATH']))
         self.assertEqual(argv, ['session', 'export', '--standalone', 'ses_ok'])
         self.assertNotEqual(config_home, os.environ.get('XDG_CONFIG_HOME'))
         self.assertEqual(isolated, '1')

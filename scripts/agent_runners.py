@@ -172,8 +172,12 @@ def session_id(cli, stdout):
 
 
 def session_lost(result):
-    """Whether a run that continued a session failed because the client no longer has it."""
-    return result.error == 'nonzero' and bool(NO_SESSION.search(result.stderr[-2000:] + '\n' + result.stdout[-2000:]))
+    """Whether a run that continued a session failed because the client no longer has it: from stderr and the client's
+    own error events or result, never from the agent's work in the stream (a file it read may quote these words)."""
+    cli, out = result.argv[0], result.stdout
+    said = ('\n'.join(codex_errors(out)) if cli == 'codex' else str(antigravity_result(out).get('error') or '')
+            if cli == 'agy' else '\n'.join(opencode_errors(out)) if cli == 'opencode' else '')
+    return result.error == 'nonzero' and bool(NO_SESSION.search(result.stderr[-2000:] + '\n' + said))
 
 
 def antigravity_result(stdout):
@@ -571,7 +575,7 @@ def opencode_exec(prompt_file, model=None, effort=None, session=None):
     service; --archived keeps the run out of the session lists; --format json prints each step, the final text and the
     usage. session: continue that session (--session) with the same agent and settings, which come from the
     environment of each run. OpenCode 2.3.2 makes a new, empty session under an id it does not know, so check
-    opencode_session_exists() first."""
+    opencode_session_missing() first."""
     model = f'{model}#{effort}' if model and effort else model
     return ['opencode', 'run', *(['--session', session] if session else []), '--standalone', '--archived', '--agent',
             OPENCODE_AGENT, '--format', 'json',
@@ -579,9 +583,10 @@ def opencode_exec(prompt_file, model=None, effort=None, session=None):
             'Follow the attached instructions. Return only the requested final answer.']
 
 
-def opencode_session_exists(session, worktree, env_allowlist, timeout=60):
-    """Whether OpenCode still has that session (`opencode session export`, which exits 1 with "Session not found"),
-    run as isolated as a reader of worktree, in an empty folder."""
+def opencode_session_missing(session, worktree, env_allowlist, timeout=60):
+    """Whether OpenCode says it no longer has that session (`opencode session export` exits 1 with "Session not found:
+    ID", OpenCode 2.3.2), run as isolated as a reader of worktree, in an empty folder. Any other outcome (another error,
+    a timeout, no opencode) says nothing about the session: False, and the run itself finds out."""
     scratch = Path(tempfile.mkdtemp(prefix='cross-check-session-'))
     try:
         (scratch / 'config').mkdir()
@@ -590,8 +595,9 @@ def opencode_session_exists(session, worktree, env_allowlist, timeout=60):
         if executable is None:
             return False
         done = subprocess.run([executable, 'session', 'export', '--standalone', session], cwd=scratch, env=env,
-                              stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
-        return done.returncode == 0
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, errors='replace',
+                              timeout=timeout)
+        return done.returncode != 0 and bool(re.search(r'(?i)session not found', done.stderr))
     except (OSError, subprocess.TimeoutExpired):
         return False
     finally:

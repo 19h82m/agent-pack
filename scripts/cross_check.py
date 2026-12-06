@@ -857,8 +857,8 @@ class Runner:
         one it recorded in an earlier round of this run. A fallback that just took over has none. OpenCode makes a new,
         empty session under an id it does not know, so its session is looked up first."""
         session = (self.status.get('sessions') or {}).get(agent) if self.status.get('reuse_sessions') and round_no else None
-        if session and agent == 'opencode' and not ar.opencode_session_exists(session, worktree,
-                                                                               self.config['env_allowlist']):
+        if session and agent == 'opencode' and ar.opencode_session_missing(session, worktree,
+                                                                           self.config['env_allowlist']):
             self.fresh(agent, round_no, f'opencode has no session {session} any more')
             return None
         return session
@@ -871,18 +871,24 @@ class Runner:
             self.status.get('session_usage', {}).pop(agent, None)
             write_status(self.folder, self.status)
 
-    def since(self, agent, session, spent, found):
-        """What one run used by itself. The counts of CUMULATIVE are the session's totals so far, so a run that
-        continued a session gets the totals its previous run reported taken off; a run in a session keeps its totals
-        under session_usage for the next one."""
+    def baseline(self, agent, session):
+        """The session totals the last answered run of agent's session reported, which a run that continues it takes
+        off its own (CUMULATIVE); None for a new session."""
+        return ((self.status.get('session_usage') or {}).get(agent) or None) if session else None
+
+    @staticmethod
+    def own_usage(agent, spent, baseline, answered):
+        """What one run used by itself, and the session totals the next run of its session takes off (or None). The
+        counts of CUMULATIVE are the session's totals so far: a run that answered in a continued session gets its
+        baseline taken off. A failed run counts what it reported as it is, never takes anything off and leaves the
+        baseline alone: agy reports a failed turn with zero usage and its conversation id."""
         counted = CUMULATIVE.get(agent, ())
-        with self.lock:
-            before = (self.status.get('session_usage') or {}).get(agent) or {} if session else {}
-            if found and any(spent.get(key) is not None for key in counted):
-                self.status.setdefault('session_usage', {})[agent] = {key: spent[key] for key in counted
-                                                                      if spent.get(key) is not None}
-        return {**spent, **{key: round(spent[key] - before[key], 6) for key in counted
-                            if isinstance(spent.get(key), (int, float)) and isinstance(before.get(key), (int, float))}}
+        if not answered:
+            return spent, None
+        totals = {key: spent[key] for key in counted if spent.get(key) is not None} or None
+        return {**spent, **{key: round(spent[key] - baseline[key], 6) for key in counted if baseline
+                            and isinstance(spent.get(key), (int, float)) and isinstance(baseline.get(key), (int, float))}
+                }, totals
 
     def run(self, agent, round_no, worktree):
         """One side's run of a round: returns the agent that answered, its answer and block, and the usage of each
@@ -890,22 +896,26 @@ class Runner:
         reuse_sessions an agent continues its own session of the earlier rounds and gets only the round's instructions
         and the other agent's answer; a session that cannot be continued gives way to a new one with the full prompt."""
         session = self.session_of(agent, round_no, worktree)
+        baseline = self.baseline(agent, session)
         text = prompt(self.folder, self.status, self.config, agent, round_no, worktree, resumed=bool(session))
         keep = bool(self.status.get('reuse_sessions'))
-        waits = retried = limit_waited = 0
+        waits = retried = limit_waited = restarts = 0
         retried_why = ''
         used = {}
         logs = self.folder / 'logs'
         while True:
             if self.stopping:
                 raise RunError(f'{agent}: stopped')
-            attempt = waits + retried
+            attempt = waits + retried + restarts
             log = logs / f"{round_no:02d}-{agent}{f'-{attempt}' if attempt else ''}.log"
             result, answer, spent, changed = launch(self.repo, self.config, agent, worktree, text, log, self.started,
                                                     session, keep)
             found = ar.session_id(result.argv[0], result.stdout) if keep else None
-            spent = self.since(agent, session, spent, found)
-            used[agent] = combine(used.get(agent), {**spent, **({'resumed': 1} if session else {})})
+            spent, totals = self.own_usage(agent, spent, baseline, not result.error and not changed)
+            if found and totals:
+                # The next run of this session (a repeated answer in this round) counts from here.
+                baseline = totals
+            used[agent] = combine(used.get(agent), spent)
             if changed:
                 raise RunError(f'{agent}, round {round_no}: the worktree changed during its run ({changed_text(changed)}); '
                                f'its answer is not used (log {log})')
@@ -914,8 +924,9 @@ class Runner:
                 # At once, without waiting: the same round again with the fallback, which keeps the role from now on.
                 agent = fallback
                 session = self.session_of(agent, round_no, worktree)
+                baseline = self.baseline(agent, session)
                 text = prompt(self.folder, self.status, self.config, agent, round_no, worktree, resumed=bool(session))
-                waits = retried = limit_waited = 0
+                waits = retried = limit_waited = restarts = 0
                 continue
             if result.error == 'limit' and waits < LIMIT_WAITS and not self.stopping:
                 waits += 1
@@ -944,7 +955,9 @@ class Runner:
                 # The client no longer has the session (expired or removed): the round goes on in a new session with
                 # the full prompt.
                 self.fresh(agent, round_no, f'{result.summary()} (log {log})')
-                session = None
+                session, baseline = None, None
+                # A log of its own: the one the note cites keeps the failed attempt.
+                restarts += 1
                 text = prompt(self.folder, self.status, self.config, agent, round_no, worktree)
                 text += INVALID.format(why=retried_why) if retried else ''
                 continue
@@ -965,11 +978,12 @@ class Runner:
                 continue
             if block is None:
                 raise RunError(f'{agent}, round {round_no}: {why} twice (log {log})')
-            if found:
-                with self.lock:
-                    self.status.setdefault('sessions', {})[agent] = found
-                    write_status(self.folder, self.status)
-            return agent, answer, block, used
+            if session:
+                # The answer came from a continued session (not from a new one after a lost session).
+                used[agent] = {**used[agent], 'resumed': 1}
+            # The session and its totals are saved with the round's usage (rounds), so an interrupted round leaves
+            # both as they were and resume counts the round again from the same baseline.
+            return agent, answer, block, used, {'session': found, 'totals': baseline if found else None}
 
 
 def claude_answer(stdout):
@@ -1171,17 +1185,22 @@ def rounds(repo, folder, config, status, sleep=time.sleep):
                 except BaseException:
                     runner.stop()
                     raise
-            for agent, answer, _, _ in answers:
+            for agent, answer, _, _, _ in answers:
                 atomic_bytes(folder / result_name(round_no, agent),
                              (header(status, config, agent, round_no) + answer.strip() + '\n').encode(), 0o644)
-            blocks = {agent: block for agent, _, block, _ in answers}
+            blocks = {agent: block for agent, _, block, _, _ in answers}
             used = {}
-            for _, _, _, by_agent in answers:
+            for _, _, _, by_agent, _ in answers:
                 for agent, value in by_agent.items():
                     used[agent] = combine(used.get(agent), value)
+            # Each session with the totals its last answer reported, in one write with the round's usage.
+            sessions = {agent: found['session'] for agent, _, _, _, found in answers if found['session']}
+            totals = {agent: found['totals'] for agent, _, _, _, found in answers if found['totals']}
             runner.save(completed_round=round_no, current_round=None,
                         blocks={**status.get('blocks', {}), str(round_no): blocks},
-                        usage={**status.get('usage', {}), str(round_no): used})
+                        usage={**status.get('usage', {}), str(round_no): used},
+                        **({'sessions': {**status.get('sessions', {}), **sessions}} if sessions else {}),
+                        **({'session_usage': {**status.get('session_usage', {}), **totals}} if totals else {}))
             if round_no >= 1 and all(b['open'] == 0 and b['new'] == 0 for b in blocks.values()):
                 runner.save(status='done', stop_reason=f'no dispute after round {round_no}')
                 break

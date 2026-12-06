@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 import io
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -46,7 +47,9 @@ flag = {'claude': '--resume', 'codex': 'resume', 'opencode': '--session', 'agy':
 resumed = sys.argv[sys.argv.index(flag) + 1] if flag in sys.argv else None
 lost = (here / f'lost-{name}').exists()
 if sys.argv[1:3] == ['session', 'export']:
-    print('Session not found', file=sys.stderr) if lost else print('{}'); sys.exit(1 if lost else 0)
+    if (here / 'export-broken').exists():
+        print('database is locked', file=sys.stderr); sys.exit(1)
+    print(f'Session not found: {sys.argv[-1]}', file=sys.stderr) if lost else print('{}'); sys.exit(1 if lost else 0)
 stdin = sys.stdin.read()
 import os, time
 if name == 'opencode':
@@ -57,10 +60,14 @@ with (here / 'calls.log').open('a') as log:
                           'env': {k: os.environ.get(k) for k in ('OPENCODE_CONFIG_CONTENT', 'XDG_CONFIG_HOME', 'OPENCODE_DISABLE_CLAUDE_CODE',
                                                     'OPENCODE_DISABLE_PROJECT_CONFIG', 'OPENCODE_DISABLE_AUTOUPDATE')}}) + '\n')
 if resumed and lost:
-    print(f'No conversation found with session ID: {resumed}', file=sys.stderr); sys.exit(1)
+    # The content of lost-NAME is the client's stdout then (agy's real one is a result event with zero usage).
+    print((here / f'lost-{name}').read_text(), end='')
+    print(f'error: conversation "{resumed}" not found' if name == 'agy' else
+          f'No conversation found with session ID: {resumed}', file=sys.stderr); sys.exit(1)
 session = resumed or f"{name}-{len((here / 'calls.log').read_text().splitlines())}"
-# Claude Code's cost, Codex's and agy's usage are the session's totals: the run that made it and each that continued it.
-turns = 1 + sum(resumed in json.loads(line)['argv'] for line in (here / 'calls.log').read_text().splitlines()) if resumed else 1
+# Claude Code's cost, Codex's and agy's usage are the session's totals: each answered turn of the session so far.
+counter = here / f'turns-{session}'
+turns = int(counter.read_text()) + 1 if counter.exists() else 1
 # One file per client: both run at the same time.
 steps = json.loads((here / f'behavior-{name}.json').read_text())
 # The last step repeats; the file is left alone then, so runs at once never read it half written.
@@ -83,7 +90,14 @@ if step == 'sleep':
 if step == 'budget':
     print(json.dumps({'type': 'result', 'subtype': 'error_max_budget_usd', 'is_error': True, 'result': None,
                       'errors': ['Reached maximum budget ($1.5)']})); sys.exit(1)
-counts = {'ok': (1, 1, 0), 'agree': ([], [], ['C-04'])}.get(step)
+if name == 'agy' and step in ('refused-model', 'error0'):
+    # As agy reports an error: a result event naming the conversation, with zero usage.
+    error = 'Model unavailable: gemini-x' if step == 'refused-model' else 'the request failed'
+    print(json.dumps({'event': 'result', 'result': {'conversation_id': session, 'status': 'ERROR', 'response': '',
+                      'error': error, 'num_turns': 0, 'usage': {'input_tokens': 0, 'output_tokens': 0,
+                      'cache_read_tokens': 0, 'total_tokens': 0}}})); sys.exit(1)
+counter.write_text(str(turns))
+counts ={'ok': (1, 1, 0), 'agree': ([], [], ['C-04'])}.get(step)
 text = f'# {name} answer ({step})\n'
 if counts:
     text += '```cross-check-status\n' + json.dumps(dict(zip(('open', 'new', 'decisions'), counts))) + '\n```\n'
@@ -509,7 +523,13 @@ class SessionTests(CrossCheckTestCase):
         self.assertIn('Провери импортите', claude[2]['stdin'])
         self.assertIn('<your-previous-answer>', claude[2]['stdin'])
         self.assertEqual(status['usage']['1']['claude']['runs'], 2)
+        # The round was answered by the new session, not a continued one.
+        self.assertNotIn('resumed', status['usage']['1']['claude'])
         self.assertIn('session: claude started a new session in round 1; why: claude exited 1', cc.summary(status))
+        # The log the note cites keeps the failed attempt; the new session's run has a log of its own.
+        cited = Path(re.search(r'\(log (.+)\)$', status['session_fallback'][0]['why'])[1])
+        self.assertIn('No conversation found', cited.read_text())
+        self.assertEqual(len(list(cited.parent.glob('01-claude*.log'))), 2)
         # Codex kept its session.
         self.assertIn('resume', self.calls('codex')[2]['argv'])
 
@@ -560,6 +580,71 @@ class SessionTests(CrossCheckTestCase):
         # The file list is in the session already.
         self.assertNotIn('<files>', json.loads(later['stdin'])['message']['content'])
         self.assertIn('<files>', json.loads(first['stdin'])['message']['content'])
+
+    def agy_run(self, **changes):
+        self.config.update({'second': 'antigravity', 'fallbacks': [], **changes})
+
+    def assert_round_usage(self, status, round_no, agent, tokens):
+        used = status['usage'][round_no][agent]
+        self.assertEqual((used['tokens'], used['input_tokens'], used['output_tokens'], used['cache_read_tokens']),
+                         tuple(n * tokens for n in (1260, 900, 60, 300)), (round_no, agent, used))
+
+    def test_a_lost_antigravity_session_counts_only_the_new_one(self):
+        # agy's real answer for a session it does not have: a result event with its id and zero usage.
+        fixture = json.loads((cc.ROOT / 'scripts/fixtures/client-output/antigravity-no-session.json').read_text())
+        self.agy_run()
+        (self.bin / 'lost-agy').write_text(fixture['stdout'])
+        status = self.start(max_rounds=1)
+        self.assertEqual(status['status'], 'done')
+        self.assertEqual([(m['agent'], m['round']) for m in status['session_fallback']], [('antigravity', 1)])
+        self.assert_round_usage(status, '0', 'antigravity', 1)
+        self.assert_round_usage(status, '1', 'antigravity', 1)
+        self.assertEqual(status['session_usage']['antigravity']['tokens'], 1260)
+
+    def test_a_takeover_after_round_0_counts_the_failed_run_as_it_reported(self):
+        self.agy_run(fallbacks=['opencode'], fallback_on=list(cc.TRIGGERS),
+                     opencode={'model': 'opencode/free', 'effort': None})
+        self.behave(agy=['ok', 'refused-model'])
+        status = self.start(max_rounds=1)
+        self.assertEqual((status['status'], status['agents']), ('done', ['claude', 'opencode']))
+        self.assert_round_usage(status, '0', 'antigravity', 1)
+        self.assert_round_usage(status, '1', 'antigravity', 0)
+        self.assertNotIn('--session', self.calls('opencode')[0]['argv'])
+        self.assertEqual(status['session_usage']['antigravity']['tokens'], 1260)
+
+    def test_resume_after_another_error_counts_from_the_last_answered_run(self):
+        self.agy_run()
+        self.behave(agy=['ok', 'error0', 'ok'])
+        status = self.start(max_rounds=1)
+        self.assertEqual((status['status'], status['completed_round']), ('failed', 0))
+        self.assertEqual(status['session_usage']['antigravity']['tokens'], 1260)
+        with contextlib.redirect_stdout(io.StringIO()):
+            status = cc.resume(self.repo, self.config, status['run'], sleep=self.slept.append)
+        self.assertEqual(status['status'], 'done')
+        self.assertIn('--conversation', self.calls('agy')[-1]['argv'])
+        self.assert_round_usage(status, '1', 'antigravity', 1)
+
+    def test_an_interrupted_round_neither_loses_nor_counts_twice(self):
+        # Codex answers round 1 in its session, Claude Code fails: the round is not saved, so its usage is counted
+        # when resume runs the round again, Codex's discarded run included.
+        self.behave(claude=['ok', 'fail', 'ok'])
+        status = self.start(max_rounds=1)
+        self.assertEqual((status['status'], status['completed_round']), ('failed', 0))
+        self.assertEqual(status['session_usage']['codex']['input_tokens'], 100)
+        with contextlib.redirect_stdout(io.StringIO()):
+            status = cc.resume(self.repo, self.config, status['run'], sleep=self.slept.append)
+        self.assertEqual(status['status'], 'done')
+        self.assertEqual(status['usage']['1']['codex']['input_tokens'], 200)
+        self.assertEqual(status['session_usage']['codex']['input_tokens'], 300)
+        self.assertEqual(sum(status['usage'][r]['codex']['input_tokens'] for r in ('0', '1')), 300)
+
+    def test_an_opencode_lookup_that_fails_otherwise_keeps_the_session(self):
+        self.config.update(second='opencode', fallbacks=[], opencode={'model': 'opencode/free', 'effort': None})
+        (self.bin / 'export-broken').write_text('')
+        status = self.start(max_rounds=1)
+        self.assertEqual(status['status'], 'done')
+        self.assertNotIn('session_fallback', status)
+        self.assertIn('--session', self.calls('opencode')[1]['argv'])
 
     def test_a_lost_opencode_session_is_found_before_the_run(self):
         # OpenCode would make a new, empty session under an id it does not know.
