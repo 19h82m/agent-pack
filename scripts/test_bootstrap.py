@@ -294,6 +294,47 @@ class ExistingProjectTests(unittest.TestCase):
         with patch.object(bootstrap, 'ROOT', self.source), self.assertRaisesRegex(ValueError, '--preview'):
             bootstrap.bootstrap(self.project, preview=True, accept_review=[rel])
 
+    def test_crash_journal_recovers_after_copy_sync_or_before_lock_and_keeps_local_edits(self):
+        self.run_bootstrap()
+        orig_docs = (self.project / 'docs/shared-agent-context.md').read_text()
+        orig_ver = (self.project / 'config/agent-pack.version').read_text()
+        (self.source / 'docs/shared-agent-context.md').write_text('new docs\n')
+        (self.source / 'config/agent-pack.version').write_text('9.9.9\n')
+
+        # 1. Simulate a hard kill (KeyboardInterrupt bypasses except Exception) right after copying, before sync.
+        with patch.object(bootstrap, 'sync_pack', side_effect=KeyboardInterrupt('killed')):
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_upgrade()
+        self.assertTrue(bootstrap.journal_path(self.project).is_file())
+        # User edits one file locally after the crash.
+        (self.project / 'docs/shared-agent-context.md').write_text('local edit after crash\n')
+        code, preview_out = self.run_upgrade(preview=True)
+        self.assertEqual(code, 1)
+        self.assertIn('Restorable safely: config/agent-pack.version', preview_out)
+        self.assertIn('Kept (local edits after interruption): docs/shared-agent-context.md', preview_out)
+        with self.assertRaisesRegex(ValueError, '--recover'):
+            self.run_upgrade()
+        with patch.object(bootstrap, 'ROOT', self.source), contextlib.redirect_stdout(io.StringIO()) as rec_out:
+            self.assertEqual(bootstrap.bootstrap(self.project, recover=True), 0)
+        self.assertIn('Recovered 1 file(s); kept 1 local edit(s).', rec_out.getvalue())
+        self.assertEqual((self.project / 'config/agent-pack.version').read_text(), orig_ver)
+        self.assertEqual((self.project / 'docs/shared-agent-context.md').read_text(), 'local edit after crash\n')
+        self.assertFalse(bootstrap.journal_path(self.project).is_file())
+
+        # Restore docs to original, then test 2. interrupt after sync (right before write_lock).
+        (self.project / 'docs/shared-agent-context.md').write_text(orig_docs)
+        with patch.object(bootstrap, 'write_lock', side_effect=KeyboardInterrupt('killed before lock')):
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_upgrade()
+        report = bootstrap.inspect_journal(self.project)
+        self.assertEqual(report['stage'], 'writing-lock')
+        self.assertIn('config/agent-pack.version', report['restorable'])
+        with patch.object(bootstrap, 'ROOT', self.source), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(bootstrap.bootstrap(self.project, recover=True), 0)
+        self.assertEqual((self.project / 'config/agent-pack.version').read_text(), orig_ver)
+        self.assertEqual((self.project / 'docs/shared-agent-context.md').read_text(), orig_docs)
+        self.assertEqual(sa.sync_pack(self.project, check=True), [])
+
     def test_handwritten_antigravity_files_are_conflicts_on_install_and_upgrade(self):
         paths = ['.agents/agents/reviewer.md', '.agents/mcp_config.json']
         def write_by_hand():

@@ -6,6 +6,7 @@ The pack version is in config/agent-pack.version; bootstrap records it in config
 
 ### Added
 
+- Crash-safe upgrade journal (`scripts/bootstrap.py`): before copying or deleting files, bootstrap writes `.agents/sync-backups/upgrade-journal.json` with pre-change snapshots and expected post-change hashes, updated across copying, syncing and writing-lock stages and removed on completion. After an interrupted run, `--upgrade --preview` reports restorable files vs local edits made after the crash, and `--recover` rolls back sync runs and restores only safe files without overwriting post-crash local edits (#11).
 - `CONTRIBUTING.md` and `SECURITY.md` (with GitHub Private Vulnerability Reporting link), plus a restructured `README.md` opening with why, requirements, a 5-minute quick start (`git clone`, new project, existing project, upgrade) and a Mermaid source-to-adapters diagram (#10).
 - `plugins/fleet-board/tsconfig.json` and `plugins/fleet-board/types/claude-code.d.ts`: `.github/workflows/pack-ci.yml` and `scripts/local_ci.py` now typecheck `hooks/register.tsx` and `tests/fleet-board.test.tsx` with pinned `typescript@5.8.3` (`tsc --noEmit`; the native `claude-code/testing` runtime is bundled in Claude Code and not available standalone in CI).
 - `plugins/fleet-board/schemas/runs.schema.json` and `plugins/fleet-board/scripts/test_runs_schema.py`: written JSON Schema and matching TypeScript types (`CrossCheckRunRecord`, `ProgressRunRecord`) for `~/.claude-fleet/runs/*.json`, validated against real `cross_check.fleet_mirror` and `run_progress.py` outputs.
