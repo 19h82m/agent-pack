@@ -9,6 +9,10 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 - `scripts/preflight.py --conflicts` trial-merges HEAD (`git merge-tree --write-tree`, Git 2.38+, worktree untouched) with `origin/<pr_base>` and with the head of every other open pull request: a conflict with the base exits 1, an overlap with an open pull request is a WARN, and generated files are named as such (regenerate with sync_agents.py). `docs-sync-before-push` runs it before every push and pull request and, after a merge, on each other open pull request branch, which is rebased at once when it now conflicts; `/ap-preflight` documents it. Found because parallel pull requests kept conflicting in `[Unreleased]`, README tables, `.agents/agent-pack-state.json` and the AGENTS.md block, noticed only when the first one merged.
 - `scripts/test_single_source.py` checks that `pyproject.toml` has the version of `config/agent-pack.version` (0.99.0 found it still at 0.98.0); the test is skipped in projects, which have no pyproject.toml.
 
+### Changed
+
+- Shared subagent prompts moved from inline `prompt` strings in `config/agent-pack.json` to pack-owned `config/subagents/<name>.md` files named by `prompt_file` (generated agent files unchanged). `config/subagents` is a pack tree in `scripts/bootstrap.py`, so bootstrap copies it, the lock tracks it and an upgrade delivers prompt fixes; before, they reached a project only as a REVIEW of its project-owned `config/agent-pack.json`. Inline `prompt` stays supported; a project's own prompt goes inline or in its own file outside `config/subagents/`. Upgrade note: an existing project gets `config/subagents/` but keeps its inline prompts until it accepts the `config/agent-pack.json` REVIEW (merge the `prompt_file` lines, or `python3 scripts/bootstrap.py --accept-review config/agent-pack.json` after copying the pack's file).
+
 ## [0.99.0] - 2026-12-06
 
 ### Added
