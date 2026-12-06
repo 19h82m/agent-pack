@@ -3,7 +3,8 @@
 tree), each Python in VERSIONS (the oldest supported and the newest stable, through uv, which fetches them) runs the
 unit tests, then the memory checker, the synchronization check and a check that the checkout stayed clean, as
 .github/workflows/pack-ci.yml does; the versions run side by side, each in its own checkout. ruff runs where the
-project has ruff.toml. Exit 0 when every step passed; a step that could not
+project has ruff.toml; --lint runs only ruff, in the working tree, and is how pack-ci.yml runs it, so the ruff version
+(RUFF) and its paths are set here alone. Exit 0 when every step passed; a step that could not
 run (no uv) is NOT RUN and fails the run. Standard library only."""
 import argparse
 import os
@@ -17,6 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 # The oldest supported Python and the newest stable one; raise the second when a new Python is released.
 VERSIONS = ('3.11', '3.14')
+# The one ruff pin: pack-ci.yml runs ruff through --lint, so a new ruff release does not fail an unchanged commit.
 RUFF = 'ruff@0.15.0'
 TYPESCRIPT = 'typescript@5.8.3'
 # The pack's plugin tests and public-content guard; a project that bootstrap copied this into has neither.
@@ -98,7 +100,12 @@ def tsx_check(checkout):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     parser.add_argument('--ref', default='HEAD', help='the commit to check (default HEAD)')
+    parser.add_argument('--lint', action='store_true', help='run only ruff, in the working tree (what CI runs)')
     args = parser.parse_args(argv)
+    if args.lint:
+        label, status, detail = lint(ROOT)
+        print(f'{status:8} {label}: {detail}')
+        return 1 if status in ('FAILED', 'NOT RUN') else 0
     base = Path(tempfile.mkdtemp(prefix='agent-pack-ci-'))
     checkouts = [base / version for version in VERSIONS]
     try:
