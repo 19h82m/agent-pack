@@ -882,7 +882,8 @@ class ParallelSettingsTests(unittest.TestCase):
         self.assertIn('templates/parallel.json', bootstrap.pack_paths(bootstrap.ROOT))
 
     def test_command_documents_every_key(self):
-        command = (sa.ROOT / 'config/commands/ap-parallel.md').read_text()
+        command = ((sa.ROOT / 'config/commands/ap-parallel.md').read_text()
+                   + (sa.ROOT / 'config/commands/ap-parallel/queue.md').read_text())
         template = json.loads((sa.ROOT / 'templates/parallel.json').read_text())
         for key in [*template, *(f'risky.{k}' for k in template['risky'])]:
             self.assertIn(f'`{key}`', command)
@@ -912,6 +913,10 @@ class ParallelSettingsTests(unittest.TestCase):
         self.assertIn('disable-model-invocation: true', skill)
         self.assertIn('--queue', skill)
         self.assertIn('allow_implicit_invocation: false', files['.agents/skills/ap-parallel/agents/openai.yaml'])
+        # Queue mode lives in a reference file the skill names; it is copied into projects and is no command itself.
+        self.assertIn('config/commands/ap-parallel/queue.md', skill)
+        self.assertIn('config/commands/ap-parallel/queue.md', bootstrap.pack_paths(bootstrap.ROOT))
+        self.assertNotIn('.agents/skills/queue/SKILL.md', files)
 
 
 class ProjectRootTests(unittest.TestCase):

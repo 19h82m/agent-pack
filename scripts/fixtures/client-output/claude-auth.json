@@ -1,0 +1,14 @@
+{
+ "client": "claude",
+ "cli": "claude",
+ "version": "2.1.337 (Claude Code)",
+ "recorded": "2026-12-06",
+ "how": "agent_runners command of cross-check run with no login (Claude Code: an empty CLAUDE_CONFIG_DIR; Codex: an empty CODEX_HOME)",
+ "case": "auth",
+ "expect": {
+  "error": "auth"
+ },
+ "code": 1,
+ "stdout": "Not logged in · Please run /login\n",
+ "stderr": ""
+}
