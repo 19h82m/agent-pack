@@ -53,7 +53,9 @@ synchronize private chats or session histories, credentials, account settings or
   enforcement, not one guarantee (see the table). models maps claude and codex to {"model", optional "effort"}, each
   written only into that client's file: Claude Code frontmatter model and effort, Codex model and
   model_reasoning_effort, written as quoted strings; sync refuses an id that YAML would read as true, false or null,
-  or that ends in ":". The pack ships claude-opus-5-5 and gpt-6.2-sol, both at medium (user decision 2026-12-06).
+  or that ends in ":". The pack ships gpt-6.2-sol for Codex and, for Claude Code, claude-opus-5-5 for reviewer and
+  task-implementer, claude-sonnet-5-5 for docs-sync and test-runner and claude-haiku-5-5 for explorer, all at medium
+  (user decisions 2026-12-06 and 2026-12-07).
   Sync refuses other clients: OpenCode subagents keep the session's model; agy 1.5.25 agent files have no effort field,
   and an agent file naming a model, even gemini-4-neon, did not load (probed 2026-12-07: "unknown agent", no model
   turn, before any sign-in check), so agy's model and effort come from clients.antigravity of config/agents.json,

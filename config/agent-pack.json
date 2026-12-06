@@ -22,7 +22,7 @@
       "readonly": true,
       "models": {
         "claude": {
-          "model": "claude-opus-5-5",
+          "model": "claude-haiku-5-5",
           "effort": "medium"
         },
         "codex": {
@@ -37,7 +37,7 @@
       "readonly": true,
       "models": {
         "claude": {
-          "model": "claude-opus-5-5",
+          "model": "claude-sonnet-5-5",
           "effort": "medium"
         },
         "codex": {
@@ -51,7 +51,7 @@
       "prompt_file": "config/subagents/test-runner.md",
       "models": {
         "claude": {
-          "model": "claude-opus-5-5",
+          "model": "claude-sonnet-5-5",
           "effort": "medium"
         },
         "codex": {
