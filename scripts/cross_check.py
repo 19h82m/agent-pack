@@ -547,13 +547,23 @@ def read_status(folder):
 
 
 def process_started(pid):
-    """When a process started, in clock ticks since boot (field 22 of /proc/PID/stat), or None where that cannot be read.
+    """When a process started: clock ticks since boot on Linux (/proc/PID/stat field 22), or Unix timestamp from
+    `ps -o lstart=` on macOS/BSD, or None where neither can be read.
     A pid alone can name another process once the run's process is gone, for example after a reboot."""
     try:
         # The command name (field 2) may hold spaces and parentheses, so the fields after it start at its last ")".
         return int(Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[19])
     except (OSError, IndexError, ValueError):
-        return None
+        pass
+    try:
+        done = subprocess.run(['ps', '-o', 'lstart=', '-p', str(pid)], capture_output=True, text=True,
+                              env={**os.environ, 'LC_ALL': 'C'}, timeout=5)
+        text = done.stdout.strip()
+        if done.returncode == 0 and text:
+            return int(datetime.strptime(text, '%a %b %d %H:%M:%S %Y').timestamp())
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return None
 
 
 def alive(status):
