@@ -13,13 +13,13 @@ import subprocess
 import tempfile
 import time
 
+from clients import CLIENTS as CLIENT_TABLE
 from sync_agents import sync_pack
 
 SKILL = 'pack-smoke-skill'
 AGENT = 'pack-smoke-agent'
 READONLY_AGENT = 'pack-smoke-readonly'
 COMMAND = 'pack-smoke-command'
-from clients import CLIENTS as CLIENT_TABLE
 # The oldest OpenCode the generated files are checked with.
 OPENCODE_MIN = CLIENT_TABLE['opencode']['min_version']
 # The Antigravity CLI the adapters were probed with. An older one may send a print-mode /skills to the model.
