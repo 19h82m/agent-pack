@@ -24,11 +24,23 @@ class ClientFixtureTests(unittest.TestCase):
                 self.assertEqual(error, data['expect']['error'])
                 if 'reset' in data['expect']:
                     self.assertEqual(reset, data['expect']['reset'])
+                if 'session' in data['expect']:
+                    self.assertEqual(agent_runners.session_id(data['cli'], data['stdout']), data['expect']['session'])
+                result = agent_runners.Result([data['cli']], data['code'], error, data['stdout'], data['stderr'])
+                self.assertEqual(agent_runners.session_lost(result), data['expect'].get('session_lost', False))
 
     def test_every_client_has_a_recorded_model_error(self):
         clients = {json.loads(p.read_text(encoding='utf-8'))['client']
                    for p in FIXTURES.glob('*-model.json')}
         self.assertEqual(clients, {'claude', 'codex', 'opencode', 'antigravity'})
+
+    def test_every_client_has_a_recorded_continued_session(self):
+        """*-session.json: a run that continued a session (its id comes from the output); *-no-session.json: a session
+        the client does not have. OpenCode makes a new session then, so it has no such output to record."""
+        found = {p.name.rsplit('-', 1)[0] for p in FIXTURES.glob('*-session.json') if '-no-' not in p.name}
+        self.assertEqual(found, {'claude', 'codex', 'opencode', 'antigravity'})
+        lost = {p.name.removesuffix('-no-session.json') for p in FIXTURES.glob('*-no-session.json')}
+        self.assertEqual(lost, {'claude', 'codex', 'antigravity'})
 
 
 if __name__ == '__main__':
