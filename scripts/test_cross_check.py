@@ -1,5 +1,6 @@
-"""Cross-check in rounds: names, settings, worktrees, rounds, the status block, limits, resume and check, with fake
-claude, codex and agy clients in a temporary Git repository."""
+"""Cross-check in rounds: names, settings, worktrees, rounds, the status block, limits, fallbacks, resume, check and the
+one-shot review, with fake claude, codex, agy and opencode clients in a temporary Git repository."""
+import argparse
 import atexit
 import contextlib
 from datetime import datetime, timezone
@@ -31,6 +32,8 @@ if sys.argv[1:] == ['--version']:
 if sys.argv[-1:] == ['--help']:
     print('--permission-mode --allowedTools --output-format --model --effort --sandbox --ignore-rules --ignore-user-config '
           '--ephemeral'); sys.exit(0)
+if sys.argv[1:] == ['auth', 'list']:
+    print('0 credentials'); sys.exit(0)
 if sys.argv[1:] in (['auth', 'status'], ['login', 'status']):
     logged_in = not (here / 'logged-out').exists()
     if name == 'claude':
@@ -39,10 +42,13 @@ if sys.argv[1:] in (['auth', 'status'], ['login', 'status']):
         sys.exit(0 if logged_in else 1)
     print('Logged in using ChatGPT' if logged_in else 'Not logged in'); sys.exit(0 if logged_in else 1)
 stdin = sys.stdin.read()
-import os
+import os, time
+if name == 'opencode':
+    stdin = Path(sys.argv[sys.argv.index('--file') + 1]).read_text()
 with (here / 'calls.log').open('a') as log:
     log.write(json.dumps({'name': name, 'argv': sys.argv[1:], 'cwd': os.getcwd(), 'stdin': stdin,
-                          'seen': sorted(p.name for p in Path.cwd().iterdir())}) + '\n')
+                          'seen': sorted(p.name for p in Path.cwd().iterdir()),
+                          'env': {k: os.environ.get(k) for k in ('OPENCODE_CONFIG_CONTENT', 'XDG_CONFIG_HOME')}}) + '\n')
 # One file per client: both run at the same time.
 steps = json.loads((here / f'behavior-{name}.json').read_text())
 # The last step repeats; the file is left alone then, so runs at once never read it half written.
@@ -58,6 +64,10 @@ if step == 'model':
     sys.exit(1)
 if step == 'fail':
     print('boom', file=sys.stderr); sys.exit(2)
+if step == 'auth':
+    print('Error: not logged in', file=sys.stderr); sys.exit(1)
+if step == 'sleep':
+    time.sleep(30)
 if step == 'budget':
     print(json.dumps({'type': 'result', 'subtype': 'error_max_budget_usd', 'is_error': True, 'result': None,
                       'errors': ['Reached maximum budget ($1.5)']})); sys.exit(1)
@@ -78,6 +88,19 @@ if name == 'agy':
     if step == 'error':
         result.update(status='ERROR', response='', error='the request failed')
     print(json.dumps({'event': 'result', 'result': result}))
+elif name == 'opencode':
+    if step == 'write':
+        rules = json.loads(os.environ['OPENCODE_CONFIG_CONTENT'])['permission']['external_directory']
+        (Path(next(k for k in rules if k != '*' and not k.endswith('/**'))) / 'written.txt').write_text('x')
+    if step == 'error':
+        print(json.dumps({'type': 'error', 'error': {'name': 'ProviderAuthError', 'data': {'message': 'invalid api key'}}}))
+        sys.exit(0)
+    for event in ({'type': 'step_start', 'part': {}}, {'type': 'text', 'part': {'text': 'Reading.'}},
+                  {'type': 'tool_use', 'part': {'tool': 'read', 'state': {'status': 'completed', 'input': {'filePath': 'x'}}}},
+                  {'type': 'step_finish', 'part': {'cost': 0.01, 'tokens': {'input': 500, 'output': 20, 'cache': {'read': 100}}}},
+                  {'type': 'step_start', 'part': {}}, {'type': 'text', 'part': {'text': text}},
+                  {'type': 'step_finish', 'part': {'cost': 0.02, 'tokens': {'input': 700, 'output': 40, 'reasoning': 5}}}):
+        print(json.dumps(event))
 elif '-o' in sys.argv and '--json' in sys.argv:
     for command in ('ls', 'pwd'):
         print(json.dumps({'type': 'item.started', 'item': {'type': 'command_execution', 'command': command}}))
@@ -116,7 +139,7 @@ class CrossCheckTestCase(unittest.TestCase):
         self.sha = git(self.repo, 'rev-parse', 'HEAD')
         self.bin = base / 'bin'
         self.bin.mkdir()
-        for name in ('claude', 'codex', 'agy'):
+        for name in ('claude', 'codex', 'agy', 'opencode'):
             path = self.bin / name
             path.write_text(FAKE.replace('PYTHON', sys.executable))
             path.chmod(0o755)
@@ -135,7 +158,7 @@ class CrossCheckTestCase(unittest.TestCase):
         self.tmp.cleanup()
 
     def behave(self, **steps):
-        for name in ('claude', 'codex', 'agy'):
+        for name in ('claude', 'codex', 'agy', 'opencode'):
             (self.bin / f'behavior-{name}.json').write_text(json.dumps(steps.get(name, ['ok'])))
 
     def calls(self, name=None):
@@ -778,7 +801,7 @@ class SecondAgentTests(CrossCheckTestCase):
         self.assertEqual(cc.pair(cc.load_config(self.repo, 'codex')), ('claude', 'codex'))
         path.write_text(json.dumps({k: v for k, v in self.config.items() if k != 'codex'}))
         self.assertEqual(cc.pair(cc.load_config(self.repo)), ('claude', 'antigravity'))
-        for wrong in ('claude', 'opencode', 1):
+        for wrong in ('claude', 'cursor', 1):
             self.assertTrue(any('second is' in e for e in cc.config_errors({**self.config, 'second': wrong})), wrong)
         # The section of an agent that takes no part is not checked.
         self.assertEqual(cc.config_errors({**self.config, 'codex': {'model': None}}), [])
@@ -822,9 +845,9 @@ class FallbackTests(CrossCheckTestCase):
         status = self.start(max_rounds=1)
         self.assertEqual((status['status'], self.slept), ('done', []))
         self.assertEqual(status['agents'], ['claude', 'antigravity'])
-        self.assertEqual({k: status['switch'][k] for k in ('from', 'to', 'round')},
+        self.assertEqual({k: status['switch'][-1][k] for k in ('from', 'to', 'round')},
                          {'from': 'codex', 'to': 'antigravity', 'round': 0})
-        self.assertIn('codex hit a usage or rate limit', status['switch']['why'])
+        self.assertIn('codex hit a usage or rate limit', status['switch'][-1]['why'])
         self.assertEqual(self.files(status), ['00-antigravity-result.md', '00-claude-result.md',
                                               '01-antigravity-result.md', '01-claude-result.md'])
         self.assertEqual((len(self.calls('codex')), len(self.calls('agy'))), (1, 2))
@@ -842,7 +865,7 @@ class FallbackTests(CrossCheckTestCase):
     def test_a_limit_in_a_later_round_reruns_it_with_the_fallback(self):
         self.behave(codex=['ok', 'limit', 'ok'])
         status = self.start(max_rounds=2)
-        self.assertEqual((status['status'], self.slept, status['switch']['round']), ('done', [], 1))
+        self.assertEqual((status['status'], self.slept, status['switch'][-1]['round']), ('done', [], 1))
         self.assertEqual(self.files(status), ['00-claude-result.md', '00-codex-result.md', '01-antigravity-result.md',
                                               '01-claude-result.md', '02-antigravity-result.md', '02-claude-result.md'])
         self.assertEqual(len(self.calls('codex')), 2)
@@ -872,7 +895,7 @@ class FallbackTests(CrossCheckTestCase):
     def test_a_fallback_that_hits_its_limit_too_waits(self):
         self.behave(codex=['limit'], agy=['limit', 'ok'])
         status = self.start(max_rounds=0)
-        self.assertEqual((status['status'], self.slept, status['switch']['to']), ('done', [120], 'antigravity'))
+        self.assertEqual((status['status'], self.slept, status['switch'][-1]['to']), ('done', [120], 'antigravity'))
         self.assertEqual(sorted(status['waited_seconds']), ['antigravity'])
         self.assertEqual(len(self.calls('codex')), 1)
 
@@ -890,12 +913,12 @@ class FallbackTests(CrossCheckTestCase):
         status = self.start(max_rounds=0)
         self.assertEqual((status['status'], self.slept, status['agents']), ('done', [120], ['claude', 'codex']))
         self.assertIn('round 0: agy 1.5.17 or newer is needed', status['fallback_skipped'])
-        self.assertIn('fallback not ready, waited instead', cc.summary(status))
+        self.assertIn('fallback not ready, skipped: round 0: agy 1.5.17', cc.summary(status))
 
     def test_resume_after_a_switch_keeps_the_fallback(self):
         self.behave(claude=['ok', 'ok', 'fail', 'ok'], codex=['ok', 'limit', 'ok'])
         status = self.start(max_rounds=2)
-        self.assertEqual((status['status'], status['completed_round'], status['switch']['round']), ('failed', 1, 1))
+        self.assertEqual((status['status'], status['completed_round'], status['switch'][-1]['round']), ('failed', 1, 1))
         self.config['fallback'] = None
         with contextlib.redirect_stdout(io.StringIO()):
             status = cc.resume(self.repo, self.config, status['run'], sleep=self.slept.append)
@@ -919,7 +942,7 @@ class FallbackTests(CrossCheckTestCase):
         self.assertIn('fallback antigravity: Antigravity, model gemini-4-neon, effort medium; ready', out.getvalue())
         self.assertIn('start uses the fallback antigravity from round 0', out.getvalue())
         status = self.start(max_rounds=0, efforts={'antigravity': 'high'})
-        self.assertEqual((status['status'], status['agents'], status['switch']['why']),
+        self.assertEqual((status['status'], status['agents'], status['switch'][-1]['why']),
                          ('done', ['claude', 'antigravity'], 'codex is not installed or not on PATH'))
         self.assertEqual(status['antigravity']['effort'], 'high')
         (self.bin / 'agy').unlink()
@@ -927,20 +950,321 @@ class FallbackTests(CrossCheckTestCase):
 
     def test_settings_and_the_command_choose_the_fallback(self):
         self.assertEqual(cc.config_errors(self.config), [])
-        for wrong in ('codex', 'claude', 'opencode'):
+        for wrong in ('codex', 'claude', 'cursor'):
             self.assertTrue(any('fallback is' in e for e in cc.config_errors({**self.config, 'fallback': wrong})), wrong)
         (self.repo / 'config').mkdir()
         (self.repo / cc.CONFIG).write_text(json.dumps(self.config))
-        self.assertEqual(cc.fallback_of(cc.load_config(self.repo)), 'antigravity')
-        self.assertIsNone(cc.fallback_of(cc.load_config(self.repo, fallback='none')))
+        self.assertEqual(cc.fallbacks_of(cc.load_config(self.repo)), ['antigravity'])
+        self.assertEqual(cc.fallbacks_of(cc.load_config(self.repo, fallback='none')), [])
         # A --second that is the settings' fallback leaves the run without one; one named too must differ.
-        self.assertIsNone(cc.fallback_of(cc.load_config(self.repo, 'antigravity')))
-        self.assertEqual(cc.fallback_of(cc.load_config(self.repo, 'antigravity', 'codex')), 'codex')
+        self.assertEqual(cc.fallbacks_of(cc.load_config(self.repo, 'antigravity')), [])
+        self.assertEqual(cc.fallbacks_of(cc.load_config(self.repo, 'antigravity', 'codex')), ['codex'])
         with self.assertRaisesRegex(cc.RunError, 'fallback is'):
             cc.load_config(self.repo, fallback='codex')
         status = self.start(max_rounds=0)
-        self.assertEqual((status['fallback'], status['antigravity']['model']), ('antigravity', 'gemini-4-neon'))
-        self.assertIn('fallback: antigravity if codex hits its usage limit', cc.summary(status))
+        self.assertEqual((status['fallbacks'], status['antigravity']['model']), (['antigravity'], 'gemini-4-neon'))
+        self.assertIn('fallback: antigravity if codex hits its usage limit or cannot run', cc.summary(status))
+
+
+class AgentsConfigTests(CrossCheckTestCase):
+    """config/agents.json: a step's agent and ordered fallbacks, when they take over, the clients; without it the same
+    from config/cross-check.json."""
+    def setUp(self):
+        super().setUp()
+        (self.repo / 'config').mkdir()
+        (self.repo / cc.CONFIG).write_text(json.dumps(self.config))
+        self.template = json.loads((cc.ROOT / 'templates/agents.json').read_text())
+
+    def write(self, agents):
+        (self.repo / cc.AGENTS_CONFIG).write_text(json.dumps(agents))
+
+    def test_template_is_valid_and_the_pack_uses_it(self):
+        self.assertEqual(cc.agents_errors(self.template), [])
+        self.assertEqual(json.loads((cc.ROOT / cc.AGENTS_CONFIG).read_text()), self.template)
+        self.assertEqual(set(self.template['steps']), set(cc.STEPS))
+        self.assertEqual(self.template['fallback_on'], list(cc.TRIGGERS))
+        self.assertEqual(cc.step_chain(self.template, 'queue.held-review'), ['codex', 'antigravity', 'opencode'])
+        # Decision 3 of issue 5: an external agent reviews each queue task, the reviewer subagent only when none can.
+        self.assertEqual(cc.step_chain(self.template, cc.REVIEW_STEP)[-1], 'subagent:reviewer')
+        self.assertIn(cc.step_chain(self.template, cc.REVIEW_STEP)[0], cc.SECONDS)
+
+    def test_without_it_everything_comes_from_cross_check_json_as_before(self):
+        self.config.update(second='antigravity', fallback='codex')
+        (self.repo / cc.CONFIG).write_text(json.dumps(self.config))
+        config = cc.load_config(self.repo)
+        self.assertEqual((config['chain'], config['fallback_on']), (['antigravity', 'codex'], ['limit', 'not_ready']))
+        for step in ('parallel.review', 'queue.held-review'):
+            self.assertEqual(cc.load_config(self.repo, step=step)['chain'], ['antigravity', 'codex'])
+        # The queue's task review stays with the reviewer subagent, as before the file.
+        self.assertEqual(cc.load_config(self.repo, review=True)['chain'], ['subagent:reviewer'])
+        del self.config['fallback'], self.config['second']
+        (self.repo / cc.CONFIG).write_text(json.dumps(self.config))
+        self.assertEqual(cc.load_config(self.repo)['chain'], ['codex'])
+
+    def test_it_names_the_chain_the_triggers_and_the_clients(self):
+        self.template['clients']['codex'] = {'model': 'gpt-other', 'effort': 'high'}
+        self.write(self.template)
+        config = cc.load_config(self.repo)
+        self.assertEqual((config['second'], config['fallbacks']), ('codex', ['antigravity', 'opencode']))
+        self.assertEqual(config['fallback_on'], list(cc.TRIGGERS))
+        self.assertEqual(config['codex'], {'model': 'gpt-other', 'effort': 'high'})
+        # A client it does not name keeps the section of config/cross-check.json; fallback_on absent: all triggers.
+        del self.template['clients']['antigravity'], self.template['fallback_on']
+        self.write(self.template)
+        config = cc.load_config(self.repo)
+        self.assertEqual(config['antigravity'], self.config['antigravity'])
+        self.assertEqual(config['fallback_on'], list(cc.TRIGGERS))
+
+    def test_the_command_line_overrides_the_step(self):
+        self.write(self.template)
+        load = lambda *args, **kwargs: cc.load_config(self.repo, *args, **kwargs)['chain']
+        self.assertEqual(load('antigravity'), ['antigravity', 'opencode'])
+        self.assertEqual(load(fallback='opencode,antigravity'), ['codex', 'opencode', 'antigravity'])
+        self.assertEqual(load('opencode', 'none'), ['opencode'])
+        self.assertEqual(load(step='parallel.review'), ['codex', 'antigravity', 'opencode'])
+        for second, fallback in ((None, 'codex'), (None, 'antigravity,antigravity'), ('codex', 'claude')):
+            with self.assertRaisesRegex(cc.RunError, 'fallback is'):
+                load(second, fallback)
+        with self.assertRaisesRegex(cc.RunError, 'no step nope'):
+            load(step='nope')
+        self.assertEqual(cc.fallback_list('codex, opencode'), 'codex, opencode')
+        for wrong in ('claude', 'codex,cursor', ''):
+            with self.assertRaises(argparse.ArgumentTypeError):
+                cc.fallback_list(wrong)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            cc.main(['check', '--fallback', 'codex,claude'])
+
+    def test_a_cross_check_run_takes_external_agents_only(self):
+        self.write(self.template)
+        with self.assertRaisesRegex(cc.RunError, 'step queue.task-review names subagent:reviewer'):
+            cc.load_config(self.repo, step=cc.REVIEW_STEP)
+        config = cc.load_config(self.repo, review=True)
+        self.assertEqual((config['chain'][-1], config['fallbacks']), ('subagent:reviewer', ['antigravity', 'opencode']))
+
+    def test_errors(self):
+        steps = self.template['steps']
+        for change, message in (
+                ({'fallback_on': ['limit', 'crash']}, 'fallback_on'),
+                ({'clients': {'cursor': {'model': 'm'}}}, 'clients'),
+                ({'steps': {**steps, 'cross-check.second': {'agent': 'claude'}}}, 'each agent is'),
+                ({'steps': {**steps, 'cross-check.second': {'agent': 'codex', 'fallbacks': ['codex']}}}, 'once'),
+                ({'steps': {**steps, cc.REVIEW_STEP: {'agent': 'subagent:reviewer', 'fallbacks': ['codex']}}},
+                 'only be the last'),
+                ({'steps': {**steps, 'parallel.review': {'inherit': 'nope'}}}, 'inherit names another step'),
+                ({'steps': {**steps, 'a': {'inherit': 'b'}, 'b': {'inherit': 'a'}}}, 'circle'),
+                ({'steps': {}}, 'steps maps')):
+            with self.subTest(message):
+                self.write({**self.template, **change})
+                with self.assertRaisesRegex(cc.RunError, message):
+                    cc.load_config(self.repo)
+        # A client of the chain needs its model; an OpenCode effort is a variant of a model that names none.
+        clients = self.template['clients']
+        for client, message in (({'opencode': {'model': None}}, 'opencode.model'),
+                                ({'opencode': {'model': 'p/m#x', 'effort': 'high'}}, 'opencode.effort')):
+            self.write({**self.template, 'clients': {**clients, **client}})
+            with self.assertRaisesRegex(cc.RunError, message):
+                cc.load_config(self.repo)
+
+
+class ChainTests(CrossCheckTestCase):
+    """The ordered fallbacks: each trigger of fallback_on passes the second role on, in order, once per agent."""
+    def setUp(self):
+        super().setUp()
+        self.config.update(fallbacks=['antigravity', 'opencode'], fallback_on=list(cc.TRIGGERS),
+                           opencode={'model': 'opencode/free', 'effort': None})
+
+    def test_the_chain_goes_on_in_order_and_records_each_switch(self):
+        self.behave(codex=['limit'], agy=['auth'])
+        status = self.start(max_rounds=1)
+        self.assertEqual((status['status'], self.slept, status['agents']), ('done', [], ['claude', 'opencode']))
+        self.assertEqual([(m['from'], m['to'], m['round'], m['on']) for m in status['switch']],
+                         [('codex', 'antigravity', 0, 'limit'), ('antigravity', 'opencode', 0, 'auth')])
+        self.assertEqual(cc.members(status), ('claude', 'codex', 'antigravity', 'opencode'))
+        self.assertEqual((cc.second_at(status, 0), cc.second_at(status, 1)), ('opencode', 'opencode'))
+        self.assertEqual(sorted(p.name for p in Path(status['folder']).glob('0*-result.md')),
+                         ['00-claude-result.md', '00-opencode-result.md', '01-claude-result.md', '01-opencode-result.md'])
+        text = cc.summary(status)
+        self.assertIn('fallback: Antigravity took over from Codex in round 0; why: codex hit a usage', text)
+        self.assertIn('fallback: OpenCode took over from Antigravity in round 0 and kept the second role to the end; why: '
+                      'agy', text)
+        self.assertIn('| OpenCode | opencode/free | default |', text)
+        self.assertIn('$0.03', text)
+        self.assertNotIn('fallback: opencode if', text)
+
+    def test_a_later_switch_tells_the_next_round_who_wrote_what(self):
+        self.behave(codex=['ok', 'limit'], agy=['model'])
+        status = self.start(max_rounds=2)
+        self.assertEqual(status['status'], 'done')
+        self.assertEqual([(m['from'], m['to'], m['round']) for m in status['switch']],
+                         [('codex', 'antigravity', 1), ('antigravity', 'opencode', 1)])
+        first, second = self.calls('opencode')[0]['stdin'], self.calls('opencode')[1]['stdin']
+        self.assertIn('In round 1 Antigravity took over the second role from Codex, which hit its usage limit', first)
+        self.assertIn('In round 1 OpenCode took over the second role from Antigravity, which refused its model', first)
+        self.assertIn('written by Codex: check it like your own', first)
+        self.assertRegex(first, r'(?s)<your-previous-answer>.*# codex answer')
+        self.assertNotIn('written by', second)
+        self.assertEqual(cc.second_at(status, 0), 'codex')
+
+    def test_the_chain_runs_out(self):
+        self.behave(codex=['auth'], agy=['auth'], opencode=['error'])
+        status = self.start(max_rounds=0)
+        self.assertEqual(status['status'], 'failed')
+        self.assertIn('opencode, round 0: opencode exited 0: invalid api key', status['error'])
+        self.assertEqual((len(self.calls('codex')), len(self.calls('agy')), len(self.calls('opencode'))), (1, 1, 1))
+        # A usage limit of the last one waits for its reset; an agent that already answered never comes back.
+        self.behave(codex=['limit'], agy=['limit'], opencode=['limit', 'ok'])
+        status = self.start(max_rounds=0)
+        self.assertEqual((status['status'], self.slept, status['agents'][1]), ('done', [120], 'opencode'))
+
+    def test_each_trigger_passes_the_role_on_only_when_fallback_on_has_it(self):
+        self.config['timeout_seconds'] = 2
+        for step, trigger in (('limit', 'limit'), ('auth', 'auth'), ('model', 'model'), ('sleep', 'timeout')):
+            for listed in (True, False):
+                with self.subTest(trigger=trigger, listed=listed):
+                    self.slept.clear()
+                    self.behave(codex=[step, 'ok'])
+                    self.config['fallback_on'] = [t for t in cc.TRIGGERS if listed or t != trigger]
+                    status = self.start(max_rounds=0)
+                    if listed:
+                        self.assertEqual((status['status'], status['agents'][1], status['switch'][0]['on']),
+                                         ('done', 'antigravity', trigger))
+                    elif trigger == 'limit':
+                        self.assertEqual((status['status'], status['agents'][1], self.slept), ('done', 'codex', [120]))
+                    else:
+                        self.assertEqual((status['status'], status['agents'][1]), ('failed', 'codex'))
+        # Another error never passes the role on.
+        self.config['fallback_on'] = list(cc.TRIGGERS)
+        self.behave(codex=['fail'])
+        self.assertEqual(self.start(max_rounds=0)['status'], 'failed')
+
+    def test_a_client_that_cannot_run_is_skipped_at_start_and_later(self):
+        (self.bin / 'codex').unlink()
+        (self.bin / 'version').write_text('1.5.16')  # agy too old; the fake opencode is 1.5.16 too, also too old
+        (self.bin / 'opencode').write_text(FAKE.replace('PYTHON', sys.executable).replace(
+            "(here / 'version').read_text() if (here / 'version').exists() else ", ''))
+        status = self.start(max_rounds=0)
+        self.assertEqual((status['status'], status['agents'][1]), ('done', 'opencode'))
+        self.assertEqual(status['switch'][0]['from'], 'codex')
+        self.assertIn('agy 1.5.17 or newer is needed', status['switch'][0]['why'])
+        # not_ready out of fallback_on: the second agent stays and the run fails on it.
+        self.config['fallback_on'] = ['limit']
+        status = self.start(max_rounds=0)
+        self.assertEqual((status['status'], status['agents'][1]), ('failed', 'codex'))
+
+    def test_opencode_starts_apart_reads_only_and_reports_its_usage(self):
+        self.config.update(second='opencode', fallbacks=[])
+        status = self.start(max_rounds=0)
+        self.assertEqual(status['status'], 'done')
+        call = self.calls('opencode')[0]
+        worktree = self.base() / status['run']
+        self.assertNotEqual(Path(call['cwd']).resolve(), worktree.resolve())
+        self.assertEqual(call['seen'], ['prompt.md'])
+        self.assertIn(f'The folder {worktree}', call['stdin'])
+        self.assertIn('give its absolute path', call['stdin'])
+        rules = json.loads(call['env']['OPENCODE_CONFIG_CONTENT'])['permission']
+        self.assertEqual(rules['external_directory'][f'{worktree}/**'], 'allow')
+        self.assertNotEqual(call['env']['XDG_CONFIG_HOME'], os.environ.get('XDG_CONFIG_HOME'))
+        self.assertFalse(Path(call['env']['XDG_CONFIG_HOME']).exists())
+        used = status['usage']['0']['opencode']
+        self.assertEqual((used['cost_usd'], used['steps'], used['input_tokens'], used['output_tokens'],
+                          used['cache_read_tokens']), (0.03, 1, 1200, 65, 100))
+        self.assertTrue((Path(status['folder']) / '00-opencode-result.md').read_text().strip().endswith('```'))
+        self.behave(opencode=['write'])
+        status = self.start(max_rounds=0)
+        self.assertEqual(status['status'], 'failed')
+        self.assertIn('the worktree changed during its run (written.txt)', status['error'])
+
+    def test_a_status_from_before_the_chain_is_read(self):
+        self.config.update(fallbacks=['antigravity'], fallback_on=list(cc.LEGACY_TRIGGERS))
+        self.behave(codex=['ok', 'limit'])
+        status = self.start(max_rounds=2)
+        # As 0.97.0 wrote it: one switch as an object and one fallback, no fallbacks, fallback_on or step.
+        status.update(switch=status['switch'][0], fallback='antigravity', status='failed', rounds=3)
+        for key in ('fallbacks', 'fallback_on', 'step'):
+            del status[key]
+        cc.write_status(Path(status['folder']), status)
+        self.assertEqual((cc.members(status), cc.second_at(status, 0), cc.second_at(status, 2)),
+                         (('claude', 'codex', 'antigravity'), 'codex', 'antigravity'))
+        self.assertEqual((cc.chain_of(status), cc.fallbacks_left(status), cc.triggers_of(status)),
+                         (['codex', 'antigravity'], [], ['limit', 'not_ready']))
+        self.assertIn('fallback: Antigravity took over from Codex in round 1 and kept the second role to the end', cc.summary(status))
+        self.behave(agy=['limit', 'ok'])
+        with contextlib.redirect_stdout(io.StringIO()):
+            status = cc.resume(self.repo, self.config, status['run'], sleep=self.slept.append)
+        self.assertEqual((status['status'], self.slept), ('done', [120]))
+
+
+class ReviewTests(CrossCheckTestCase):
+    """review: one read-only answer of the first ready agent of a step, else the subagent it ends in (exit 3)."""
+    def setUp(self):
+        super().setUp()
+        (self.repo / 'config').mkdir()
+        (self.repo / cc.CONFIG).write_text(json.dumps(self.config))
+        self.output = Path(self.tmp.name) / 'run' / 'reviews' / 'T-1.md'
+
+    def main(self, *args, brief='Review HEAD~1..HEAD for task T-1'):
+        out = io.StringIO()
+        with patch.object(cc, 'ROOT', self.repo), patch('sys.stdin', io.StringIO(brief)), contextlib.redirect_stdout(out):
+            code = cc.main(['review', '--output', str(self.output), *args])
+        return code, out.getvalue()
+
+    def agents(self):
+        (self.repo / cc.AGENTS_CONFIG).write_text((cc.ROOT / 'templates/agents.json').read_text())
+
+    def test_the_first_ready_agent_answers_read_only(self):
+        self.agents()
+        code, out = self.main('--ref', 'HEAD')
+        self.assertEqual(code, 0, out)
+        self.assertIn('review: codex (Codex) answered in', out)
+        text = self.output.read_text()
+        self.assertTrue(text.startswith(f'<!-- review by codex, model gpt-6.2-sol, effort medium, commit {self.sha}'))
+        self.assertIn('# codex answer', text)
+        prompt = self.calls('codex')[0]['stdin']
+        self.assertIn('<brief>\nReview HEAD~1..HEAD for task T-1\n</brief>', prompt)
+        self.assertIn('Read-only: do not write', prompt)
+        self.assertNotIn('{{', prompt)
+        argv = self.calls('codex')[0]['argv']
+        self.assertEqual(argv[argv.index('-s') + 1], 'read-only')
+        self.assertTrue((self.output.parent / 'T-1-logs' / 'codex.log').is_file())
+        self.assertEqual(self.calls('claude'), [])
+        # The worktree is gone.
+        self.assertFalse(any(p.name.startswith('review-') for p in cc.listed_worktrees(self.repo)))
+
+    def test_it_falls_back_along_the_chain_and_ends_in_the_subagent(self):
+        self.agents()
+        self.behave(codex=['limit'], agy=['auth'])
+        code, out = self.main()
+        self.assertEqual(code, 0, out)
+        self.assertIn('skipped codex: codex hit a usage or rate limit', out)
+        self.assertIn('skipped antigravity: agy exited', out)
+        self.assertIn('review: opencode (OpenCode) answered', out)
+        self.assertEqual(self.slept, [])
+        self.assertIn('The folder', self.calls('opencode')[0]['stdin'])
+        self.behave(codex=['model'], agy=['limit'], opencode=['error'])
+        self.output.unlink()
+        code, out = self.main()
+        self.assertEqual(code, cc.USE_SUBAGENT, out)
+        self.assertIn('run the subagent reviewer', out)
+        self.assertFalse(self.output.exists())
+
+    def test_without_agents_json_the_reviewer_subagent_reviews_as_before(self):
+        code, out = self.main()
+        self.assertEqual((code, self.calls()), (cc.USE_SUBAGENT, []))
+        self.assertIn('run the subagent reviewer', out)
+
+    def test_another_error_or_a_chain_without_a_subagent_fails(self):
+        self.agents()
+        self.behave(codex=['fail'])
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(self.main()[0], 1)
+        self.assertIn('codex exited 2: boom', err.getvalue())
+        self.behave(codex=['auth'], agy=['auth'], opencode=['auth'])
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(self.main('--step', 'queue.held-review')[0], 1)
+        self.assertIn('no agent of step queue.held-review answered', err.getvalue())
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(self.main(brief='  ')[0], 1)
+        self.assertIn('the brief is empty', err.getvalue())
 
 
 class BootstrapTests(CrossCheckTestCase):

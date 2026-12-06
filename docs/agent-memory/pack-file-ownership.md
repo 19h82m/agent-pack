@@ -2,13 +2,14 @@
 
 Status: approved
 Created: 2026-10-27
-Updated: 2026-12-01
+Updated: 2026-12-06
 Source: Commits f9fc88d and e1c7ff7 (scripts/bootstrap.py PROJECT_OWNED, inventory, upgrade_plan); user asked for this candidate note 2026-10-27, see sessions/2026-10-27-codex-review-improvements.md
 Paths: `scripts/bootstrap.py`
 Review after: 2027-01-31
 
 ## Validation
 
+- 2026-12-06: 0.98.0 adds config/agents.json to PACK_FILES and PROJECT_OWNED (11 files), defaults in templates/agents.json. DERIVED_OWNED keeps an upgrade from adding it to a project that has config/cross-check.json, from which cross_check.py derives the same settings when the file is absent (issue 5 asked for full backwards compatibility); a new project gets it. Tested in scripts/test_bootstrap.py.
 - 2026-12-01: 0.91.0 adds config/parallel.json to PACK_FILES and PROJECT_OWNED (10 files), with its pack-managed defaults in templates/parallel.json, the same pattern as config/cross-check.json; an upgrade adds it once to a project whose lock does not know it. Tested in scripts/test_bootstrap.py.
 - 2026-11-25: Checked the second change of the day to scripts/bootstrap.py: the generated outputs gain .agents/mcp_config.json and .agents/agents/NAME.md, and unmanaged_outputs reports a handwritten file there (and at the older generated paths) as a conflict in an upgrade preview too, not only on install. PROJECT_OWNED is unchanged; templates/cross-check.json gains `second` and `antigravity`, which an existing project merges by hand. Tested in scripts/test_bootstrap.py.
 - 2026-11-25: Checked the change to scripts/bootstrap.py: the task workflow left the pack (user decision 2026-11-24), with TASK_WORKFLOW, task_file and --task-workflow. config/task-workflow.json left PROJECT_OWNED (8 files) and is a LEGACY_OWNED entry of old locks, docs/task-workflow.md a LEGACY_FILES one; an upgrade of a lock with task_workflow true or absent needs --no-task-workflow. Tested in scripts/test_bootstrap.py. The other decisions are unchanged.
@@ -30,7 +31,7 @@ Bootstrap and upgrade sort every path into pack-managed, project-owned or genera
 
 ## Decisions (why)
 
-- Project-owned files (AGENTS.md, CLAUDE.md, .gitignore, config/agent-pack.json, config/cross-check.json, config/parallel.json, docs/agent-memory/README.md, .claude/settings.json, .pre-commit-config.yaml) are copied only when absent and never overwritten; an upgrade also adds one the pack introduced after the lock was written. Projects customise them, so a pack update can only flag them for a manual merge.
+- Project-owned files (AGENTS.md, CLAUDE.md, .gitignore, config/agent-pack.json, config/cross-check.json, config/parallel.json, config/agents.json, docs/agent-memory/README.md, .claude/settings.json, .pre-commit-config.yaml) are copied only when absent and never overwritten; an upgrade also adds one the pack introduced after the lock was written. Projects customise them, so a pack update can only flag them for a manual merge.
 - Defaults of a project-owned file that tests or tools need live in a separate pack-managed copy (templates/cross-check.json): the project's own file may differ, and an upgrade must still keep the defaults current.
 - The pack has no task workflow since 2026-11-25. A lock that records it (`task_workflow` true or absent) stops an upgrade unless --no-task-workflow is given, so the removal is never silent; the new lock says false.
 - config/agent-pack.lock.json is the base for a three-way upgrade. Without a base, a local edit cannot be told apart from an outdated copy.

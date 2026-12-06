@@ -4,6 +4,23 @@ The pack version is in config/agent-pack.version; bootstrap records it in config
 
 ## [Unreleased]
 
+## [0.98.0] - 2026-12-06
+
+### Added
+
+- `config/agents.json` (project-owned, from `templates/agents.json`): per step, the agent that takes the second role and its ordered fallbacks (`steps`: `cross-check.second`, `parallel.review`, `queue.held-review`, `queue.task-review`; `{"inherit": STEP}` reuses another step), the model and effort of each client (`clients`, in place of the sections of config/cross-check.json) and when a fallback takes over (`fallback_on`: `limit`, `not_ready`, `auth`, `model`, `timeout`; all five by default). Without the file everything comes from config/cross-check.json as before (its `second` and one `fallback`, triggers `limit` and `not_ready`, the reviewer subagent for queue task reviews), and an upgrade does not add the file to a project that has config/cross-check.json; a new project gets it. The first role stays Claude Code and writing workers stay Claude Code subagents (issue 5, decisions of 2026-12-06).
+- OpenCode as the second agent or a fallback of `/ap-cross-check`, read-only: started in an empty folder outside the worktree with `--standalone --archived --agent cross-check-reader --format json`; `OPENCODE_CONFIG_CONTENT` denies every tool except read, glob, grep and list, allows no folder but the worktree, and loads no MCP servers or plugins; `XDG_CONFIG_HOME` points to an empty folder so the user's own OpenCode settings stay out (the login stays). Effort is the model variant (`provider/model#effort`); cost and tokens come from `step_finish`; an `error` event fails the run although OpenCode exits 0. A missing OpenCode credential does not make it not ready (free models need none); a version older than 2.3.2 does. `--opencode-effort`, prefix `O-NN`.
+- `scripts/cross_check.py review --output FILE [--step STEP] [--ref REF]`: one read-only answer of the first ready external agent of a step (default `queue.task-review`) to a brief on stdin, falling back along the chain without waiting for a limit; exit 3 when the chain reaches `subagent:NAME` (the session runs that subagent), 1 when no agent answered. `/ap-parallel --queue` reviews every task's commit this way, also in other clients, and starts the reviewer subagent only on exit 3 or 1 (decision 3 of issue 5: an external agent by default). Prompt: `templates/cross-check/review.md`.
+
+### Changed
+
+- The fallback is an ordered chain: when the second agent's run ends on a trigger of `fallback_on`, the next fallback whose client is ready takes over at once and keeps the role until its own run ends on a trigger; a fallback that is not ready is skipped, an agent never comes back, and only when the chain is used up does a limit wait (any other error fails the run). At the start the first ready agent of the chain answers from round 0. `start`, `check` and `review` take `--step`; `--fallback` takes a comma list or `none`; `--second` also takes `opencode`.
+- `status.json` keeps `step`, `fallbacks`, `fallback_on` and `switch` as a list (`from`, `to`, `round`, `on`, `why`); a status written by 0.97.0 or older (one `fallback`, `switch` as one object) is still read, shown and resumed. `status` prints one `fallback:` line per switch; `fallback not ready, skipped:` replaces `fallback not ready, waited instead:`.
+- `/ap-parallel`: group reviews run `start --step parallel.review`; the default `cross_check_command` of config/parallel.json is `/ap-cross-check --ref {branch} --step queue.held-review` (an older project file without `--step` runs `cross-check.second`, which the held-review step inherits in the template).
+- `agent_runners.py`: `MODEL` also matches "Model not found"; activity lines read OpenCode's `filePath`.
+
+Not verified with real model turns: OpenCode's `--format json` events follow the retired task workflow's runs; its permissions were checked with `opencode debug agents` and `debug config` of 2.3.2 only. The template's OpenCode model `opencode/big-pickle` is a placeholder to choose. Tests: 22 new (17 cross-check, 4 runners, 1 bootstrap), 8 updated.
+
 ## [0.97.0] - 2026-12-05
 
 ### Changed
