@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""Inspect and safely garbage-collect merged, clean sibling Git worktrees. Standard library only."""
+from __future__ import annotations
+import argparse
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(['git', '-C', str(cwd), *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+
+def default_base(root: Path) -> str:
+    ref = git(root, 'symbolic-ref', '--short', 'refs/remotes/origin/HEAD')
+    if ref.returncode == 0 and ref.stdout.strip():
+        return ref.stdout.strip()
+    for candidate in ('origin/main', 'main', 'origin/master', 'master'):
+        if git(root, 'rev-parse', '--verify', candidate).returncode == 0:
+            return candidate
+    return 'HEAD'
+
+
+def has_root_owned(path: Path) -> bool:
+    """True when running as non-root and the directory contains any uid-0 owned entry."""
+    if not hasattr(os, 'getuid') or os.getuid() == 0 or not path.exists():
+        return False
+    try:
+        if path.stat().st_uid == 0:
+            return True
+        for dirpath, dirnames, filenames in os.walk(path):
+            for name in (*dirnames, *filenames):
+                try:
+                    if os.lstat(os.path.join(dirpath, name)).st_uid == 0:
+                        return True
+                except OSError:
+                    continue
+    except OSError:
+        return False
+    return False
+
+
+def parse_worktrees(root: Path) -> list[dict]:
+    done = git(root, 'worktree', 'list', '--porcelain')
+    if done.returncode != 0:
+        return []
+    items, current = [], {}
+    for line in done.stdout.splitlines():
+        if not line.strip():
+            if current:
+                items.append(current)
+                current = {}
+            continue
+        key, _, value = line.partition(' ')
+        current[key] = value or True
+    if current:
+        items.append(current)
+    return items
+
+
+def inspect_worktrees(root: Path = ROOT) -> list[dict]:
+    """Return status dicts for sibling registered worktrees (excluding main) and leftover sibling folders."""
+    root = root.resolve()
+    entries = parse_worktrees(root)
+    if not entries:
+        return []
+    main_path = Path(entries[0]['worktree']).resolve()
+    base = default_base(root)
+    results = []
+    registered = set()
+    for entry in entries:
+        wt = Path(entry['worktree']).resolve()
+        registered.add(wt)
+        if wt == main_path:
+            continue
+        branch = str(entry.get('branch', '')).removeprefix('refs/heads/') or '(detached)'
+        prunable = bool(entry.get('prunable')) or not wt.exists()
+        root_owned = False if prunable else has_root_owned(wt)
+        if prunable:
+            clean, merged, pushed = True, True, True
+        else:
+            st = git(wt, 'status', '--porcelain')
+            clean = st.returncode == 0 and not st.stdout.strip()
+            merged = git(wt, 'merge-base', '--is-ancestor', 'HEAD', base).returncode == 0
+            up = git(wt, 'rev-list', '--count', '@{u}..HEAD')
+            if up.returncode == 0:
+                pushed = up.stdout.strip() == '0'
+            else:
+                pushed = merged
+        owner = 'root' if root_owned else 'user'
+        removable = (prunable or (clean and merged and pushed)) and not root_owned
+        results.append({
+            'path': str(wt), 'kind': 'prunable' if prunable else 'worktree', 'branch': branch,
+            'clean': clean, 'merged': merged, 'pushed': pushed, 'owner': owner,
+            'root_owned': root_owned, 'removable': removable,
+        })
+    prefix = f'{main_path.name}-'
+    if main_path.parent.is_dir():
+        for child in sorted(main_path.parent.iterdir()):
+            if not child.is_dir() or child.resolve() in registered or not child.name.startswith(prefix):
+                continue
+            if not (child / '.git').exists():
+                continue
+            root_owned = has_root_owned(child)
+            results.append({
+                'path': str(child.resolve()), 'kind': 'leftover', 'branch': '(unregistered)',
+                'clean': False, 'merged': False, 'pushed': False,
+                'owner': 'root' if root_owned else 'user', 'root_owned': root_owned, 'removable': False,
+            })
+    return results
+
+
+def container_delete_hint(path: str) -> str:
+    p = Path(path)
+    return f"docker run --rm -v '{p.parent}:/work' alpine rm -rf '/work/{p.name}'"
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('--root', type=Path, default=ROOT, help='repository root (default: this repository)')
+    parser.add_argument('--gc', action='store_true', help='remove merged, clean, pushed worktrees (dry-run without --yes)')
+    parser.add_argument('--yes', action='store_true', help='actually remove eligible worktrees when used with --gc')
+    args = parser.parse_args(argv)
+    root = args.root.resolve()
+    items = inspect_worktrees(root)
+    if not items:
+        print('No sibling worktrees found.')
+        return 0
+    for item in items:
+        flags = [
+            item['kind'],
+            'clean' if item['clean'] else 'dirty',
+            'merged' if item['merged'] else 'unmerged',
+            'pushed' if item['pushed'] else 'unpushed',
+            f"owner={item['owner']}",
+        ]
+        print(f"{item['path']}  [{item['branch']}]  ({', '.join(flags)})")
+        if item['root_owned']:
+            print(f"  root-owned files; delete via container: {container_delete_hint(item['path'])}")
+    if args.gc:
+        eligible = [item for item in items if item['removable']]
+        if not eligible:
+            print('gc: no eligible merged, clean worktrees to remove.')
+            return 0
+        if not args.yes:
+            print(f'gc dry-run: {len(eligible)} removable worktree(s); pass --yes to remove:')
+            for item in eligible:
+                print(f"  {item['path']}")
+            return 0
+        for item in eligible:
+            if item['kind'] == 'prunable':
+                git(root, 'worktree', 'prune')
+                print(f"pruned: {item['path']}")
+            else:
+                res = git(root, 'worktree', 'remove', item['path'])
+                if res.returncode != 0:
+                    print(f"failed to remove {item['path']}: {res.stderr.strip()}", file=sys.stderr)
+                    return 1
+                print(f"removed: {item['path']}")
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

@@ -6,12 +6,14 @@ import os
 import re
 from pathlib import Path
 
-from bootstrap import LOCK, integration_gaps, load_lock, pack_version
+from bootstrap import LOCK, integration_gaps, load_lock, local_hash, pack_version
 from check_clients import readiness, too_old
 from check_memory import candidates, inspect_memory
+from clients import CLIENT_NAMES as CLIENTS
+from preflight import workflow_drift
+from queue_state import parallel_errors
 from sync_agents import ROOT, sync_pack
-
-CLIENTS = ('claude', 'codex', 'opencode', 'antigravity')
+from worktrees import inspect_worktrees
 
 
 def checks(root, timeout=10):
@@ -43,6 +45,10 @@ def checks(root, timeout=10):
             newer = newer_source(root, lock.get('source'), version)
             if newer:
                 results.append(('WARN', 'lock', newer))
+            for rel, upstream in sorted(lock.get('pending_reviews', {}).items()):
+                if local_hash(root / rel) != upstream:
+                    results.append(('WARN', 'lock', f"pending review: {rel} (merge pack changes, then run "
+                                                    f"python3 scripts/bootstrap.py --accept-review {rel})"))
         except (ValueError, OSError) as error:
             results.append(('FAIL', 'lock', str(error)))
     else:
@@ -65,6 +71,19 @@ def checks(root, timeout=10):
     if (root / 'config/task-workflow.json').is_file():
         results.append(('WARN', 'task workflow', 'config/task-workflow.json is unused, the pack no longer has the task '
                                                  'workflow; delete it'))
+    for warning in workflow_drift(root):
+        results.append(('WARN', 'ci-checks', warning))
+    parallel_cfg = root / 'config/parallel.json'
+    if parallel_cfg.is_file():
+        try:
+            for err in parallel_errors(json.loads(parallel_cfg.read_text(encoding='utf-8'))):
+                results.append(('WARN', 'parallel', err))
+        except (ValueError, OSError) as error:
+            results.append(('WARN', 'parallel', f'config/parallel.json: {error}'))
+    removable = [item['path'] for item in inspect_worktrees(root) if item['removable']]
+    if removable:
+        results.append(('WARN', 'worktrees', f"{len(removable)} merged clean worktree(s) can be removed "
+                                             f"(run python3 -B scripts/worktrees.py --gc --yes): {', '.join(removable)}"))
     return results
 
 

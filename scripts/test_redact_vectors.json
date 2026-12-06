@@ -1,0 +1,32 @@
+[
+  {
+    "name": "url-password",
+    "input": "postgresql://app:abcdefghij0123456789@db.example.com/prod",
+    "must_not_contain": "abcdefghij0123456789"
+  },
+  {
+    "name": "bearer-header",
+    "input": "Authorization: Bearer abcdefghij0123456789TOKEN",
+    "must_not_contain": "abcdefghij0123456789TOKEN"
+  },
+  {
+    "name": "github-pat",
+    "input": "token ghp_0123456789abcdefghij0123456789ab",
+    "must_not_contain": "ghp_0123456789abcdefghij0123456789ab"
+  },
+  {
+    "name": "openai-key",
+    "input": "export OPENAI_API_KEY=sk-abcdefghij0123456789abcdef",
+    "must_not_contain": "sk-abcdefghij0123456789abcdef"
+  },
+  {
+    "name": "password-assignment",
+    "input": "DB_PASSWORD=topsecretvalue123",
+    "must_not_contain": "topsecretvalue123"
+  },
+  {
+    "name": "safe-plain-text",
+    "input": "Basic validation passed with max_tokens=4096",
+    "must_contain": "Basic validation passed"
+  }
+]

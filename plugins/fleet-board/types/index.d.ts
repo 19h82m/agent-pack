@@ -104,6 +104,44 @@ export type GitBoard = {
 // agent-memory rule, or a numbered entry in the project's decision log.
 export type Category = 'task' | 'rule' | 'decision'
 
+// Wire format of ~/.claude-fleet/runs/*.json (see plugins/fleet-board/schemas/runs.schema.json).
+export type CrossCheckRunRecord = {
+  run: string
+  project: string
+  folder?: string | null
+  status: 'starting' | 'running' | 'done' | 'failed' | 'stopped'
+  agents: string[]
+  second?: string | null
+  task?: string
+  rounds?: number | null
+  current_round?: number | null
+  completed_round?: number | null
+  created?: string | null
+  updated: string
+  pid?: number | null
+  pid_started?: number | null
+  error?: string | null
+  waiting?: Record<string, string>
+  activity?: Record<string, string>
+}
+
+export type ProgressRunRecord = {
+  kind: 'parallel' | 'parallel-queue' | 'one-by-one'
+  run: string
+  project: string
+  session?: string
+  title?: string
+  status: 'running' | 'done' | 'stopped'
+  total: number
+  current?: string | null
+  created: string
+  updated: string
+  finished?: string | null
+  tasks: { id: string; line?: string; title?: string; status: string; since?: string | null; note?: string }[]
+  lines: { name: string; title?: string }[]
+  reviews: { task: string; status: 'running' | 'done'; findings?: number; since?: string | null }[]
+}
+
 // A run of /ap-parallel (kind parallel or parallel-queue) or /ap-one-by-one, as scripts/run_progress.py writes it to
 // ~/.claude-fleet/runs/ (a cross-check run there has no kind). Times in ms; a task's `since` is when its status last
 // changed.

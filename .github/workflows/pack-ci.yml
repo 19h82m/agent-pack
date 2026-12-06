@@ -42,3 +42,43 @@ jobs:
           python3 -B scripts/sync_agents.py --check
           git diff --exit-code
           test -z "$(git ls-files --others --exclude-standard)"
+  fleet-board-tsx:
+    # The full fleet-board TSX suite (plugins/fleet-board/tests/fleet-board.test.tsx) runs on Claude Code's
+    # built-in `claude-code/testing` runtime, which is not published as a standalone package for CI.
+    # Typechecking both the plugin and its test suite with pinned TypeScript catches API and type regressions.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Typecheck fleet-board TSX and tests
+        run: npx --yes -p typescript@5.8.3 tsc --noEmit -p plugins/fleet-board/tsconfig.json
+  checks-macos:
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.11', '3.14']
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
+      - name: Python ${{ matrix.python-version }} from uv as python3
+        run: |
+          uv python install ${{ matrix.python-version }}
+          dirname "$(uv python find --no-project ${{ matrix.python-version }})" >> "$GITHUB_PATH"
+      - run: python3 --version
+      - run: uvx ruff@0.15.0 check scripts plugins ci
+      - run: python3 -B -m unittest discover -s scripts -p 'test_*.py'
+      - run: python3 -B -m unittest discover -s plugins/fleet-board/scripts -p 'test_*.py'
+      - run: python3 -B -m unittest discover -s ci -p 'test_*.py'
+      - run: python3 -B ci/check_public.py
+      - run: python3 -B scripts/check_memory.py
+      - name: Verify synchronization from a fresh checkout
+        run: |
+          python3 -B scripts/sync_agents.py --check
+          git diff --exit-code
+          test -z "$(git ls-files --others --exclude-standard)"

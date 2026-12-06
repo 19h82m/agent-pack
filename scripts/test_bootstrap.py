@@ -245,6 +245,106 @@ class ExistingProjectTests(unittest.TestCase):
         plan, _ = bootstrap.upgrade_plan(self.source, self.project)
         self.assertIn(('conflict', 'templates/README.md'), plan)
 
+    def test_upgrade_keeps_pending_review_until_merged_or_accepted(self):
+        self.run_bootstrap()
+        rel = 'config/parallel.json'
+        old_hash = json.loads((self.project / bootstrap.LOCK).read_text())['project_owned'][rel]
+        updated = json.loads((self.source / rel).read_text())
+        updated['max_lines'] = 5
+        (self.source / rel).write_text(json.dumps(updated, indent=2) + '\n')
+        new_hash = bootstrap.pack_hash(self.source, rel)
+
+        # Not-merged case: REVIEW stays visible across upgrades while the local file differs from the pack.
+        _, preview1 = self.run_upgrade(preview=True)
+        self.assertIn(rel, preview1)
+        self.run_upgrade()
+        self.assertEqual(json.loads((self.project / rel).read_text())['max_lines'], 6)
+        lock = json.loads((self.project / bootstrap.LOCK).read_text())
+        self.assertEqual(lock['project_owned'][rel], old_hash)
+        self.assertEqual(lock['pending_reviews'][rel], new_hash)
+        plan, _ = bootstrap.upgrade_plan(self.source, self.project)
+        self.assertIn(('review', rel), plan)
+
+        # Merged case: when the project adopts the pack's copy, REVIEW disappears and the lock updates.
+        (self.project / rel).write_text((self.source / rel).read_text())
+        plan, _ = bootstrap.upgrade_plan(self.source, self.project)
+        self.assertNotIn(('review', rel), plan)
+        self.run_upgrade()
+        lock = json.loads((self.project / bootstrap.LOCK).read_text())
+        self.assertEqual(lock['project_owned'][rel], new_hash)
+        self.assertNotIn('pending_reviews', lock)
+
+        # Explicit accept case: customised file accepted with --accept-review clears pending_reviews.
+        updated['max_lines'] = 4
+        (self.source / rel).write_text(json.dumps(updated, indent=2) + '\n')
+        accepted_hash = bootstrap.pack_hash(self.source, rel)
+        self.run_upgrade()
+        self.assertEqual(json.loads((self.project / bootstrap.LOCK).read_text())['pending_reviews'][rel], accepted_hash)
+        # Accept from inside the project (without --target), using pending_reviews in the lock.
+        with patch.object(bootstrap, 'ROOT', self.project), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(bootstrap.bootstrap(accept_review=[rel]), 0)
+        self.assertIn(f'Accepted review: {rel}', out.getvalue())
+        lock = json.loads((self.project / bootstrap.LOCK).read_text())
+        self.assertEqual(lock['project_owned'][rel], accepted_hash)
+        self.assertNotIn('pending_reviews', lock)
+        self.assertNotIn(('review', rel), bootstrap.upgrade_plan(self.source, self.project)[0])
+        with patch.object(bootstrap, 'ROOT', self.project), self.assertRaisesRegex(ValueError, 'no pending review'):
+            bootstrap.bootstrap(accept_review=[rel])
+
+        # Accept from the pack with --target and invalid inputs.
+        updated['max_lines'] = 3
+        (self.source / rel).write_text(json.dumps(updated, indent=2) + '\n')
+        self.run_upgrade()
+        with patch.object(bootstrap, 'ROOT', self.source), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(bootstrap.bootstrap(self.project, accept_review=[rel]), 0)
+        self.assertEqual(json.loads((self.project / bootstrap.LOCK).read_text())['project_owned'][rel],
+                         bootstrap.pack_hash(self.source, rel))
+        with patch.object(bootstrap, 'ROOT', self.source), self.assertRaisesRegex(ValueError, 'not a project-owned'):
+            bootstrap.bootstrap(self.project, accept_review=['scripts/sync_agents.py'])
+        with patch.object(bootstrap, 'ROOT', self.source), self.assertRaisesRegex(ValueError, '--preview'):
+            bootstrap.bootstrap(self.project, preview=True, accept_review=[rel])
+
+    def test_crash_journal_recovers_after_copy_sync_or_before_lock_and_keeps_local_edits(self):
+        self.run_bootstrap()
+        orig_docs = (self.project / 'docs/shared-agent-context.md').read_text()
+        orig_ver = (self.project / 'config/agent-pack.version').read_text()
+        (self.source / 'docs/shared-agent-context.md').write_text('new docs\n')
+        (self.source / 'config/agent-pack.version').write_text('9.9.9\n')
+
+        # 1. Simulate a hard kill (KeyboardInterrupt bypasses except Exception) right after copying, before sync.
+        with patch.object(bootstrap, 'sync_pack', side_effect=KeyboardInterrupt('killed')):
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_upgrade()
+        self.assertTrue(bootstrap.journal_path(self.project).is_file())
+        # User edits one file locally after the crash.
+        (self.project / 'docs/shared-agent-context.md').write_text('local edit after crash\n')
+        code, preview_out = self.run_upgrade(preview=True)
+        self.assertEqual(code, 1)
+        self.assertIn('Restorable safely: config/agent-pack.version', preview_out)
+        self.assertIn('Kept (local edits after interruption): docs/shared-agent-context.md', preview_out)
+        with self.assertRaisesRegex(ValueError, '--recover'):
+            self.run_upgrade()
+        with patch.object(bootstrap, 'ROOT', self.source), contextlib.redirect_stdout(io.StringIO()) as rec_out:
+            self.assertEqual(bootstrap.bootstrap(self.project, recover=True), 0)
+        self.assertIn('Recovered 1 file(s); kept 1 local edit(s).', rec_out.getvalue())
+        self.assertEqual((self.project / 'config/agent-pack.version').read_text(), orig_ver)
+        self.assertEqual((self.project / 'docs/shared-agent-context.md').read_text(), 'local edit after crash\n')
+        self.assertFalse(bootstrap.journal_path(self.project).is_file())
+
+        # Restore docs to original, then test 2. interrupt after sync (right before write_lock).
+        (self.project / 'docs/shared-agent-context.md').write_text(orig_docs)
+        with patch.object(bootstrap, 'write_lock', side_effect=KeyboardInterrupt('killed before lock')):
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_upgrade()
+        report = bootstrap.inspect_journal(self.project)
+        self.assertEqual(report['stage'], 'writing-lock')
+        self.assertIn('config/agent-pack.version', report['restorable'])
+        with patch.object(bootstrap, 'ROOT', self.source), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(bootstrap.bootstrap(self.project, recover=True), 0)
+        self.assertEqual((self.project / 'config/agent-pack.version').read_text(), orig_ver)
+        self.assertEqual((self.project / 'docs/shared-agent-context.md').read_text(), orig_docs)
+        self.assertEqual(sa.sync_pack(self.project, check=True), [])
+
     def test_handwritten_antigravity_files_are_conflicts_on_install_and_upgrade(self):
         paths = ['.agents/agents/reviewer.md', '.agents/mcp_config.json']
         def write_by_hand():

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Install/migrate this pack, or copy it into a new or existing project directory."""
 import argparse
+import base64
 import fnmatch
 import hashlib
 import json
@@ -9,25 +10,27 @@ import posixpath
 import re
 import shutil
 import subprocess
+from datetime import UTC, datetime
 from pathlib import Path
 from sync_agents import CONFIGS, LINKS, ROOT, RULES, STATE, START, END, desired, frontmatter_list, legacy_layout, sync_pack
-from sync_backups import check_parents
+from sync_backups import BACKUPS, check_parents
 
 
 PACK_TREES = ('.agents/rules', '.agents/skills', 'config/commands', 'scripts', 'templates')
 PACK_FILES = ('.claude/settings.json', 'config/agent-pack.json', 'docs/shared-agent-context.md',
               'docs/agent-memory/README.md', 'docs/agent-memory/CONTRACT.md', '.github/workflows/agent-pack.yml',
               'config/agent-pack.version', 'docs/agent-pack-changelog.md', 'config/cross-check.json',
-              'config/parallel.json', 'config/agents.json', 'docs/cross-check.md',
+              'config/parallel.json', 'config/agents.json', 'config/ci-checks.json', 'docs/cross-check.md',
               'AGENTS.md', 'CLAUDE.md', '.gitignore', '.pre-commit-config.yaml')
 # Copied only when absent; an existing project keeps its own and merges pack changes by hand.
 PROJECT_OWNED = ('AGENTS.md', 'CLAUDE.md', '.gitignore', 'config/agent-pack.json', 'docs/agent-memory/README.md',
                  '.claude/settings.json', '.pre-commit-config.yaml', 'config/cross-check.json', 'config/parallel.json',
-                 'config/agents.json')
+                 'config/agents.json', 'config/ci-checks.json')
 # A project-owned file an upgrade does not add to a project that has the file it is otherwise derived from: such a
 # project keeps working as before and copies the template when it wants the new settings.
 DERIVED_OWNED = {'config/agents.json': 'config/cross-check.json'}
 LOCK = 'config/agent-pack.lock.json'
+JOURNAL = f'{BACKUPS}/upgrade-journal.json'
 # Pack files of the Cursor era and of the removed task workflow: a lock may still list them, so an upgrade deletes the
 # unchanged ones (the workflow's other files lie in PACK_TREES). Its project-owned settings stay the project's.
 LEGACY_FILES = ('.cursor/hooks/sync_claude_rules.py', '.cursor/hooks/bootstrap_claude_memory.py',
@@ -536,17 +539,31 @@ def pack_version(source):
     return path.read_text().strip() if path.is_file() else None
 
 
-def write_lock(source, target, kept=None):
+def write_lock(source, target, kept=None, owned_base=None):
     """Record the pack commit, the hash of every pack file installed unchanged and, for an older pack that reads this
-    lock, that the removed task workflow is not installed."""
+    lock, that the removed task workflow is not installed.
+
+    When owned_base is given (an upgrade), a project-owned file whose pack copy changed keeps its old base and is
+    recorded in pending_reviews until the project matches the pack copy or accepts it with --accept-review."""
     files = {rel: pack_hash(source, rel) for rel in pack_paths(source)
              if rel not in PROJECT_OWNED and local_hash(pack_destination(target, rel)) == pack_hash(source, rel)}
     files.update(kept or {})
+    owned, pending = {}, {}
+    for rel in PROJECT_OWNED:
+        upstream = pack_hash(source, rel)
+        old = None if owned_base is None else owned_base.get(rel)
+        if old is not None and upstream != old and local_hash(pack_destination(target, rel)) != upstream:
+            owned[rel] = old
+            pending[rel] = upstream
+        else:
+            owned[rel] = upstream
     result = subprocess.run(['git', '-C', str(source), 'rev-parse', 'HEAD'], capture_output=True, text=True)
     lock = {'version': 1, 'source': str(source), 'pack_version': pack_version(source),
             'commit': result.stdout.strip() if result.returncode == 0 else None,
             'task_workflow': False, 'files': dict(sorted(files.items())),
-            'project_owned': {rel: pack_hash(source, rel) for rel in PROJECT_OWNED}}
+            'project_owned': owned}
+    if pending:
+        lock['pending_reviews'] = dict(sorted(pending.items()))
     pack_destination(target, LOCK).write_text(json.dumps(lock, indent=2) + '\n')
 
 
@@ -582,14 +599,15 @@ def load_lock(target):
         raise ValueError(f"{LOCK}: pack_version must be a string")
     if not isinstance(lock.setdefault('task_workflow', True), bool):
         raise ValueError(f"{LOCK}: task_workflow must be true or false")
-    files, owned = lock.get('files'), lock.get('project_owned', {})
-    if not isinstance(files, dict) or not isinstance(owned, dict):
-        raise ValueError(f"{LOCK}: files and project_owned must map pack paths to hashes")
+    files, owned, pending = lock.get('files'), lock.get('project_owned', {}), lock.get('pending_reviews', {})
+    if not isinstance(files, dict) or not isinstance(owned, dict) or not isinstance(pending, dict):
+        raise ValueError(f"{LOCK}: files, project_owned and pending_reviews must map pack paths to hashes")
     files = lock['files'] = legacy_base(target, files)
     owned = lock['project_owned'] = {rel: value for rel, value in owned.items() if rel not in LEGACY_OWNED}
-    if set(owned) - set(PROJECT_OWNED):
-        raise ValueError(f"{LOCK}: files and project_owned must map pack paths to hashes")
-    for rel, value in [*files.items(), *owned.items()]:
+    pending = lock['pending_reviews'] = {rel: value for rel, value in pending.items() if rel not in LEGACY_OWNED}
+    if (set(owned) | set(pending)) - set(PROJECT_OWNED):
+        raise ValueError(f"{LOCK}: files, project_owned and pending_reviews must map pack paths to hashes")
+    for rel, value in [*files.items(), *owned.items(), *pending.items()]:
         try:
             pack_rel(rel)
         except ValueError as error:
@@ -629,7 +647,8 @@ def upgrade_plan(source, target, view=None):
             status = 'conflict'
         plan.append((status, rel))
     for rel, old in lock.get('project_owned', {}).items():
-        if pack_hash(source, rel) != old:
+        upstream = pack_hash(source, rel)
+        if upstream != old and node_hash(node(target, rel, view)) != upstream:
             plan.append(('review', rel))
     # A project-owned file new in the pack is copied when absent; one the lock knows was the project's to delete.
     for rel in PROJECT_OWNED:
@@ -669,8 +688,158 @@ def restore(saved):
             os.chmod(path, entry[2])
 
 
-def bootstrap(target=None, preview=False, upgrade=False, drop_task_workflow=False):
+def accept_reviews(root, paths, source=None):
+    """Record the current pack hash for each accepted project-owned file and clear its pending review."""
+    lock = load_lock(root)
+    pending = dict(lock.get('pending_reviews', {}))
+    owned = dict(lock.get('project_owned', {}))
+    accepted = []
+    for raw in paths:
+        rel = pack_rel(raw)
+        if rel not in PROJECT_OWNED:
+            raise ValueError(f"{rel} is not a project-owned file")
+        if source is not None:
+            new_hash = pack_hash(source, rel)
+            pending.pop(rel, None)
+        else:
+            if rel not in pending:
+                raise ValueError(f"{rel} has no pending review in {LOCK}")
+            new_hash = pending.pop(rel)
+        owned[rel] = new_hash
+        accepted.append(rel)
+    lock['project_owned'] = owned
+    if pending:
+        lock['pending_reviews'] = dict(sorted(pending.items()))
+    else:
+        lock.pop('pending_reviews', None)
+    pack_destination(root, LOCK).write_text(json.dumps(lock, indent=2) + '\n')
+    print("Accepted review: " + ", ".join(accepted))
+    return 0
+
+
+def journal_path(root):
+    return check_parents(root, root / JOURNAL)
+
+
+def write_journal(root, data):
+    """Write the upgrade journal atomically under .agents/sync-backups/ (git-ignored)."""
+    path = journal_path(root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    ignore = path.parent / '.gitignore'
+    if not ignore.exists():
+        ignore.write_text('*\n')
+    tmp = path.with_suffix('.json.tmp')
+    tmp.write_text(json.dumps(data, indent=2) + '\n', encoding='utf-8')
+    os.replace(tmp, path)
+
+
+def build_journal(source, root, plan, fresh, mode):
+    """Capture pre-change file snapshots and expected post-change hashes before any write."""
+    entries = {}
+    targets = [(rel, status) for status, rel in plan if status in ('new', 'add', 'update', 'delete')]
+    targets.append((LOCK, 'lock'))
+    if fresh:
+        targets.append(('README.md', 'readme'))
+    for rel, status in targets:
+        dest = check_parents(root, root / rel) if rel == 'README.md' else pack_destination(root, rel)
+        if dest.is_symlink():
+            raw = str(dest.readlink()).encode('utf-8')
+            before = {'existed': True, 'kind': 'link', 'mode': 0, 'before_sha256': local_hash(dest),
+                      'content_b64': base64.b64encode(raw).decode('ascii')}
+        elif dest.is_file():
+            raw = dest.read_bytes()
+            before = {'existed': True, 'kind': 'file', 'mode': dest.stat().st_mode & 0o7777,
+                      'before_sha256': local_hash(dest), 'content_b64': base64.b64encode(raw).decode('ascii')}
+        else:
+            before = {'existed': False, 'kind': None, 'mode': 0, 'before_sha256': None, 'content_b64': None}
+        if status == 'delete':
+            expected = None
+        elif status in ('new', 'add', 'update'):
+            expected = pack_hash(source, rel)
+        elif status == 'readme':
+            expected = local_hash(source / 'templates/README.md')
+        else:
+            expected = None  # lock hash is written last; any changed lock is not expected before completion
+        before['expected_after_sha256'] = expected
+        entries[rel] = before
+    return {'version': 1, 'mode': mode, 'started_at': datetime.now(UTC).isoformat(),
+            'stage': 'copying', 'sync_runs': [], 'files': entries}
+
+
+def inspect_journal(root):
+    """Classify each journaled path as already-clean, restorable, or kept-local-edit."""
+    path = journal_path(root)
+    if not path.is_file():
+        return None
+    data = json.loads(path.read_text(encoding='utf-8'))
+    restorable, kept_edits, clean = [], [], []
+    for rel, entry in sorted(data.get('files', {}).items()):
+        dest = check_parents(root, root / rel) if rel == 'README.md' else pack_destination(root, rel)
+        current = local_hash(dest)
+        if current == entry.get('before_sha256'):
+            clean.append(rel)
+        elif current == entry.get('expected_after_sha256'):
+            restorable.append(rel)
+        else:
+            kept_edits.append(rel)
+    return {'stage': data.get('stage', 'unknown'), 'started_at': data.get('started_at', ''),
+            'sync_runs': list(data.get('sync_runs', [])), 'restorable': restorable,
+            'kept_edits': kept_edits, 'clean': clean, 'raw': data}
+
+
+def recover_journal(root, preview=False):
+    """Report or safely restore an interrupted bootstrap/upgrade journal without overwriting local edits."""
+    report = inspect_journal(root)
+    if report is None:
+        print("No interrupted upgrade journal found.")
+        return 0
+    print(f"Interrupted upgrade journal (stage: {report['stage']}):")
+    if report['sync_runs']:
+        print("  Sync runs to roll back: " + ", ".join(report['sync_runs']))
+    if report['restorable']:
+        print("  Restorable safely: " + ", ".join(report['restorable']))
+    if report['kept_edits']:
+        print("  Kept (local edits after interruption): " + ", ".join(report['kept_edits']))
+    if preview:
+        return 1
+    problems = []
+    for run in reversed(report['sync_runs']):
+        try:
+            sync_pack(root, rollback=run)
+        except Exception as error:
+            problems.append(f"sync backup {run} not rolled back ({error})")
+    files = report['raw'].get('files', {})
+    for rel in report['restorable']:
+        entry = files[rel]
+        dest = check_parents(root, root / rel) if rel == 'README.md' else pack_destination(root, rel)
+        if dest.is_symlink() or dest.is_file():
+            dest.unlink()
+        if entry['existed']:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            raw = base64.b64decode(entry['content_b64'])
+            if entry['kind'] == 'link':
+                dest.symlink_to(raw.decode('utf-8'))
+            else:
+                dest.write_bytes(raw)
+                os.chmod(dest, entry['mode'])
+    if problems:
+        raise ValueError("; ".join(problems))
+    journal_path(root).unlink(missing_ok=True)
+    print(f"Recovered {len(report['restorable'])} file(s); kept {len(report['kept_edits'])} local edit(s).")
+    return 0
+
+
+def bootstrap(target=None, preview=False, upgrade=False, drop_task_workflow=False, accept_review=None, recover=False):
     """drop_task_workflow: the consent an upgrade needs to delete the removed task workflow from a project that has it."""
+    if recover:
+        root = ROOT if target is None else Path(target).resolve()
+        return recover_journal(root, preview=preview)
+    accepted = list(accept_review or [])
+    if accepted and preview and not upgrade:
+        raise ValueError("--accept-review cannot be combined with --preview")
+    if accepted and not upgrade:
+        root = ROOT if target is None else Path(target).resolve()
+        return accept_reviews(root, accepted, source=None if target is None else ROOT)
     if target is None:
         if preview or upgrade or drop_task_workflow:
             raise ValueError("--preview, --upgrade and --no-task-workflow need --target")
@@ -691,8 +860,13 @@ def bootstrap(target=None, preview=False, upgrade=False, drop_task_workflow=Fals
         print(f"Agent pack ready: {ROOT}")
         return 0
     root = Path(target).resolve()
+    if inspect_journal(root) is not None:
+        if preview:
+            return recover_journal(root, preview=True)
+        raise ValueError(f"Interrupted upgrade journal found at {JOURNAL}; run with --recover to restore safe files first")
     # An upgrade must not drop the workflow silently from a project that still has it.
-    if upgrade and not drop_task_workflow and load_lock(root)['task_workflow']:
+    old_lock = load_lock(root) if upgrade else None
+    if upgrade and not drop_task_workflow and old_lock['task_workflow']:
         raise ValueError(f"{root} has, or may have (an old lock), the task workflow, which the pack no longer has; pass --no-task-workflow to remove it")
     # Catch configuration errors before anything is written (the generator also needs AGENTS.md).
     if pack_destination(root, 'config/agent-pack.json').is_file() and pack_destination(root, 'AGENTS.md').is_file():
@@ -700,10 +874,18 @@ def bootstrap(target=None, preview=False, upgrade=False, drop_task_workflow=Fals
     fresh = not upgrade and (not root.exists() or not any(root.iterdir()))
     operations, view, moves, moved_conflicts = cursor_migration(root) if root.is_dir() else ([], {}, [], [])
     plan, base = upgrade_plan(ROOT, root, view) if upgrade else (inventory(ROOT, root, view), {})
+    accepted_set = set()
+    for raw in accepted:
+        rel = pack_rel(raw)
+        if rel not in PROJECT_OWNED:
+            raise ValueError(f"{rel} is not a project-owned file")
+        accepted_set.add(rel)
+    if accepted_set:
+        plan = [(status, rel) for status, rel in plan if not (status == 'review' and rel in accepted_set)]
     plan += [('conflict', rel) for rel in moved_conflicts]
     if preview:
         if upgrade:
-            print(f"Pack version: {load_lock(root).get('pack_version') or 'unknown'} -> {pack_version(ROOT) or 'unknown'}")
+            print(f"Pack version: {old_lock.get('pack_version') or 'unknown'} -> {pack_version(ROOT) or 'unknown'}")
         print_moves(moves)
         print_inventory(plan)
         print_gaps(integration_gaps(ROOT, root, view))
@@ -712,12 +894,15 @@ def bootstrap(target=None, preview=False, upgrade=False, drop_task_workflow=Fals
     if conflicts:
         raise ValueError("Resolve conflicts first (see --preview): " + ", ".join(conflicts))
     changed = [rel for status, rel in plan if status in ('new', 'add', 'update', 'delete')]
-    runs, saved, undo = [], {}, None
+    runs, saved, undo, journal = [], {}, None, None
     try:
         # Move the Cursor-era sources first, so pack paths never resolve through the old links.
         undo = migrate(root, operations) if operations else None
         saved = snapshot([pack_destination(root, rel) for rel in changed + [LOCK]]
                          + ([check_parents(root, root / "README.md")] if fresh else []))
+        if not fresh:
+            journal = build_journal(ROOT, root, plan, fresh, 'upgrade' if upgrade else 'install')
+            write_journal(root, journal)
         # Copy only pack paths; never whole client/config/docs directories.
         kept = {}
         for status, rel in plan:
@@ -730,11 +915,22 @@ def bootstrap(target=None, preview=False, upgrade=False, drop_task_workflow=Fals
         # A new project gets its own README; an existing one keeps its own.
         if fresh:
             shutil.copy2(ROOT / "templates/README.md", root / "README.md")
+        if journal is not None:
+            journal['stage'] = 'syncing'
+            write_journal(root, journal)
         sync_pack(root, migrate=True, backups=runs)
+        if journal is not None:
+            journal['stage'] = 'writing-lock'
+            journal['sync_runs'] = list(runs)
+            write_journal(root, journal)
         if sync_pack(root, check=True):
             raise ValueError("Pack remains out of sync")
         # The lock is written last, so it never describes a half-applied install.
-        write_lock(ROOT, root, kept)
+        owned_base = None
+        if upgrade:
+            owned_base = {rel: value for rel, value in old_lock.get('project_owned', {}).items() if rel not in accepted_set}
+        write_lock(ROOT, root, kept, owned_base)
+        journal_path(root).unlink(missing_ok=True)
     except Exception as error:
         # Undo the sync runs first: their rollback checks the generated files they wrote.
         problems = []
@@ -748,6 +944,8 @@ def bootstrap(target=None, preview=False, upgrade=False, drop_task_workflow=Fals
                 step and step()
             except Exception as restore_error:
                 problems.append(f"{name} not fully restored ({restore_error}); use git status to finish by hand")
+        if not problems:
+            journal_path(root).unlink(missing_ok=True)
         detail = (f"restored {len(saved)} pack paths and the lock" + (f", rolled back sync {', '.join(runs)}" if runs else "")
                   + (", undid the Cursor migration" if undo else ""))
         raise ValueError("; ".join([str(error), detail, *problems])) from error
@@ -767,8 +965,13 @@ if __name__ == "__main__":
     parser.add_argument("--upgrade", action="store_true", help="update a --target installed from an older pack, using its lock file")
     parser.add_argument("--no-task-workflow", dest="drop_task_workflow", action="store_true",
                         help="with --upgrade: remove the task workflow, which the pack no longer has, from a project that has it")
+    parser.add_argument("--accept-review", action="append", metavar="PATH", default=[],
+                        help="record the current pack hash for a reviewed project-owned file and clear its pending review")
+    parser.add_argument("--recover", action="store_true",
+                        help="restore safe files from an interrupted upgrade journal without overwriting local edits")
     args = parser.parse_args()
     try:
-        raise SystemExit(bootstrap(args.target, args.preview, args.upgrade, args.drop_task_workflow))
+        raise SystemExit(bootstrap(args.target, args.preview, args.upgrade, args.drop_task_workflow,
+                                   args.accept_review, args.recover))
     except (ValueError, OSError) as error:
         parser.exit(1, f"bootstrap: {error}\n")
