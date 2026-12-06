@@ -1,8 +1,12 @@
 # Agent pack changelog
 
-The pack version is in config/agent-pack.version; bootstrap records it in config/agent-pack.lock.json and `--upgrade --preview` shows the installed and the new version. In the pack's own repository each release commit gets the lightweight tag `vX.Y.Z`, pushed with it (a tag starts no pipeline, see .gitlab-ci.yml); releases share a tag's commit only when one commit made them both (0.47.0 and 0.48.0). Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+The pack version is in config/agent-pack.version; bootstrap records it in config/agent-pack.lock.json and `--upgrade --preview` shows the installed and the new version. In the pack's own repository each release commit gets the lightweight tag `vX.Y.Z`, pushed with it, and a GitHub release whose notes come from its section below (`gh release create vX.Y.Z --title vX.Y.Z --notes-file …`; a tag starts no workflow, see `.github/workflows/pack-ci.yml`); releases share a tag's commit only when one commit made them both (0.47.0 and 0.48.0). Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+
+### Changed
+
+- Release hygiene (#7): removed `.gitlab-ci.yml` from `config/parallel.json` and `templates/parallel.json` risky paths, updated the release note header for GitHub Actions and GitHub releases, and revalidated `docs/agent-memory/session-handoffs.md`.
 
 ### Fixed
 

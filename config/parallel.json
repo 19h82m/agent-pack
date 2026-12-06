@@ -5,7 +5,6 @@
       "**/alembic/**",
       "**/*.sql",
       ".github/workflows/**",
-      ".gitlab-ci.yml",
       "**/Dockerfile*",
       "**/compose*.yml",
       "**/deploy*"
