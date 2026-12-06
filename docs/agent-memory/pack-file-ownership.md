@@ -9,6 +9,7 @@ Review after: 2027-01-31
 
 ## Validation
 
+- 2026-12-06: The upgrade rules moved from README to docs/install-and-upgrade.md, which this note now links; config/ci-checks.json added to the project-owned list below, checked against PROJECT_OWNED in scripts/bootstrap.py (11 files).
 - 2026-12-06: Added `config/ci-checks.json` to `PACK_FILES` and `PROJECT_OWNED` (template `templates/ci-checks.json`) for declared CI preflight checks (#12). Tested in scripts/test_preflight.py and scripts/test_doctor.py.
 - 2026-12-06: Added crash-safe on-disk upgrade journal (#11) at `.agents/sync-backups/upgrade-journal.json` with `--recover` restoring only unmodified post-crash files while preserving local edits. Tested in scripts/test_bootstrap.py.
 - 2026-12-06: Fixed pending REVIEW tracking on upgrade (#6): `write_lock` keeps the previous `project_owned` hash and records `pending_reviews` when an upgraded project-owned file still differs from the pack copy; `--accept-review PATH` records the new hash and clears it, and `doctor.py` warns while pending. Tested in scripts/test_bootstrap.py and scripts/test_doctor.py.
@@ -31,11 +32,11 @@ Review after: 2027-01-31
 
 ## What exists
 
-Bootstrap and upgrade sort every path into pack-managed, project-owned or generated. The rules are in [scripts/bootstrap.py](../../scripts/bootstrap.py) and described in the [README](../../README.md#upgrade-a-project) and [shared context](../shared-agent-context.md#bootstrap-and-checks).
+Bootstrap and upgrade sort every path into pack-managed, project-owned or generated. The rules are in [scripts/bootstrap.py](../../scripts/bootstrap.py) and described in [install and upgrade](../install-and-upgrade.md#upgrade-a-project) and [shared context](../shared-agent-context.md#bootstrap-and-checks).
 
 ## Decisions (why)
 
-- Project-owned files (AGENTS.md, CLAUDE.md, .gitignore, config/agent-pack.json, config/cross-check.json, config/parallel.json, config/agents.json, docs/agent-memory/README.md, .claude/settings.json, .pre-commit-config.yaml) are copied only when absent and never overwritten; an upgrade also adds one the pack introduced after the lock was written. Projects customise them, so a pack update can only flag them for a manual merge.
+- Project-owned files (AGENTS.md, CLAUDE.md, .gitignore, config/agent-pack.json, config/cross-check.json, config/parallel.json, config/agents.json, config/ci-checks.json, docs/agent-memory/README.md, .claude/settings.json, .pre-commit-config.yaml) are copied only when absent and never overwritten; an upgrade also adds one the pack introduced after the lock was written. Projects customise them, so a pack update can only flag them for a manual merge.
 - Defaults of a project-owned file that tests or tools need live in a separate pack-managed copy (templates/cross-check.json): the project's own file may differ, and an upgrade must still keep the defaults current.
 - The pack has no task workflow since 2026-11-25. A lock that records it (`task_workflow` true or absent) stops an upgrade unless --no-task-workflow is given, so the removal is never silent; the new lock says false.
 - config/agent-pack.lock.json is the base for a three-way upgrade. Without a base, a local edit cannot be told apart from an outdated copy.
