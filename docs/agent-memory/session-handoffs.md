@@ -8,6 +8,7 @@ Paths: `config/commands/ap-handoff.md`
 
 ## Validation
 
+- 2026-12-06: Checked step 2 update to `config/commands/ap-handoff.md` for copying `/tmp` and scratchpad plans/queues into the durable run folder (`scripts/run_progress.py save`) or `reports/` (#15); tested in `scripts/test_run_progress.py`, section structure and decisions still hold.
 - 2026-12-06: Checked commits 4c74193 and f6f3379 on config/commands/ap-handoff.md: context_watch hook prompts for a handoff at 50 % and 75 % of the context window, keeping one file per topic and day within a session and never overwriting another session's file. The section structure and decisions below still hold.
 - 2026-11-27: ap-handoff marks items `[system]` / `[data]` and adds `Data changes` and `Data state` when a session worked with data in a shared environment (user decision 2026-11-27, first used in myapp). The section names stay, and a new test shows that `sessions.py handoffs` keeps the tags and skips the two data sections; the decisions above still hold.
 - 2026-11-25: Checked the change to config/commands/ap-handoff.md: only the client label names Antigravity (user decision 2026-11-25: Git handoffs, no native reader for it). The decisions hold; the pack has four clients, and Antigravity runs the command as /ap-handoff.

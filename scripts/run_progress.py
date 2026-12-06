@@ -26,6 +26,8 @@ Usage:
       also prints the run folder and when clean removes it
   run_progress.py path --run ID
       prints the run's folder, creating it
+  run_progress.py save --run ID --name FILE --from SRC
+      copies a plan, queue or brief into the durable run folder (outside /tmp) and prints its path
   run_progress.py clean [--days N] [--stale-days M]
       removes old run folders (see above) and prints one line per removed run
 """
@@ -304,6 +306,18 @@ def sweep(days: int, stale_days: int) -> list[str]:
     return removed
 
 
+def save_artifact(args) -> Path:
+    """Copy a plan, queue or brief file into the durable run folder and return its destination path."""
+    dest_dir = Path(folder(args))
+    safe_name = Path(args.name).name
+    if not safe_name or safe_name in ('.', '..'):
+        raise ValueError(f'invalid artifact name: {args.name}')
+    src = Path(args.source).resolve()
+    dest = dest_dir / safe_name
+    shutil.copy2(src, dest)
+    return dest
+
+
 def parser() -> argparse.ArgumentParser:
     top = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     sub = top.add_subparsers(dest='command', required=True)
@@ -318,10 +332,13 @@ def parser() -> argparse.ArgumentParser:
     one.add_argument('--days', type=int, default=KEEP_DAYS_DONE, help='finished runs older than this (default 7)')
     one.add_argument('--stale-days', type=int, default=KEEP_DAYS_STALE,
                      help='unfinished runs idle longer than this (default 30; at least 1)')
-    for name in ('line', 'task', 'review', 'current', 'finish', 'path'):
+    for name in ('line', 'task', 'review', 'current', 'finish', 'path', 'save'):
         one = sub.add_parser(name)
         one.add_argument('--run', required=True)
-        if name == 'line':
+        if name == 'save':
+            one.add_argument('--name', required=True, help='file name inside the run folder')
+            one.add_argument('--from', dest='source', required=True, help='source file to copy into the durable folder')
+        elif name == 'line':
             one.add_argument('name')
             one.add_argument('--title')
         elif name == 'task':
@@ -350,6 +367,8 @@ def main(argv=None) -> int:
             print(start(args))
         elif args.command == 'path':
             print(folder(args))
+        elif args.command == 'save':
+            print(save_artifact(args))
         elif args.command == 'clean':
             for line in sweep(args.days, args.stale_days):
                 print(line)

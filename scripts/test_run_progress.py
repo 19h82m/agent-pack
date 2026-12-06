@@ -208,6 +208,16 @@ class RunProgressTests(unittest.TestCase):
             thread.join()
         self.assertEqual(sorted(t['id'] for t in self.data(run)['tasks']), sorted(f'T{i}' for i in range(20)))
 
+    def test_save_copies_artifact_into_durable_run_folder(self):
+        run = self.start(run='durable')
+        src = self.home / 'scratch-plan.md'
+        src.write_text('# Plan\nstep 1\n', encoding='utf-8')
+        code, out, err = self.call('save', '--run', run, '--name', 'plan.md', '--from', str(src))
+        self.assertEqual((code, err), (0, ''))
+        dest = Path(out.strip())
+        self.assertEqual(dest, self.home / 'runs' / run / 'plan.md')
+        self.assertEqual(dest.read_text(encoding='utf-8'), '# Plan\nstep 1\n')
+
 
 if __name__ == '__main__':
     unittest.main()
