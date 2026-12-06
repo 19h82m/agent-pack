@@ -991,7 +991,9 @@ class AgentsConfigTests(CrossCheckTestCase):
 
     def test_template_is_valid_and_the_pack_uses_it(self):
         self.assertEqual(cc.agents_errors(self.template), [])
-        self.assertEqual(json.loads((cc.ROOT / cc.AGENTS_CONFIG).read_text()), self.template)
+        # The pack's own copy equals the template; a project that has config/cross-check.json may have none.
+        if (cc.ROOT / cc.AGENTS_CONFIG).is_file():
+            self.assertEqual(json.loads((cc.ROOT / cc.AGENTS_CONFIG).read_text()), self.template)
         self.assertEqual(set(self.template['steps']), set(cc.STEPS))
         self.assertEqual(self.template['fallback_on'], list(cc.TRIGGERS))
         self.assertEqual(cc.step_chain(self.template, 'queue.held-review'), ['codex', 'antigravity', 'opencode'])
