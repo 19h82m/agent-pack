@@ -25,7 +25,7 @@ def main(argv: list[str] | None = None) -> int:
         target = rest[0] if rest and not rest[0].startswith('-') else '.'
         flags = rest[1:] if rest and not rest[0].startswith('-') else rest
         return bootstrap.bootstrap(target=Path(target), preview='--preview' in flags, upgrade=True,
-                                   drop_task_workflow='--no-task-workflow' in flags, recover='--recover' in flags)
+                                   recover='--recover' in flags)
     if cmd == 'doctor':
         import doctor
         return doctor.main(rest)

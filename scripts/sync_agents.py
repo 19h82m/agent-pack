@@ -25,8 +25,6 @@ STATE = ".agents/agent-pack-state.json"
 RULES = ".agents/rules"
 MEMORY = "docs/agent-memory"
 LINKS = {".claude/skills": "../.agents/skills"}
-# Shared commands used to live in .cursor/commands behind these links; they are now skills.
-OLD_LINKS = {".claude/commands": "../.cursor/commands", ".opencode/commands": "../.cursor/commands"}
 # Shell commands a readonly OpenCode agent may run without asking ("X *" also matches a bare X); the last matching
 # rule wins. No rg or fd (fd -x and rg --pre run commands; OpenCode has its own grep and glob tools), and
 # READONLY_SHELL_ASK asks again for a redirection and for git's --output, also abbreviated, which write files.
@@ -40,8 +38,8 @@ ANTIGRAVITY_READONLY = ("read_file", "run_command", "manage_task")
 CONFIGS = (".mcp.json", ".codex/config.toml", "opencode.json", ".agents/mcp_config.json")
 MANAGED = re.compile(r"(?:\.claude/agents/[a-z][a-z0-9-]*\.md|\.opencode/agents/[a-z][a-z0-9-]*\.md|\.codex/agents/[a-z][a-z0-9-]*\.toml"
                      r"|\.agents/agents/[a-z][a-z0-9-]*\.md|\.agents/skills/[a-z0-9-]+/(?:SKILL\.md|agents/openai\.yaml))")
-# Cursor-era sources; bootstrap moves them, sync refuses to run beside them.
-LEGACY = (".cursor/skills", ".cursor/agent-pack-state.json")
+# This pack no longer migrates a Cursor-era layout or a lock from before 0.97.0; pack 0.99 is the last that does.
+UPGRADE_FIRST = "this pack no longer migrates it; upgrade the project with agent-pack 0.99 first ({}), then with this pack"
 
 
 def digest(text):
@@ -326,9 +324,6 @@ def desired(root):
                                               + "tools: [" + ", ".join(tools) + "]\n---\n\n" + prompt + "\n")
         files[f".codex/agents/{name}.toml"] = "\n".join(["name = " + toml_value(name),
             "description = " + toml_value(description), "developer_instructions = " + toml_value(prompt), ""])
-    legacy = sorted(path.name for path in (root / ".cursor/commands").glob("*.md"))
-    if legacy:
-        raise ValueError("Shared commands moved to config/commands/; move " + ", ".join(legacy) + " from .cursor/commands/")
     commands = {}
     for path in sorted((root / "config/commands").glob("*.md")):
         name = path.stem
@@ -416,11 +411,19 @@ def prune_backups(root, keep_last, older_than_days, apply=False):
 
 
 def legacy_layout(root):
-    """Cursor-era paths that bootstrap still has to migrate."""
-    found = [rel for rel in LEGACY if (root / rel).exists() or (root / rel).is_symlink()]
+    """Cursor-era paths that only pack 0.99 or older can migrate."""
+    found = [rel for rel in (".cursor/skills", ".cursor/agent-pack-state.json")
+             if (root / rel).exists() or (root / rel).is_symlink()]
     found += [rel for rel, old in ((".agents/skills", "../.cursor/skills"), (".claude/agents", "../.cursor/agents"))
               if (root / rel).is_symlink() and str((root / rel).readlink()) == old]
     return found + [".cursor/rules"] * any((root / ".cursor/rules").rglob("*.mdc"))
+
+
+def refuse_legacy_layout(root):
+    legacy = legacy_layout(root)
+    if legacy:
+        raise ValueError("Cursor-era layout (" + ", ".join(legacy) + "); " + UPGRADE_FIRST.format(
+            "its scripts/bootstrap.py --target <project> --preview, then without --preview"))
 
 
 def sync_pack(root, *, check=False, migrate=False, preview=False, rollback=None, backups=None):
@@ -435,10 +438,7 @@ def sync_pack(root, *, check=False, migrate=False, preview=False, rollback=None,
 
 
 def _sync_pack(root, *, check, migrate, preview=False, backups=None):
-    legacy = legacy_layout(root)
-    if legacy:
-        raise ValueError("Cursor-era layout (" + ", ".join(legacy) + "); migrate it with the pack's "
-                         "scripts/bootstrap.py --target <project> --preview, then without --preview")
+    refuse_legacy_layout(root)
     files = desired(root)
     links = rule_links(root)
     if not check:
@@ -486,8 +486,6 @@ def _sync_pack(root, *, check, migrate, preview=False, backups=None):
             raise ValueError(f"Unmanaged file would be overwritten: {rel}; keep rules only in {RULES}")
         if ours and rel not in links:
             stale_links.append(rel)
-    old_links = [rel for rel, target in OLD_LINKS.items()
-                 if (root / rel).is_symlink() and str((root / rel).readlink()) == target]
     manifest = {rel: digest(text) for rel, text in files.items() if rel != "AGENTS.md"}
     # Codex runs a command that an execpolicy rule allows (the default decision) outside its sandbox, for everyone who
     # opens the repository and in a run that reads a rule an agent committed earlier; such rules belong in ~/.codex.
@@ -508,7 +506,6 @@ def _sync_pack(root, *, check, migrate, preview=False, backups=None):
     targets[root / STATE] = json_text(manifest)
     targets.update({root / rel: ("symlink", target) for rel, target in {**LINKS, **links}.items()})
     targets.update({root / rel: None for rel in stale_links})
-    targets.update({root / rel: None for rel in old_links})
     if (migrate or check) and legacy_hook.exists() and "CLAUDE_PROJECT_DIR" in legacy_hook.read_text():
         targets[legacy_hook] = None
     planned = preview_changes(root, targets)

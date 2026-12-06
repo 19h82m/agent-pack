@@ -138,10 +138,13 @@ class DoctorTests(DoctorTestCase):
 
     def test_lock_version_mismatch_warns_and_bad_lock_fails(self):
         lock = self.root / 'config/agent-pack.lock.json'
-        lock.write_text(json.dumps({'version': 1, 'pack_version': '1.1.0', 'files': {}, 'project_owned': {}}))
+        lock.write_text(json.dumps({'version': 1, 'task_workflow': False, 'pack_version': '1.1.0', 'files': {}, 'project_owned': {}}))
         self.assertEqual(self.levels('lock'), [('WARN', 'lock records pack 1.1.0, config/agent-pack.version is 1.2.0')])
         lock.write_text(json.dumps({'version': 2, 'files': {}}))
         self.assertEqual(self.levels('lock')[0][0], 'FAIL')
+        lock.write_text(json.dumps({'version': 1, 'pack_version': '0.96.0', 'files': {}}))  # before 0.97.0
+        self.assertEqual(self.levels('lock')[0][0], 'FAIL')
+        self.assertIn('agent-pack 0.99 first', self.levels('lock')[0][1])
 
     def test_a_newer_pack_source_warns_and_names_its_security_releases(self):
         source = Path(self.tmp.name) / 'pack-source'
@@ -154,7 +157,7 @@ class DoctorTests(DoctorTestCase):
         lock = self.root / 'config/agent-pack.lock.json'
         def warnings(latest):
             (source / 'config/agent-pack.version').write_text(latest + '\n')
-            lock.write_text(json.dumps({'version': 1, 'pack_version': '1.2.0', 'source': str(source), 'files': {},
+            lock.write_text(json.dumps({'version': 1, 'task_workflow': False, 'pack_version': '1.2.0', 'source': str(source), 'files': {},
                                         'project_owned': {}}))
             return [detail for level, detail in self.levels('lock') if level == 'WARN']
         # 1.10.0 is newer than 1.3.0 by number, not by text; the installed 1.2.0's own fix is not named again.
@@ -173,7 +176,7 @@ class DoctorTests(DoctorTestCase):
         upstream = bootstrap.hashlib.sha256(b'{"max_lines": 5}\n').hexdigest()
         old = bootstrap.hashlib.sha256(b'{"max_lines": 6}\n').hexdigest()
         lock = self.root / 'config/agent-pack.lock.json'
-        lock.write_text(json.dumps({'version': 1, 'pack_version': '1.2.0', 'files': {},
+        lock.write_text(json.dumps({'version': 1, 'task_workflow': False, 'pack_version': '1.2.0', 'files': {},
                                     'project_owned': {rel: old}, 'pending_reviews': {rel: upstream}}))
         warnings = [detail for level, detail in self.levels('lock') if level == 'WARN']
         self.assertEqual(len(warnings), 1)
