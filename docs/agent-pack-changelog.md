@@ -6,6 +6,7 @@ The pack version is in config/agent-pack.version; bootstrap records it in config
 
 ### Added
 
+- `scripts/queue_state.py`: Python bookkeeping for `/ap-parallel --queue` (`init`, `next-runnable`, `claim`, `record-review`, `release`, `summary`) and `parallel_errors()` validation of `config/parallel.json` against `templates/parallel.json`, wired into `scripts/doctor.py` and `/ap-parallel` (#16).
 - Durable run artifacts (`scripts/run_progress.py save --run ID --name FILE --from SRC`): copies plans, queues and briefs out of `/tmp` or scratchpads into the durable run folder (`~/.claude-fleet/runs/<run>/`), cleaned by `run_progress.py clean` after `keep_days_done` / `keep_days_stale`; `/ap-handoff` now directs agents to link durable run folders instead of `/tmp` (#15).
 - `scripts/worktrees.py` and `doctor.py` worktree gc check: lists sibling worktrees and leftover directories with branch, clean/merged/pushed state and owner, removes only merged clean worktrees with `--gc --yes`, prints a container-based delete command for root-owned files, and never touches dirty or unpushed worktrees (#14).
 - PR base guard and PR check watcher (`scripts/preflight.py --pr-base` and `--check-pr`): reads `pr_base` in one place (`config/ci-checks.json`, falling back to `config/parallel.json`), verifies `gh pr view --json baseRefName` and `gh pr checks`, and prints `WRONG BASE` / `CHECKS NOT GREEN — do not merge` until the base matches and every started check is green; wired into `docs-sync-before-push` (#13).

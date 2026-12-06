@@ -10,6 +10,7 @@ from bootstrap import LOCK, integration_gaps, load_lock, local_hash, pack_versio
 from check_clients import readiness, too_old
 from check_memory import candidates, inspect_memory
 from preflight import workflow_drift
+from queue_state import parallel_errors
 from sync_agents import ROOT, sync_pack
 from worktrees import inspect_worktrees
 
@@ -73,6 +74,13 @@ def checks(root, timeout=10):
                                                  'workflow; delete it'))
     for warning in workflow_drift(root):
         results.append(('WARN', 'ci-checks', warning))
+    parallel_cfg = root / 'config/parallel.json'
+    if parallel_cfg.is_file():
+        try:
+            for err in parallel_errors(json.loads(parallel_cfg.read_text(encoding='utf-8'))):
+                results.append(('WARN', 'parallel', err))
+        except (ValueError, OSError) as error:
+            results.append(('WARN', 'parallel', f'config/parallel.json: {error}'))
     removable = [item['path'] for item in inspect_worktrees(root) if item['removable']]
     if removable:
         results.append(('WARN', 'worktrees', f"{len(removable)} merged clean worktree(s) can be removed "
