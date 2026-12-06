@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 import io
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -41,6 +42,20 @@ if sys.argv[1:] in (['auth', 'status'], ['login', 'status']):
         print(json.dumps({'loggedIn': logged_in, **({'loginExpiresAt': ends} if ends else {})}))
         sys.exit(0 if logged_in else 1)
     print('Logged in using ChatGPT' if logged_in else 'Not logged in'); sys.exit(0 if logged_in else 1)
+if name == 'opencode' and sys.argv[1:2] == ['models']:
+    # As `opencode models` lists them; the file models replaces the list, models-broken makes it fail.
+    if (here / 'models-broken').exists():
+        print('database is locked', file=sys.stderr); sys.exit(1)
+    print((here / 'models').read_text() if (here / 'models').exists() else
+          'ollama/qwen3.5:2b\nopencode/a-free\nopencode/paid\nopencode/b-free', end='\n'); sys.exit(0)
+# The session a run continues (each client's flag), and whether this client lost its sessions.
+flag = {'claude': '--resume', 'codex': 'resume', 'opencode': '--session', 'agy': '--conversation'}[name]
+resumed = sys.argv[sys.argv.index(flag) + 1] if flag in sys.argv else None
+lost = (here / f'lost-{name}').exists()
+if sys.argv[1:3] == ['session', 'export']:
+    if (here / 'export-broken').exists():
+        print('database is locked', file=sys.stderr); sys.exit(1)
+    print(f'Session not found: {sys.argv[-1]}', file=sys.stderr) if lost else print('{}'); sys.exit(1 if lost else 0)
 stdin = sys.stdin.read()
 import os, time
 if name == 'opencode':
@@ -50,6 +65,15 @@ with (here / 'calls.log').open('a') as log:
                           'seen': sorted(p.name for p in Path.cwd().iterdir()),
                           'env': {k: os.environ.get(k) for k in ('OPENCODE_CONFIG_CONTENT', 'XDG_CONFIG_HOME', 'OPENCODE_DISABLE_CLAUDE_CODE',
                                                     'OPENCODE_DISABLE_PROJECT_CONFIG', 'OPENCODE_DISABLE_AUTOUPDATE')}}) + '\n')
+if resumed and lost:
+    # The content of lost-NAME is the client's stdout then (agy's real one is a result event with zero usage).
+    print((here / f'lost-{name}').read_text(), end='')
+    print(f'error: conversation "{resumed}" not found' if name == 'agy' else
+          f'No conversation found with session ID: {resumed}', file=sys.stderr); sys.exit(1)
+session = resumed or f"{name}-{len((here / 'calls.log').read_text().splitlines())}"
+# Claude Code's cost, Codex's and agy's usage are the session's totals: each answered turn of the session so far.
+counter = here / f'turns-{session}'
+turns = int(counter.read_text()) + 1 if counter.exists() else 1
 # One file per client: both run at the same time.
 steps = json.loads((here / f'behavior-{name}.json').read_text())
 # The last step repeats; the file is left alone then, so runs at once never read it half written.
@@ -60,6 +84,13 @@ else:
     step = steps[0]
 if step == 'limit':
     print("You've hit your usage limit. Try again in 1 minute.", file=sys.stderr); sys.exit(1)
+if step.startswith('limit-'):
+    # A limit that resets in that many seconds.
+    print(f"You've hit your usage limit. Try again in {step[6:]} seconds.", file=sys.stderr); sys.exit(1)
+if step == 'free-limit':
+    # As OpenCode 2.3.2 reports the free limit: an error event of the session it started.
+    print(json.dumps({'type': 'error', 'sessionID': session, 'error': {'type': 'provider.free-limit',
+                      'message': 'Free usage limit reached.', 'status': 429}})); sys.exit(1)
 if step == 'model':
     print('ERROR: {"error":{"message":"The model is not supported","code":"model_not_found"}}', file=sys.stderr)
     sys.exit(1)
@@ -72,7 +103,14 @@ if step == 'sleep':
 if step == 'budget':
     print(json.dumps({'type': 'result', 'subtype': 'error_max_budget_usd', 'is_error': True, 'result': None,
                       'errors': ['Reached maximum budget ($1.5)']})); sys.exit(1)
-counts = {'ok': (1, 1, 0), 'agree': ([], [], ['C-04'])}.get(step)
+if name == 'agy' and step in ('refused-model', 'error0'):
+    # As agy reports an error: a result event naming the conversation, with zero usage.
+    error = 'Model unavailable: gemini-x' if step == 'refused-model' else 'the request failed'
+    print(json.dumps({'event': 'result', 'result': {'conversation_id': session, 'status': 'ERROR', 'response': '',
+                      'error': error, 'num_turns': 0, 'usage': {'input_tokens': 0, 'output_tokens': 0,
+                      'cache_read_tokens': 0, 'total_tokens': 0}}})); sys.exit(1)
+counter.write_text(str(turns))
+counts ={'ok': (1, 1, 0), 'agree': ([], [], ['C-04'])}.get(step)
 text = f'# {name} answer ({step})\n'
 if counts:
     text += '```cross-check-status\n' + json.dumps(dict(zip(('open', 'new', 'decisions'), counts))) + '\n```\n'
@@ -82,8 +120,8 @@ if name == 'agy':
         (Path(rule[len('read_file('):-1]) / 'written.txt').write_text('x')
     for index, state in ((1, 'ACTIVE'), (1, 'DONE'), (2, 'ACTIVE')):
         print(json.dumps({'event': 'step_update', 'step_update': {'step_index': index, 'state': state, 'step_type': 'tool'}}))
-    result = {'status': 'SUCCESS', 'response': text, 'num_turns': 1,
-              'usage': {'input_tokens': 900, 'output_tokens': 60, 'cache_read_tokens': 300, 'total_tokens': 960}}
+    result = {'conversation_id': session, 'status': 'SUCCESS', 'response': text, 'num_turns': 1,
+              'usage': {'input_tokens': 900 * turns, 'output_tokens': 60 * turns, 'cache_read_tokens': 300 * turns, 'total_tokens': 960 * turns}}
     if step == 'denied':
         result.update(response='', denied_actions=[{'action': 'read_file'}])
     if step == 'error':
@@ -101,12 +139,13 @@ elif name == 'opencode':
                   {'type': 'step_finish', 'part': {'cost': 0.01, 'tokens': {'input': 500, 'output': 20, 'cache': {'read': 100}}}},
                   {'type': 'step_start', 'part': {}}, {'type': 'text', 'part': {'text': text}},
                   {'type': 'step_finish', 'part': {'cost': 0.02, 'tokens': {'input': 700, 'output': 40, 'reasoning': 5}}}):
-        print(json.dumps(event))
+        print(json.dumps({**event, 'sessionID': session}))
 elif '-o' in sys.argv and '--json' in sys.argv:
+    print(json.dumps({'type': 'thread.started', 'thread_id': session}))
     for command in ('ls', 'pwd'):
         print(json.dumps({'type': 'item.started', 'item': {'type': 'command_execution', 'command': command}}))
-    print(json.dumps({'type': 'turn.completed', 'usage': {'input_tokens': 1200, 'cached_input_tokens': 1000,
-                                                          'cache_write_input_tokens': 100, 'output_tokens': 34,
+    print(json.dumps({'type': 'turn.completed', 'usage': {'input_tokens': 1200 * turns, 'cached_input_tokens': 1000 * turns,
+                                                          'cache_write_input_tokens': 100 * turns, 'output_tokens': 34 * turns,
                                                           'reasoning_output_tokens': 10}}))
     print('tokens used\n234', file=sys.stderr)
     Path(sys.argv[sys.argv.index('-o') + 1]).write_text(text)
@@ -114,7 +153,7 @@ elif '-o' in sys.argv:
     print('exec\n/bin/bash -lc ls\nexec\n/bin/bash -lc pwd\ntokens used\n1,234', file=sys.stderr)
     Path(sys.argv[sys.argv.index('-o') + 1]).write_text(text)
 elif 'json' in sys.argv:
-    print(json.dumps({'type': 'result', 'result': text, 'num_turns': 3, 'total_cost_usd': 0.25,
+    print(json.dumps({'type': 'result', 'session_id': session, 'result': text, 'num_turns': 3, 'total_cost_usd': 0.25 * turns,
                       'usage': {'input_tokens': 100, 'output_tokens': 20, 'cache_read_input_tokens': 400}}))
 else:
     print(text)
@@ -251,6 +290,8 @@ class RoundTests(CrossCheckTestCase):
         self.assertEqual(git(self.repo, 'status', '--porcelain'), '')
 
     def test_round_prompts_carry_both_answers_as_data(self):
+        # A new session each round, as before reuse_sessions: the full prompt every time.
+        self.config['reuse_sessions'] = False
         self.start()
         round1 = self.calls('claude')[1]['stdin']
         self.assertIn('<your-previous-answer>\n<!-- cross-check', round1)
@@ -415,6 +456,217 @@ class RoundTests(CrossCheckTestCase):
         self.assertEqual(status['status'], 'interrupted')
         self.assertFalse(self.base().exists())
         self.assertEqual(cc.read_status(Path(status['folder']))['status'], 'interrupted')
+
+
+class SessionTests(CrossCheckTestCase):
+    """reuse_sessions: round 0 records each agent's session, rounds 1..N continue it with only the round's instructions
+    and the other agent's answer, and the restrictions of a new run."""
+    def test_round_0_records_the_sessions_and_later_rounds_continue_them_read_only(self):
+        status = self.start(max_rounds=2)
+        self.assertEqual((status['status'], status['reuse_sessions']), ('done', True))
+        claude, codex = self.calls('claude'), self.calls('codex')
+        self.assertEqual(status['sessions'], {'claude': next(c['argv'][c['argv'].index('--resume') + 1] for c in claude[1:]),
+                                              'codex': codex[1]['argv'][codex[1]['argv'].index('resume') + 1]})
+        self.assertNotIn('--resume', claude[0]['argv'])
+        self.assertNotIn('resume', codex[0]['argv'])
+        # Codex keeps its session (no --ephemeral) to continue it.
+        self.assertNotIn('--ephemeral', codex[0]['argv'])
+        for call in claude[1:]:
+            argv = call['argv']
+            self.assertEqual(argv[argv.index('--resume') + 1], status['sessions']['claude'])
+            self.assertEqual(argv[argv.index('--tools') + 1], 'Read,Glob,Grep')
+            self.assertEqual(argv[argv.index('--permission-mode') + 1], 'dontAsk')
+            self.assertIn('--strict-mcp-config', argv)
+            self.assertEqual(Path(call['cwd']), Path(claude[0]['cwd']))
+        for call in codex[1:]:
+            argv = call['argv']
+            self.assertEqual(argv[argv.index('-s') + 1], 'read-only')
+            self.assertEqual(argv[argv.index('-C') + 1], codex[0]['argv'][codex[0]['argv'].index('-C') + 1])
+            for option in ('--ignore-rules', '--ignore-user-config', 'features.apps=false'):
+                self.assertIn(option, argv)
+            # The options of exec come before resume, which takes the session and the prompt on stdin.
+            self.assertEqual(argv[-3:], ['resume', status['sessions']['codex'], '-'])
+        # A continued session gets the round's instructions and the other's answer, not the task or its own answer.
+        round1 = claude[1]['stdin']
+        self.assertNotIn('Провери импортите', round1)
+        self.assertNotIn('<your-previous-answer>', round1)
+        self.assertNotIn('{{', round1)
+        self.assertRegex(round1, r'(?s)<other-answer agent="Codex">.*# codex answer')
+        self.assertIn('cross-check-status', round1)
+        self.assertIn('Провери импортите', claude[0]['stdin'])
+        # Each resumed round reports its own tokens and cost, marked as resumed: the clients report the session's
+        # totals (the fake as they do), so the previous run's are taken off.
+        kinds = ('tokens', 'cost_usd', 'input_tokens', 'cache_read_tokens', 'cache_write_tokens', 'output_tokens')
+        for round_no in ('1', '2'):
+            for agent in ('claude', 'codex'):
+                used = status['usage'][round_no][agent]
+                self.assertEqual(used['resumed'], 1)
+                self.assertEqual({k: used.get(k) for k in kinds},
+                                 {k: status['usage']['0'][agent].get(k) for k in kinds}, (round_no, agent))
+        self.assertEqual(status['usage']['2']['claude']['cost_usd'], 0.25)
+        self.assertEqual(status['session_usage']['codex']['input_tokens'], 3 * 100)
+        self.assertNotIn('resumed', status['usage']['0']['claude'])
+
+    def test_reuse_sessions_false_runs_as_before(self):
+        self.config['reuse_sessions'] = False
+        status = self.start(max_rounds=2)
+        self.assertEqual((status['status'], status['reuse_sessions']), ('done', False))
+        self.assertNotIn('sessions', status)
+        self.assertFalse(any('--resume' in c['argv'] for c in self.calls('claude')))
+        self.assertTrue(all('--ephemeral' in c['argv'] and 'resume' not in c['argv'] for c in self.calls('codex')))
+        self.assertIn('<your-previous-answer>', self.calls('claude')[1]['stdin'])
+        self.assertIn('Провери импортите', self.calls('codex')[2]['stdin'])
+        self.assertNotIn('resumed', status['usage']['1']['claude'])
+
+    def test_the_setting_is_checked(self):
+        self.config['reuse_sessions'] = 'yes'
+        self.assertIn('reuse_sessions is true or false', cc.config_errors(self.config))
+
+    def test_a_lost_session_gives_way_to_a_new_one_with_the_full_prompt(self):
+        (self.bin / 'lost-claude').write_text('')
+        status = self.start(max_rounds=2)
+        self.assertEqual(status['status'], 'done')
+        self.assertEqual([(m['agent'], m['round']) for m in status['session_fallback']], [('claude', 1), ('claude', 2)])
+        self.assertIn('No conversation found', status['session_fallback'][0]['why'])
+        claude = self.calls('claude')
+        # Round 0, then in each round a failed resume and a new session with the full prompt.
+        self.assertEqual(len(claude), 5)
+        self.assertIn('--resume', claude[1]['argv'])
+        self.assertNotIn('--resume', claude[2]['argv'])
+        self.assertIn('Провери импортите', claude[2]['stdin'])
+        self.assertIn('<your-previous-answer>', claude[2]['stdin'])
+        self.assertEqual(status['usage']['1']['claude']['runs'], 2)
+        # The round was answered by the new session, not a continued one.
+        self.assertNotIn('resumed', status['usage']['1']['claude'])
+        self.assertIn('session: claude started a new session in round 1; why: claude exited 1', cc.summary(status))
+        # The log the note cites keeps the failed attempt; the new session's run has a log of its own.
+        cited = Path(re.search(r'\(log (.+)\)$', status['session_fallback'][0]['why'])[1])
+        self.assertIn('No conversation found', cited.read_text())
+        self.assertEqual(len(list(cited.parent.glob('01-claude*.log'))), 2)
+        # Codex kept its session.
+        self.assertIn('resume', self.calls('codex')[2]['argv'])
+
+    def test_another_error_of_a_continued_session_fails_as_before(self):
+        self.behave(claude=['ok', 'fail'])
+        status = self.start(max_rounds=1)
+        self.assertEqual((status['status'], status.get('session_fallback')), ('failed', None))
+        self.assertIn('claude exited 2', status['error'])
+
+    def test_a_missing_block_is_asked_again_in_the_same_session(self):
+        self.behave(claude=['noblock', 'ok'])
+        status = self.start(max_rounds=0)
+        self.assertEqual(status['status'], 'done')
+        first, again = self.calls('claude')
+        self.assertEqual(again['argv'][again['argv'].index('--resume') + 1], status['sessions']['claude'])
+        self.assertTrue(again['stdin'].startswith('Your previous answer ended without a valid cross-check-status block'))
+
+    def test_resume_continues_the_recorded_sessions(self):
+        self.behave(claude=['ok', 'ok', 'fail', 'ok'])
+        status = self.start(max_rounds=2)
+        self.assertEqual((status['status'], status['completed_round']), ('failed', 1))
+        sessions = dict(status['sessions'])
+        with contextlib.redirect_stdout(io.StringIO()):
+            status = cc.resume(self.repo, self.config, status['run'], sleep=self.slept.append)
+        self.assertEqual(status['status'], 'done')
+        last = self.calls('claude')[-1]['argv']
+        self.assertEqual(last[last.index('--resume') + 1], sessions['claude'])
+        last = self.calls('codex')[-1]['argv']
+        self.assertEqual(last[-3:], ['resume', sessions['codex'], '-'])
+
+    def test_opencode_and_antigravity_continue_apart_with_the_same_restrictions(self):
+        self.config.update(second='opencode', fallbacks=[], opencode={'model': 'opencode/free', 'effort': None})
+        status = self.start(max_rounds=1)
+        self.assertEqual(status['status'], 'done')
+        first, later = self.calls('opencode')
+        self.assertEqual(later['argv'][later['argv'].index('--session') + 1], status['sessions']['opencode'])
+        self.assertNotIn('--session', first['argv'])
+        self.assertEqual(later['env']['OPENCODE_CONFIG_CONTENT'], first['env']['OPENCODE_CONFIG_CONTENT'])
+        self.assertEqual(later['seen'], ['prompt.md'])
+        self.assertNotIn('Провери импортите', later['stdin'])
+        self.config.update(second='antigravity')
+        status = self.start(max_rounds=1)
+        first, later = self.calls('agy')
+        self.assertEqual(later['argv'][later['argv'].index('--conversation') + 1], status['sessions']['antigravity'])
+        self.assertEqual(later['argv'][later['argv'].index('--settings') + 1],
+                         first['argv'][first['argv'].index('--settings') + 1])
+        self.assertEqual(status['usage']['1']['antigravity']['tokens'], status['usage']['0']['antigravity']['tokens'])
+        # The file list is in the session already.
+        self.assertNotIn('<files>', json.loads(later['stdin'])['message']['content'])
+        self.assertIn('<files>', json.loads(first['stdin'])['message']['content'])
+
+    def agy_run(self, **changes):
+        self.config.update({'second': 'antigravity', 'fallbacks': [], **changes})
+
+    def assert_round_usage(self, status, round_no, agent, tokens):
+        used = status['usage'][round_no][agent]
+        self.assertEqual((used['tokens'], used['input_tokens'], used['output_tokens'], used['cache_read_tokens']),
+                         tuple(n * tokens for n in (1260, 900, 60, 300)), (round_no, agent, used))
+
+    def test_a_lost_antigravity_session_counts_only_the_new_one(self):
+        # agy's real answer for a session it does not have: a result event with its id and zero usage.
+        fixture = json.loads((cc.ROOT / 'scripts/fixtures/client-output/antigravity-no-session.json').read_text())
+        self.agy_run()
+        (self.bin / 'lost-agy').write_text(fixture['stdout'])
+        status = self.start(max_rounds=1)
+        self.assertEqual(status['status'], 'done')
+        self.assertEqual([(m['agent'], m['round']) for m in status['session_fallback']], [('antigravity', 1)])
+        self.assert_round_usage(status, '0', 'antigravity', 1)
+        self.assert_round_usage(status, '1', 'antigravity', 1)
+        self.assertEqual(status['session_usage']['antigravity']['tokens'], 1260)
+
+    def test_a_takeover_after_round_0_counts_the_failed_run_as_it_reported(self):
+        self.agy_run(fallbacks=['opencode'], fallback_on=list(cc.TRIGGERS),
+                     opencode={'model': 'opencode/free', 'effort': None})
+        self.behave(agy=['ok', 'refused-model'])
+        status = self.start(max_rounds=1)
+        self.assertEqual((status['status'], status['agents']), ('done', ['claude', 'opencode']))
+        self.assert_round_usage(status, '0', 'antigravity', 1)
+        self.assert_round_usage(status, '1', 'antigravity', 0)
+        self.assertNotIn('--session', self.calls('opencode')[0]['argv'])
+        self.assertEqual(status['session_usage']['antigravity']['tokens'], 1260)
+
+    def test_resume_after_another_error_counts_from_the_last_answered_run(self):
+        self.agy_run()
+        self.behave(agy=['ok', 'error0', 'ok'])
+        status = self.start(max_rounds=1)
+        self.assertEqual((status['status'], status['completed_round']), ('failed', 0))
+        self.assertEqual(status['session_usage']['antigravity']['tokens'], 1260)
+        with contextlib.redirect_stdout(io.StringIO()):
+            status = cc.resume(self.repo, self.config, status['run'], sleep=self.slept.append)
+        self.assertEqual(status['status'], 'done')
+        self.assertIn('--conversation', self.calls('agy')[-1]['argv'])
+        self.assert_round_usage(status, '1', 'antigravity', 1)
+
+    def test_an_interrupted_round_neither_loses_nor_counts_twice(self):
+        # Codex answers round 1 in its session, Claude Code fails: the round is not saved, so its usage is counted
+        # when resume runs the round again, Codex's discarded run included.
+        self.behave(claude=['ok', 'fail', 'ok'])
+        status = self.start(max_rounds=1)
+        self.assertEqual((status['status'], status['completed_round']), ('failed', 0))
+        self.assertEqual(status['session_usage']['codex']['input_tokens'], 100)
+        with contextlib.redirect_stdout(io.StringIO()):
+            status = cc.resume(self.repo, self.config, status['run'], sleep=self.slept.append)
+        self.assertEqual(status['status'], 'done')
+        self.assertEqual(status['usage']['1']['codex']['input_tokens'], 200)
+        self.assertEqual(status['session_usage']['codex']['input_tokens'], 300)
+        self.assertEqual(sum(status['usage'][r]['codex']['input_tokens'] for r in ('0', '1')), 300)
+
+    def test_an_opencode_lookup_that_fails_otherwise_keeps_the_session(self):
+        self.config.update(second='opencode', fallbacks=[], opencode={'model': 'opencode/free', 'effort': None})
+        (self.bin / 'export-broken').write_text('')
+        status = self.start(max_rounds=1)
+        self.assertEqual(status['status'], 'done')
+        self.assertNotIn('session_fallback', status)
+        self.assertIn('--session', self.calls('opencode')[1]['argv'])
+
+    def test_a_lost_opencode_session_is_found_before_the_run(self):
+        # OpenCode would make a new, empty session under an id it does not know.
+        self.config.update(second='opencode', fallbacks=[], opencode={'model': 'opencode/free', 'effort': None})
+        (self.bin / 'lost-opencode').write_text('')
+        status = self.start(max_rounds=1)
+        self.assertEqual(status['status'], 'done')
+        self.assertTrue(all('--session' not in c['argv'] for c in self.calls('opencode')))
+        self.assertIn('opencode has no session', status['session_fallback'][0]['why'])
 
 
 class ChangesTests(CrossCheckTestCase):
@@ -632,7 +884,7 @@ class CheckOutputTests(unittest.TestCase):
     def test_ready_names_the_rounds_models_and_effort(self):
         out = io.StringIO()
         with patch.object(cc, 'check', return_value=[]), patch.object(cc, 'login_warning', return_value=None), \
-                contextlib.redirect_stdout(out):
+                patch.object(cc.ar, 'opencode_models', return_value=([], None)), contextlib.redirect_stdout(out):
             self.assertEqual(cc.main(['check']), 0)
         config = cc.load_config(cc.ROOT)
         lines = out.getvalue().splitlines()
@@ -892,8 +1144,15 @@ class FallbackTests(CrossCheckTestCase):
         self.assertRegex(claude1, r'(?s)<other-answer agent="Codex">.*# codex answer')
         self.assertRegex(claude2, r'(?s)<other-answer agent="Antigravity">.*# agy answer')
         self.assertIn("Codex's points keep their IDs (X-NN) and Antigravity's own are A-NN", claude2)
-        second = json.loads(self.calls('agy')[1]['stdin'])['message']['content']
-        self.assertRegex(second, r'(?s)<your-previous-answer>.*# agy answer.*</your-previous-answer>')
+        # The fallback has no session of its own when it takes over: a new one with the full prompt (above). Codex's
+        # round 1 continued its round-0 session; round 2 continues the fallback's own session of round 1.
+        self.assertNotIn('--conversation', self.calls('agy')[0]['argv'])
+        self.assertIn('resume', self.calls('codex')[1]['argv'])
+        agy2 = self.calls('agy')[1]
+        self.assertEqual(agy2['argv'][agy2['argv'].index('--conversation') + 1], status['sessions']['antigravity'])
+        second = json.loads(agy2['stdin'])['message']['content']
+        self.assertNotIn('<your-previous-answer>', second)
+        self.assertRegex(second, r'(?s)<other-answer agent="Claude Code">.*# claude answer')
         text = cc.summary(status)
         self.assertIn('Codex open / new / decisions | Antigravity open / new / decisions', text)
         self.assertIn('| 0 | 1 / 1 / 0 | 1 / 1 / 0 | — |', text)
@@ -992,12 +1251,16 @@ class AgentsConfigTests(CrossCheckTestCase):
     def test_template_is_valid_and_the_pack_uses_it(self):
         self.assertEqual(cc.agents_errors(self.template), [])
         self.assertEqual(json.loads((cc.ROOT / cc.AGENTS_CONFIG).read_text()), self.template)
-        self.assertEqual(set(self.template['steps']), set(cc.STEPS))
+        self.assertEqual(set(self.template['steps']), {*cc.STEPS, 'parallel.review-2'})
         self.assertEqual(self.template['fallback_on'], list(cc.TRIGGERS))
         self.assertEqual(cc.step_chain(self.template, 'queue.held-review'), ['codex', 'antigravity', 'opencode'])
         # Decision 3 of issue 5: an external agent reviews each queue task, the reviewer subagent only when none can.
         self.assertEqual(cc.step_chain(self.template, cc.REVIEW_STEP)[-1], 'subagent:reviewer')
         self.assertIn(cc.step_chain(self.template, cc.REVIEW_STEP)[0], cc.SECONDS)
+        # /ap-parallel's high tier: a second review by other external agents than the first one's agent.
+        self.assertEqual(cc.step_chain(self.template, 'parallel.review-2'), ['antigravity', 'opencode'])
+        self.assertNotIn(cc.step_chain(self.template, 'parallel.review')[0],
+                         cc.step_chain(self.template, 'parallel.review-2'))
 
     def test_without_it_everything_comes_from_cross_check_json_as_before(self):
         self.config.update(second='antigravity', fallback='codex')
@@ -1273,6 +1536,164 @@ class ChainTests(CrossCheckTestCase):
         self.assertEqual((status['status'], self.slept), ('done', [120]))
 
 
+class FreeModelTests(CrossCheckTestCase):
+    """OpenCode's auto-free: the free models `opencode models` lists, in order, the next after a limit or refused model."""
+    def setUp(self):
+        super().setUp()
+        self.config.update(second='opencode', fallbacks=['antigravity'], fallback_on=list(cc.TRIGGERS),
+                           opencode={'model': 'auto-free', 'effort': None})
+
+    def models(self):
+        return [c['argv'][c['argv'].index('-m') + 1] for c in self.calls('opencode')]
+
+    def test_the_first_free_model_answers(self):
+        status = self.start(max_rounds=0)
+        self.assertEqual((status['status'], self.models()), ('done', ['opencode/a-free']))
+        self.assertEqual(status['free_models'], [{'round': 0, 'model': 'opencode/a-free', 'skipped': []}])
+        self.assertIn('opencode free model, round 0: opencode/a-free answered', cc.summary(status))
+
+    def test_a_limit_or_a_refused_model_goes_on_to_the_next_free_model(self):
+        for step in ('limit', 'model'):
+            with self.subTest(step=step):
+                (self.bin / 'calls.log').unlink(missing_ok=True)
+                self.behave(opencode=[step, 'ok'])
+                status = self.start(max_rounds=0)
+                self.assertEqual((status['status'], status['agents'][1], self.slept), ('done', 'opencode', []))
+                self.assertEqual(self.models(), ['opencode/a-free', 'opencode/b-free'])
+                entry = status['free_models'][0]
+                self.assertEqual((entry['model'], [s['model'] for s in entry['skipped']]),
+                                 ('opencode/b-free', ['opencode/a-free']))
+                self.assertIn('opencode free model, round 0: opencode/b-free answered; skipped opencode/a-free: opencode',
+                              cc.summary(status))
+                self.assertTrue((Path(status['folder']) / 'logs' / '00-opencode-free1.log').is_file())
+
+    def test_when_every_free_model_fails_the_agent_fallback_takes_over(self):
+        self.behave(opencode=['limit', 'model'])
+        status = self.start(max_rounds=0)
+        # The limited model stands for the run: a limit is a trigger as well, and the earliest reset is waited for.
+        self.assertEqual((status['status'], status['agents'][1], status['switch'][0]['on']),
+                         ('done', 'antigravity', 'limit'))
+        self.assertEqual(self.models(), ['opencode/a-free', 'opencode/b-free'])
+        entry = status['free_models'][0]
+        self.assertEqual((entry['model'], [s['model'] for s in entry['skipped']]),
+                         (None, ['opencode/a-free', 'opencode/b-free']))
+        self.assertIn('opencode free model, round 0: none answered', cc.summary(status))
+
+    def test_no_free_model_hands_over_without_a_run(self):
+        (self.bin / 'models').write_text('opencode/paid\n')
+        status = self.start(max_rounds=0)
+        self.assertEqual((status['status'], status['agents'][1], self.calls('opencode')), ('done', 'antigravity', []))
+        self.assertIn(cc.NO_FREE_MODEL, status['switch'][0]['why'])
+        self.assertEqual(status['free_models'], [{'round': 0, 'model': None, 'skipped': []}])
+        self.assertIn(cc.NO_FREE_MODEL, (Path(status['folder']) / 'logs' / '00-opencode.log').read_text())
+
+    def test_a_list_that_cannot_be_read_is_no_refused_model(self):
+        # Another error than a trigger: the run fails, naming the real cause, and no model is started.
+        (self.bin / 'models-broken').write_text('')
+        status = self.start(max_rounds=0)
+        self.assertEqual((status['status'], self.calls('opencode')), ('failed', []))
+        self.assertIn('opencode models exited 1: database is locked', status['error'])
+        self.assertIn('database is locked', (Path(status['folder']) / 'logs' / '00-opencode.log').read_text())
+        # A timeout of the list is the timeout trigger.
+        timeout = cc.ar.Result(['opencode', 'models'], None, 'timeout', '', 'opencode models did not answer in 60 s')
+        with patch.object(cc.ar, 'opencode_models', return_value=([], timeout)):
+            status = self.start(max_rounds=0)
+        self.assertEqual((status['status'], status['switch'][0]['on']), ('done', 'timeout'))
+        # No opencode at all: not_ready.
+        (self.bin / 'models-broken').unlink()
+        self.assertEqual(cc.ar.opencode_models(['PATH'])[1], None)
+        (self.bin / 'opencode').unlink()
+        found, why = cc.ar.opencode_models(['PATH'])
+        self.assertEqual((found, why.error), ([], 'missing_cli'))
+
+    def test_the_listing_reports_a_timeout(self):
+        (self.bin / 'models').write_text('opencode/a-free\n')
+        self.assertEqual(cc.ar.opencode_models(['PATH']), (['opencode/a-free'], None))
+        slow = self.bin / 'opencode'
+        slow.write_text(f'#!{sys.executable}\nimport time\ntime.sleep(5)\n')
+        found, why = cc.ar.opencode_models(['PATH'], timeout=1)
+        self.assertEqual((found, why.error), ([], 'timeout'))
+        self.assertIn('did not answer', why.summary())
+
+    def test_the_next_free_model_continues_the_session_the_first_started(self):
+        self.behave(opencode=['free-limit', 'ok'])
+        status = self.start(max_rounds=0)
+        self.assertEqual(status['status'], 'done')
+        first, second = self.calls('opencode')
+        self.assertNotIn('--session', first['argv'])
+        started = second['argv'][second['argv'].index('--session') + 1]
+        self.assertTrue(started.startswith('opencode-'))
+        # The saved session is the one the answer came from, which holds the first model's attempt too.
+        self.assertEqual(status['sessions']['opencode'], started)
+
+    def test_when_every_free_model_is_limited_the_earliest_reset_is_waited_for(self):
+        self.config.update(fallbacks=[], max_limit_wait_seconds=120)
+        for steps, order in ((['limit-5', 'limit-300', 'ok'], ['a', 'b', 'a']),
+                             (['limit-300', 'limit-5', 'ok'], ['a', 'b', 'b'])):
+            with self.subTest(steps=steps):
+                (self.bin / 'calls.log').unlink(missing_ok=True)
+                self.slept.clear()
+                self.behave(opencode=steps)
+                status = self.start(max_rounds=0)
+                self.assertEqual((status['status'], self.slept), ('done', [65]), status.get('error'))
+                # After the wait the list starts again from the model whose limit reset first.
+                self.assertEqual(self.models(), [f'opencode/{name}-free' for name in order])
+                self.assertEqual([entry['model'] for entry in status['free_models']],
+                                 [None, f'opencode/{order[-1]}-free'])
+
+    def test_a_refused_model_is_skipped_after_a_limit_wait(self):
+        self.config.update(fallbacks=[])
+        self.behave(opencode=['limit-30', 'model', 'ok'])
+        status = self.start(max_rounds=0)
+        self.assertEqual((status['status'], self.slept), ('done', [90]))
+        self.assertEqual(self.models(), ['opencode/a-free', 'opencode/b-free', 'opencode/a-free'])
+
+    def test_a_failure_names_the_log_of_its_own_attempt(self):
+        self.config.update(fallbacks=[])
+        self.behave(opencode=['model', 'fail'])
+        status = self.start(max_rounds=0)
+        self.assertEqual(status['status'], 'failed')
+        self.assertIn('00-opencode-free1.log', status['error'])
+
+    def test_a_stop_starts_no_further_model(self):
+        log = Path(self.tmp.name) / 'launch.log'
+        with self.assertRaisesRegex(cc.RunError, 'opencode: stopped'):
+            cc.launch(self.repo, self.config, 'opencode', self.repo, 'Check', log, stopped=lambda: True)
+        self.assertEqual(self.calls('opencode'), [])
+        self.behave(opencode=['limit', 'ok'])
+        asked = []
+        with self.assertRaisesRegex(cc.RunError, 'opencode: stopped'):
+            cc.launch(self.repo, self.config, 'opencode', self.repo, 'Check', log,
+                      stopped=lambda: asked.append(1) or len(asked) > 1)
+        self.assertEqual(self.models(), ['opencode/a-free'])
+
+    def test_a_named_model_runs_once_as_before(self):
+        self.config.update(opencode={'model': 'opencode/paid', 'effort': None}, fallbacks=[])
+        self.behave(opencode=['model', 'ok'])
+        status = self.start(max_rounds=0)
+        self.assertEqual((status['status'], self.models()), ('failed', ['opencode/paid']))
+        self.assertNotIn('free_models', status)
+
+    def test_auto_free_takes_no_effort(self):
+        with self.assertRaisesRegex(cc.RunError, 'opencode effort: OpenCode takes an effort only with a named model'):
+            self.start(max_rounds=0, efforts={'opencode': 'high'})
+
+    def test_check_prints_the_free_list(self):
+        (self.repo / 'config').mkdir()
+        (self.repo / cc.CONFIG).write_text(json.dumps(self.config))
+        (self.repo / cc.AGENTS_CONFIG).write_text((cc.ROOT / 'templates/agents.json').read_text())
+        for listing, expected in (('opencode/big-pickle\nopencode/paid\nopencode/x-free\n',
+                                   '  free models, in this order: opencode/big-pickle, opencode/x-free'),
+                                  ('opencode/paid\n', f'  {cc.NO_FREE_MODEL}')):
+            (self.bin / 'models').write_text(listing)
+            out = io.StringIO()
+            with patch.object(cc, 'ROOT', self.repo), patch.object(cc, 'login_warning', return_value=None), \
+                    contextlib.redirect_stdout(out):
+                self.assertEqual(cc.main(['check']), 0, out.getvalue())
+            self.assertIn(f'fallback opencode: OpenCode, model auto-free, effort default; ready\n{expected}\n',
+                          out.getvalue())
+
+
 class ReviewTests(CrossCheckTestCase):
     """review: one read-only answer of the first ready agent of a step, else the subagent it ends in (exit 3)."""
     def setUp(self):
@@ -1317,12 +1738,15 @@ class ReviewTests(CrossCheckTestCase):
         self.assertIn('skipped codex: codex hit a usage or rate limit', out)
         self.assertIn('skipped antigravity: agy exited', out)
         self.assertIn('review: opencode (OpenCode) answered', out)
+        self.assertTrue(self.output.read_text().startswith('<!-- review by opencode, model auto-free (opencode/a-free)'))
         self.assertEqual(self.slept, [])
         self.assertIn('The folder', self.calls('opencode')[0]['stdin'])
-        self.behave(codex=['model'], agy=['limit'], opencode=['error'])
+        self.behave(codex=['model'], agy=['limit'], opencode=['limit', 'model'])
         self.output.unlink()
         code, out = self.main()
         self.assertEqual(code, cc.USE_SUBAGENT, out)
+        self.assertIn('skipped opencode free model opencode/a-free: opencode hit a usage or rate limit', out)
+        self.assertIn('skipped opencode free model opencode/b-free: opencode exited 1', out)
         self.assertIn('run the subagent reviewer', out)
         self.assertFalse(self.output.exists())
 

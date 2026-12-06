@@ -6,7 +6,7 @@
 
 - **OS:** Linux (macOS is untested since 2026-10-30; Windows is not supported because scripts use `fcntl` locks and symlinks).
 - **Runtime:** Python 3.11+ with **zero external Python dependencies** (standard library only).
-- **Supported clients:** Claude Code, Codex, OpenCode (`2.3.2+`), Google Antigravity CLI `agy` (`1.5.17+`). Cursor is not supported (bootstrap migrates Cursor-era projects).
+- **Supported clients:** Claude Code, Codex, OpenCode (`2.3.2+`), Google Antigravity CLI `agy` (`1.5.17+`). Cursor is not supported; a Cursor-era project upgrades with pack 0.99 first.
 
 ## 5-Minute Quick Start
 
@@ -48,7 +48,7 @@ python3 -B scripts/bootstrap.py --target /absolute/path/to/project --upgrade --p
 python3 scripts/bootstrap.py --target /absolute/path/to/project --upgrade
 ```
 
-Unchanged pack files update automatically; local edits are kept; conflicts stop the upgrade before writing. Project-owned files are never overwritten — `REVIEW` stays visible in `--upgrade --preview` and `doctor.py` until merged or accepted with `python3 scripts/bootstrap.py --accept-review PATH`. Preview statuses, project-owned files, the MANUAL MERGE list, migration from Cursor and recovery after an interrupted upgrade: [docs/install-and-upgrade.md](docs/install-and-upgrade.md).
+Unchanged pack files update automatically; local edits are kept; conflicts stop the upgrade before writing. Project-owned files are never overwritten — `REVIEW` stays visible in `--upgrade --preview` and `doctor.py` until merged or accepted with `python3 scripts/bootstrap.py --accept-review PATH`. Preview statuses, project-owned files, the MANUAL MERGE list, projects older than 0.97 and recovery after an interrupted upgrade: [docs/install-and-upgrade.md](docs/install-and-upgrade.md).
 
 ## How it works
 
@@ -157,22 +157,7 @@ python3 -B scripts/sessions.py handoffs [--topic REGEX]
 
 ## Verify
 
-Run the full CI mirror before pushing:
-
-```bash
-python3 -B scripts/local_ci.py
-```
-
-Or run individual checks:
-
-```bash
-python3 -B -m unittest discover -s scripts -p 'test_*.py'
-python3 -B -m unittest discover -s plugins/fleet-board/scripts -p 'test_*.py'
-python3 -B scripts/check_memory.py
-python3 -B scripts/sync_agents.py --check
-python3 -B scripts/doctor.py
-python3 -B scripts/check_clients.py --json
-```
+Before pushing, run `python3 -B scripts/local_ci.py`: it runs the same checks as CI from a clean checkout of `HEAD`. The single steps are listed in [CONTRIBUTING.md](CONTRIBUTING.md#development-checks).
 
 For full bootstrap, migration, upgrade, hook and client details, see [docs/install-and-upgrade.md](docs/install-and-upgrade.md), [docs/shared-agent-context.md](docs/shared-agent-context.md), [docs/compatibility.md](docs/compatibility.md) and [docs/agent-pack-changelog.md](docs/agent-pack-changelog.md).
 

@@ -1,0 +1,15 @@
+{
+ "client": "opencode",
+ "cli": "opencode",
+ "version": "opencode v2.3.2",
+ "recorded": "2026-12-06",
+ "how": "agent_runners command of a cross-check run continuing the session of an earlier run (prompt: the word it replied with last time and the tools it can call), in a scratch folder",
+ "case": "session",
+ "expect": {
+  "error": null,
+  "session": "ses_db2af06f3ffe8Awbu4X5Mp5OY3"
+ },
+ "code": 0,
+ "stdout": "{\"type\":\"step_start\",\"timestamp\":1796593488204,\"sessionID\":\"ses_db2af06f3ffe8Awbu4X5Mp5OY3\",\"part\":{\"id\":\"prt_24d51114c001sUZDQFiU8wgtfY\",\"sessionID\":\"ses_db2af06f3ffe8Awbu4X5Mp5OY3\",\"messageID\":\"msg_24d510d8f001UMa5yRdSyyQqg0\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1796593488996,\"sessionID\":\"ses_db2af06f3ffe8Awbu4X5Mp5OY3\",\"part\":{\"id\":\"prt_24d5114330023cDZBkuUALyECE\",\"sessionID\":\"ses_db2af06f3ffe8Awbu4X5Mp5OY3\",\"messageID\":\"msg_24d510d8f001UMa5yRdSyyQqg0\",\"type\":\"text\",\"text\":\"OK\\nglob, grep, read, skill\",\"time\":{\"start\":1796593488947,\"end\":1796593488996}}}\n{\"type\":\"step_finish\",\"timestamp\":1796593489000,\"sessionID\":\"ses_db2af06f3ffe8Awbu4X5Mp5OY3\",\"part\":{\"id\":\"prt_24d511468001R5YxrOy2pD9oEP\",\"sessionID\":\"ses_db2af06f3ffe8Awbu4X5Mp5OY3\",\"messageID\":\"msg_24d510d8f001UMa5yRdSyyQqg0\",\"type\":\"step-finish\",\"reason\":\"stop\",\"cost\":0,\"tokens\":{\"input\":258,\"output\":11,\"reasoning\":155,\"cache\":{\"read\":1280,\"write\":0}}}}\n",
+ "stderr": ""
+}

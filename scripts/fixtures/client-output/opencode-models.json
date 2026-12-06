@@ -1,0 +1,28 @@
+{
+ "client": "opencode",
+ "cli": "opencode",
+ "version": "opencode v2.3.2",
+ "recorded": "2026-12-07",
+ "how": "opencode models --standalone, run as isolated as a cross-check reader (agent_runners.opencode_models); the lines of providers the recording account added itself are left out, the rest keeps its order",
+ "case": "models",
+ "expect": {
+  "error": null,
+  "free": [
+   "opencode/big-pickle",
+   "opencode/deepseek-v4.1-flash-free",
+   "opencode/flint-40b-free",
+   "opencode/hy4-flash-free",
+   "opencode/iceman-free",
+   "opencode/mimo-v2.6-flash-free",
+   "opencode/nemotron-3.5-lightning-free",
+   "opencode/nemotron-3.5-super-vl-free",
+   "opencode/seaglass-alpha-free",
+   "opencode/subq-savant-1.4-free",
+   "opencode/tidepool-alpha-free",
+   "opencode/tinsel-alpha-free"
+  ]
+ },
+ "code": 0,
+ "stdout": "ollama/qwen3.5:0.8b\nollama/qwen3.5:2b\nollama/qwen3.5:4b\nopencode/big-pickle\nopencode/deepseek-v4.1-flash-free\nopencode/flint-40b-free\nopencode/hy4-flash-free\nopencode/iceman-free\nopencode/mimo-v2.6-flash-free\nopencode/nemotron-3.5-lightning-free\nopencode/nemotron-3.5-super-vl-free\nopencode/seaglass-alpha-free\nopencode/subq-savant-1.4-free\nopencode/tidepool-alpha-free\nopencode/tinsel-alpha-free\n",
+ "stderr": ""
+}

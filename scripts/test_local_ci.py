@@ -110,6 +110,14 @@ class LocalCiTests(unittest.TestCase):
             self.assertEqual(local_ci.lint(Path(tmp))[2], 'scripts plugins ci')
             self.assertEqual(step.call_args[0][0][-3:], ['scripts', 'plugins', 'ci'])
 
+    def test_lint_runs_only_ruff_in_the_working_tree(self):
+        for status, code in (('OK', 0), ('SKIP', 0), ('FAILED', 1), ('NOT RUN', 1)):
+            with patch.object(local_ci, 'lint', return_value=('ruff', status, '')) as lint, \
+                    patch.object(local_ci.subprocess, 'run') as run, patch('builtins.print'):
+                self.assertEqual(local_ci.main(['--lint']), code)
+            lint.assert_called_once_with(local_ci.ROOT)
+            run.assert_not_called()
+
     def test_new_untracked_files_fail_the_clean_tree_step(self):
         with patch.object(local_ci.subprocess, 'run') as run:
             run.return_value.returncode, run.return_value.stdout = 0, 'stray.txt\n'

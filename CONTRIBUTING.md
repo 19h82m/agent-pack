@@ -37,7 +37,7 @@ Before pushing or opening a pull request, run the full local CI mirror against y
 python3 -B scripts/local_ci.py
 ```
 
-It checks out `HEAD` in temporary worktrees and runs Python 3.11 and 3.14 (via `uv`), `ruff`, all Python tests, `ci/check_public.py`, `check_memory.py`, `sync_agents.py --check`, a clean-tree check, and `tsc --noEmit` on `plugins/fleet-board/`.
+It checks out `HEAD` in temporary worktrees and runs Python 3.11 and 3.14 (via `uv`), `ruff`, all Python tests, `ci/check_public.py`, `check_memory.py`, `sync_agents.py --check`, a clean-tree check, and `tsc --noEmit` on `plugins/fleet-board/`. `python3 -B scripts/local_ci.py --lint` runs only `ruff`, in the working tree; CI runs ruff this way, so its version (`RUFF`) and paths live only in `scripts/local_ci.py`.
 
 ## Documentation and language
 

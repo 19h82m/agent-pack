@@ -25,8 +25,6 @@ STATE = ".agents/agent-pack-state.json"
 RULES = ".agents/rules"
 MEMORY = "docs/agent-memory"
 LINKS = {".claude/skills": "../.agents/skills"}
-# Shared commands used to live in .cursor/commands behind these links; they are now skills.
-OLD_LINKS = {".claude/commands": "../.cursor/commands", ".opencode/commands": "../.cursor/commands"}
 # Shell commands a readonly OpenCode agent may run without asking ("X *" also matches a bare X); the last matching
 # rule wins. No rg or fd (fd -x and rg --pre run commands; OpenCode has its own grep and glob tools), and
 # READONLY_SHELL_ASK asks again for a redirection and for git's --output, also abbreviated, which write files.
@@ -36,12 +34,28 @@ READONLY_SHELL_ASK = ("*>*", "*--ou*")
 # and without run_command it can neither search nor list, so a readonly agent keeps it and only loses the writing tools.
 ANTIGRAVITY_TOOLS = ("read_file", "edit_file", "write_file", "run_command", "manage_task", "search_web")
 ANTIGRAVITY_READONLY = ("read_file", "run_command", "manage_task")
+# The clients whose agent files take a subagent's `models` entry, with the efforts each takes: Claude Code's model and
+# effort frontmatter, Codex's model and model_reasoning_effort keys. agy 1.5.25 drops an agent whose file names a model
+# (probed 2026-12-07) and has no effort field; OpenCode subagents keep the session's model.
+AGENT_EFFORTS = {"claude": ("low", "medium", "high", "xhigh", "max"),
+                 "codex": ("minimal", "low", "medium", "high", "xhigh")}
+UNSUPPORTED_MODELS = {
+    "antigravity": "agy 1.5.25 agent files have no effort field and an agent file naming a model does not load; agy's "
+                   "model and effort come from clients.antigravity of config/agents.json, passed as --model and "
+                   "--effort where the pack starts agy",
+    "opencode": "OpenCode subagents use the session's model; cross-check's OpenCode model is clients.opencode of "
+                "config/agents.json"}
+# A model id: letters, digits and . _ : / @ -, not ending in : and not a YAML word for true, false or null (it is
+# written quoted anyway).
+MODEL_ID = re.compile(r"(?i)(?!(?:true|false|yes|no|on|off|y|n|null)\Z)[a-z0-9][a-z0-9._:/@-]*(?<!:)")
 # The generated files with one fixed name; the others match MANAGED.
 CONFIGS = (".mcp.json", ".codex/config.toml", "opencode.json", ".agents/mcp_config.json")
 MANAGED = re.compile(r"(?:\.claude/agents/[a-z][a-z0-9-]*\.md|\.opencode/agents/[a-z][a-z0-9-]*\.md|\.codex/agents/[a-z][a-z0-9-]*\.toml"
                      r"|\.agents/agents/[a-z][a-z0-9-]*\.md|\.agents/skills/[a-z0-9-]+/(?:SKILL\.md|agents/openai\.yaml))")
-# Cursor-era sources; bootstrap moves them, sync refuses to run beside them.
-LEGACY = (".cursor/skills", ".cursor/agent-pack-state.json")
+LOCK = "config/agent-pack.lock.json"
+# This pack no longer migrates a Cursor-era layout or a lock that a pack before 0.97.0 wrote; pack 0.99 is the last that
+# does. Sync refuses only the layout; it reads the lock just to choose the advice. Bootstrap and doctor refuse the lock.
+SUPPORTED_LOCK = (0, 97, 0)
 
 
 def digest(text):
@@ -265,6 +279,25 @@ def rule_links(root):
     return links
 
 
+def agent_models(name, models):
+    """A subagent's `models`: {client: {"model", optional "effort"}} for the clients of AGENT_EFFORTS, each written only
+    into that client's agent file, model first."""
+    if not isinstance(models, dict):
+        raise ValueError(f"{name}: models maps {', '.join(AGENT_EFFORTS)} to {{\"model\", \"effort\"}}")
+    for client, entry in models.items():
+        if client in UNSUPPORTED_MODELS:
+            raise ValueError(f"{name}: models.{client} is not supported: {UNSUPPORTED_MODELS[client]}")
+        if client not in AGENT_EFFORTS:
+            raise ValueError(f"{name}: models.{client}: unknown client; models takes {', '.join(AGENT_EFFORTS)}")
+        if not isinstance(entry, dict) or set(entry) - {"model", "effort"} or "model" not in entry:
+            raise ValueError(f"{name}: models.{client} is {{\"model\": ID, \"effort\": LEVEL}}, effort optional")
+        if not isinstance(entry["model"], str) or not MODEL_ID.fullmatch(entry["model"]):
+            raise ValueError(f"{name}: models.{client}.model is one model id")
+        if "effort" in entry and entry["effort"] not in AGENT_EFFORTS[client]:
+            raise ValueError(f"{name}: models.{client}.effort is one of {', '.join(AGENT_EFFORTS[client])}")
+    return {client: {key: entry[key] for key in ("model", "effort") if key in entry} for client, entry in models.items()}
+
+
 def desired(root):
     config = json.loads((root / "config/agent-pack.json").read_text())
     if not isinstance(config, dict):
@@ -289,13 +322,15 @@ def desired(root):
             raise ValueError(f"Invalid agent name: {name}")
         if not isinstance(agent, dict):
             raise ValueError(f"{name}: agent entry must be an object")
-        text = {k: v for k, v in agent.items() if k != "readonly"}
+        text = {k: v for k, v in agent.items() if k not in ("readonly", "models")}
         has_prompt, has_file = "prompt" in text, "prompt_file" in text
         if (has_prompt == has_file or set(text) - {"description", "prompt", "prompt_file"} or "description" not in text
                 or not all(isinstance(v, str) and v.strip() for v in text.values())):
-            raise ValueError(f"{name}: agent needs description and either prompt or prompt_file, plus optional readonly")
+            raise ValueError(f"{name}: agent needs description and either prompt or prompt_file, plus optional readonly "
+                             "and models")
         if not isinstance(agent.get("readonly", False), bool):
             raise ValueError(f"{name}: readonly must be true or false")
+        models = agent_models(name, agent.get("models", {}))
         description = agent["description"]
         if has_file:
             prompt_path = check_parents(root, root / agent["prompt_file"])
@@ -308,7 +343,9 @@ def desired(root):
             prompt = agent["prompt"]
         # Codex agent files cannot set a sandbox (subagents inherit the parent's), so it stays prompt-only.
         native = "permissionMode: plan\ndisallowedTools: Write, Edit, NotebookEdit\n" if agent.get("readonly") else ""
-        md = "---\nname: " + name + "\ndescription: " + json.dumps(description) + "\n" + native + "---\n\n" + prompt + "\n"
+        chosen = "".join(f"{key}: {json.dumps(value)}\n" for key, value in models.get("claude", {}).items())
+        md = ("---\nname: " + name + "\ndescription: " + json.dumps(description) + "\n" + chosen + native + "---\n\n"
+              + prompt + "\n")
         files[f".claude/agents/{name}.md"] = md
         mode = "mode: subagent\n"
         if agent.get("readonly"):
@@ -324,11 +361,11 @@ def desired(root):
         files[f".agents/agents/{name}.md"] = ("---\nname: " + name + "\ndescription: " + json.dumps(description)
                                               + "\nmainAgent: false\nsubagent: true\n" + native
                                               + "tools: [" + ", ".join(tools) + "]\n---\n\n" + prompt + "\n")
+        codex_keys = {"model": "model", "effort": "model_reasoning_effort"}
         files[f".codex/agents/{name}.toml"] = "\n".join(["name = " + toml_value(name),
-            "description = " + toml_value(description), "developer_instructions = " + toml_value(prompt), ""])
-    legacy = sorted(path.name for path in (root / ".cursor/commands").glob("*.md"))
-    if legacy:
-        raise ValueError("Shared commands moved to config/commands/; move " + ", ".join(legacy) + " from .cursor/commands/")
+            "description = " + toml_value(description),
+            *(f"{codex_keys[key]} = {toml_value(value)}" for key, value in models.get("codex", {}).items()),
+            "developer_instructions = " + toml_value(prompt), ""])
     commands = {}
     for path in sorted((root / "config/commands").glob("*.md")):
         name = path.stem
@@ -416,16 +453,63 @@ def prune_backups(root, keep_last, older_than_days, apply=False):
 
 
 def legacy_layout(root):
-    """Cursor-era paths that bootstrap still has to migrate."""
-    found = [rel for rel in LEGACY if (root / rel).exists() or (root / rel).is_symlink()]
-    found += [rel for rel, old in ((".agents/skills", "../.cursor/skills"), (".claude/agents", "../.cursor/agents"))
+    """Cursor-era paths that only pack 0.99 or older can migrate."""
+    found = [rel for rel in (".cursor/skills", ".cursor/agent-pack-state.json")
+             if (root / rel).exists() or (root / rel).is_symlink()]
+    found += [rel for rel, old in ((".agents/skills", "../.cursor/skills"), (".claude/agents", "../.cursor/agents"),
+                                   (".claude/commands", "../.cursor/commands"), (".opencode/commands", "../.cursor/commands"))
               if (root / rel).is_symlink() and str((root / rel).readlink()) == old]
+    found += [".cursor/commands"] * any((root / ".cursor/commands").glob("*.md"))
     return found + [".cursor/rules"] * any((root / ".cursor/rules").rglob("*.mdc"))
+
+
+def lock_state(root):
+    """None without a lock, else (supported, workflow): supported when a pack 0.97.0 or newer wrote it, workflow when
+    it may still record the removed task workflow (task_workflow true or absent; 0.99 needs --no-task-workflow then).
+    An unreadable lock counts as an old one."""
+    path = Path(root) / LOCK
+    if not (path.is_file() or path.is_symlink()):
+        return None
+    try:
+        lock = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return False, True
+    if not isinstance(lock, dict):
+        return False, True
+    workflow = lock.get("task_workflow", True) is not False
+    match = re.match(r"(\d+)\.(\d+)\.(\d+)", lock["pack_version"]) if isinstance(lock.get("pack_version"), str) else None
+    return bool(match) and tuple(map(int, match.groups())) >= SUPPORTED_LOCK and not workflow, workflow
+
+
+def upgrade_first(root, what):
+    """The error for what only pack 0.99 migrates, with the 0.99 command that fits the project."""
+    state = lock_state(root)
+    command = ("--target <project> --preview" if state is None else
+               "--target <project> --upgrade" + " --no-task-workflow" * state[1] + " --preview")
+    return (f"{what}; this pack no longer migrates it: upgrade the project with agent-pack 0.99 first (its "
+            f"scripts/bootstrap.py {command}, then without --preview), then with this pack")
+
+
+def refuse_legacy_layout(root):
+    legacy = legacy_layout(root)
+    if not legacy:
+        return
+    state = lock_state(root)
+    if state and state[0] and set(legacy) <= {".cursor/rules", ".cursor/commands"}:
+        # A current project: Cursor rules or commands added later, which pack 0.99 would not migrate either.
+        raise ValueError("Cursor files the pack does not read: " + "; ".join(
+            {".cursor/rules": ".cursor/rules/*.mdc (move each into .agents/rules as .md, paths instead of globs, or "
+                              "remove it)",
+             ".cursor/commands": ".cursor/commands/*.md (move each into config/commands or remove it)"}[rel]
+            for rel in legacy))
+    raise ValueError(upgrade_first(root, "Cursor-era layout (" + ", ".join(legacy) + ")"))
 
 
 def sync_pack(root, *, check=False, migrate=False, preview=False, rollback=None, backups=None):
     """Synchronize, check, preview or roll back; a changing run appends its backup ID to backups."""
     root = Path(root).resolve()
+    if rollback is None:
+        refuse_legacy_layout(root)  # before the lock file in the temp directory; checked again under the lock
     with pack_lock(root):
         if rollback is not None:
             if check or migrate or preview:
@@ -435,10 +519,7 @@ def sync_pack(root, *, check=False, migrate=False, preview=False, rollback=None,
 
 
 def _sync_pack(root, *, check, migrate, preview=False, backups=None):
-    legacy = legacy_layout(root)
-    if legacy:
-        raise ValueError("Cursor-era layout (" + ", ".join(legacy) + "); migrate it with the pack's "
-                         "scripts/bootstrap.py --target <project> --preview, then without --preview")
+    refuse_legacy_layout(root)
     files = desired(root)
     links = rule_links(root)
     if not check:
@@ -486,8 +567,6 @@ def _sync_pack(root, *, check, migrate, preview=False, backups=None):
             raise ValueError(f"Unmanaged file would be overwritten: {rel}; keep rules only in {RULES}")
         if ours and rel not in links:
             stale_links.append(rel)
-    old_links = [rel for rel, target in OLD_LINKS.items()
-                 if (root / rel).is_symlink() and str((root / rel).readlink()) == target]
     manifest = {rel: digest(text) for rel, text in files.items() if rel != "AGENTS.md"}
     # Codex runs a command that an execpolicy rule allows (the default decision) outside its sandbox, for everyone who
     # opens the repository and in a run that reads a rule an agent committed earlier; such rules belong in ~/.codex.
@@ -508,7 +587,6 @@ def _sync_pack(root, *, check, migrate, preview=False, backups=None):
     targets[root / STATE] = json_text(manifest)
     targets.update({root / rel: ("symlink", target) for rel, target in {**LINKS, **links}.items()})
     targets.update({root / rel: None for rel in stale_links})
-    targets.update({root / rel: None for rel in old_links})
     if (migrate or check) and legacy_hook.exists() and "CLAUDE_PROJECT_DIR" in legacy_hook.read_text():
         targets[legacy_hook] = None
     planned = preview_changes(root, targets)

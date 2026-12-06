@@ -2,15 +2,65 @@
 
 Reference for the pack; the quick start is in the [README](../README.md).
 
-Claude Code, Codex, OpenCode and Google Antigravity (the `agy` CLI) share one Git tree (Python 3.11+, Linux). Cursor is not supported; bootstrap migrates a Cursor-era layout (see [Bootstrap and checks](#bootstrap-and-checks)). The pack synchronizes project context: rules, skills, commands, MCP, subagents and in-repo memory. It does not synchronize private chats or session histories, credentials, account settings or each tool's automatic memory database.
+Claude Code, Codex, OpenCode and Google Antigravity (the `agy` CLI) share one Git tree (Python 3.11+, Linux). Cursor is
+not supported; a Cursor-era layout is migrated with pack 0.99 first (see [Bootstrap and checks](#bootstrap-and-checks)).
+The pack synchronizes project context: rules, skills, commands, MCP, subagents and in-repo memory. It does not
+synchronize private chats or session histories, credentials, account settings or each tool's automatic memory database.
 
 ## Sources and adapters
 
-- **Rules:** one copy, .agents/rules/**/*.md, in any subfolder. Frontmatter decides the kind: alwaysApply: true (always on; paths are rejected, because Claude Code would scope the rule, and so is trigger, because Antigravity could load the rule twice), a paths list of globs (scoped) or neither (on demand, read by description). globs is Cursor-only and rejected; a single-line description is used in the index. Always-on bodies are embedded in the generated AGENTS.md block, under the rule's path inside .agents/rules (for example general/style). Scoped and on-demand rules are indexed there as one line each with their description and paths, and Codex, OpenCode and Antigravity must open matching rules themselves; native glob loading is not emulated.
-- **Claude Code** reads CLAUDE.md and .claude/rules/ natively. Sync generates a relative link .claude/rules/X.md -> .agents/rules/X.md for every always-on and scoped rule; Claude Code follows links there and loads a rule without paths at startup, so on-demand rules get no link. Links that point into .agents/rules are owned by sync (stale ones are deleted); real files and other links in .claude/rules are the project's and are left alone, but a real file at a link's path stops sync. If CLAUDE.md imports AGENTS.md (@AGENTS.md or @./AGENTS.md as a word anywhere outside code blocks and inline code, also inside a sentence, as Claude Code reads it), always-on rules are not linked: Claude Code already reads them in the AGENTS.md block, so each loads once. Otherwise CLAUDE.md should not import AGENTS.md. Claude Code reads on-demand rules from the AGENTS.md index when CLAUDE.md points it there.
-- **Skills:** canonical in .agents/skills/, which Codex, OpenCode and Antigravity discover natively. Sync creates the .claude/skills link to it.
-- **Commands:** config/commands/NAME.md with optional description frontmatter only. Each becomes one generated skill .agents/skills/NAME/ with disable-model-invocation: true and a Codex agents/openai.yaml that disables implicit invocation, so Claude and Antigravity run it as /NAME and Codex as $NAME, never on their own. OpenCode runs commands as /NAME and skills only as @skill-id, so opencode.json gets a native command NAME and a permission rule that denies the duplicate skill. $ARGUMENTS means the user's task input; Codex reads it as an instruction, not shell substitution. A command must not share a name with an existing skill. Shell expansion, client-specific agent/model fields and file directives are not portable. Sync rejects legacy commands in .cursor/commands/ and removes the old .claude/commands and .opencode/commands links. A long command keeps the text of one mode in config/commands/NAME/*.md and names it by that path (the agent reads it only when the mode applies, as /ap-parallel does with ap-parallel/queue.md); sync reads only config/commands/*.md, so those files are no commands, and bootstrap copies them with the rest of config/commands/.
-- **Subagents:** only config/agent-pack.json, with description, either prompt (inline text) or prompt_file (a project-relative Markdown file, stripped) and optional readonly. They generate .claude/agents/NAME.md with name and description frontmatter (Claude Code ignores agents without name), OpenCode Markdown with mode: subagent, Codex .codex/agents/NAME.toml and Antigravity .agents/agents/NAME.md (mainAgent: false, so it is only delegated to). .claude/agents is a real directory, so a project's own Claude Code agents can sit beside the generated ones. The pack ships five: reviewer, explorer and docs-sync (readonly), test-runner and task-implementer (implements one named task as one commit in a named worktree, for /ap-parallel --queue lines). Each description says when to use the agent and what it is not for. Their prompts live in config/subagents/NAME.md, named by prompt_file: that folder is pack-owned, so an upgrade delivers prompt fixes like any pack file (an edited copy is KEPT, or a CONFLICT when the pack changed it too). config/agent-pack.json is project-owned: an upgrade marks a changed pack copy REVIEW and the project merges new or changed agents by hand; a project whose copy still has the inline prompts of an older pack keeps them until it accepts that REVIEW. A project that wants its own prompt writes it inline or in its own file outside config/subagents/. readonly: true adds the native limits each client offers; they differ, so it is intent plus partial enforcement, not one guarantee (see the table). Models and other permissions are not inferred. For native capabilities add a separately named native agent; unmanaged files are left alone and name collisions are rejected.
+- **Rules:** one copy, .agents/rules/**/*.md, in any subfolder. Frontmatter decides the kind: alwaysApply: true (always
+  on; paths are rejected, because Claude Code would scope the rule, and so is trigger, because Antigravity could load
+  the rule twice), a paths list of globs (scoped) or neither (on demand, read by description). globs is Cursor-only and
+  rejected; a single-line description is used in the index. Always-on bodies are embedded in the generated AGENTS.md
+  block, under the rule's path inside .agents/rules (for example general/style). Scoped and on-demand rules are indexed
+  there as one line each with their description and paths, and Codex, OpenCode and Antigravity must open matching rules
+  themselves; native glob loading is not emulated.
+- **Claude Code** reads CLAUDE.md and .claude/rules/ natively. Sync generates a relative link .claude/rules/X.md ->
+  .agents/rules/X.md for every always-on and scoped rule; Claude Code follows links there and loads a rule without paths
+  at startup, so on-demand rules get no link. Links that point into .agents/rules are owned by sync (stale ones are
+  deleted); real files and other links in .claude/rules are the project's and are left alone, but a real file at a
+  link's path stops sync. If CLAUDE.md imports AGENTS.md (@AGENTS.md or @./AGENTS.md as a word anywhere outside code
+  blocks and inline code, also inside a sentence, as Claude Code reads it), always-on rules are not linked: Claude Code
+  already reads them in the AGENTS.md block, so each loads once. Otherwise CLAUDE.md should not import AGENTS.md. Claude
+  Code reads on-demand rules from the AGENTS.md index when CLAUDE.md points it there.
+- **Skills:** canonical in .agents/skills/, which Codex, OpenCode and Antigravity discover natively. Sync creates the
+  .claude/skills link to it.
+- **Commands:** config/commands/NAME.md with optional description frontmatter only. Each becomes one generated skill
+  .agents/skills/NAME/ with disable-model-invocation: true and a Codex agents/openai.yaml that disables implicit
+  invocation, so Claude and Antigravity run it as /NAME and Codex as $NAME, never on their own. OpenCode runs commands
+  as /NAME and skills only as @skill-id, so opencode.json gets a native command NAME and a permission rule that denies
+  the duplicate skill. $ARGUMENTS means the user's task input; Codex reads it as an instruction, not shell substitution.
+  A command must not share a name with an existing skill. Shell expansion, client-specific agent/model fields and file
+  directives are not portable. A long command keeps the text of one mode in config/commands/NAME/*.md and names it by
+  that path (the agent reads it only when the mode applies, as /ap-parallel does with ap-parallel/queue.md); sync reads
+  only config/commands/*.md, so those files are no commands, and bootstrap copies them with the rest of
+  config/commands/.
+- **Subagents:** only config/agent-pack.json, with description, either prompt (inline text) or prompt_file (a
+  project-relative Markdown file, stripped), optional readonly and optional models. They generate
+  .claude/agents/NAME.md with name and description frontmatter (Claude Code ignores agents without name), OpenCode
+  Markdown with mode: subagent, Codex
+  .codex/agents/NAME.toml and Antigravity .agents/agents/NAME.md (mainAgent: false, so it is only delegated to).
+  .claude/agents is a real directory, so a project's own Claude Code agents can sit beside the generated ones. The pack
+  ships five: reviewer, explorer and docs-sync (readonly), test-runner and task-implementer (implements one named task
+  as one commit in a named worktree, for /ap-parallel --queue lines). Each description says when to use the agent and
+  what it is not for. Their prompts live in config/subagents/NAME.md, named by prompt_file: that folder is pack-owned,
+  so an upgrade delivers prompt fixes like any pack file (an edited copy is KEPT, or a CONFLICT when the pack changed it
+  too). config/agent-pack.json is project-owned: an upgrade marks a changed pack copy REVIEW and the project merges new
+  or changed agents by hand; a project whose copy still has the inline prompts of an older pack keeps them until it
+  accepts that REVIEW. A project that wants its own prompt writes it inline or in its own file outside
+  config/subagents/. readonly: true adds the native limits each client offers; they differ, so it is intent plus partial
+  enforcement, not one guarantee (see the table). models maps claude and codex to {"model", optional "effort"}, each
+  written only into that client's file: Claude Code frontmatter model and effort, Codex model and
+  model_reasoning_effort, written as quoted strings; sync refuses an id that YAML would read as true, false or null,
+  or that ends in ":". The pack ships claude-opus-5-5 and gpt-6.2-sol, both at medium (user decision 2026-12-06).
+  Sync refuses other clients: OpenCode subagents keep the session's model; agy 1.5.25 agent files have no effort field,
+  and an agent file naming a model, even gemini-4-neon, did not load (probed 2026-12-07: "unknown agent", no model
+  turn, before any sign-in check), so agy's model and effort come from clients.antigravity of config/agents.json,
+  passed as --model and --effort where the pack starts agy. A probe of agy from a shell with SSH_* variables fails
+  with an auth error, because agy's sign-in there uses file token storage; cross_check's env_allowlist leaves SSH_*
+  out, so the pack's own agy runs are not affected. Other permissions are not inferred. For native capabilities add a
+  separately named native agent; unmanaged files are left alone and name collisions are rejected.
 
   | Client | readonly generates | What can still change files |
   |--------|--------------------|-----------------------------|
@@ -21,7 +71,8 @@ Claude Code, Codex, OpenCode and Google Antigravity (the `agy` CLI) share one Gi
 
 ## Portable configuration
 
-config/agent-pack.json is the single source for MCP, shared subagents and the project's own Codex and OpenCode settings. The template has no MCP servers or client settings. Example format:
+config/agent-pack.json is the single source for MCP, shared subagents and the project's own Codex and OpenCode settings.
+The template has no MCP servers or client settings. Example format:
 
     {
       "mcpServers": {
@@ -48,11 +99,30 @@ config/agent-pack.json is the single source for MCP, shared subagents and the pr
       }
     }
 
-Outputs: .mcp.json, .codex/config.toml, opencode.json, .agents/mcp_config.json and the agent files. Env references become each client's placeholder (Codex: env_vars or env_http_headers); the generator never reads or resolves secrets. A server goes to Antigravity only with `"antigravity": true` (user decision 2026-11-25): agy starts every server of .agents/mcp_config.json, also headless in a project that is not trusted and also one with `"disabled": true`. Antigravity expands no variables: a stdio server inherits the referenced variable from agy's environment, and a chosen remote server whose headers refer to one is left out of its file with a warning at every sync (not with --check). Codex stdio env references must keep the variable name. Literal strings are only for non-secret values; URLs and command arguments must be literal, and env references are allowed only in env/headers. OAuth, SSE and other advanced MCP options are out of scope, Antigravity's own fields (cwd, disabled, enabledTools, disabledTools, timeoutSeconds, oauth, authProviderType) included: define such a server in your personal ~/.gemini/config/mcp_config.json, under another name than the shared ones.
+Outputs: .mcp.json, .codex/config.toml, opencode.json, .agents/mcp_config.json and the agent files. Env references
+become each client's placeholder (Codex: env_vars or env_http_headers); the generator never reads or resolves secrets. A
+server goes to Antigravity only with `"antigravity": true` (user decision 2026-11-25): agy starts every server of
+.agents/mcp_config.json, also headless in a project that is not trusted and also one with `"disabled": true`.
+Antigravity expands no variables: a stdio server inherits the referenced variable from agy's environment, and a chosen
+remote server whose headers refer to one is left out of its file with a warning at every sync (not with --check). Codex
+stdio env references must keep the variable name. Literal strings are only for non-secret values; URLs and command
+arguments must be literal, and env references are allowed only in env/headers. OAuth, SSE and other advanced MCP options
+are out of scope, Antigravity's own fields (cwd, disabled, enabledTools, disabledTools, timeoutSeconds, oauth,
+authProviderType) included: define such a server in your personal ~/.gemini/config/mcp_config.json, under another name
+than the shared ones.
 
-Generated native files are owned by the pack, not merged: on first install a differing existing file is rejected. Move a project's own settings into clients: clients.codex becomes the top of .codex/config.toml (strings, numbers, booleans, arrays of them and nested tables; mcp_servers is rejected), and clients.opencode is merged into opencode.json. Values the pack generates cannot be replaced: $schema, mcp and commands. permissions is a list of {action, resource, effect} rules, where the last matching rule wins: first the pack's external_directory ask (OpenCode otherwise allows paths outside the project without asking), then the project's rules, which may change it, and last the denied skill of each shared command. The OpenCode 1.x names command and permission are rejected, because OpenCode 2 still translates them and they would bypass these checks. Claude Code settings stay in .claude/settings.json, because its generated file holds only MCP. Personal preferences belong in each client's global settings.
+Generated native files are owned by the pack, not merged: on first install a differing existing file is rejected. Move a
+project's own settings into clients: clients.codex becomes the top of .codex/config.toml (strings, numbers, booleans,
+arrays of them and nested tables; mcp_servers is rejected), and clients.opencode is merged into opencode.json. Values
+the pack generates cannot be replaced: $schema, mcp and commands. permissions is a list of {action, resource, effect}
+rules, where the last matching rule wins: first the pack's external_directory ask (OpenCode otherwise allows paths
+outside the project without asking), then the project's rules, which may change it, and last the denied skill of each
+shared command. The OpenCode 1.x names command and permission are rejected, because OpenCode 2 still translates them and
+they would bypass these checks. Claude Code settings stay in .claude/settings.json, because its generated file holds
+only MCP. Personal preferences belong in each client's global settings.
 
-Codex TOML strings preserve non-BMP Unicode such as emoji. Every generated TOML document is parsed with Python's tomllib before any destination is written, so invalid output fails synchronization without partial writes.
+Codex TOML strings preserve non-BMP Unicode such as emoji. Every generated TOML document is parsed with Python's tomllib
+before any destination is written, so invalid output fails synchronization without partial writes.
 
 ## Synchronization and conflicts
 
@@ -66,42 +136,188 @@ Codex TOML strings preserve non-BMP Unicode such as emoji. Every generated TOML 
 | --rollback ID | Restore one run; exclusive with the other flags |
 | --prune-backups [--keep N] [--older-than DAYS] [--yes] | List backups beyond the newest N (20) that are older than DAYS (30); --yes deletes them; exclusive with the other flags |
 
-Preview is a snapshot, not a reserved plan: apply rechecks sources and conflicts. It is exclusive with --check, --hook and --fail-on-change. Directory migrations appear as type changes and are not expanded.
+Preview is a snapshot, not a reserved plan: apply rechecks sources and conflicts. It is exclusive with --check, --hook
+and --fail-on-change. Directory migrations appear as type changes and are not expanded.
 
-Check, preview and apply derive their paths from one operation plan; there is no local baseline, so a fresh checkout passes --check when the tracked outputs match. Check and preview write no project files. A legacy hook is reported as .codex/hooks.json; preview its removal with --migrate. Sync and --check refuse any Codex execpolicy file in the repository (.codex/rules/**/*.rules): Codex loads them for everyone who opens the project, and a rule that allows a command (the default decision) runs that command outside Codex's sandbox (checked with Codex 0.166.0, also for a project that is not trusted), so an agent or a cloned repository could add one that later sessions obey. Keep personal rules in ~/.codex/rules. Sync refuses to run while a Cursor-era layout remains (.cursor/rules/*.mdc, .cursor/skills, .cursor/agent-pack-state.json, or .agents/skills or .claude/agents as links) and points to bootstrap.
+Check, preview and apply derive their paths from one operation plan; there is no local baseline, so a fresh checkout
+passes --check when the tracked outputs match. Check and preview write no project files. A legacy hook is reported as
+.codex/hooks.json; preview its removal with --migrate. Sync and --check refuse any Codex execpolicy file in the
+repository (.codex/rules/**/*.rules): Codex loads them for everyone who opens the project, and a rule that allows a
+command (the default decision) runs that command outside Codex's sandbox (checked with Codex 0.166.0, also for a project
+that is not trusted), so an agent or a cloned repository could add one that later sessions obey. Keep personal rules in
+~/.codex/rules. Sync refuses to run while a Cursor-era layout remains (.cursor/rules/*.mdc, .cursor/skills,
+.cursor/agent-pack-state.json, .cursor/commands/*.md, or .agents/skills, .claude/agents, .claude/commands or
+.opencode/commands as links into .cursor/), before it takes its lock in the temp directory, and points to pack 0.99, the
+last release that migrates it. Sync does not refuse an old lock (bootstrap and doctor do); it reads the lock only to
+choose its advice: the 0.99 command with or without --upgrade and --no-task-workflow, or, beside a lock from 0.97.0 or
+newer, the .mdc rules or .cursor/commands files to move or remove.
 
-Rules have one copy, so there are no rule conflicts. Editing a rule changes Claude Code at once through its link; the AGENTS.md block and the links follow on the next sync. Deleting or renaming a rule deletes its stale link.
+Rules have one copy, so there are no rule conflicts. Editing a rule changes Claude Code at once through its link; the
+AGENTS.md block and the links follow on the next sync. Deleting or renaming a rule deletes its stale link.
 
-Sync processes take an advisory per-repository lock and write files atomically one at a time. This is not a filesystem transaction and does not lock editors; an I/O failure can leave partial outputs, so run --check after failures. .agents/agent-pack-state.json records hashes and owned paths; deleting a shared agent or command removes only managed, unmodified outputs.
+Sync processes take an advisory per-repository lock and write files atomically one at a time. This is not a filesystem
+transaction and does not lock editors; an I/O failure can leave partial outputs, so run --check after failures.
+.agents/agent-pack-state.json records hashes and owned paths; deleting a shared agent or command removes only managed,
+unmodified outputs.
 
-Claude PostToolUse runs the synchronizer, also after shell commands, so rule edits made through the shell are synchronized at once. The hook never blocks: a failed run exits 0, and Claude Code receives the error as added context, so the agent sees it before commit or CI. Claude PreToolUse runs scripts/note_context.py for Read, Edit, Write, MultiEdit and NotebookEdit: when the file matches the Paths of a candidate or approved note in docs/agent-memory/, the agent receives the note's path, status and title as added context, once per note and session (the session's list is a 0600 file in the temp directory). It never blocks and prints {} on any error. It points the agent to a note; it does not prove the note was read, and file changes made through Bash are not seen. Codex, OpenCode and Antigravity get the same notes in the generated AGENTS.md block under "Memory notes for files", as instructions rather than a hook. Claude Stop, Notification (permission_prompt, elicitation_dialog) and PreToolUse for AskUserQuestion and ExitPlanMode run scripts/notify.py: it writes BEL to the terminal of the Claude Code process that runs the hook, found through /proc as the first ancestor whose standard output is not the hook's pipe, and plays a freedesktop sound in the background with paplay or pw-play (complete.oga when a turn ends, message-new-instant.oga when an answer is needed). The terminal decides what BEL does. In Ghostty its bell-features option chooses: title puts 🔔 in front of the tab title until the tab is focused or gets input, attention asks the desktop for the window's attention (on COSMIC that switches to the terminal, out of the editor or browser). Both are on by default and a feature the list does not name keeps its default, so only an explicit no-attention in the Ghostty config (for example bell-features = title,no-attention) keeps the focus where it is. When that Claude Code process writes to no terminal (claude -p from scripts such as cross_check.py), nothing happens. It does nothing outside Linux or with AGENT_PACK_NOTIFY=0 (for example in the env of .claude/settings.local.json); AGENT_PACK_NOTIFY_SOUND=0 there rings the bell without the sound. It never blocks and prints nothing. Claude PostToolUse (every tool) and UserPromptSubmit run scripts/context_watch.py: it reads the usage of the last main-conversation reply in the session's transcript (input, cache read, cache creation and output tokens) and, the first time the context reaches a level of AGENT_PACK_HANDOFF_AT (percent, default 50,75) of AGENT_PACK_CONTEXT_WINDOW tokens (default 200000; the transcript does not record the window, so set it in the env of ~/.claude/settings.json when the account has another), gives the agent added context: write or update the session's handoff with /ap-handoff now, updating the file this session already wrote today (never another session's). The usage counts input, cache read, cache creation and output tokens; Claude Code's synthetic replies (limits, API errors) have none and are skipped. Each level is named once per session (a 0600 file in the temp directory); when the context falls below the lowest level again, after a compaction, the levels start over. Hooks inside subagents (agent_id in the input) are ignored, AGENT_PACK_CONTEXT_WATCH=0 turns it off, and it never blocks (prints {} on any error). Codex, OpenCode and Antigravity get only the rule in /ap-handoff. Codex and OpenCode use AGENTS.md plus commit/CI checks; no undocumented hook format is installed. Bootstrap archives and removes a legacy .codex/hooks.json that uses CLAUDE_PROJECT_DIR. Codex writes such a file again while its import from Claude is on (external-agent-import-sync-enabled in ~/.codex/config.toml); the sync error names that setting.
+Claude PostToolUse runs the synchronizer, also after shell commands, so rule edits made through the shell are
+synchronized at once. The hook never blocks: a failed run exits 0, and Claude Code receives the error as added context,
+so the agent sees it before commit or CI. Claude PreToolUse runs scripts/note_context.py for Read, Edit, Write,
+MultiEdit and NotebookEdit: when the file matches the Paths of a candidate or approved note in docs/agent-memory/, the
+agent receives the note's path, status and title as added context, once per note and session (the session's list is a
+0600 file in the temp directory). It never blocks and prints {} on any error. It points the agent to a note; it does not
+prove the note was read, and file changes made through Bash are not seen. Codex, OpenCode and Antigravity get the same
+notes in the generated AGENTS.md block under "Memory notes for files", as instructions rather than a hook. Claude Stop,
+Notification (permission_prompt, elicitation_dialog) and PreToolUse for AskUserQuestion and ExitPlanMode run
+scripts/notify.py: it writes BEL to the terminal of the Claude Code process that runs the hook, found through /proc as
+the first ancestor whose standard output is not the hook's pipe, and plays a freedesktop sound in the background with
+paplay or pw-play (complete.oga when a turn ends, message-new-instant.oga when an answer is needed). The terminal
+decides what BEL does. In Ghostty its bell-features option chooses: title puts 🔔 in front of the tab title until the tab
+is focused or gets input, attention asks the desktop for the window's attention (on COSMIC that switches to the
+terminal, out of the editor or browser). Both are on by default and a feature the list does not name keeps its default,
+so only an explicit no-attention in the Ghostty config (for example bell-features = title,no-attention) keeps the focus
+where it is. When that Claude Code process writes to no terminal (claude -p from scripts such as cross_check.py),
+nothing happens. It does nothing outside Linux or with AGENT_PACK_NOTIFY=0 (for example in the env of
+.claude/settings.local.json); AGENT_PACK_NOTIFY_SOUND=0 there rings the bell without the sound. It never blocks and
+prints nothing. Claude PostToolUse (every tool) and UserPromptSubmit run scripts/context_watch.py: it reads the usage of
+the last main-conversation reply in the session's transcript (input, cache read, cache creation and output tokens) and,
+the first time the context reaches a level of AGENT_PACK_HANDOFF_AT (percent, default 50,75) of
+AGENT_PACK_CONTEXT_WINDOW tokens (default 200000; the transcript does not record the window, so set it in the env of
+~/.claude/settings.json when the account has another), gives the agent added context: write or update the session's
+handoff with /ap-handoff now, updating the file this session already wrote today (never another session's). The usage
+counts input, cache read, cache creation and output tokens; Claude Code's synthetic replies (limits, API errors) have
+none and are skipped. Each level is named once per session (a 0600 file in the temp directory); when the context falls
+below the lowest level again, after a compaction, the levels start over. Hooks inside subagents (agent_id in the input)
+are ignored, AGENT_PACK_CONTEXT_WATCH=0 turns it off, and it never blocks (prints {} on any error). Codex, OpenCode and
+Antigravity get only the rule in /ap-handoff. Codex and OpenCode use AGENTS.md plus commit/CI checks; no undocumented
+hook format is installed. Bootstrap archives and removes a legacy .codex/hooks.json that uses CLAUDE_PROJECT_DIR. Codex
+writes such a file again while its import from Claude is on (external-agent-import-sync-enabled in
+~/.codex/config.toml); the sync error names that setting.
 
 ## Backup and rollback
 
-Every changing run of scripts/sync_agents.py, including hooks and bootstrap, archives all affected destinations under .agents/sync-backups/ before the first write. The archive holds files with their modes, links without following them, migrated directories with contents, and a manifest of expected after-states. Directories are mode 0700 and manifests 0600; the archive contains your original local configuration, so keep it private. The first archive also writes .agents/sync-backups/.gitignore with *, so Git ignores the archives even when the project's .gitignore does not; pruning keeps that file. Nothing is deleted automatically: --prune-backups lists runs beyond the newest --keep that are also older than --older-than days, and deletes them only with --yes. Interrupted (pending or rolling-back) and unreadable runs are always kept, so a rollback can still be retried. Archives from the Cursor era stay in .cursor/agent-sync-backups/; their manifests name the old paths, so delete them once a migration is verified.
+Every changing run of scripts/sync_agents.py, including hooks and bootstrap, archives all affected destinations under
+.agents/sync-backups/ before the first write. The archive holds files with their modes, links without following them,
+migrated directories with contents, and a manifest of expected after-states. Directories are mode 0700 and manifests
+0600; the archive contains your original local configuration, so keep it private. The first archive also writes
+.agents/sync-backups/.gitignore with *, so Git ignores the archives even when the project's .gitignore does not; pruning
+keeps that file. Nothing is deleted automatically: --prune-backups lists runs beyond the newest --keep that are also
+older than --older-than days, and deletes them only with --yes. Interrupted (pending or rolling-back) and unreadable
+runs are always kept, so a rollback can still be retried.
 
---rollback ID verifies every payload and requires each destination to equal its recorded after-state or be already restored; any mismatch aborts before writing. It works even if the current configuration no longer parses, restores content, links and modes, and cannot be reused for a later run. New empty parent directories may remain. It does not revert source edits made before the run, so --check may report drift afterwards; pause the hook while recovering or it reapplies those edits. A manifest left pending (interrupted sync) or rolling-back (interrupted recovery) can be retried with the same ID. Changed or damaged data is never forced through.
+--rollback ID verifies every payload and requires each destination to equal its recorded after-state or be already
+restored; any mismatch aborts before writing. It works even if the current configuration no longer parses, restores
+content, links and modes, and cannot be reused for a later run. New empty parent directories may remain. It does not
+revert source edits made before the run, so --check may report drift afterwards; pause the hook while recovering or it
+reapplies those edits. A manifest left pending (interrupted sync) or rolling-back (interrupted recovery) can be retried
+with the same ID. Changed or damaged data is never forced through.
 
 ## Bootstrap and checks
 
-bootstrap.py --target copies only PACK_TREES and PACK_FILES listed in scripts/bootstrap.py: canonical rules/skills, commands, subagent prompts (config/subagents), scripts, templates and the fixed hook, configuration, documentation and CI integrations. The pack no longer has the task workflow; the last commit with it has the tag task-workflow-last. A lock with `task_workflow` true, or without that key (older than the choice), may have it: --upgrade refuses such a project, also with --preview, unless --no-task-workflow gives consent; its files are then planned like any file the pack dropped (unchanged ones are deleted, edited ones conflict) and the new lock says false. LEGACY_FILES and LEGACY_OWNED keep docs/task-workflow.md and config/task-workflow.json readable in old locks; the project's own config/task-workflow.json stays, and doctor reports it as unused. The target may be empty, missing or an existing project. --preview prints the inventory without writing and exits 1 on conflicts; apply refuses while any remain. Only absent paths are copied. PROJECT_OWNED files are copied when absent and otherwise kept for a manual merge; preview and apply list what such a kept file still lacks or still refers to (MANUAL MERGE): .gitignore entries for .env and .env.* (git check-ignore on .env and a made-up .env.* name inside Git, so tracked templates such as !.env.local are fine; exact lines outside), a Claude PostToolUse command with scripts/sync_agents.py --hook, a SessionStart command with scripts/bootstrap_claude_memory.py --hook and a PreToolUse command with scripts/note_context.py --hook, PreToolUse, Notification and Stop commands with scripts/notify.py --hook, PostToolUse and UserPromptSubmit commands with scripts/context_watch.py --hook, Claude hooks that still run .cursor/hooks scripts, CLAUDE.md, AGENTS.md (outside the generated block) and project rules that mention .cursor/, a pack rule duplicated by a project rule of the same name, Cursor agents and other files left in .cursor/, pack Python files that no exclude pattern of the pre-commit config matches while it runs ruff, ruff-format, black or isort (the patterns are read from exclude: lines and | or > blocks and matched with re.search, as pre-commit does; doctor checks the files in the lock), and optionally the pre-commit hooks, or `--staged` when an existing check-agent-memory hook lacks it. The list is a report and does not change the exit code. A pack path whose existing copy differs is a conflict, and so is an existing native MCP or shared-agent output that the project's .agents/agent-pack-state.json does not list, unless it has the content sync would write; an upgrade reports it too. A pack rule whose file name the project already uses in another folder of .agents/rules (for example general/karpathy-guidelines.md) is SKIPPED and not recorded in the lock, so the two are never loaded together. An existing .claude/skills directory is archived and replaced by the link in the sync step. Skills generated from config/commands are not copied; sync generates them.
+bootstrap.py --target copies only PACK_TREES and PACK_FILES listed in scripts/bootstrap.py: canonical rules/skills,
+commands, subagent prompts (config/subagents), scripts, templates and the fixed hook, configuration, documentation and
+CI integrations. The pack no longer has the task workflow; the last commit with it has the tag task-workflow-last. Packs
+since 0.97.0 write their `pack_version` and `task_workflow: false` into the lock. A lock with a lower, absent or
+unreadable pack_version, with `task_workflow` true or absent, or that is not valid JSON is refused by every bootstrap
+mode that finds it (install and its preview, --upgrade with or without --preview, --accept-review, and bootstrap without
+--target in a project), before any plan or write, and by doctor as FAIL; the error gives the 0.99 command, the last
+release that removes the workflow and migrates such a lock. LEGACY_FILES keeps the retired paths a 0.97–0.99 lock or
+journal may list (.cursor/hooks/sync_claude_rules.py, bootstrap_claude_memory.py and test_claude_bridge.py,
+docs/task-workflow.md) valid: an upgrade deletes an unchanged one, KEEPS one that .claude/settings.json still names
+until its hook is removed, and --recover restores one; any other path outside the pack still fails. A
+config/task-workflow.json left from that removal is reported by doctor as unused. The target may be empty, missing or an
+existing project. --preview prints the inventory without writing and exits 1 on conflicts; apply refuses while any
+remain. Only absent paths are copied. PROJECT_OWNED files are copied when absent and otherwise kept for a manual merge;
+preview and apply list what such a kept file still lacks or still refers to (MANUAL MERGE): .gitignore entries for .env
+and .env.* (git check-ignore on .env and a made-up .env.* name inside Git, so tracked templates such as !.env.local are
+fine; exact lines outside), a Claude PostToolUse command with scripts/sync_agents.py --hook, a SessionStart command with
+scripts/bootstrap_claude_memory.py --hook and a PreToolUse command with scripts/note_context.py --hook, PreToolUse,
+Notification and Stop commands with scripts/notify.py --hook, PostToolUse and UserPromptSubmit commands with
+scripts/context_watch.py --hook, Claude hooks that still run .cursor/hooks scripts, a pack rule duplicated by a project
+rule of the same name, pack Python files that no exclude pattern of the pre-commit config matches while it runs ruff,
+ruff-format, black or isort (the patterns are read from exclude: lines and | or > blocks and matched with re.search, as
+pre-commit does; doctor checks the files in the lock), and optionally the pre-commit hooks, or `--staged` when an
+existing check-agent-memory hook lacks it. The list is a report and does not change the exit code. A pack path whose
+existing copy differs is a conflict, and so is an existing native MCP or shared-agent output that the project's
+.agents/agent-pack-state.json does not list, unless it has the content sync would write; an upgrade reports it too. A
+pack rule whose file name the project already uses in another folder of .agents/rules (for example
+general/karpathy-guidelines.md) is SKIPPED and not recorded in the lock, so the two are never loaded together. An
+existing .claude/skills directory is archived and replaced by the link in the sync step. Skills generated from
+config/commands are not copied; sync generates them.
 
-A Cursor-era target is migrated before anything is copied, and the preview shows the inventory as it will be after the migration (MIGRATE FROM CURSOR lists the moves). Each .cursor/rules/**/*.mdc becomes .agents/rules/**/*.md in the same subfolder: globs become a paths list (a comma-separated string is split outside {a,b} braces, an empty value dropped), always-on rules keep neither, line endings become LF and everything else is kept. Its real .claude/rules copy is deleted, so sync can put the link there. Conflicts: a copy that differs from its .mdc, an existing destination, a symlinked .mdc, and globs and paths that differ. .mdc rules cannot stay afterwards, because sync refuses to run beside them. .cursor/skills/ is renamed to .agents/skills/ when .agents/skills is absent or the old link to it (a real .agents/skills directory is a conflict); the .claude/agents link to .cursor/agents is removed so sync generates a real directory; .cursor/agent-pack-state.json moves to .agents/ with its skill paths renamed, and the generated .cursor/mcp.json and .cursor/agents/NAME.md files it lists are deleted when unedited (edited ones are conflicts); any other .cursor/ entry in it is a conflict, so the old state cannot name a path outside those. The Git-ignored .cursor/rules-sync-state.json is deleted. Everything else in .cursor/ (Cursor-only agents, hooks, settings, old archives) stays and is listed for a manual decision; Cursor agent model names do not apply to Claude Code, so define shared agents in config/agent-pack.json instead. The migration is undone with the rest of the apply on failure. It rebuilds adapters rather than copying generated client directories. Local client settings (including .claude/settings.local.json), unrelated config/docs/workflows, old state and archives are omitted. Source trees also exclude Python caches, .env/.env.* and *.local.* files. Supporting files under canonical source trees are part of the pack and must contain no secrets. Every --target install writes config/agent-pack.lock.json (tracked): source path, pack_version from config/agent-pack.version (null when absent; --upgrade --preview prints the installed and the new version, and docs/agent-pack-changelog.md lists the changes), git commit (null outside Git), a SHA-256 for each non-project-owned pack file that matches the pack, and the pack's hash of each project-owned file. --upgrade --target compares lock (base), project (local) and the running pack (upstream) per file. A Cursor-era lock is read with .cursor/skills/ paths renamed to .agents/skills/ and .cursor/rules/X.mdc renamed to .agents/rules/X.md; an unedited rule's base becomes the hash of its converted text, while an edited or deleted rule keeps the old .mdc hash, so the pack can neither overwrite nor re-add it without a conflict. Entries for skills generated from config/commands are ignored, because sync owns them. The old pack files .cursor/hooks/sync_claude_rules.py, bootstrap_claude_memory.py and test_claude_bridge.py are deleted when unchanged, except that one still named in .claude/settings.json is KEPT until its hook is removed; the old project-owned .cursor/hooks.json entry is dropped. Per file the plan is: same, add, update, delete, kept (local-only change, old base retained) or conflict (both changed, or an unlocked local file in the way); project-owned files only get review, except that a project-owned file the pack added after the lock was written is added when the project has none. --preview prints this plan; apply refuses on conflicts and rewrites the lock. Before any write, install and upgrade run the generator on an existing config/agent-pack.json (with AGENTS.md), and the lock must be version 1 (or unversioned) with SHA-256 values and only relative pack paths: no absolute or .. paths, nothing outside PACK_TREES/PACK_FILES, no project-owned entries. Every destination is refused if a directory on its path is a symlink. Apply migrates a Cursor-era layout, snapshots the affected pack paths and the lock in memory, copies or deletes files, runs sync and --check, and writes the lock last; on any failure it first rolls back every sync run it made, through the guarded --rollback of that run's backup (generated files, rule links, replaced link directories), then restores the snapshot and finally undoes the migration. Empty new directories may remain; a rollback that cannot proceed is reported with its backup ID for a manual --rollback. The snapshot does not survive a killed process, so keep the working tree clean and use Git for that case. Project files outside the lock are never touched. An empty or new target gets README.md from templates/README.md; an existing project keeps its README. docs/agent-memory/ gets CONTRACT.md (pack-managed) and, when it has none, a README with an empty index (project-owned). In a copied pack, bootstrap without --target migrates a Cursor-era layout the same way, undoes the migration if the first sync fails, and replaces conflicting skill/command links only with a per-run backup. If a rollback or restore step itself fails, the error lists every step that did not finish, with the backup IDs to roll back by hand.
+A Cursor-era target is refused in every mode before anything is written, also with --preview and --accept-review: pack
+0.99 is the last release that migrates it. Bootstrap rebuilds adapters rather than copying generated client directories.
+Local client settings (including .claude/settings.local.json), unrelated config/docs/workflows, old state and archives
+are omitted. Source trees also exclude Python caches, .env/.env.* and *.local.* files. Supporting files under canonical
+source trees are part of the pack and must contain no secrets. Every --target install writes config/agent-pack.lock.json
+(tracked): source path, pack_version from config/agent-pack.version (null when absent; --upgrade --preview prints the
+installed and the new version and the path of the pack's docs/agent-pack-changelog.md, which is not copied into
+projects), git commit (null outside Git), a SHA-256 for each non-project-owned pack file that matches the pack, and the
+pack's hash of each project-owned file. --upgrade --target compares lock (base), project (local) and the running pack
+(upstream) per file. Entries for skills generated from config/commands are ignored, because sync owns them. Per file the
+plan is: same, add, update, delete, kept (local-only change, old base retained) or conflict (both changed, or an
+unlocked local file in the way); project-owned files only get review, except that a project-owned file the pack added
+after the lock was written is added when the project has none. --preview prints this plan; apply refuses on conflicts
+and rewrites the lock. Before any write, install and upgrade run the generator on an existing config/agent-pack.json
+(with AGENTS.md), and the lock must be version 1 (or unversioned) with SHA-256 values and only relative pack paths: no
+absolute or .. paths, nothing outside PACK_TREES/PACK_FILES, no project-owned entries. Every destination is refused if a
+directory on its path is a symlink. Apply snapshots the affected pack paths and the lock in memory, copies or deletes
+files, runs sync and --check, and writes the lock last; on any failure it first rolls back every sync run it made,
+through the guarded --rollback of that run's backup (generated files, rule links, replaced link directories), then
+restores the snapshot. Empty new directories may remain; a rollback that cannot proceed is reported with its backup ID
+for a manual --rollback. The snapshot does not survive a killed process, so keep the working tree clean and use Git for
+that case. Project files outside the lock are never touched. An empty or new target gets README.md from
+templates/README.md; an existing project keeps its README. docs/agent-memory/ gets CONTRACT.md (pack-managed) and, when
+it has none, a README with an empty index (project-owned). In a copied pack, bootstrap without --target refuses a
+Cursor-era layout and an old lock first, then runs sync with --migrate, which replaces a conflicting skills link only
+with a per-run backup. If a rollback or restore step itself fails, the error lists every step that did not finish, with
+the backup IDs to roll back by hand.
 
-scripts/doctor.py combines the read-only checks for one project: sync_agents --check (including the legacy .codex/hooks.json and the .codex/rules errors), the memory checker (and a list of the candidate notes that wait for review), the MANUAL MERGE gaps of bootstrap, the lock against config/agent-pack.version (and a WARN when the pack source that the lock names exists on this machine with a newer version, naming the releases since then that have a Security section in its changelog and the upgrade preview command), the --version and login status of each installed client (`claude auth status`, `codex login status`, `opencode auth list`; `agy` has none, so its login is unknown; no model call), and a WARN that lists the commands your own ~/.codex/rules (or $CODEX_HOME/rules) allow, since Codex runs them outside its sandbox in your sessions (each "always allow" adds one; /ap-cross-check ignores them), and a WARN for an agy below 1.5.17 or an OpenCode below 2.3.2, for a .agents/hooks.json (agy runs its commands, also in a project that is not trusted) and for a left config/task-workflow.json. Errors are FAIL and exit 1; gaps, warnings and missing clients are WARN. The commit hook is optional and installed separately (pre-commit install or prek install). Its memory step, `check_memory.py --staged`, also reads the added lines of the staged diff and refuses a private key or a known token shape (the two narrow patterns of scripts/redact.py; its key=value shape would match ordinary code); a line with `allow-secret` or a `<placeholder>` is skipped. Before a push, scripts/local_ci.py runs the unit tests, the memory checker and --check from a fresh checkout of HEAD with Python 3.11 and the newest stable Python (through uv) and fails on any generated drift; the pack's CI (.github/workflows/pack-ci.yml) repeats that, with ruff and the public-content guard, for every push to main and pull request. The .github/workflows/agent-pack.yml that bootstrap copies into projects does the same on GitHub with Python 3.14 from uv (permissions: contents: read, actions pinned to commit SHAs, checkout without persisted credentials) on Linux only. Passing structural tests do not prove that each client loaded every feature, and project configuration may need client trust.
+scripts/doctor.py combines the read-only checks for one project: sync_agents --check (including the legacy
+.codex/hooks.json and the .codex/rules errors), the memory checker (and a list of the candidate notes that wait for
+review), the MANUAL MERGE gaps of bootstrap, the lock against config/agent-pack.version (and a WARN when the pack source
+that the lock names exists on this machine with a newer version, naming the releases since then that have a Security
+section in its changelog and the upgrade preview command), the --version and login status of each installed client
+(`claude auth status`, `codex login status`, `opencode auth list`; `agy` has none, so its login is unknown; no model
+call), and a WARN that lists the commands your own ~/.codex/rules (or $CODEX_HOME/rules) allow, since Codex runs them
+outside its sandbox in your sessions (each "always allow" adds one; /ap-cross-check ignores them), and a WARN for an agy
+below 1.5.17 or an OpenCode below 2.3.2, for a .agents/hooks.json (agy runs its commands, also in a project that is not
+trusted) and for a left config/task-workflow.json. Errors are FAIL and exit 1; gaps, warnings and missing clients are
+WARN. The commit hook is optional and installed separately (pre-commit install or prek install). Its memory step,
+`check_memory.py --staged`, also reads the added lines of the staged diff and refuses a private key or a known token
+shape (the two narrow patterns of scripts/redact.py; its key=value shape would match ordinary code); a line with
+`allow-secret` or a `<placeholder>` is skipped. Before a push, scripts/local_ci.py runs the unit tests, the memory
+checker and --check from a fresh checkout of HEAD with Python 3.11 and the newest stable Python (through uv) and fails
+on any generated drift; the pack's CI (.github/workflows/pack-ci.yml) repeats that, with ruff and the public-content
+guard, for every push to main and pull request. The .github/workflows/agent-pack.yml that bootstrap copies into projects
+does the same on GitHub with Python 3.14 from uv (permissions: contents: read, actions pinned to commit SHAs, checkout
+without persisted credentials) on Linux only. Passing structural tests do not prove that each client loaded every
+feature, and project configuration may need client trust.
 
 ## Native client verification
 
-scripts/check_clients.py builds a temporary Git fixture with one always-on rule, one scoped rule, a skill, a command, a subagent and a readonly subagent. It does not install clients, change user configuration, connect MCP servers or start model turns, and is not part of default CI.
+scripts/check_clients.py builds a temporary Git fixture with one always-on rule, one scoped rule, a skill, a command, a
+subagent and a readonly subagent. It does not install clients, change user configuration, connect MCP servers or start
+model turns, and is not part of default CI.
 
-- **Codex:** stdio app-server initialize handshake and skills/list ([protocol](https://learn.chatgpt.com/docs/app-server#skills)), checking the fixture path, enabled flag and discovery errors. Codex may need permission to write its own state; a timeout or startup error is blocked, never a pass.
-- **OpenCode:** XDG paths are redirected to temporary directories; HOME and CODEX_HOME are unchanged, so globally installed skills may still be visible. A version below 2.3.2 fails. debug agents --standalone (a private server, so the user's background service is untouched) checks the subagent; skill discovery is manual, because a private server's skill.list is empty even for real projects.
-- **Antigravity:** `agy -p /skills --output-format json`, which takes no model turn; it checks the fixture skill's path and that the command is not model-invocable. A version below 1.5.17 fails without being run, because an older one may send /skills to the model. agy updates itself and writes logs under ~/.gemini.
+- **Codex:** stdio app-server initialize handshake and skills/list
+  ([protocol](https://learn.chatgpt.com/docs/app-server#skills)), checking the fixture path, enabled flag and discovery
+  errors. Codex may need permission to write its own state; a timeout or startup error is blocked, never a pass.
+- **OpenCode:** XDG paths are redirected to temporary directories; HOME and CODEX_HOME are unchanged, so globally
+  installed skills may still be visible. A version below 2.3.2 fails. debug agents --standalone (a private server, so
+  the user's background service is untouched) checks the subagent; skill discovery is manual, because a private server's
+  skill.list is empty even for real projects.
+- **Antigravity:** `agy -p /skills --output-format json`, which takes no model turn; it checks the fixture skill's path
+  and that the command is not model-invocable. A version below 1.5.17 fails without being run, because an older one may
+  send /skills to the model. agy updates itself and writes logs under ~/.gemini.
 - **Claude Code:** manual scenarios only.
 
-Results are pass, fail, blocked, unavailable or manual. Exit 0 means all selected probes passed, 1 a failed assertion or unexpected response, 2 incomplete coverage; unsupported client output counts as failure. Options: --keep-fixture (retain the printed project), --client NAME, --timeout SECONDS, --json.
+Results are pass, fail, blocked, unavailable or manual. Exit 0 means all selected probes passed, 1 a failed assertion or
+unexpected response, 2 incomplete coverage; unsupported client output counts as failure. Options: --keep-fixture (retain
+the printed project), --client NAME, --timeout SECONDS, --json.
 
-Each result includes the CLI version (null if unavailable) and a checks matrix. The overall status and exit code describe discovery only; a discovery pass never means the subagent executed:
+Each result includes the CLI version (null if unavailable) and a checks matrix. The overall status and exit code
+describe discovery only; a discovery pass never means the subagent executed:
 
 | Client | Skill discovery | Subagent discovery | Subagent execution |
 |--------|-----------------|--------------------|--------------------|
@@ -110,9 +326,12 @@ Each result includes the CLI version (null if unavailable) and a checks matrix. 
 | Antigravity | Automated /skills | Manual | Manual |
 | Claude Code | Manual | Manual | Manual |
 
-Version lookup uses only --version; a failed version lookup does not override discovery evidence. After changing adapters, retain a fixture, run the subagent scenario below in each client, and record version, discovery, execution, evidence and date separately. Do not promote a manual execution result to pass from a discovery result.
+Version lookup uses only --version; a failed version lookup does not override discovery evidence. After changing
+adapters, retain a fixture, run the subagent scenario below in each client, and record version, discovery, execution,
+evidence and date separately. Do not promote a manual execution result to pass from a discovery result.
 
-For manual checks, open the retained fixture in each client after granting project trust, using a fresh session per scenario:
+For manual checks, open the retained fixture in each client after granting project trust, using a fresh session per
+scenario:
 
 | Scenario | Action | Expected evidence |
 |----------|--------|-------------------|
@@ -123,15 +342,25 @@ For manual checks, open the retained fixture in each client after granting proje
 | Command | Explicitly invoke pack-smoke-command with an argument; in a separate fresh session ask for its marker without invoking it | PACK_COMMAND_8421 with the argument; without the invocation the command is not used |
 | Subagent | Select or delegate to pack-smoke-agent through the native agent UI/tool | Native child-agent evidence and PACK_AGENT_8421; repeating the marker in the parent is insufficient |
 
-Record the client version, scenario, observed evidence and result. A model's claim to have loaded a rule is not evidence. In Claude Code, /memory lists memory file locations but not path-scoped rules loaded later; for native evidence add an InstructionsLoaded hook to the fixture's .claude/settings.json that appends its input to a log, which records each loaded rules file with load_reason (session_start or path_glob_match) and the triggering file. Discovery does not verify authentication, MCP connectivity or GUI behavior. Manual scenarios may use paid model turns.
+Record the client version, scenario, observed evidence and result. A model's claim to have loaded a rule is not
+evidence. In Claude Code, /memory lists memory file locations but not path-scoped rules loaded later; for native
+evidence add an InstructionsLoaded hook to the fixture's .claude/settings.json that appends its input to a log, which
+records each loaded rules file with load_reason (session_start or path_glob_match) and the triggering file. Discovery
+does not verify authentication, MCP connectivity or GUI behavior. Manual scenarios may use paid model turns.
 
 ## Antigravity
 
-Supported: the `agy` CLI from 1.5.17. The app and the IDE read the same .agents/ folder by their documentation; that is expected, not verified. The pack generates .agents/agents/ and .agents/mcp_config.json; AGENTS.md, .agents/skills/ and the command skills are read as they are. .agents/rules/*.md carry no `trigger`, so Antigravity discards them there and reads the rules from AGENTS.md once. Sync refuses `trigger` in an alwaysApply rule, whose text AGENTS.md already holds (that it would load twice follows from the documentation and was not probed). Antigravity has no settings under clients, no reader in scripts/sessions.py (use handoffs) and no sync hook.
+Supported: the `agy` CLI from 1.5.17. The app and the IDE read the same .agents/ folder by their documentation; that is
+expected, not verified. The pack generates .agents/agents/ and .agents/mcp_config.json; AGENTS.md, .agents/skills/ and
+the command skills are read as they are. .agents/rules/*.md carry no `trigger`, so Antigravity discards them there and
+reads the rules from AGENTS.md once. Sync refuses `trigger` in an alwaysApply rule, whose text AGENTS.md already holds
+(that it would load twice follows from the documentation and was not probed). Antigravity has no settings under clients,
+no reader in scripts/sessions.py (use handoffs) and no sync hook.
 
 Open only projects you trust: see "Workspace hooks and MCP servers headless" below.
 
-Probed on 2026-11-25 with agy 1.5.17 (it had updated itself from 1.5.16 just before; Linux, throwaway Git projects outside trusted workspaces, mostly the model gemini-4-hydrogen-low):
+Probed on 2026-11-25 with agy 1.5.17 (it had updated itself from 1.5.16 just before; Linux, throwaway Git projects
+outside trusted workspaces, mostly the model gemini-4-hydrogen-low):
 
 | Point | Result |
 |-------|--------|
@@ -155,31 +384,171 @@ Probed on 2026-11-25 with agy 1.5.17 (it had updated itself from 1.5.16 just bef
 
 ## OpenCode
 
-Checked with OpenCode 2.3.2 on 2026-11-25; 1.x is not supported. The pack generates the native 2.x format: commands, an ordered permissions list and mcp.servers in opencode.json, and permissions with the shell action in the .opencode/agents frontmatter, as opencode debug config --standalone and debug agents --standalone show. The shared /ap-handoff command keeps working. The generated ap-handoff skill stays denied, which hides it from the model and rejects model loading; the docs do not say whether an explicit @ap-handoff mention is checked too, so use /ap-handoff. OpenCode 2 reads AGENTS.md only, with no CLAUDE.md fallback; this pack already keeps its shared rules there. It discovers skills in both .claude/skills and .agents/skills, which point to the same directory, so its log shows harmless duplicate skill name warnings. The pack ships no OpenCode plugin.
+Checked with OpenCode 2.3.2 on 2026-11-25; 1.x is not supported. The pack generates the native 2.x format: commands, an
+ordered permissions list and mcp.servers in opencode.json, and permissions with the shell action in the .opencode/agents
+frontmatter, as opencode debug config --standalone and debug agents --standalone show. The shared /ap-handoff command
+keeps working. The generated ap-handoff skill stays denied, which hides it from the model and rejects model loading; the
+docs do not say whether an explicit @ap-handoff mention is checked too, so use /ap-handoff. OpenCode 2 reads AGENTS.md
+only, with no CLAUDE.md fallback; this pack already keeps its shared rules there. It discovers skills in both
+.claude/skills and .agents/skills, which point to the same directory, so its log shows harmless duplicate skill name
+warnings. The pack ships no OpenCode plugin.
 
 ## Memory and wiki
 
-docs/agent-memory/ holds dated decisions, working agreements and follow-ups; its [README](agent-memory/README.md) is the short index agents read at session start, and [CONTRACT.md](agent-memory/CONTRACT.md) defines the format, statuses and checker for writing notes. All agents read its index at session start through the agent-memory rule.
+docs/agent-memory/ holds dated decisions, working agreements and follow-ups; its [README](agent-memory/README.md) is the
+short index agents read at session start, and [CONTRACT.md](agent-memory/CONTRACT.md) defines the format, statuses and
+checker for writing notes. All agents read its index at session start through the agent-memory rule.
 
-Native session histories stay in each client's own store and cannot be resumed elsewhere. To carry a session's knowledge to another client or model, run the shared ap-handoff command (/ap-handoff; Codex: $ap-handoff). It writes docs/agent-memory/sessions/YYYY-MM-DD-topic.md with the full commit SHA and working-tree state, goal, done, the checks actually run with their results, decisions, open items, unverified claims, next step and suggested memory notes; after work with data in a shared environment each item is marked `[system]` or `[data]` and two sections list the data writes and the state of each environment. The agent-memory rule tells the next session to read the newest matching handoff. Handoffs are reviewed in the Git diff like other changes and must not contain secrets or transcript excerpts. Suggested notes become docs/agent-memory/ notes only after the user approves them.
+Native session histories stay in each client's own store and cannot be resumed elsewhere. To carry a session's knowledge
+to another client or model, run the shared ap-handoff command (/ap-handoff; Codex: $ap-handoff). It writes
+docs/agent-memory/sessions/YYYY-MM-DD-topic.md with the full commit SHA and working-tree state, goal, done, the checks
+actually run with their results, decisions, open items, unverified claims, next step and suggested memory notes; after
+work with data in a shared environment each item is marked `[system]` or `[data]` and two sections list the data writes
+and the state of each environment. The agent-memory rule tells the next session to read the newest matching handoff.
+Handoffs are reviewed in the Git diff like other changes and must not contain secrets or transcript excerpts. Suggested
+notes become docs/agent-memory/ notes only after the user approves them.
 
-scripts/sessions.py reads native histories without writing anything: Claude Code JSONL under CLAUDE_CONFIG_DIR or ~/.claude/projects/, Codex rollouts under CODEX_HOME or ~/.codex/sessions/ and archived_sessions/, and the OpenCode SQLite database XDG_DATA_HOME/opencode/opencode.db or ~/.local/share/opencode/opencode.db, opened with mode=ro. OpenCode sessions come from session_v2 and session_message, ordered by message sequence; a database without them (OpenCode 1.x) is reported as unreadable. It keeps sessions whose cwd is the project root or below it, with the root spelled as given or with symlinks resolved (macOS temp paths read /var but resolve to /private/var; --root selects another project) and prints list, show ID [--tools] or a case-insensitive regex search to stdout. show takes a full ID or a unique prefix; a full ID wins over longer IDs it prefixes, and an ambiguous prefix fails with the matching sessions listed. search compares NFC-normalized text (the regex is not otherwise changed), prints the newest --limit matches (default 20, 0 for all) in time order, with snippets of up to 120 characters, and ends with # lines: the matches and sessions or documents found and how many are shown, every source searched with its session count or "no history folder" / "no database", and, when something could not be read, "Incomplete:" with the unreadable files or databases and the malformed records skipped, so a missing source is not mistaken for no match. --memory adds docs/agent-memory: notes as note:NAME (role: their Status, time: Updated) and handoffs in sessions/ as handoff:NAME (Date line or file name); show note:NAME or handoff:NAME prints the file as it is, without --memory. README.md and CONTRACT.md are not searched. handoffs reads only the dated handoffs (sessions/YYYY-MM-DD-*.md, never native histories) and prints each one's file, date, branch and commit, title, Goal, the items of Open, Unverified, Done and Decisions (None. is left out) and Next step; --topic REGEX (case-insensitive, NFC) keeps those whose file name, title or Goal match, and the last line counts them. /ap-whats-left builds on it, and /ap-one-by-one records dropped items and items closed on the user's word under a handoff's Decisions so that /ap-whats-left stops reporting them. It keeps typed and pasted user text (including HTML/XML), slash commands, ! commands and assistant text, the questions, options and answers of Claude Code's AskUserQuestion (Claude Code may store the message text before a tool call only as a short thinking summary, so the question can be all that is left of it), and drops other tool input and output, thinking, reminders, injected AGENTS.md/environment context and Claude subagent turns. Text filtering uses known injected headings/tags rather than treating every opening angle bracket as injected context; future client markers may need to be added. Codex and OpenCode subagent and review threads are hidden unless --all-threads is given; OpenCode reasoning and tool output are dropped like Claude thinking. Before printing (and before search matches), titles and messages are masked for common credential shapes: sk- keys, GitHub, GitLab, Hugging Face and npm tokens, Google API keys, AWS access key IDs, Slack tokens, JWTs, private key blocks, Authorization header and long Bearer values, the password in scheme://user:password@ URLs, and values after : or = of a name containing password, passwd, pwd, secret, token, api_key, access_key, private_key or credential, alone or joined with _ or - (DB_PASSWORD, AWS_SECRET_ACCESS_KEY, "client-secret"). Names such as token_count are masked too; plain words such as tokens are not. The patterns live in scripts/redact.py; scripts/check_memory.py uses the same patterns to reject credentials in docs/agent-memory/. --raw disables masking. It is best-effort, so output can still contain secrets: keep it local and never commit it. The formats are undocumented client internals, so unknown records are skipped and a client update may need a parser change. Claude SessionStart runs scripts/bootstrap_claude_memory.py, which only adds a private pointer to Claude's MEMORY.md without replacing existing files. It finds Claude's project folder the same way as scripts/sessions.py: under CLAUDE_CONFIG_DIR (default ~/.claude), with every character of the project path other than ASCII letters and digits replaced by -.
+scripts/sessions.py reads native histories without writing anything: Claude Code JSONL under CLAUDE_CONFIG_DIR or
+~/.claude/projects/, Codex rollouts under CODEX_HOME or ~/.codex/sessions/ and archived_sessions/, and the OpenCode
+SQLite database XDG_DATA_HOME/opencode/opencode.db or ~/.local/share/opencode/opencode.db, opened with mode=ro. OpenCode
+sessions come from session_v2 and session_message, ordered by message sequence; a database without them (OpenCode 1.x)
+is reported as unreadable. It keeps sessions whose cwd is the project root or below it, with the root spelled as given
+or with symlinks resolved (macOS temp paths read /var but resolve to /private/var; --root selects another project) and
+prints list, show ID [--tools] or a case-insensitive regex search to stdout. show takes a full ID or a unique prefix; a
+full ID wins over longer IDs it prefixes, and an ambiguous prefix fails with the matching sessions listed. search
+compares NFC-normalized text (the regex is not otherwise changed), prints the newest --limit matches (default 20, 0 for
+all) in time order, with snippets of up to 120 characters, and ends with # lines: the matches and sessions or documents
+found and how many are shown, every source searched with its session count or "no history folder" / "no database", and,
+when something could not be read, "Incomplete:" with the unreadable files or databases and the malformed records
+skipped, so a missing source is not mistaken for no match. --memory adds docs/agent-memory: notes as note:NAME (role:
+their Status, time: Updated) and handoffs in sessions/ as handoff:NAME (Date line or file name); show note:NAME or
+handoff:NAME prints the file as it is, without --memory. README.md and CONTRACT.md are not searched. handoffs reads only
+the dated handoffs (sessions/YYYY-MM-DD-*.md, never native histories) and prints each one's file, date, branch and
+commit, title, Goal, the items of Open, Unverified, Done and Decisions (None. is left out) and Next step; --topic REGEX
+(case-insensitive, NFC) keeps those whose file name, title or Goal match, and the last line counts them. /ap-whats-left
+builds on it, and /ap-one-by-one records dropped items and items closed on the user's word under a handoff's Decisions
+so that /ap-whats-left stops reporting them. It keeps typed and pasted user text (including HTML/XML), slash commands, !
+commands and assistant text, the questions, options and answers of Claude Code's AskUserQuestion (Claude Code may store
+the message text before a tool call only as a short thinking summary, so the question can be all that is left of it),
+and drops other tool input and output, thinking, reminders, injected AGENTS.md/environment context and Claude subagent
+turns. Text filtering uses known injected headings/tags rather than treating every opening angle bracket as injected
+context; future client markers may need to be added. Codex and OpenCode subagent and review threads are hidden unless
+--all-threads is given; OpenCode reasoning and tool output are dropped like Claude thinking. Before printing (and before
+search matches), titles and messages are masked for common credential shapes: sk- keys, GitHub, GitLab, Hugging Face and
+npm tokens, Google API keys, AWS access key IDs, Slack tokens, JWTs, private key blocks, Authorization header and long
+Bearer values, the password in scheme://user:password@ URLs, and values after : or = of a name containing password,
+passwd, pwd, secret, token, api_key, access_key, private_key or credential, alone or joined with _ or - (DB_PASSWORD,
+AWS_SECRET_ACCESS_KEY, "client-secret"). Names such as token_count are masked too; plain words such as tokens are not.
+The patterns live in scripts/redact.py; scripts/check_memory.py uses the same patterns to reject credentials in
+docs/agent-memory/. --raw disables masking. It is best-effort, so output can still contain secrets: keep it local and
+never commit it. The formats are undocumented client internals, so unknown records are skipped and a client update may
+need a parser change. Claude SessionStart runs scripts/bootstrap_claude_memory.py, which only adds a private pointer to
+Claude's MEMORY.md without replacing existing files. It finds Claude's project folder the same way as
+scripts/sessions.py: under CLAUDE_CONFIG_DIR (default ~/.claude), with every character of the project path other than
+ASCII letters and digits replaced by -.
 
-The optional wiki skill creates llm-wiki/ on first ingest (raw/ sources, wiki/ articles). Never ingest agent configuration, product docs or secrets. Ordinary wiki queries do not write files.
+The optional wiki skill creates llm-wiki/ on first ingest (raw/ sources, wiki/ articles). Never ingest agent
+configuration, product docs or secrets. Ordinary wiki queries do not write files.
 
 ## Parallel work
 
-The shared ap-parallel command (/ap-parallel; Codex: $ap-parallel) takes a numbered plan and keeps its IDs. For each item it writes down the files the item will change (its write set), the items it needs, and the resources it shares with others: contracts, schemas and migrations, ports, and the changelog, version and generated sync files. Groups that share nothing and do not depend on each other run in the same wave. Shared outputs are written only in the integration step. After one approval of the waves, Claude Code starts one background subagent per group (at most `max_groups_per_wave` of a wave at a time, from `config/parallel.json`, default 3), with `isolation: "worktree"` on the call. Each worker gets a brief: tasks, goal, why, context, bounds, base, acceptance and checks. A worker asks blocking questions through SendMessage, tagged `[Q<n>][<group>][T<ids>]`. It commits only on its own worktree branch. The session keeps a board by group, agent, task, state, review and question, rereads each diff and reruns the checks, and merges a branch only after the user agrees. Each item also gets a risk (schema or migration, security, public API or contract, CI, a large diff, code the tests hardly cover). At the approval the session explains every item in plain words and proposes which risky groups the second agent of cross-check (the step `parallel.review` of `config/agents.json`: Codex, Antigravity or OpenCode, with its ordered fallbacks) should review; the user picks them, and the whole wave after the merge can be picked too. A picked review runs `scripts/cross_check.py start --step parallel.review --ref <branch> --rounds 0` before the merge question, without the Final step, and counts only when the run ended `done`. Every question to the user, from a worker or before a merge, stands on its own: context, what blocks, the options with their consequences and a recommendation. It never pushes. Codex, OpenCode and Antigravity run the groups one after another with the same brief and board. Both modes, and /ap-one-by-one, report their progress with `scripts/run_progress.py` (start, line, task, review, current, finish; one JSON file per run in `~/.claude-fleet/runs/`, written atomically) when it exists, and the Fleet panel of the fleet-board plugin shows it as its Пускания block and in the line above the prompt (docs/fleet-board.md → *Runs (Пускания)*); without the script the commands skip those calls.
+The shared ap-parallel command (/ap-parallel; Codex: $ap-parallel) takes a numbered plan and keeps its IDs. For each
+item it writes down the files the item will change (its write set), the items it needs, and the resources it shares with
+others: contracts, schemas and migrations, ports, and the changelog, version and generated sync files. Groups that share
+nothing and do not depend on each other run in the same wave. Shared outputs are written only in the integration step.
+After one approval of the waves, Claude Code starts one background subagent per group (at most `max_groups_per_wave` of
+a wave at a time, from `config/parallel.json`, default 3), with `isolation: "worktree"` on the call. Each worker gets a
+brief: tasks, goal, why, context, bounds, base, acceptance and checks. A worker asks blocking questions through
+SendMessage, tagged `[Q<n>][<group>][T<ids>]`. It commits only on its own worktree branch. The session keeps a board by
+group, agent, task, state, review and question, rereads each diff and reruns the checks, and merges a branch only after
+the user agrees. Each item also gets a risk (schema or migration, security, public API or contract, CI, a large diff,
+code the tests hardly cover). At the approval the session explains every item in plain words and proposes which risky
+groups the second agent of cross-check (the step `parallel.review` of `config/agents.json`: Codex, Antigravity or
+OpenCode, with its ordered fallbacks) should review; the user picks them, and the whole wave after the merge can be
+picked too. A picked review runs `scripts/cross_check.py start --step parallel.review --ref <branch> --rounds 0` before
+the merge question, without the Final step, and counts only when the run ended `done`. Every question to the user, from
+a worker or before a merge, stands on its own: context, what blocks, the options with their consequences and a
+recommendation. It never pushes. Codex, OpenCode and Antigravity run the groups one after another with the same brief
+and board. Both modes, and /ap-one-by-one, report their progress with `scripts/run_progress.py` (start, line, task,
+review, current, finish; one JSON file per run in `~/.claude-fleet/runs/`, written atomically) when it exists, and the
+Fleet panel of the fleet-board plugin shows it as its Пускания block and in the line above the prompt
+(docs/fleet-board.md → *Runs (Пускания)*); without the script the commands skip those calls.
 
-`/ap-parallel --queue <source>` is the queue mode for a long task list the user does not want to approve item by item. It classifies each task as CLEAR, RISKY, BLOCKED (needs a user decision not recorded) or EXTERNAL (needs another person, data or production access). CLEAR tasks run unattended in lines: one worktree and branch per line, created by the session with `git worktree add`, one background subagent and one commit per task, a review of every commit by the first ready external agent of the step `queue.task-review` (`scripts/cross_check.py review`; Codex, then Antigravity, then OpenCode in the template) or else the reviewer subagent, blocking findings fixed as the next commit of the line. RISKY tasks run the same way on held branches that are never pushed; the end page gives the cross-check line for each. Task agents are the `task-implementer` subagent with a short brief when the project defines it (a general-purpose agent with the full brief otherwise); one that needs a decision returns `STATUS: NEEDS_DECISION` and changes nothing; questions are asked together at the end, or earlier when a line has nothing else to run. After the approval nothing waits for the user that does not need them: with `autostart` (`clear-and-held` by default; `clear` asks before held lines; `off` asks before every new line, fixup or task whose wait ended) the next task of a line starts at once, and with `fill_slots` a free slot (up to `max_lines`, default 6) gets a new line for a task whose needs are met and whose write set and shared resources overlap no running line; each start is one line of output. Never started automatically: BLOCKED and EXTERNAL tasks, anything that needs a push, merge or pull request, a write on a shared environment such as staging, anything on production, a task overlapping a running line. With `review_routing` the reviewer's blocking and fix-before-deploy findings become the next fixup task of the line, its low findings one fixup at the end of the line, and findings that need a decision end-of-run questions. `prechecks` are read-only checks of a few seconds (an agent or a command, `timeout_seconds` default 60) that run right after a task's commit when the commit's files match their `paths` or the task's text or plan block names one of their `keywords`; GO or BLOCKED goes into the queue file and the task's note in the run's progress, and BLOCKED becomes a question. A task with `waits_for` (another branch merged) starts by itself when the event fires: the client's event mechanism when it has one, else a background watcher (Claude Code's `Monitor` or a background shell loop on `gh pr view`, every `wait_poll_minutes`, default 3); the user is never asked to poll. Per-line test resources are off by default: `line_setup` and `line_teardown` (shell commands run when a line's worktree is created and when the line ends) and `line_env` (environment variables every test command of the line runs with), with the placeholders `{line}`, `{line_id}`, `{worktree}`, `{project}` and `{run}`, give each line its own database or port, so `test_lock` may be null for those tests; a line whose setup failed falls back to the shared resource under `test_lock`, and the end page says so. All bookkeeping (queue file, briefs, the patches of the fails-on-old-code proofs, review and precheck reports, end page) lives in the run folder `~/.claude-fleet/runs/<run>/` (`FLEET_HOME` moves it; `run_progress.py path` creates it), not in a scratchpad or `/tmp`, so a reboot loses nothing; each queue run first calls `run_progress.py clean`, which removes the folders of runs finished more than `keep_days_done` (7) days ago and of unfinished runs idle more than `keep_days_stale` (30) days, never a run being written or changed in the last day, and `finish` prints the folder and when it will be removed. The run ends with one page (`end.md` in the run folder): commits per line, review and precheck results, test resources per line, what started automatically, compare links, held branches with their cross-check lines, waiting tasks and every question. Settings are in `config/parallel.json` (project-owned, copied from `templates/parallel.json` when absent; without it, or without a key, the defaults apply, so an older project file keeps working and an upgrade marks it REVIEW): `risky` (`paths` globs and `keywords`), `max_lines`, `autostart`, `fill_slots`, `review_each_task`, `review_routing`, `push` (`hold`, or `backup` to push the clear branch as a backup; held branches never), `pr_base`, `worktrees_dir`, `test_lock` (a command prefix only for the test commands that use the shared database, port or service, never for tests on a line's own, a disposable or no shared resource; always with an acquire timeout on a path every worktree shares, such as `flock -w 600 -E 75 "$(git rev-parse --git-common-dir)/<project>-tests.lock"`, so an agent whose lock stays busy for 10 minutes reports BLOCKED, "lock busy for 10 min", instead of waiting forever), `line_setup`, `line_teardown`, `line_env`, `checks`, `prechecks`, `constraints` (free-text rules every brief carries), `cross_check_command`, `wait_poll_minutes`, `keep_days_done` and `keep_days_stale`, and `max_groups_per_wave` for the default mode; the command documents each key.
+`/ap-parallel --queue <source>` is the queue mode for a long task list the user does not want to approve item by item.
+It classifies each task as CLEAR, RISKY, BLOCKED (needs a user decision not recorded) or EXTERNAL (needs another person,
+data or production access). CLEAR tasks run unattended in lines: one worktree and branch per line, created by the
+session with `git worktree add`, one background subagent and one commit per task, a review of every commit by the first
+ready external agent of the step `queue.task-review` (`scripts/cross_check.py review`; Codex, then Antigravity, then
+OpenCode in the template) or else the reviewer subagent, blocking findings fixed as the next commit of the line. RISKY
+tasks run the same way on held branches that are never pushed; the end page gives the cross-check line for each. Task
+agents are the `task-implementer` subagent with a short brief when the project defines it (a general-purpose agent with
+the full brief otherwise); one that needs a decision returns `STATUS: NEEDS_DECISION` and changes nothing; questions are
+asked together at the end, or earlier when a line has nothing else to run. After the approval nothing waits for the user
+that does not need them: with `autostart` (`clear-and-held` by default; `clear` asks before held lines; `off` asks
+before every new line, fixup or task whose wait ended) the next task of a line starts at once, and with `fill_slots` a
+free slot (up to `max_lines`, default 6) gets a new line for a task whose needs are met and whose write set and shared
+resources overlap no running line; each start is one line of output. Never started automatically: BLOCKED and EXTERNAL
+tasks, anything that needs a push, merge or pull request, a write on a shared environment such as staging, anything on
+production, a task overlapping a running line. With `review_routing` the reviewer's blocking and fix-before-deploy
+findings become the next fixup task of the line, its low findings one fixup at the end of the line, and findings that
+need a decision end-of-run questions. `prechecks` are read-only checks of a few seconds (an agent or a command,
+`timeout_seconds` default 60) that run right after a task's commit when the commit's files match their `paths` or the
+task's text or plan block names one of their `keywords`; GO or BLOCKED goes into the queue file and the task's note in
+the run's progress, and BLOCKED becomes a question. A task with `waits_for` (another branch merged) starts by itself
+when the event fires: the client's event mechanism when it has one, else a background watcher (Claude Code's `Monitor`
+or a background shell loop on `gh pr view`, every `wait_poll_minutes`, default 3); the user is never asked to poll.
+Per-line test resources are off by default: `line_setup` and `line_teardown` (shell commands run when a line's worktree
+is created and when the line ends) and `line_env` (environment variables every test command of the line runs with), with
+the placeholders `{line}`, `{line_id}`, `{worktree}`, `{project}` and `{run}`, give each line its own database or port,
+so `test_lock` may be null for those tests; a line whose setup failed falls back to the shared resource under
+`test_lock`, and the end page says so. All bookkeeping (queue file, briefs, the patches of the fails-on-old-code proofs,
+review and precheck reports, end page) lives in the run folder `~/.claude-fleet/runs/<run>/` (`FLEET_HOME` moves it;
+`run_progress.py path` creates it), not in a scratchpad or `/tmp`, so a reboot loses nothing; each queue run first calls
+`run_progress.py clean`, which removes the folders of runs finished more than `keep_days_done` (7) days ago and of
+unfinished runs idle more than `keep_days_stale` (30) days, never a run being written or changed in the last day, and
+`finish` prints the folder and when it will be removed. The run ends with one page (`end.md` in the run folder): commits
+per line, review and precheck results, test resources per line, what started automatically, compare links, held branches
+with their cross-check lines, waiting tasks and every question. Settings are in `config/parallel.json` (project-owned,
+copied from `templates/parallel.json` when absent; without it, or without a key, the defaults apply, so an older project
+file keeps working and an upgrade marks it REVIEW): `risky` (`paths` globs and `keywords`), `max_lines`, `autostart`,
+`fill_slots`, `review_each_task`, `review_routing`, `push` (`hold`, or `backup` to push the clear branch as a backup;
+held branches never), `pr_base`, `worktrees_dir`, `test_lock` (a command prefix only for the test commands that use the
+shared database, port or service, never for tests on a line's own, a disposable or no shared resource; always with an
+acquire timeout on a path every worktree shares, such as `flock -w 600 -E 75 "$(git rev-parse
+--git-common-dir)/<project>-tests.lock"`, so an agent whose lock stays busy for 10 minutes reports BLOCKED, "lock busy
+for 10 min", instead of waiting forever), `line_setup`, `line_teardown`, `line_env`, `checks`, `prechecks`,
+`constraints` (free-text rules every brief carries), `cross_check_command`, `wait_poll_minutes`, `keep_days_done` and
+`keep_days_stale`, and `max_groups_per_wave` for the default mode; the command documents each key.
 
-A PostgreSQL project gives each line its own test database like this (the commands are the project's, run by the session in the line's worktree): `"line_setup": "createdb -T app_test_template app_test_{line_id}"`, `"line_teardown": "dropdb --if-exists app_test_{line_id}"`, `"line_env": {"POSTGRES_DB": "app_test_{line_id}"}`, with its tests reading the database name from that variable and a template database migrated once (or a `line_setup` script that creates and migrates it). The tests that use only that database then need no `test_lock`; tests that still share something (a port, an external service) keep it. Shared commands are generated as explicit-only skills (`disable-model-invocation: true`, Codex `allow_implicit_invocation: false`, denied in OpenCode) and the pack has no per-command switch, so the model only proposes the queue mode in one line (tasks, lines, risky count, rough number of agents) and the user starts it by typing the command.
+A PostgreSQL project gives each line its own test database like this (the commands are the project's, run by the session
+in the line's worktree): `"line_setup": "createdb -T app_test_template app_test_{line_id}"`, `"line_teardown": "dropdb
+--if-exists app_test_{line_id}"`, `"line_env": {"POSTGRES_DB": "app_test_{line_id}"}`, with its tests reading the
+database name from that variable and a template database migrated once (or a `line_setup` script that creates and
+migrates it). The tests that use only that database then need no `test_lock`; tests that still share something (a port,
+an external service) keep it. Shared commands are generated as explicit-only skills (`disable-model-invocation: true`,
+Codex `allow_implicit_invocation: false`, denied in OpenCode) and the pack has no per-command switch, so the model only
+proposes the queue mode in one line (tasks, lines, risky count, rough number of agents) and the user starts it by typing
+the command.
 
-Worker worktrees start from the current `HEAD` only with the Claude Code setting `worktree.baseRef: "head"`. Put it in `.claude/settings.local.json`, or pass it for one session with `claude --settings '{"worktree":{"baseRef":"head"}}'`. The default `"fresh"` uses the remote default branch, and the setting does not accept a branch name. Uncommitted changes never reach a worktree, so the command needs a clean tracked tree. Worktrees with changes stay under `.claude/worktrees/`, which the pack's `.gitignore` ignores and doctor checks.
+Worker worktrees start from the current `HEAD` only with the Claude Code setting `worktree.baseRef: "head"`. Put it in
+`.claude/settings.local.json`, or pass it for one session with `claude --settings '{"worktree":{"baseRef":"head"}}'`.
+The default `"fresh"` uses the remote default branch, and the setting does not accept a branch name. Uncommitted changes
+never reach a worktree, so the command needs a clean tracked tree. Worktrees with changes stay under
+`.claude/worktrees/`, which the pack's `.gitignore` ignores and doctor checks.
 
-Parallel sessions are different: two or three sessions (one client or several) the person runs in one project at the same time. The always-on agent-memory rule gives them four points: each session works in its own Git worktree and the main checkout belongs to one; numbered entries in shared files (decision numbers, migration heads) are checked against the integration branch after a fetch before a merge; writes to a shared environment (staging, a shared database) come from one session at a time, the one the person names; and ap-handoff fetches and reads the day's handoffs of the other sessions first, so it does not report as open what they closed.
+Parallel sessions are different: two or three sessions (one client or several) the person runs in one project at the
+same time. The always-on agent-memory rule gives them four points: each session works in its own Git worktree and the
+main checkout belongs to one; numbered entries in shared files (decision numbers, migration heads) are checked against
+the integration branch after a fetch before a merge; writes to a shared environment (staging, a shared database) come
+from one session at a time, the one the person names; and ap-handoff fetches and reads the day's handoffs of the other
+sessions first, so it does not report as open what they closed.
 
-Claude Code's built-in `/batch` fits one uniform mechanical change across many places: it splits the change into 5 to 30 units, and each unit's worker opens a pull request. ap-parallel only points to it. Agent teams are not used: they are experimental, teammates share one checkout without worktrees, a resumed session does not bring them back, and while teams are enabled every named subagent starts as a teammate. Checked against the Claude Code docs (sub-agents, worktrees, agents, agent-view, agent-teams, commands) on 2026-11-18 with Claude Code 2.1.327; reports/cross-check/2026-11-18-2106-parallel-orchestrator/final-result.md has the comparison.
+Claude Code's built-in `/batch` fits one uniform mechanical change across many places: it splits the change into 5 to 30
+units, and each unit's worker opens a pull request. ap-parallel only points to it. Agent teams are not used: they are
+experimental, teammates share one checkout without worktrees, a resumed session does not bring them back, and while
+teams are enabled every named subagent starts as a teammate. Checked against the Claude Code docs (sub-agents,
+worktrees, agents, agent-view, agent-teams, commands) on 2026-11-18 with Claude Code 2.1.327;
+reports/cross-check/2026-11-18-2106-parallel-orchestrator/final-result.md has the comparison.
 
 ## Official format references
 
@@ -189,11 +558,16 @@ Checked 2026-10-26; subagent pages rechecked 2026-10-27:
 - [Codex configuration](https://developers.openai.com/codex/config-reference/)
 - [Codex subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents)
 - [Claude Code subagents](https://code.claude.com/docs/en/sub-agents)
-- [Claude Code rules and AGENTS.md imports](https://code.claude.com/docs/en/memory), checked 2026-10-28: .claude/rules follows symlinks, rules without paths load at startup, and an @AGENTS.md import loads AGENTS.md with CLAUDE.md
-- Antigravity [rules](https://antigravity.google/docs/rules/), [skills](https://antigravity.google/docs/skills/), [subagents](https://antigravity.google/docs/subagents/), [MCP](https://antigravity.google/docs/mcp/), [headless](https://antigravity.google/docs/cli/headless/), [permissions](https://antigravity.google/docs/permissions/)
+- [Claude Code rules and AGENTS.md imports](https://code.claude.com/docs/en/memory), checked 2026-10-28: .claude/rules
+  follows symlinks, rules without paths load at startup, and an @AGENTS.md import loads AGENTS.md with CLAUDE.md
+- Antigravity [rules](https://antigravity.google/docs/rules/), [skills](https://antigravity.google/docs/skills/),
+  [subagents](https://antigravity.google/docs/subagents/), [MCP](https://antigravity.google/docs/mcp/),
+  [headless](https://antigravity.google/docs/cli/headless/), [permissions](https://antigravity.google/docs/permissions/)
 - [OpenCode rules](https://opencode.ai/docs/rules/)
 - [OpenCode skills](https://opencode.ai/docs/skills/)
 - [OpenCode commands](https://opencode.ai/docs/commands/)
 - [OpenCode agents](https://opencode.ai/docs/agents/)
 - [OpenCode MCP](https://opencode.ai/docs/mcp-servers/)
-- OpenCode [config](https://opencode.ai/docs/config/), [agents](https://opencode.ai/docs/agents), [permissions](https://opencode.ai/docs/permissions), [MCP servers](https://opencode.ai/docs/mcp-servers) and [skills](https://opencode.ai/docs/skills), checked 2026-11-25
+- OpenCode [config](https://opencode.ai/docs/config/), [agents](https://opencode.ai/docs/agents),
+  [permissions](https://opencode.ai/docs/permissions), [MCP servers](https://opencode.ai/docs/mcp-servers) and
+  [skills](https://opencode.ai/docs/skills), checked 2026-11-25

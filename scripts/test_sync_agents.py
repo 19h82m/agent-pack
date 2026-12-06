@@ -244,6 +244,65 @@ class PackTests(unittest.TestCase):
                 sa.sync_pack(self.root)
             self.assertFalse((self.root / '.codex').exists())
 
+    def test_each_client_gets_only_its_own_subagent_model(self):
+        models = {'claude': {'model': 'claude-x-1', 'effort': 'high'}, 'codex': {'model': 'gpt-x-2', 'effort': 'minimal'}}
+        self.configure({'agents': {'reviewer': {'description': 'Review', 'prompt': 'Find bugs.', 'models': models},
+                                   'runner': {'description': 'Run', 'prompt': 'Run.',
+                                              'models': {'codex': {'model': 'gpt-x-2'}}}}})
+        sa.sync_pack(self.root)
+        claude = (self.root / '.claude/agents/reviewer.md').read_text()
+        self.assertIn('\ndescription: "Review"\nmodel: "claude-x-1"\neffort: "high"\n---\n', claude)
+        codex = tomllib.loads((self.root / '.codex/agents/reviewer.toml').read_text())
+        self.assertEqual((codex['model'], codex['model_reasoning_effort']), ('gpt-x-2', 'minimal'))
+        self.assertEqual(set(tomllib.loads((self.root / '.codex/agents/runner.toml').read_text())),
+                         {'name', 'description', 'model', 'developer_instructions'})
+        self.assertNotIn('model', (self.root / '.claude/agents/runner.md').read_text())
+        # No client file names another client's model, and OpenCode and Antigravity name none.
+        for path, own in (('.claude/agents/reviewer.md', 'claude-x-1'), ('.codex/agents/reviewer.toml', 'gpt-x-2'),
+                          ('.opencode/agents/reviewer.md', None), ('.agents/agents/reviewer.md', None),
+                          ('.claude/agents/runner.md', None), ('.opencode/agents/runner.md', None),
+                          ('.agents/agents/runner.md', None)):
+            text = (self.root / path).read_text()
+            for model in ('claude-x-1', 'gpt-x-2'):
+                self.assertEqual(model in text, model == own, f'{path}: {model}')
+            self.assertEqual('model' in text.replace('model-invocation', ''), own is not None, path)
+
+    def test_subagent_model_frontmatter_parses_as_strings(self):
+        """model and effort are quoted, so an id such as 1.5 or one with a colon stays the string it is."""
+        for model in ('1.5', 'claude-x:latest', 'provider/m@2026'):
+            with self.subTest(model=model):
+                self.configure({'agents': {'reviewer': {'description': 'Review', 'prompt': 'Find.', 'models': {
+                    'claude': {'model': model, 'effort': 'medium'}}}}})
+                sa.sync_pack(self.root)
+                front = (self.root / '.claude/agents/reviewer.md').read_text().split('---\n')[1]
+                fields = dict(line.split(': ', 1) for line in front.splitlines())
+                self.assertEqual((json.loads(fields['model']), json.loads(fields['effort'])), (model, 'medium'))
+                try:
+                    import yaml
+                except ImportError:
+                    continue
+                self.assertEqual(yaml.safe_load(front)['model'], model)
+
+    def test_subagent_models_are_checked_strictly(self):
+        for models, message in (({'antigravity': {'model': 'gemini-4-neon'}}, 'agy 1.5.25 agent files have no effort'),
+                                ({'opencode': {'model': 'opencode/big-pickle'}}, "OpenCode subagents use the session"),
+                                ({'gemini': {'model': 'x'}}, 'unknown client'),
+                                ({'claude': {'model': 'x', 'temperature': 1}}, 'effort optional'),
+                                ({'claude': {'effort': 'medium'}}, 'effort optional'),
+                                ({'claude': {'model': 'x\ny: z'}}, 'one model id'),
+                                ({'claude': {'model': 'true'}}, 'one model id'),
+                                ({'claude': {'model': 'Null'}}, 'one model id'),
+                                ({'codex': {'model': 'no'}}, 'one model id'),
+                                ({'claude': {'model': 'custom:'}}, 'one model id'),
+                                ({'claude': {'model': 'x', 'effort': 'minimal'}}, 'effort is one of low'),
+                                ({'codex': {'model': 'x', 'effort': 'max'}}, 'effort is one of minimal'),
+                                ('claude-x', 'models maps')):
+            with self.subTest(models=models):
+                self.configure({'agents': {'reviewer': {'description': 'Review', 'prompt': 'Find.', 'models': models}}})
+                with self.assertRaisesRegex(ValueError, message):
+                    sa.sync_pack(self.root)
+                self.assertFalse((self.root / '.claude/agents/reviewer.md').exists())
+
     def test_readonly_must_be_boolean(self):
         self.configure({'agents': {'reviewer': {'description': 'Review', 'prompt': 'Find bugs.', 'readonly': 'yes'}}})
         with self.assertRaisesRegex(ValueError, 'readonly'):
@@ -296,20 +355,6 @@ class PackTests(unittest.TestCase):
         sa.sync_pack(self.root)
         self.assertFalse((self.root / '.agents/skills/review').exists())
         self.assertNotIn('commands', json.loads((self.root / 'opencode.json').read_text()))
-
-    def test_legacy_command_source_and_links(self):
-        legacy = self.root / '.cursor/commands'
-        legacy.mkdir(parents=True)
-        (legacy / 'review.md').write_text('Review.\n')
-        with self.assertRaisesRegex(ValueError, 'config/commands'):
-            sa.sync_pack(self.root)
-        (legacy / 'review.md').unlink()
-        for rel in ('.claude/commands', '.opencode/commands'):
-            (self.root / rel).parent.mkdir(exist_ok=True)
-            (self.root / rel).symlink_to('../.cursor/commands')
-        sa.sync_pack(self.root)
-        self.assertFalse((self.root / '.claude/commands').is_symlink())
-        self.assertFalse((self.root / '.opencode/commands').is_symlink())
 
     def test_command_cannot_overwrite_a_skill(self):
         (self.root / '.agents/skills/review').mkdir()
@@ -431,12 +476,12 @@ class PackTests(unittest.TestCase):
                 sa.sync_pack(self.root)
         self.assertFalse((self.root / '.claude').exists())
 
-    def test_cursor_era_layout_must_be_migrated_first(self):
+    def test_cursor_era_layout_must_be_migrated_with_0_99_first(self):
         for rel in ('.cursor/rules/old.mdc', '.cursor/skills/x/SKILL.md', '.cursor/agent-pack-state.json'):
             path = self.root / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text('{}')
-            with self.assertRaisesRegex(ValueError, 'Cursor-era layout.*bootstrap'):
+            with self.assertRaisesRegex(ValueError, 'Cursor-era layout.*agent-pack 0.99 first'):
                 sa.sync_pack(self.root, check=True)
             shutil.rmtree(self.root / '.cursor')
         (self.root / '.claude').mkdir()
@@ -510,6 +555,10 @@ class PackTests(unittest.TestCase):
             self.assertEqual('action: edit' in opencode, readonly, name)
             self.assertEqual('inheritMcp: false' in antigravity, readonly, name)
             self.assertEqual('write_file' in antigravity, not readonly, name)
+            # Explicit defaults (user decision 2026-12-06), each only in its own client's file.
+            self.assertIn('\nmodel: "claude-opus-5-5"\neffort: "medium"\n', claude)
+            self.assertEqual((codex['model'], codex['model_reasoning_effort']), ('gpt-6.2-sol', 'medium'))
+            self.assertNotIn('model:', opencode + antigravity)
         implementer = prompts['task-implementer']
         for phrase in ('STATUS: NEEDS_DECISION', 'git checkout --', 'git apply', 'Never use git stash', 'test_lock',
                        'Never push'):

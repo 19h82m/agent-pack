@@ -13,7 +13,7 @@
       "effort": "medium"
     },
     "opencode": {
-      "model": "opencode/big-pickle",
+      "model": "auto-free",
       "effort": null
     }
   },
@@ -28,6 +28,10 @@
     },
     "queue.held-review": {
       "inherit": "cross-check.second"
+    },
+    "parallel.review-2": {
+      "agent": "antigravity",
+      "fallbacks": ["opencode"]
     },
     "queue.task-review": {
       "agent": "codex",

@@ -1,6 +1,5 @@
 """Bootstrap into existing projects: inventory, preview, refusal and migration."""
 import contextlib
-import hashlib
 import io
 import json
 from pathlib import Path
@@ -11,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 import bootstrap
+import cli
 import sync_agents as sa
 import sync_backups as sb
 
@@ -224,6 +224,21 @@ class ExistingProjectTests(unittest.TestCase):
         self.assertFalse((self.project / 'scripts/fixtures').exists())  # emptied folders go too
         self.assertTrue((self.project / 'scripts/bootstrap.py').is_file())
         self.assertNotIn('scripts/test_old.py', json.loads((self.project / bootstrap.LOCK).read_text())['files'])
+
+    def test_the_changelog_stays_in_the_pack_and_the_preview_names_it(self):
+        self.assertNotIn('docs/agent-pack-changelog.md', bootstrap.pack_paths(self.source))
+        self.run_bootstrap()
+        self.assertFalse((self.project / 'docs/agent-pack-changelog.md').exists())
+        # A copy an older pack installed goes when unchanged, as any file the pack dropped.
+        lock = json.loads((self.project / bootstrap.LOCK).read_text())
+        (self.project / 'docs/agent-pack-changelog.md').write_text('old changelog\n')
+        lock['files']['docs/agent-pack-changelog.md'] = bootstrap.local_hash(self.project / 'docs/agent-pack-changelog.md')
+        self.write_lock(lock)
+        code, out = self.run_upgrade(preview=True)
+        self.assertIn(f"Changes: {self.source / 'docs/agent-pack-changelog.md'}", out)
+        code, _ = self.run_upgrade()
+        self.assertEqual(code, 0)
+        self.assertFalse((self.project / 'docs/agent-pack-changelog.md').exists())
 
     def test_upgrade_three_way_plan_and_apply(self):
         self.run_bootstrap()
@@ -489,23 +504,6 @@ class ExistingProjectTests(unittest.TestCase):
         self.assertEqual(json.loads((self.project / rel).read_text()), old)
         check_parallel_config(self, self.project)  # still valid: the missing keys take the command's defaults
 
-    def with_task_workflow(self):
-        """The project as an older pack left it: the removed workflow's files, some pack-managed, and a lock that says so."""
-        self.run_bootstrap()
-        lock = json.loads((self.project / bootstrap.LOCK).read_text())
-        for rel in ('scripts/task_core.py', 'docs/task-workflow.md', 'config/commands/task-status.md',
-                    'templates/review.schema.json'):
-            path = self.project / rel
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text('---\ndescription: old\n---\nOld.\n')
-            lock['files'][rel] = hashlib.sha256(path.read_bytes()).hexdigest()
-        config = self.project / 'config/task-workflow.json'
-        config.write_text('{"enabled": true}\n')
-        lock['project_owned']['config/task-workflow.json'] = hashlib.sha256(config.read_bytes()).hexdigest()
-        lock['task_workflow'] = True
-        self.write_lock(lock)
-        return lock
-
     def write_lock(self, lock):
         (self.project / bootstrap.LOCK).write_text(json.dumps(lock))
 
@@ -541,36 +539,108 @@ class ExistingProjectTests(unittest.TestCase):
         self.assertTrue((self.project / '.claude/agents/reviewer.md').read_text().endswith('\n\nOld reviewer prompt.\n'))
         self.assertEqual(sa.sync_pack(self.project, check=True), [])
 
-    def test_an_upgrade_removes_the_task_workflow_only_with_consent(self):
-        lock = self.with_task_workflow()
-        before = snapshot(self.project)
-        for lock in (lock, {key: value for key, value in lock.items() if key != 'task_workflow'}):
-            self.write_lock(lock)  # a lock without the key predates the choice and may have the workflow
-            for preview in (True, False):
-                with self.assertRaisesRegex(ValueError, '--no-task-workflow'):
-                    self.run_upgrade(preview=preview)
-        self.assertEqual({k: v for k, v in snapshot(self.project).items() if k != bootstrap.LOCK},
-                         {k: v for k, v in before.items() if k != bootstrap.LOCK})
-        with patch.object(bootstrap, 'ROOT', self.source), contextlib.redirect_stdout(io.StringIO()):
-            bootstrap.bootstrap(self.project, upgrade=True, drop_task_workflow=True)
-        for rel in ('scripts/task_core.py', 'docs/task-workflow.md', 'config/commands/task-status.md',
-                    'templates/review.schema.json', '.agents/skills/task-status'):
-            self.assertFalse((self.project / rel).exists(), rel)
-        self.assertTrue((self.project / 'scripts/cross_check.py').exists())
-        self.assertTrue((self.project / 'config/task-workflow.json').exists())  # project-owned: the project deletes it
-        written = json.loads((self.project / bootstrap.LOCK).read_text())
-        self.assertIs(written['task_workflow'], False)
-        self.assertNotIn('config/task-workflow.json', written['project_owned'])
-        self.run_upgrade()  # the next upgrade needs no consent
+    def entry_points(self):
+        """Every way into bootstrap that reads the project, each run with the test pack as ROOT where it has a target."""
+        def cli_upgrade():
+            err = io.StringIO()
+            with patch.object(bootstrap, 'ROOT', self.source), contextlib.redirect_stderr(err), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                code = cli.main(['upgrade', str(self.project)])
+            if code:
+                raise ValueError(err.getvalue())
+        def self_bootstrap():
+            with patch.object(bootstrap, 'ROOT', self.project), contextlib.redirect_stdout(io.StringIO()):
+                bootstrap.bootstrap()
+        def accept_review():
+            with patch.object(bootstrap, 'ROOT', self.source), contextlib.redirect_stdout(io.StringIO()):
+                bootstrap.bootstrap(self.project, accept_review=['config/parallel.json'])
+        return {'install preview': lambda: self.run_bootstrap(preview=True), 'install': self.run_bootstrap,
+                'upgrade preview': lambda: self.run_upgrade(preview=True), 'upgrade': self.run_upgrade,
+                'accept-review': accept_review, 'self-bootstrap': self_bootstrap, 'cli upgrade': cli_upgrade}
 
-    def test_an_edited_task_workflow_file_is_a_conflict(self):
-        self.with_task_workflow()
-        (self.project / 'scripts/task_core.py').write_text('# edited by the project\n')
-        self.assertIn(('conflict', 'scripts/task_core.py'), bootstrap.upgrade_plan(self.source, self.project)[0])
-        with patch.object(bootstrap, 'ROOT', self.source), contextlib.redirect_stdout(io.StringIO()):
-            with self.assertRaisesRegex(ValueError, 'scripts/task_core.py'):
-                bootstrap.bootstrap(self.project, upgrade=True, drop_task_workflow=True)
-        self.assertTrue((self.project / 'docs/task-workflow.md').exists())
+    def assert_refused_everywhere(self, pattern):
+        before = snapshot(self.project)
+        for name, run in self.entry_points().items():
+            with self.subTest(name), self.assertRaisesRegex(ValueError, pattern):
+                run()
+            self.assertEqual(snapshot(self.project), before, name)  # the lock included
+
+    def test_a_lock_from_before_0_97_is_refused_everywhere_with_the_0_99_command(self):
+        self.run_bootstrap()
+        lock = json.loads((self.project / bootstrap.LOCK).read_text())
+        self.assertEqual((lock['task_workflow'], lock['pack_version']), (False, (self.source / 'config/agent-pack.version').read_text().strip()))
+        self.assertEqual(bootstrap.load_lock(self.project)['files'], lock['files'])  # a lock of 0.97+ reads fine
+        no_key = {k: v for k, v in lock.items() if k != 'task_workflow'}
+        for old, flag in (({**lock, 'task_workflow': True}, ' --no-task-workflow'), (no_key, ' --no-task-workflow'),
+                          ({**lock, 'pack_version': '0.96.0'}, ''), ({**lock, 'pack_version': None}, ''),
+                          ('{"version": 1, "files": {', ' --no-task-workflow')):
+            (self.project / bootstrap.LOCK).write_text(old if isinstance(old, str) else json.dumps(old))
+            self.assert_refused_everywhere(r'agent-pack 0\.99 first \(its scripts/bootstrap\.py --target <project> '
+                                           rf'--upgrade{flag} --preview, then without --preview\)')
+
+    def test_the_cli_prints_a_refusal_on_one_line(self):
+        self.run_bootstrap()
+        lock = json.loads((self.project / bootstrap.LOCK).read_text())
+        self.write_lock({**lock, 'pack_version': '0.96.0'})
+        err = io.StringIO()
+        with patch.object(bootstrap, 'ROOT', self.source), contextlib.redirect_stderr(err):
+            self.assertEqual(cli.main(['upgrade', str(self.project)]), 1)
+        self.assertRegex(err.getvalue(), r'\Aagent-pack: config/agent-pack\.lock\.json is from a pack older than 0\.97\.0 '
+                                         r'\(pack_version 0\.96\.0, task_workflow false\).*0\.99 first[^\n]*\n\Z')
+
+    def test_a_cursor_hook_kept_by_0_99_stays_in_the_lock_until_its_hook_goes(self):
+        self.run_bootstrap()
+        rel, settings = '.cursor/hooks/bootstrap_claude_memory.py', self.project / '.claude/settings.json'
+        hook = self.project / rel
+        hook.parent.mkdir(parents=True)
+        hook.write_text('# old pack\n')
+        old_settings = settings.read_text()
+        settings.write_text(json.dumps({'hooks': {'SessionStart': [{'hooks': [{'command': f'python3 {rel} --hook'}]}]}}))
+        lock = json.loads((self.project / bootstrap.LOCK).read_text())
+        lock['files'][rel] = bootstrap.local_hash(hook)  # what 0.99 writes for a KEPT hook script
+        self.write_lock(lock)
+        self.assertIn(('kept', rel), bootstrap.upgrade_plan(self.source, self.project)[0])
+        self.assertIn(f'.claude/settings.json: remove the Cursor-era hook python3 {rel} --hook',
+                      bootstrap.integration_gaps(self.source, self.project))
+        self.run_upgrade()
+        self.assertTrue(hook.is_file())
+        self.assertEqual(json.loads((self.project / bootstrap.LOCK).read_text())['files'][rel], lock['files'][rel])
+        settings.write_text(old_settings)  # the hook is gone: the next upgrade deletes the unchanged script
+        self.assertIn(('delete', rel), bootstrap.upgrade_plan(self.source, self.project)[0])
+        self.run_upgrade()
+        self.assertFalse(hook.exists())
+        lock['files']['.cursor/hooks/other.py'] = lock['files'][rel]
+        self.write_lock(lock)
+        with self.assertRaisesRegex(ValueError, 'Not a pack path: .cursor/hooks/other.py'):
+            bootstrap.load_lock(self.project)
+
+    def test_recover_restores_a_retired_file_from_a_0_99_journal(self):
+        self.run_bootstrap()
+        rel, data = '.cursor/hooks/sync_claude_rules.py', b'# old pack\n'
+        entry = {'existed': True, 'kind': 'file', 'mode': 0o755, 'before_sha256': bootstrap.hashlib.sha256(data).hexdigest(),
+                 'content_b64': bootstrap.base64.b64encode(data).decode(), 'expected_after_sha256': None}
+        journal = {'version': 1, 'mode': 'upgrade', 'started_at': '2026-12-06T00:00:00+00:00', 'stage': 'syncing',
+                   'sync_runs': [], 'files': {rel: entry}}  # 0.99 deleted the hook, then the run was killed
+        bootstrap.write_journal(self.project, journal)
+        self.assertEqual(bootstrap.inspect_journal(self.project)['restorable'], [rel])
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(bootstrap.bootstrap(self.project, recover=True), 0)
+        self.assertEqual(((self.project / rel).read_bytes(), (self.project / rel).stat().st_mode & 0o7777), (data, 0o755))
+        bootstrap.write_journal(self.project, {**journal, 'files': {'.cursor/other.py': entry}})
+        with self.assertRaisesRegex(ValueError, 'Not a pack path'):
+            bootstrap.inspect_journal(self.project)
+
+    def test_upgrade_leaves_generated_command_skills_in_an_old_lock_to_sync(self):
+        self.run_bootstrap()
+        rel = '.agents/skills/ap-handoff/SKILL.md'
+        self.assertIn(rel, json.loads((self.project / sa.STATE).read_text()))
+        lock = json.loads((self.project / bootstrap.LOCK).read_text())
+        lock['files'][rel] = bootstrap.hashlib.sha256(b'an older generated text\n').hexdigest()
+        self.write_lock(lock)
+        self.assertNotIn(rel, [path for _, path in bootstrap.upgrade_plan(self.source, self.project)[0]])
+        text = (self.project / rel).read_text()
+        self.run_upgrade()
+        self.assertEqual((self.project / rel).read_text(), text)
 
     def test_upgrade_needs_lock(self):
         with self.assertRaisesRegex(ValueError, 'lock'):
@@ -669,6 +739,22 @@ class ExistingProjectTests(unittest.TestCase):
         # Restore removes copied files; empty new directories may remain.
         self.assertEqual([p for p in (self.project / 'scripts').rglob('*') if not p.is_dir()], [])
 
+    def test_restore_failure_is_reported(self):
+        real, calls = bootstrap.restore, []
+        def restore(saved):
+            calls.append(saved)
+            raise OSError('busy')
+        with patch.object(bootstrap, 'write_lock', side_effect=OSError('disk full')), \
+                patch.object(bootstrap, 'restore', side_effect=restore):
+            with self.assertRaisesRegex(ValueError, 'pack files not fully restored \\(busy\\)'):
+                self.run_bootstrap()
+        self.assertEqual(len(calls), 1)
+        real(calls[0])
+
+    def test_project_paths_cannot_leave_the_project(self):
+        with self.assertRaisesRegex(ValueError, 'Invalid project path'):
+            bootstrap.node(self.project, '../victim.txt')
+
     def cursor_project(self):
         """A project laid out for Cursor: .mdc rules with .claude copies, skills behind links, a Cursor agent."""
         shutil.rmtree(self.project / '.claude')
@@ -692,177 +778,51 @@ class ExistingProjectTests(unittest.TestCase):
                           ('.claude/agents', '../.cursor/agents')):
             (self.project / rel).symlink_to(link)
 
-    def test_cursor_project_rules_move_instead_of_being_duplicated(self):
+    def test_a_cursor_era_project_is_refused_everywhere_with_the_0_99_command(self):
         self.cursor_project()
-        before = snapshot(self.project)
-        code, out = self.run_bootstrap(preview=True)
-        self.assertEqual((code, snapshot(self.project)), (0, before))
-        self.assertIn('.cursor/rules/backend/api.mdc -> .agents/rules/backend/api.md', out)
-        self.assertIn('SKIPPED (the project has a rule with this name in another folder) (1):\n'
-                      '  .agents/rules/karpathy-guidelines.md', out)
-        _, out = self.run_bootstrap()
-        rules = self.project / '.agents/rules'
-        self.assertFalse((self.project / '.cursor/rules').exists())
-        self.assertFalse((rules / 'karpathy-guidelines.md').exists())
-        self.assertEqual((rules / 'general/karpathy-guidelines.md').read_text(), '---\nalwaysApply: true\n---\nProject karpathy.\n')
-        self.assertEqual((rules / 'backend/api.md').read_text(),
-                         '---\ndescription: API\npaths:\n  - "backend/**/*.py"\nalwaysApply: false\n---\nAPI rule.\n')
-        self.assertEqual((rules / 'general/review.md').read_text(), '---\ndescription: Review\nalwaysApply: false\n---\nOn demand.\n')
-        links = {str(p.relative_to(self.project)): str(p.readlink()) for p in (self.project / '.claude/rules').rglob('*.md')}
-        self.assertEqual(links['.claude/rules/backend/api.md'], '../../../.agents/rules/backend/api.md')
-        self.assertIn('.claude/rules/general/style.md', links)
-        self.assertNotIn('.claude/rules/general/review.md', links)
-        self.assertEqual((self.project / '.agents/skills/own/SKILL.md').read_text(), '---\nname: own\n---\nOwn skill.\n')
-        self.assertTrue((self.project / '.agents/skills/ap-handoff/SKILL.md').is_file())
-        self.assertEqual(str((self.project / '.claude/skills').readlink()), '../.agents/skills')
-        agents = self.project / '.claude/agents'
-        self.assertFalse(agents.is_symlink())
-        self.assertNotIn('own.md', [p.name for p in agents.iterdir()])
-        self.assertIn('.cursor/agents/own.md: Cursor subagent', out)
-        agents_md = (self.project / 'AGENTS.md').read_text()
-        self.assertEqual(agents_md.count('Karpathy behavioral guidelines') + agents_md.count('Project karpathy.'), 1)
-        self.assertEqual(sa.sync_pack(self.project, check=True), [])
-
-    def test_cursor_migration_refuses_a_diverged_claude_copy(self):
-        self.cursor_project()
-        (self.project / '.claude/rules/backend/api.md').write_text('Claude-side edit.\n')
-        before = snapshot(self.project)
-        code, out = self.run_bootstrap(preview=True)
-        self.assertEqual(code, 1)
-        self.assertIn('.claude/rules/backend/api.md (differs from .cursor/rules/backend/api.mdc', out)
-        with self.assertRaisesRegex(ValueError, 'differs from'):
-            self.run_bootstrap()
-        self.assertEqual(snapshot(self.project), before)
-
-    def test_failed_cursor_migration_is_undone(self):
-        self.cursor_project()
-        before = self.files()
-        with patch.object(bootstrap, 'write_lock', side_effect=OSError('disk full')):
-            with self.assertRaisesRegex(ValueError, 'undid the Cursor migration'):
-                self.run_bootstrap()
-        self.assertEqual(self.files(), before)
-
-    def test_upgrade_carries_a_cursor_era_lock_to_the_new_paths(self):
-        self.cursor_project()
-        rule = (self.source / '.agents/rules/agent-memory.md').read_text()
-        (self.project / '.cursor/rules/agent-memory.mdc').write_text(rule)
-        (self.project / '.cursor/rules/linux-cli-modern.mdc').write_text('---\nalwaysApply: true\n---\nEdited.\n')
-        (self.project / '.cursor/hooks').mkdir()
-        (self.project / '.cursor/hooks/sync_claude_rules.py').write_text('# old pack\n')
-        sha = lambda text: bootstrap.hashlib.sha256(text.encode()).hexdigest()
-        lock = {'version': 1, 'files': {'.cursor/rules/agent-memory.mdc': sha(rule),
-                                        '.cursor/rules/linux-cli-modern.mdc': sha('original\n'),
-                                        '.cursor/skills/own/SKILL.md': sha('---\nname: own\n---\nOwn skill.\n'),
-                                        '.cursor/hooks/sync_claude_rules.py': sha('# old pack\n')},
-                'project_owned': {'.cursor/hooks.json': sha('{}')}}
+        self.assert_refused_everywhere(r'Cursor-era layout.*agent-pack 0\.99 first \(its scripts/bootstrap\.py '
+                                       r'--target <project> --preview, then')
         (self.project / 'config').mkdir()
-        (self.project / bootstrap.LOCK).write_text(json.dumps(lock))
-        _, view, _, conflicts = bootstrap.cursor_migration(self.project)
-        self.assertEqual(conflicts, [])
-        plan = {rel: status for status, rel in bootstrap.upgrade_plan(self.source, self.project, view)[0]}
-        self.assertEqual(plan['.agents/rules/agent-memory.md'], 'same')
-        self.assertEqual(plan['.agents/rules/linux-cli-modern.md'], 'conflict')
-        self.assertEqual(plan['.cursor/hooks/sync_claude_rules.py'], 'delete')
-        # Moved with its directory and unchanged, so the pack's deletion applies to it.
-        self.assertEqual(plan['.agents/skills/own/SKILL.md'], 'delete')
+        lock = {'version': 1, 'pack_version': '0.99.0', 'task_workflow': False, 'files': {}, 'project_owned': {}}
+        for lock, flag in ((lock, ''), ({**lock, 'task_workflow': True}, ' --no-task-workflow')):
+            self.write_lock(lock)
+            self.assert_refused_everywhere(rf'Cursor-era layout.*0\.99 first \(its scripts/bootstrap\.py --target <project> '
+                                           rf'--upgrade{flag} --preview, then')
 
-    def test_old_state_cannot_reach_outside_the_project(self):
+    def test_old_command_sources_and_links_are_cursor_era_markers(self):
+        for rel, link in (('.cursor/commands/review.md', None), ('.claude/commands', '../.cursor/commands'),
+                          ('.opencode/commands', '../.cursor/commands')):
+            path = self.project / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.symlink_to(link) if link else path.write_text('Review.\n')
+            with self.subTest(rel):
+                self.assert_refused_everywhere(rf'Cursor-era layout \({rel.rsplit("/", 1)[0] if not link else rel}\)'
+                                               r'.*agent-pack 0\.99 first')
+            path.unlink()
+        (self.project / '.claude/commands').mkdir()  # a native command directory is the project's own
+        (self.project / '.opencode').mkdir(exist_ok=True)
+        (self.project / '.opencode/commands').symlink_to('../shared-commands')
+        self.assertEqual(sa.legacy_layout(self.project), [])
+
+    def test_a_cursor_rule_in_a_current_project_is_named_not_sent_to_0_99(self):
+        self.run_bootstrap()
+        (self.project / '.cursor/rules').mkdir(parents=True)
+        (self.project / '.cursor/rules/new.mdc').write_text('---\nalwaysApply: true\n---\nNew.\n')
+        for run in (lambda: sa.sync_pack(self.project, check=True), lambda: self.run_upgrade(preview=True)):
+            with self.assertRaisesRegex(ValueError, r'^Cursor files the pack does not read: \.cursor/rules/\*\.mdc '
+                                                    r'\(move each into \.agents/rules'):
+                run()
+
+    def test_self_bootstrap_refuses_a_cursor_layout_before_the_sync_lock(self):
         self.cursor_project()
-        victim = self.project.parent / 'victim.txt'
-        victim.write_text('outside\n')
-        state = {'.cursor/agents/../../victim.txt': bootstrap.local_hash(victim)}
-        (self.project / '.cursor/agent-pack-state.json').write_text(json.dumps(state))
-        code, out = self.run_bootstrap(preview=True)
-        self.assertEqual(code, 1)
-        self.assertIn('unexpected entry .cursor/agents/../../victim.txt', out)
-        with self.assertRaisesRegex(ValueError, 'unexpected entry'):
-            self.run_bootstrap()
-        self.assertEqual(victim.read_text(), 'outside\n')
-        with self.assertRaisesRegex(ValueError, 'Invalid project path'):
-            bootstrap.node(self.project, '../victim.txt')
-
-    def test_cursor_migration_conflicts_are_found_in_preview(self):
-        self.cursor_project()
-        (self.project / '.agents/skills').unlink()
-        (self.project / '.agents/skills/codex-own').mkdir(parents=True)
-        (self.project / '.agents/skills/codex-own/SKILL.md').write_text('Codex skill.\n')
-        (self.project / '.cursor/rules/both.mdc').write_text('---\nglobs:\n  - "a/*"\npaths:\n  - "b/*"\n---\nBody.\n')
-        (self.project / '.cursor/rules/shared.mdc').symlink_to('general/style.mdc')
-        code, out = self.run_bootstrap(preview=True)
-        self.assertEqual(code, 1)
-        self.assertIn('.agents/skills (exists beside .cursor/skills', out)
-        self.assertIn('.cursor/rules/both.mdc (globs and paths differ', out)
-        self.assertIn('.cursor/rules/shared.mdc (a link', out)
-
-    def test_symlinked_project_rule_does_not_break_the_report(self):
-        (self.project / 'shared.md').write_text('---\nalwaysApply: true\n---\nShared.\n')
-        (self.project / '.agents/rules').mkdir(parents=True)
-        (self.project / '.agents/rules/shared.md').symlink_to('../../shared.md')
-        self.assertNotIn('refer to .cursor/', ' '.join(bootstrap.integration_gaps(self.source, self.project)))
-
-    def test_cursor_rule_globs_convert_to_claude_paths(self):
-        convert = bootstrap.convert_rule
-        self.assertEqual(convert('---\nglobs: src/**/*.{ts,tsx}, docs/**\n---\nx\n'),
-                         '---\npaths:\n  - "src/**/*.{ts,tsx}"\n  - "docs/**"\n---\nx\n')
-        self.assertEqual(convert('---\r\nglobs:\r\n- "*.py"\r\n---\r\nx\r\n'), '---\npaths:\n  - "*.py"\n---\nx\n')
-        self.assertEqual(convert('---\nalwaysApply: true\nglobs: []\n---\nx\n'), '---\nalwaysApply: true\n---\nx\n')
-
-    def legacy_lock(self, files):
-        sha = lambda text: bootstrap.hashlib.sha256(text.encode()).hexdigest()
-        (self.project / 'config').mkdir(exist_ok=True)
-        (self.project / bootstrap.LOCK).write_text(json.dumps(
-            {'version': 1, 'files': {rel: sha(text) for rel, text in files.items()}, 'project_owned': {}}))
-
-    def test_upgrade_keeps_a_deleted_pack_rule_deleted_and_a_hook_script_in_use(self):
-        self.cursor_project()
-        (self.project / '.cursor/hooks').mkdir()
-        (self.project / '.cursor/hooks/bootstrap_claude_memory.py').write_text('# old pack\n')
-        (self.project / '.claude/settings.json').write_text(
-            '{"hooks": {"SessionStart": [{"hooks": [{"command": "python3 .cursor/hooks/bootstrap_claude_memory.py --hook"}]}]}}')
-        self.legacy_lock({'.cursor/rules/linux-cli-modern.mdc': 'deleted by the project\n',
-                          '.cursor/hooks/bootstrap_claude_memory.py': '# old pack\n'})
-        _, view, _, _ = bootstrap.cursor_migration(self.project)
-        plan = {rel: status for status, rel in bootstrap.upgrade_plan(self.source, self.project, view)[0]}
-        self.assertEqual(plan['.agents/rules/linux-cli-modern.md'], 'conflict')
-        self.assertEqual(plan['.cursor/hooks/bootstrap_claude_memory.py'], 'kept')
-
-    def test_upgrade_ignores_old_lock_entries_for_generated_command_skills(self):
-        self.cursor_project()
-        (self.project / '.cursor/skills/handoff').mkdir()
-        (self.project / '.cursor/skills/handoff/SKILL.md').write_text('generated, then the command changed\n')
-        sha = bootstrap.local_hash(self.project / '.cursor/skills/handoff/SKILL.md')
-        (self.project / '.cursor/agent-pack-state.json').write_text(json.dumps({'.cursor/skills/handoff/SKILL.md': sha}))
-        self.legacy_lock({'.cursor/skills/handoff/SKILL.md': 'an older generated text\n'})
-        _, view, _, conflicts = bootstrap.cursor_migration(self.project)
-        self.assertEqual(conflicts, [])
-        plan = dict((rel, status) for status, rel in bootstrap.upgrade_plan(self.source, self.project, view)[0])
-        self.assertNotIn('.agents/skills/handoff/SKILL.md', plan)
-
-    def test_failure_during_restore_still_undoes_the_migration_and_reports(self):
-        self.cursor_project()
-        real, calls = bootstrap.restore, []
-        def restore(saved):
-            calls.append(saved)
-            if len(calls) == 1:
-                raise OSError('busy')
-            real(saved)
-        with patch.object(bootstrap, 'write_lock', side_effect=OSError('disk full')), \
-                patch.object(bootstrap, 'restore', side_effect=restore):
-            with self.assertRaisesRegex(ValueError, 'pack files not fully restored \\(busy\\)'):
-                self.run_bootstrap()
-        self.assertTrue((self.project / '.cursor/rules/backend/api.mdc').is_file())
-        self.assertFalse((self.project / '.agents/rules/backend/api.md').exists())
-
-    def test_self_migration_is_undone_when_sync_fails(self):
-        self.cursor_project()
-        (self.project / 'config').mkdir()
-        (self.project / 'config/agent-pack.json').write_text('{}')
-        before = self.files()
-        with patch.object(bootstrap, 'ROOT', self.project), \
-                patch.object(bootstrap, 'sync_pack', side_effect=ValueError('sync broke')):
-            with self.assertRaisesRegex(ValueError, 'sync broke'):
+        temp = self.project.parent / 'temp'
+        temp.mkdir()
+        with patch.object(bootstrap, 'ROOT', self.project), patch.object(sa.tempfile, 'gettempdir', return_value=str(temp)):
+            with self.assertRaisesRegex(ValueError, 'agent-pack 0.99 first'):
                 bootstrap.bootstrap()
-        self.assertEqual(self.files(), before)
+            with self.assertRaisesRegex(ValueError, 'agent-pack 0.99 first'):
+                sa.sync_pack(self.project, check=True)
+        self.assertEqual(list(temp.iterdir()), [])
 
     def test_failed_fresh_install_leaves_no_pack_files(self):
         target = self.project.parent / 'fresh'
