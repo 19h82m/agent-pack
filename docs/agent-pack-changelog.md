@@ -20,6 +20,7 @@ The pack version is in config/agent-pack.version; bootstrap records it in config
 
 ### Changed
 
+- docs/install-and-upgrade.md (pack repository only, not copied into projects) brings back the details of copying into an existing project and of upgrading that the README restructure (#10) dropped: preview statuses, the project-owned files, the MANUAL MERGE list, migration from Cursor, the task-workflow consent, pending REVIEW with `--accept-review` and `--recover` after an interrupted upgrade, plus the CI a project gets (`AGENT_PACK_CI_OS`, formatter hooks) and test coverage by hand. README links it and gains tables of the shared commands and of the Claude Code hooks (context_watch.py, note_context.py, notify.py, bootstrap_claude_memory.py, sync_agents.py).
 - Fleet panel (`plugins/fleet-board/`): extracted all UI strings into `plugins/fleet-board/hooks/strings.ts` with English as the default and Bulgarian available via `FLEET_LANG=bg` or plugin option `lang: "bg"`; updated `README.md`, `docs/fleet-board.md`, `config/commands/ap-parallel.md` and `config/commands/ap-one-by-one.md` to quote the English labels (#9).
 - Release hygiene (#7): removed `.gitlab-ci.yml` from `config/parallel.json` and `templates/parallel.json` risky paths, updated the release note header for GitHub Actions and GitHub releases, and revalidated `docs/agent-memory/session-handoffs.md`.
 

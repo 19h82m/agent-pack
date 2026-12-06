@@ -48,7 +48,7 @@ python3 -B scripts/bootstrap.py --target /absolute/path/to/project --upgrade --p
 python3 scripts/bootstrap.py --target /absolute/path/to/project --upgrade
 ```
 
-Unchanged pack files update automatically; local edits are kept; conflicts stop the upgrade before writing. Project-owned files are never overwritten — `REVIEW` stays visible in `--upgrade --preview` and `doctor.py` until merged or accepted with `python3 scripts/bootstrap.py --accept-review PATH`.
+Unchanged pack files update automatically; local edits are kept; conflicts stop the upgrade before writing. Project-owned files are never overwritten — `REVIEW` stays visible in `--upgrade --preview` and `doctor.py` until merged or accepted with `python3 scripts/bootstrap.py --accept-review PATH`. Preview statuses, project-owned files, the MANUAL MERGE list, migration from Cursor and recovery after an interrupted upgrade: [docs/install-and-upgrade.md](docs/install-and-upgrade.md).
 
 ## How it works
 
@@ -92,6 +92,31 @@ flowchart LR
 - **Memory & handoffs in Git.** Status-tracked notes (`candidate`, `approved`, `deprecated`) with `scripts/check_memory.py`, plus `/ap-handoff`, `/ap-whats-left` and `/ap-one-by-one` to carry context across clients and models. Read-only native session lookup via `scripts/sessions.py` (with best-effort secret redaction).
 - **Fleet panel (`plugins/fleet-board/`).** Claude Code side panel showing every local session, cross-check run, and `/ap-parallel` / `/ap-one-by-one` progress (`Runs` block), with optional panel-mode approvals. English by default (`FLEET_LANG=bg` for Bulgarian). Details: [docs/fleet-board.md](docs/fleet-board.md).
 - **Health check & local CI.** `scripts/doctor.py` gives a read-only report of sync drift, memory notes, lock status and installed clients; `scripts/local_ci.py` mirrors GitHub Actions before every push.
+
+### Commands
+
+Shared commands from `config/commands/`: `/NAME` in Claude Code, OpenCode and Antigravity, `$NAME` in Codex.
+
+| Command | Use it to |
+|---------|-----------|
+| `/ap-cross-check` | let Claude Code and a second agent analyse one task independently and check each other in rounds |
+| `/ap-parallel` | run the groups of a plan in parallel worktrees; `--queue <source>` for a long task list |
+| `/ap-preflight` | run the project's declared CI checks (`config/ci-checks.json`) from this worktree before pushing |
+| `/ap-handoff` | write a handoff to `docs/agent-memory/sessions/` before switching client, model or session |
+| `/ap-whats-left` | list what handoffs left open, with traces of what later commits closed |
+| `/ap-one-by-one` | walk through such a list, or one from an earlier answer, one item at a time |
+
+### Claude Code hooks
+
+| Hook | What it does |
+|------|--------------|
+| `sync_agents.py` (after Edit, Write, Bash) | synchronizes generated files and reports failures to the agent without blocking |
+| `note_context.py` (before Read and edits) | names the memory note whose `Paths` match the file, once per session |
+| `context_watch.py` (after every tool, on each prompt) | at 50 % and 75 % of the context asks the agent to write or update the session's handoff |
+| `notify.py` (end of turn, questions, plan approval, permission prompts) | rings the terminal bell and plays a sound; Ghostty and similar terminals put 🔔 in front of the tab title. Linux only; `AGENT_PACK_NOTIFY=0` turns it off, `AGENT_PACK_NOTIFY_SOUND=0` only the sound |
+| `bootstrap_claude_memory.py` (session start) | creates only a private pointer to `docs/agent-memory/` |
+
+Codex, OpenCode and Antigravity follow `AGENTS.md` and the commit and CI checks instead. Details: [docs/shared-agent-context.md](docs/shared-agent-context.md#synchronization-and-conflicts).
 
 ## Where to edit
 
@@ -148,7 +173,7 @@ python3 -B scripts/doctor.py
 python3 -B scripts/check_clients.py --json
 ```
 
-For full bootstrap, migration, upgrade, hook and client details, see [docs/shared-agent-context.md](docs/shared-agent-context.md), [docs/compatibility.md](docs/compatibility.md) and [docs/agent-pack-changelog.md](docs/agent-pack-changelog.md).
+For full bootstrap, migration, upgrade, hook and client details, see [docs/install-and-upgrade.md](docs/install-and-upgrade.md), [docs/shared-agent-context.md](docs/shared-agent-context.md), [docs/compatibility.md](docs/compatibility.md) and [docs/agent-pack-changelog.md](docs/agent-pack-changelog.md).
 
 ## Limits
 
