@@ -6,6 +6,7 @@ unit tests, then the memory checker, the synchronization check and a check that 
 project has ruff.toml. Exit 0 when every step passed; a step that could not
 run (no uv) is NOT RUN and fails the run. Standard library only."""
 import argparse
+import os
 import shutil
 import subprocess
 import sys
@@ -22,21 +23,28 @@ PLUGIN_TESTS = 'plugins/fleet-board/scripts'
 PUBLIC_CHECK = 'ci'
 
 
-def step(argv, cwd):
+def step(argv, cwd, env=None):
     """(passed, output) of one command; the untracked-files listing passes only when it lists nothing."""
-    done = subprocess.run(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    done = subprocess.run(argv, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     untracked = argv[1:3] == ['ls-files', '--others']
     return done.returncode == 0 and not (untracked and done.stdout.strip()), done.stdout
 
 
-def steps(python):
-    """(name, argv) of what one Python runs, in order; the last four are pack-ci.yml's fresh-checkout checks."""
+def public_env():
+    """The environment of the public check: the checkout lacks the untracked deny list, so it names ROOT's."""
+    words = ROOT / '.private-words'
+    return {**os.environ, 'AGENT_PACK_PRIVATE_WORDS': str(words)} if words.is_file() else None
+
+
+def steps(python, checkout=ROOT):
+    """(name, argv) of what one Python runs in checkout, in order; the last four are pack-ci.yml's fresh-checkout
+    checks. The plugin and public steps run where the checked commit has them."""
     plugins = [('plugin tests', [*python, '-B', '-m', 'unittest', 'discover', '-s', PLUGIN_TESTS, '-p', 'test_*.py'])]
     public = [('guard tests', [*python, '-B', '-m', 'unittest', 'discover', '-s', PUBLIC_CHECK, '-p', 'test_*.py']),
               ('public check', [*python, '-B', f'{PUBLIC_CHECK}/check_public.py'])]
     return [('tests', [*python, '-B', '-m', 'unittest', 'discover', '-s', 'scripts', '-p', 'test_*.py']),
-            *(plugins if (ROOT / PLUGIN_TESTS).is_dir() else []),
-            *(public if (ROOT / PUBLIC_CHECK / 'check_public.py').is_file() else []),
+            *(plugins if (checkout / PLUGIN_TESTS).is_dir() else []),
+            *(public if (checkout / PUBLIC_CHECK / 'check_public.py').is_file() else []),
             ('memory', [*python, '-B', 'scripts/check_memory.py']),
             ('sync', [*python, '-B', 'scripts/sync_agents.py', '--check']),
             ('clean tree', ['git', 'diff', '--exit-code']),
@@ -49,8 +57,8 @@ def job(version, checkout):
     if not uv:
         return f'python {version}', 'NOT RUN', 'uv is not installed (https://docs.astral.sh/uv/)'
     done = []
-    for name, argv in steps([uv, 'run', '--no-project', '--python', version, 'python']):
-        passed, output = step(argv, checkout)
+    for name, argv in steps([uv, 'run', '--no-project', '--python', version, 'python'], checkout):
+        passed, output = step(argv, checkout, public_env() if name == 'public check' else None)
         if not passed:
             tail = '\n'.join(output.rstrip().splitlines()[-30:])
             return f'python {version}', 'FAILED', f"at {name} (after {', '.join(done) or 'nothing'}):\n{tail}"
@@ -59,14 +67,15 @@ def job(version, checkout):
 
 
 def lint(checkout):
-    """ruff on the pack's scripts and plugins, where the project has ruff.toml (projects do not get one)."""
+    """ruff on the pack's scripts, plugins and ci, where the project has ruff.toml (projects do not get one)."""
     if not (checkout / 'ruff.toml').is_file():
         return 'ruff', 'SKIP', 'no ruff.toml'
     uv = shutil.which('uv')
     if not uv:
         return 'ruff', 'NOT RUN', 'uv is not installed'
-    passed, output = step([uv, 'tool', 'run', RUFF, 'check', 'scripts', 'plugins'], checkout)
-    return 'ruff', 'OK' if passed else 'FAILED', 'scripts plugins' if passed else output.rstrip()
+    paths = ['scripts', 'plugins', *([PUBLIC_CHECK] if (checkout / PUBLIC_CHECK).is_dir() else [])]
+    passed, output = step([uv, 'tool', 'run', RUFF, 'check', *paths], checkout)
+    return 'ruff', 'OK' if passed else 'FAILED', ' '.join(paths) if passed else output.rstrip()
 
 
 def main(argv=None):

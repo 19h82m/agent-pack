@@ -114,10 +114,10 @@ The rules are a JSON array in `~/.claude-fleet/collisions.json` (`FLEET_HOME` mo
 [
   {
     "repo": "myapp",
-    "base": "origin/staging",
+    "base": "origin/main",
     "decision_file": "DECISIONS.md",
     "decision_pattern": "^## D-(\\d+)",
-    "alembic_versions": "backend/app/alembic/versions"
+    "alembic_versions": "db/migrations"
   }
 ]
 ```

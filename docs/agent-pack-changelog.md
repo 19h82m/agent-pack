@@ -19,6 +19,11 @@ The pack version is in config/agent-pack.version; bootstrap records it in config
 - `/ap-parallel`: group reviews run `start --step parallel.review`; the default `cross_check_command` of config/parallel.json is `/ap-cross-check --ref {branch} --step queue.held-review` (an older project file without `--step` runs `cross-check.second`, which the held-review step inherits in the template).
 - `agent_runners.py`: `MODEL` also matches "Model not found"; activity lines read OpenCode's `filePath`.
 
+
+### Fixed
+
+- ci/check_public.py: deny words also match inside hyphen and underscore names (`word-prod`, `word_ro`) and in tracked file names; tokens use scripts/redact.py's known shapes and private keys plus a password in a URL (placeholders such as `password` or `***` pass), and a fake excuses only the token that is one; an address is skipped only right after `scheme://` or `scheme://user:`, `git@` only for GitHub, GitLab and Bitbucket, and the .md, .py and .local allowances are gone; private paths are any /home or /Users user but user, you, me and runner (any case, with or without a slash), any path under /proj and Claude's encoded `-home-…` / `-proj-…` folders; the guard's own two files are checked for paths and deny words. scripts/local_ci.py gives the public check the working tree's untracked deny list, gates the plugin and public steps on the checked commit (so `--ref` works on an older commit) and runs ruff on ci/ too.
+
 Not verified with real model turns: OpenCode's `--format json` events follow the retired task workflow's runs; its permissions were checked with `opencode debug agents` and `debug config` of 2.3.2 only. The template's OpenCode model `opencode/big-pickle` is a placeholder to choose. Tests: 22 new (17 cross-check, 4 runners, 1 bootstrap), 8 updated.
 
 ## [0.97.0] - 2026-12-05

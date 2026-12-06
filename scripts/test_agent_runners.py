@@ -49,7 +49,7 @@ class RunnerTests(unittest.TestCase):
             path.write_text(FAKE.replace('PYTHON', sys.executable))
             path.chmod(0o755)
         self.env = patch.dict(os.environ, {'PATH': f"{self.bin}:{os.environ['PATH']}", 'SECRET_TOKEN': 'leak',
-                                           'DATABASE_URL': 'postgres://u:p@h/db'})
+                                           'DATABASE_URL': 'postgres://u:p@h/db'})  # allow-secret
         self.env.start()
 
     def tearDown(self):
