@@ -83,7 +83,7 @@ SECRETS = [
                 r'("[^"]*"|[^\s,}]+)', re.I), r'\1"***"'),
     (re.compile(r'\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}'
                 r'|sk-[A-Za-z0-9_-]{20,}|xox[abposr]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})'), '***'),
-    # A long base64-like value with a digit after `=`; a path (=/proj/...) stays.
+    # A long base64-like value with a digit after `=`; a path (=/work/...) stays.
     (re.compile(r'=(?![/.~])(?=[A-Za-z0-9+/_-]*\d)[A-Za-z0-9+/_-]{32,}={0,2}'), '=***'),
 ]
 

@@ -29,7 +29,7 @@ class LocalCiTests(unittest.TestCase):
     def test_a_python_stops_at_its_first_failing_step(self):
         calls = []
 
-        def step(argv, cwd):
+        def step(argv, cwd, env=None):
             calls.append(argv)
             return (len(calls) != 2, 'line\n' * 40)
         with patch.object(local_ci.shutil, 'which', return_value='/bin/uv'), patch.object(local_ci, 'step', step):
@@ -52,6 +52,48 @@ class LocalCiTests(unittest.TestCase):
         with patch.object(local_ci, 'job', side_effect=found[:2]), patch.object(local_ci, 'lint', return_value=found[2]), \
                 patch.object(local_ci.subprocess, 'run'), patch('builtins.print'):
             self.assertEqual(local_ci.main([]), 1)
+
+    def test_plugin_and_public_steps_follow_the_checked_commit_not_the_working_tree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            checkout = Path(tmp)
+            names = [name for name, _ in local_ci.steps(['py'], checkout)]
+            self.assertNotIn('plugin tests', names)
+            self.assertNotIn('public check', names)
+            (checkout / local_ci.PLUGIN_TESTS).mkdir(parents=True)
+            (checkout / local_ci.PUBLIC_CHECK).mkdir()
+            (checkout / local_ci.PUBLIC_CHECK / 'check_public.py').write_text('')
+            names = [name for name, _ in local_ci.steps(['py'], checkout)]
+            self.assertIn('plugin tests', names)
+            self.assertIn('public check', names)
+
+    def test_the_public_check_gets_the_untracked_deny_list_of_the_working_tree(self):
+        calls = {}
+
+        def step(argv, cwd, env=None):
+            calls[argv[-1]] = env
+            return True, ''
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as checkout:
+            (Path(checkout) / local_ci.PUBLIC_CHECK).mkdir()
+            (Path(checkout) / local_ci.PUBLIC_CHECK / 'check_public.py').write_text('')
+            with patch.object(local_ci, 'ROOT', Path(root)), patch.object(local_ci, 'step', step), \
+                    patch.object(local_ci.shutil, 'which', return_value='/bin/uv'):
+                self.assertEqual(local_ci.job('3.11', Path(checkout))[1], 'OK')
+                self.assertIsNone(calls[f'{local_ci.PUBLIC_CHECK}/check_public.py'])
+                (Path(root) / '.private-words').write_text('')
+                local_ci.job('3.11', Path(checkout))
+        env = calls[f'{local_ci.PUBLIC_CHECK}/check_public.py']
+        self.assertEqual(env['AGENT_PACK_PRIVATE_WORDS'], str(Path(root) / '.private-words'))
+        self.assertIsNone(calls['--check'])
+
+    def test_ruff_checks_ci_where_the_checkout_has_it(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(local_ci.shutil, 'which', return_value='/bin/uv'), \
+                patch.object(local_ci, 'step', return_value=(True, '')) as step:
+            (Path(tmp) / 'ruff.toml').write_text('')
+            local_ci.lint(Path(tmp))
+            self.assertNotIn('ci', step.call_args[0][0])
+            (Path(tmp) / local_ci.PUBLIC_CHECK).mkdir()
+            self.assertEqual(local_ci.lint(Path(tmp))[2], 'scripts plugins ci')
+            self.assertEqual(step.call_args[0][0][-3:], ['scripts', 'plugins', 'ci'])
 
     def test_new_untracked_files_fail_the_clean_tree_step(self):
         with patch.object(local_ci.subprocess, 'run') as run:

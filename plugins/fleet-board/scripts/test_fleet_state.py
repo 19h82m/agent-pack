@@ -115,7 +115,7 @@ class StateTests(Base):
 
     def test_worktrees_belong_to_their_project(self):
         self.assertEqual(fleet_state.project('/work/myapp/.claude/worktrees/agent-1/backend'), 'myapp')
-        self.assertEqual(fleet_state.project('/proj/worktrees/otherapp/otherapp-w1'), 'otherapp')
+        self.assertEqual(fleet_state.project('/work/worktrees/otherapp/otherapp-w1'), 'otherapp')
 
     def test_a_broken_state_file_never_stops_the_session(self):
         (self.home / 'sessions').mkdir(parents=True)
@@ -165,7 +165,7 @@ class SecretTests(Base):
 
     def test_passwords_in_urls_curl_and_mysql_are_masked(self):
         cases = {
-            'psql postgresql://app:S3cretPass@db.local/app': 'psql postgresql://app:***@db.local/app',
+            'psql postgresql://app:S3cretPass@db.local/app': 'psql postgresql://app:***@db.local/app',  # allow-secret
             'curl -u admin:hunter2 https://x': 'curl -u admin:*** https://x',
             'curl --user=admin:hunter2 https://x': 'curl --user=admin:*** https://x',
             'mysql -h db -u root -psecretpw app': 'mysql -h db -u root -p*** app',

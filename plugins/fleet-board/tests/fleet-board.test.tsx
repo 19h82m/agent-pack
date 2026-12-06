@@ -658,11 +658,11 @@ test('the mod writes each tool step into the session state, secrets masked, at t
   expect(files[path]).not.toContain('abcdef1234567890xyz')
 
   isRacing = true
-  await $.tool.call({ tool: 'Read', file_path: '/proj/.env' })
+  await $.tool.call({ tool: 'Read', file_path: '/work/.env' })
   isRacing = false
   state = JSON.parse(files[path] ?? '{}')
   expect(state.started_at).toBe('by the hook')
-  expect(state.last_step).toBe('Read: /proj/.env')
+  expect(state.last_step).toBe('Read: /work/.env')
 
   for (let i = 0; i < 10; i++) await $.tool.call({ tool: 'Bash', command: `echo password=hunter${i}` })
   state = JSON.parse(files[path] ?? '{}')
@@ -694,7 +694,7 @@ test("a subagent's tool call marks activity but leaves the main conversation's s
   on('tool.call', (_, e) => ({ result: { tool: e.tool }, text: 'ok' }))
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
 
-  await $.tool.call({ tool: 'Read', file_path: '/proj/b.py', agentId: 'sub-1' })
+  await $.tool.call({ tool: 'Read', file_path: '/work/b.py', agentId: 'sub-1' })
   let state = JSON.parse(files[path] ?? '{}')
   expect(state).toMatchObject({
     status: 'waiting',
@@ -723,7 +723,7 @@ test('the mod masks the same secrets as the hook and keeps ordinary text', async
   on('tool.call', (_, e) => ({ result: { tool: e.tool }, text: 'ok' }))
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   const cases: Record<string, string> = {
-    'psql postgresql://app:S3cretPass@db.local/app': 'psql postgresql://app:***@db.local/app',
+    'psql postgresql://app:S3cretPass@db.local/app': 'psql postgresql://app:***@db.local/app',  // allow-secret
     'curl -u admin:hunter2 https://x': 'curl -u admin:*** https://x',
     'mysql -h db -u root -psecretpw app': 'mysql -h db -u root -p*** app',
     'curl -H "Authorization: Basic dXNlcjpwYXNz" x': 'curl -H "Authorization: Basic ***" x',
@@ -918,12 +918,12 @@ test("a subagent's rows show its current step, written at most every few seconds
   // Another subagent's first call is written; a second call within the throttle is held, and the poll writes it (a
   // write for any subagent takes every held step with it).
   await clock.advance(1000)
-  await $.tool.call({ tool: 'Read', file_path: '/proj/b.py', agentId: 'ag-2' })
-  await $.tool.call({ tool: 'Read', file_path: '/proj/a.py', agentId: 'ag-1' })
+  await $.tool.call({ tool: 'Read', file_path: '/work/b.py', agentId: 'ag-2' })
+  await $.tool.call({ tool: 'Read', file_path: '/work/a.py', agentId: 'ag-1' })
   expect(record()[0]?.lastStep).toBe('Bash: flock /tmp/x uv run pytest -q --token=***')
-  expect(record()[1]?.lastStep).toBe('Read: /proj/b.py')
+  expect(record()[1]?.lastStep).toBe('Read: /work/b.py')
   await clock.advance(5000)
-  expect(record()[0]).toMatchObject({ lastStep: 'Read: /proj/a.py', lastStepAt: NOW + 1000 })
+  expect(record()[0]).toMatchObject({ lastStep: 'Read: /work/a.py', lastStepAt: NOW + 1000 })
 
   // A loop that is no recorded subagent (the engine's compaction fork) writes nothing to the record.
   const before = files[`${HOME}/subagents/aaaa1111-self.json`]
@@ -937,7 +937,7 @@ test("a subagent's rows show its current step, written at most every few seconds
   expect(await ui.find({ type: 'Text', text: '  ● Line A: optimizer P-5' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: '    general-purpose · фон · от 12:45 · работи 18 мин · 3 стъпки' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^ {4}сега: Bash: pytest backend\/app\/tests\/.*…$/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: '    сега: Read: /proj/b.py' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '    сега: Read: /work/b.py' })).toBeDefined()
   await ui.unmount()
   // The step fits the card: 80 columns less the border, padding and indent.
   const narrow = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, bodyColumns: 60 } })
@@ -951,12 +951,12 @@ test("a subagent's rows show its current step, written at most every few seconds
   expect(lineA.length).toBeLessThanOrEqual(104)
   // The record keeps each subagent's own last steps and count; an opened card lists them under its name, apart from
   // the main conversation's.
-  expect(record()[0]).toMatchObject({ stepCount: 3, steps: ['Bash: flock /tmp/x uv run pytest -q --token=***', 'Read: /proj/a.py', expect.stringMatching(/^Bash: pytest /)] })
+  expect(record()[0]).toMatchObject({ stepCount: 3, steps: ['Bash: flock /tmp/x uv run pytest -q --token=***', 'Read: /work/a.py', expect.stringMatching(/^Bash: pytest /)] })
   const opened = await $.ui.mount({ ...PANE, surface: 'terminal' })
   await opened.press({ key: 'aaaa1111-self:more' })
   expect(await opened.find({ type: 'Text', text: 'стъпки на subagent «Line A: optimizer P-5»:' })).toBeDefined()
   expect(await opened.find({ type: 'Text', text: 'стъпки на subagent «Line B: docs»:' })).toBeDefined()
-  expect(await opened.find({ type: 'Text', text: '  – Read: /proj/a.py' })).toBeDefined()
+  expect(await opened.find({ type: 'Text', text: '  – Read: /work/a.py' })).toBeDefined()
   await opened.unmount()
 
   // A finished subagent has no current step.

@@ -4,6 +4,10 @@ The pack version is in config/agent-pack.version; bootstrap records it in config
 
 ## [Unreleased]
 
+### Fixed
+
+- ci/check_public.py: deny words also match inside hyphen and underscore names (`word-prod`, `word_ro`) and in tracked file names; tokens use scripts/redact.py's known shapes and private keys plus a password in a URL (placeholders such as `password` or `***` pass), and a fake excuses only the token that is one; an address is skipped only right after `scheme://` or `scheme://user:`, `git@` only for GitHub, GitLab and Bitbucket, and the .md, .py and .local allowances are gone; private paths are any /home or /Users user but user, you, me and runner (any case, with or without a slash), any path under /proj and Claude's encoded `-home-…` / `-proj-…` folders; the guard's own two files are checked for paths and deny words. scripts/local_ci.py gives the public check the working tree's untracked deny list, gates the plugin and public steps on the checked commit (so `--ref` works on an older commit) and runs ruff on ci/ too.
+
 ## [0.97.0] - 2026-12-05
 
 ### Changed

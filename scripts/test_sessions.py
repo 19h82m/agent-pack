@@ -179,8 +179,8 @@ class SessionTests(unittest.TestCase):
 
     def test_redact_patterns(self):
         key = "-----BEGIN RSA PRIVATE KEY-----\nMIIE\n-----END RSA PRIVATE KEY-----"
-        jwt = "eyJhbGciOiJI.eyJzdWIiOiIx.c2lnbmF0dXJl"
-        for secret in ("sk-ant-" + "x" * 30, "github_pat_" + "x" * 30, "AKIA" + "A" * 16, "xoxb-1234567890-abc", jwt,
+        jwt = "eyJhbGciOiJI.eyJzdWIiOiIx.c2lnbmF0dXJl"  # allow-secret
+        for secret in ("sk-ant-" + "x" * 30, "github_pat_" + "x" * 30, "AKIA" + "A" * 16, "xoxb-1234567890-abc", jwt,  # allow-secret
                        "glpat-" + "x" * 20, "hf_" + "x" * 34, "npm_" + "x" * 36, "AIza" + "x" * 35):
             self.assertEqual(redact(f"use {secret} here"), "use [REDACTED] here")
         self.assertEqual(redact(f"key:\n{key}\nend"), "key:\n[REDACTED PRIVATE KEY]\nend")
@@ -198,7 +198,7 @@ class SessionTests(unittest.TestCase):
                              ("Authorization: Bearer abc.def", "Authorization: Bearer [REDACTED]"),
                              ("Authorization: Basic dXNlcjpwYXNz", "Authorization: Basic [REDACTED]"),
                              ("curl -H 'X: Bearer abcdefghijklmnopqrstu'", "curl -H 'X: Bearer [REDACTED]'"),
-                             ("postgres://app:s3cret@db:5432/app", "postgres://app:[REDACTED]@db:5432/app")):
+                             ("postgres://app:s3cret@db:5432/app", "postgres://app:[REDACTED]@db:5432/app")):  # allow-secret
             with self.subTest(text=text):
                 self.assertEqual(redact(text), masked)
 
@@ -389,11 +389,11 @@ class HandoffTableItemsTests(unittest.TestCase):
     def test_table_rows_are_items_without_header_or_placeholder(self):
         body = (
             "| What | Branch | State |\n|---|---|---|\n"
-            "| G-1 fixes | feat/garb @ abc | running |\n| DP-3 | feat/dp3 | held |\n"
+            "| G-1 fixes | feat/ratings @ abc | running |\n| DP-3 | feat/dp3 | held |\n"
         )
         self.assertEqual(
             section_items(body),
-            ["G-1 fixes · feat/garb @ abc · running", "DP-3 · feat/dp3 · held"],
+            ["G-1 fixes · feat/ratings @ abc · running", "DP-3 · feat/dp3 · held"],
         )
         self.assertEqual(section_items("| a | b |\n|---|---|\n| <one row per agent> | |\n"), [])
 
