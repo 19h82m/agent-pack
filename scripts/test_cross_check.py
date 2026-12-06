@@ -1354,6 +1354,30 @@ class AgentsConfigTests(CrossCheckTestCase):
         config = cc.load_config(self.repo, review=True)
         self.assertEqual((config['chain'][-1], config['fallbacks']), ('subagent:reviewer', ['antigravity', 'opencode']))
 
+    def check_review(self, *args):
+        out = io.StringIO()
+        with patch.object(cc, 'ROOT', self.repo), contextlib.redirect_stdout(out):
+            code = cc.main(['check', '--review', *args])
+        return code, out.getvalue()
+
+    def test_check_review_accepts_a_step_that_ends_in_a_subagent(self):
+        # Plain check refuses queue.task-review (a cross-check run takes no subagent); --review walks it as review does.
+        self.write(self.template)
+        code, out = self.check_review('--step', cc.REVIEW_STEP)
+        self.assertEqual(code, 0, out)
+        self.assertIn('review uses codex (Codex)', out)
+        (self.bin / 'codex').unlink()
+        (self.bin / 'agy').unlink()
+        (self.bin / 'opencode').unlink()
+        code, out = self.check_review()
+        self.assertEqual(code, 0, out)
+        self.assertIn('codex: not ready', out)
+        self.assertIn('review uses the subagent reviewer', out)
+        # A step without a subagent fails when none of its agents is ready.
+        code, out = self.check_review('--step', 'parallel.review-2')
+        self.assertEqual(code, 1, out)
+        self.assertIn('review: no agent of step parallel.review-2 can answer', out)
+
     def test_errors(self):
         steps = self.template['steps']
         for change, message in (

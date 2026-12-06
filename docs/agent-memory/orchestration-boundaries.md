@@ -2,13 +2,14 @@
 
 Status: approved
 Created: 2026-12-06
-Updated: 2026-12-06
+Updated: 2026-12-07
 Source: User decision 2026-12-06 on items 7-9 of the external analyses triage (sessions/2026-12-06-external-analyses.md); docs/cross-check.md (first role, issue 5)
 Paths: `config/commands/ap-parallel.md`, `config/commands/ap-parallel/**`, `scripts/queue_state.py`, `scripts/cross_check.py`, `plugins/fleet-board/hooks/register.tsx`
 
 ## Validation
 
 - 2026-12-06: User accepted the three proposals below after the 0.99.0 release; checked against main @ b646a2c (ap-parallel.md 14.8 KB plus ap-parallel/queue.md 26 KB, register.tsx 2384 lines, cross_check.py 1494 lines).
+- 2026-12-07: Checked after the review tiers of /ap-parallel and its queue mode, cross-check session reuse and `check --review`: judgment (tiers, routing) stays in the command text, deterministic checks in `scripts/cross_check.py`; no runtime added and the first role unchanged. cross_check.py grew to 1708 lines without a split; the decisions still hold.
 
 ## Decisions (why)
 

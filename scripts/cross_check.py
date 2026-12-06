@@ -1465,6 +1465,29 @@ def check(repo, second=None, fallback=None, step=None):
     return problems
 
 
+def review_check(repo, config):
+    """check --review: the lines that say which entry of the step's chain review would use, walked as review() walks
+    it without running an agent, and whether it can: an external agent is ready, or the chain reaches a subagent."""
+    lines, triggers = [], triggers_of(config)
+    for entry in config['chain']:
+        if SUBAGENT.fullmatch(entry):
+            lines.append(f"review uses the subagent {entry.partition(':')[2]}: no external agent before it is ready")
+            return lines, True
+        problems = client_problems(repo, entry)
+        if not problems and entry == 'antigravity':
+            try:
+                antigravity_version(repo, (entry,))
+            except RunError as error:
+                problems = [str(error)]
+        if not problems:
+            lines.append(f"review uses {entry} ({NAMES[entry]}), model {config[entry]['model']}")
+            return lines, True
+        lines.append(f"{entry}: not ready: {'; '.join(problems)}")
+        if 'not_ready' not in triggers:
+            break
+    return lines + [f"review: no agent of step {config['step']} can answer"], False
+
+
 def fallback_list(value):
     """--fallback: 'none' or a comma list of agents, checked by load_config."""
     names = [name.strip() for name in value.split(',') if name.strip()]
@@ -1585,6 +1608,9 @@ def main(argv=None):
     show.add_argument('run', nargs='?')
     sub.add_parser('clean', help='remove leftover worktrees of this project')
     ready = sub.add_parser('check', help='exit 0 when the full mode can run here')
+    ready.add_argument('--review', action='store_true',
+                       help=f'check a step for review instead (default {REVIEW_STEP}): exit 0 when an external agent is '
+                            'ready or the chain reaches a subagent')
     one = sub.add_parser('review', help=f'one read-only answer of the first ready agent of a step (default {REVIEW_STEP}); '
                                         f'the brief comes on stdin or from --task-file; exit {USE_SUBAGENT}: run the '
                                         'subagent it names')
@@ -1613,6 +1639,11 @@ def main(argv=None):
             print(f"review: {found['agent']} ({NAMES[found['agent']]}) answered in {Path(args.output).resolve()}; "
                   f"{describe(found['usage'])}")
             return 0
+        if args.command == 'check' and args.review:
+            config = load_config(repo, args.second, args.fallback, args.step, review=True)
+            lines, ready = review_check(repo, config)
+            print(f"step {config['step']}: {', then '.join(config['chain'])}", *lines, sep='\n')
+            return 0 if ready else 1
         if args.command == 'check':
             problems = check(repo, args.second, args.fallback, args.step)
             if problems:
