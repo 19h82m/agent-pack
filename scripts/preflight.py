@@ -3,8 +3,11 @@
 Standard library only."""
 from __future__ import annotations
 import argparse
+import contextlib
 import fnmatch
 import json
+import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -12,6 +15,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG_REL = 'config/ci-checks.json'
 TEMPLATE_REL = 'templates/ci-checks.json'
+# Each install step and each check command gets this long unless the check sets timeout_seconds.
+DEFAULT_TIMEOUT = 900
 
 
 def load_config(root: Path = ROOT) -> dict:
@@ -66,17 +71,47 @@ def workflow_drift(root: Path) -> list[str]:
     return warnings
 
 
+def run_shell(cmd: str, root: Path, timeout: float) -> tuple[int | None, str]:
+    """Run one shell command of config/ci-checks.json in its own process group; None as the code means it timed out.
+
+    The commands are the project's own and run with the user's rights, like its CI: read them before running
+    preflight in a repository you do not trust. On a timeout the whole group is killed, so a server or watcher the
+    command started cannot keep the pipe open."""
+    process = subprocess.Popen(cmd, shell=True, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               text=True, start_new_session=True)
+    try:
+        output, _ = process.communicate(timeout=timeout)
+        return process.returncode, output
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+        output, _ = process.communicate()
+        return None, output
+
+
+def check_timeout(check: dict) -> float:
+    value = check.get('timeout_seconds', DEFAULT_TIMEOUT)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+        raise ValueError(f'{CONFIG_REL}: timeout_seconds of "{check.get("name", "<unnamed>")}" must be a positive number')
+    return value
+
+
 def run_check(root: Path, check: dict) -> tuple[bool, str]:
-    """Run optional install commands then the check command in root."""
+    """Run optional install commands then the check command in root, each within the check's timeout."""
+    timeout = check_timeout(check)
     for step_cmd in check.get('install') or []:
-        done = subprocess.run(step_cmd, shell=True, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        if done.returncode != 0:
-            return False, f'install failed ({done.returncode}): {step_cmd}\n{done.stdout}'
+        code, output = run_shell(step_cmd, root, timeout)
+        if code is None:
+            return False, f'install timed out after {timeout:g} s: {step_cmd}\n{output}'
+        if code != 0:
+            return False, f'install failed ({code}): {step_cmd}\n{output}'
     cmd = check.get('command', '')
     if not cmd:
         return False, 'missing command'
-    done = subprocess.run(cmd, shell=True, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    return done.returncode == 0, done.stdout
+    code, output = run_shell(cmd, root, timeout)
+    if code is None:
+        return False, f'timed out after {timeout:g} s\n{output}'
+    return code == 0, output
 
 
 def run_preflight(root: Path = ROOT, changed: list[str] | None = None) -> int:

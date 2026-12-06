@@ -20,14 +20,20 @@ The pack version is in config/agent-pack.version; bootstrap records it in config
 
 ### Changed
 
+- `/ap-parallel --queue`: the queue state is no longer best-effort. A task is dispatched only after `queue_state.py claim` succeeded; when a queue_state call exits 1 the coordinator does not go on as if it had worked, but picks another task, waits or asks. A task whose dependency is held or skipped stays queued and is an end-of-run question. Run progress (`run_progress.py`) stays best-effort.
 - docs/install-and-upgrade.md (pack repository only, not copied into projects) brings back the details of copying into an existing project and of upgrading that the README restructure (#10) dropped: preview statuses, the project-owned files, the MANUAL MERGE list, migration from Cursor, the task-workflow consent, pending REVIEW with `--accept-review` and `--recover` after an interrupted upgrade, plus the CI a project gets (`AGENT_PACK_CI_OS`, formatter hooks) and test coverage by hand. README links it and gains tables of the shared commands and of the Claude Code hooks (context_watch.py, note_context.py, notify.py, bootstrap_claude_memory.py, sync_agents.py).
 - Fleet panel (`plugins/fleet-board/`): extracted all UI strings into `plugins/fleet-board/hooks/strings.ts` with English as the default and Bulgarian available via `FLEET_LANG=bg` or plugin option `lang: "bg"`; updated `README.md`, `docs/fleet-board.md`, `config/commands/ap-parallel.md` and `config/commands/ap-one-by-one.md` to quote the English labels (#9).
 - Release hygiene (#7): removed `.gitlab-ci.yml` from `config/parallel.json` and `templates/parallel.json` risky paths, updated the release note header for GitHub Actions and GitHub releases, and revalidated `docs/agent-memory/session-handoffs.md`.
 
 ### Fixed
 
+- `scripts/queue_state.py` (found in external reviews, 2026-12-06): `claim` repeats the checks of `next-runnable` under the queue lock (free slot, dependencies, busy line, write-set overlap), so a second coordinator can no longer claim a task that has become blocked; write sets overlap by glob and folder (`app/auth/**` and `app/auth/login.py`, `app/auth` and a file in it; `writes_overlap`, conservative when unsure), not only by equal strings; `release` accepts only the status changes of `TRANSITIONS` and refuses unknown statuses, and `record-review` only a running task; a dependency counts as met only when it is `done` or `closed`, so a task needing a held (never pushed) or skipped task no longer starts without that change, and `summary` lists it as `[waits]` with the dependency's status. Tests: 4 new, each failing on the old code.
 - Fleet panel (`plugins/fleet-board/hooks/register.tsx`): cross-check runs now verify `pid_started` against `/proc/PID/stat` through `isAlive`, so a crashed run whose PID is gone or reused shows as stopped instead of running (#8).
 - `scripts/bootstrap.py --upgrade` no longer forgets a pending `REVIEW` of a project-owned file: `write_lock` keeps the old `project_owned` hash and records the new pack hash under `pending_reviews` whenever the project's copy still differs from the pack's. The `REVIEW` stays visible in subsequent `--upgrade --preview` runs and as a `WARN lock: pending review: <path>` in `scripts/doctor.py` until the project's file matches the pack's copy or the user runs `python3 scripts/bootstrap.py --accept-review <path>` (inside the project or from the pack with `--target`). Tests: 2 new (`test_bootstrap.py`, `test_doctor.py`).
+
+### Security
+
+- `scripts/preflight.py` runs each install step and check of `config/ci-checks.json` in its own process group with a timeout (`timeout_seconds` per check, default 900); a step that runs longer fails as timed out and its whole group is killed, so a server or watcher it started cannot hang preflight. `/ap-preflight` documents the settings of `config/ci-checks.json` and that its commands run with the user's rights (read them first in a repository you did not write); SECURITY.md lists the declared CI commands as a boundary. Tests: 1 new, failing on the old code.
 
 ## [0.98.1] - 2026-12-06
 

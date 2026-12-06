@@ -4,6 +4,7 @@ import io
 import json
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -97,6 +98,25 @@ class PreflightTests(unittest.TestCase):
                 code, lines = preflight.check_pr(root, '42')
             self.assertEqual(code, 0)
             self.assertIn('OK: PR #42 base=staging checks=green', lines[0])
+
+
+    def test_check_that_hangs_times_out_and_its_children_are_killed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # The child keeps the output pipe open; without a process-group kill the run would never return.
+            start = time.monotonic()
+            ok, output = preflight.run_check(root, {'name': 'slow', 'command': 'echo started; sleep 30 & wait',
+                                                    'timeout_seconds': 1})
+            self.assertLess(time.monotonic() - start, 15)
+            self.assertFalse(ok)
+            self.assertIn('timed out after 1 s', output)
+            self.assertIn('started', output)
+            ok, output = preflight.run_check(root, {'name': 'slow install', 'install': ['sleep 30'],
+                                                    'command': 'true', 'timeout_seconds': 1})
+            self.assertFalse(ok)
+            self.assertIn('install timed out', output)
+            with self.assertRaisesRegex(ValueError, 'must be a positive number'):
+                preflight.run_check(root, {'name': 'bad', 'command': 'true', 'timeout_seconds': 0})
 
 
 if __name__ == '__main__':
