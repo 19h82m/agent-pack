@@ -10,7 +10,15 @@
 
 ## 5-Minute Quick Start
 
-Clone the pack once on your machine:
+Run directly with `uvx` (no clone required):
+
+```bash
+uvx --from git+https://github.com/19h82m/agent-pack agent-pack init /absolute/path/to/new-project
+uvx --from git+https://github.com/19h82m/agent-pack agent-pack upgrade /absolute/path/to/project --preview
+uvx --from git+https://github.com/19h82m/agent-pack agent-pack doctor --root /absolute/path/to/project
+```
+
+Or clone the pack once on your machine:
 
 ```bash
 git clone https://github.com/19h82m/agent-pack.git
@@ -140,7 +148,7 @@ python3 -B scripts/doctor.py
 python3 -B scripts/check_clients.py --json
 ```
 
-For full bootstrap, migration, upgrade, hook and client details, see [docs/shared-agent-context.md](docs/shared-agent-context.md) and [docs/agent-pack-changelog.md](docs/agent-pack-changelog.md).
+For full bootstrap, migration, upgrade, hook and client details, see [docs/shared-agent-context.md](docs/shared-agent-context.md), [docs/compatibility.md](docs/compatibility.md) and [docs/agent-pack-changelog.md](docs/agent-pack-changelog.md).
 
 ## Limits
 

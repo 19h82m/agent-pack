@@ -12,10 +12,11 @@ permissions:
   contents: read
 jobs:
   checks:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest, macos-latest]
         python-version: ['3.11', '3.14']
     steps:
       # Actions are pinned to commit SHAs; the comment names the tag.

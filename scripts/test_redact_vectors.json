@@ -1,8 +1,8 @@
 [
   {
     "name": "url-password",
-    "input": "postgresql://app:s3cr3tP4ss@db.example.com/prod",
-    "must_not_contain": "s3cr3tP4ss"
+    "input": "postgresql://app:abcdefghij0123456789@db.example.com/prod",
+    "must_not_contain": "abcdefghij0123456789"
   },
   {
     "name": "bearer-header",

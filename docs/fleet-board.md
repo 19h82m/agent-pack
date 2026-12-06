@@ -4,9 +4,9 @@ A side panel in Claude Code that shows every agent session on this machine, what
 
 ## Install
 
-From a checkout of the pack (the plugin is read from there, so a `git pull` updates it):
+From GitHub (or a local checkout of the pack):
 
-    claude plugin marketplace add /absolute/path/to/agent-pack/plugins
+    claude plugin marketplace add 19h82m/agent-pack
     claude plugin install fleet-board@agent-pack --scope user
 
 A running session loads it with `/reload-plugins`; new sessions load it at start. In Claude Code Desktop the panel opens by itself beside the conversation when the app attaches to the session, and so it does for another remote client that reports a layout that docks a pane beside the conversation (`viewport.isFullscreen`, at attach or on its first draw of the `Fleet:` line); never unasked on a client that would show it inline over the conversation, such as the mobile app, or one that does not say. Once per session; not again in a session where the person closed it, and never with `FLEET_PANEL_AUTO=off` in the environment. Elsewhere, or after closing it, open it with `/fleet` or the **Panel** button in the `Fleet:` line above the prompt. The UI is in English by default; set `FLEET_LANG=bg` in the environment (or plugin option `lang: "bg"` in `/config`) for Bulgarian. A client that does not show that line (the mobile app, or claude.ai for a session under Remote Control) opens it with `/fleet` only; where a client does not draw card borders, a coloured rule opens each card, and the panel's last line names the client that draws it.

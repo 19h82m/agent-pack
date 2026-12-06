@@ -4,7 +4,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import difflib
-import fcntl
 import hashlib
 import json
 import os
@@ -406,6 +405,7 @@ def desired(root):
 def pack_lock(root):
     lock = Path(tempfile.gettempdir()) / ("agent-pack-" + digest(str(Path(root).resolve())) + ".lock")
     with lock.open("a") as stream:
+        import fcntl
         fcntl.flock(stream, fcntl.LOCK_EX)
         yield
 

@@ -4,7 +4,7 @@
   "plugins": [
     {
       "name": "fleet-board",
-      "source": "./fleet-board",
+      "source": "./plugins/fleet-board",
       "description": "Fleet panel: every Claude Code session, Codex and Antigravity run on this machine, what waits for you and why"
     }
   ]
