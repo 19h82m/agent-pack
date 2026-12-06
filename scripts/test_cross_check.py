@@ -48,7 +48,8 @@ if name == 'opencode':
 with (here / 'calls.log').open('a') as log:
     log.write(json.dumps({'name': name, 'argv': sys.argv[1:], 'cwd': os.getcwd(), 'stdin': stdin,
                           'seen': sorted(p.name for p in Path.cwd().iterdir()),
-                          'env': {k: os.environ.get(k) for k in ('OPENCODE_CONFIG_CONTENT', 'XDG_CONFIG_HOME')}}) + '\n')
+                          'env': {k: os.environ.get(k) for k in ('OPENCODE_CONFIG_CONTENT', 'XDG_CONFIG_HOME', 'OPENCODE_DISABLE_CLAUDE_CODE',
+                                                    'OPENCODE_DISABLE_PROJECT_CONFIG', 'OPENCODE_DISABLE_AUTOUPDATE')}}) + '\n')
 # One file per client: both run at the same time.
 steps = json.loads((here / f'behavior-{name}.json').read_text())
 # The last step repeats; the file is left alone then, so runs at once never read it half written.
@@ -475,6 +476,16 @@ class WorktreeTests(CrossCheckTestCase):
         self.assertEqual([p.name for p in cc.clean(self.repo, self.config)], ['dead'])
         self.assertTrue((base / 'live').is_dir())
 
+    def test_clean_leaves_the_worktree_of_a_live_review(self):
+        base = self.base()
+        live = cc.review_name(datetime(2026, 12, 6, 12, 0))
+        # The same pid with another start time: a process that got the pid of a finished review.
+        reused = f'review-20261206-120000-{os.getpid()}-1-7'
+        for name in (live, reused):
+            cc.add_worktree(self.repo, base, name, self.sha)
+        self.assertEqual([p.name for p in cc.clean(self.repo, self.config)], [reused])
+        self.assertTrue((base / live).is_dir())
+
     def test_clean_removes_leftovers_only(self):
         base = self.base()
         cc.add_worktree(self.repo, base, 'a', self.sha)
@@ -728,7 +739,7 @@ class SecondAgentTests(CrossCheckTestCase):
         self.assertEqual((status['status'], cc.read_status(Path(status['folder']))['agy_versions']), ('done', ['1.5.17', '1.6.0']))
         # A run without Antigravity does not ask for it.
         (self.bin / 'agy').unlink()
-        with self.assertRaisesRegex(cc.RunError, 'found none'):
+        with self.assertRaisesRegex(cc.RunError, 'antigravity is not installed'):
             self.start(max_rounds=0)
         self.config['second'] = 'codex'
         self.assertNotIn('agy_versions', self.start(max_rounds=0))
@@ -823,7 +834,7 @@ class SecondAgentTests(CrossCheckTestCase):
         self.assertEqual(cc.check(self.repo), [])
         self.assertEqual(cc.check(self.repo, 'codex'), ['codex is not installed or not on PATH'])
         (self.bin / 'version').write_text('1.5.16')
-        self.assertEqual(cc.check(self.repo), ['agy 1.5.17 or newer is needed'])
+        self.assertEqual(cc.check(self.repo), ['agy 1.5.17 or newer is needed (found 1.5.16)'])
         (self.bin / 'agy').unlink()
         self.assertEqual(cc.check(self.repo), ['antigravity is not installed or not on PATH'])
         # With broken settings only Claude Code is known to take part.
@@ -1034,6 +1045,45 @@ class AgentsConfigTests(CrossCheckTestCase):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             cc.main(['check', '--fallback', 'codex,claude'])
 
+    def test_a_subagent_stays_last_after_the_command_line(self):
+        # Without agents.json the review step is the reviewer subagent alone.
+        load = lambda *args, **kwargs: cc.load_config(self.repo, *args, review=True, **kwargs)['chain']
+        self.assertEqual(load(fallback='codex'), ['codex', 'subagent:reviewer'])
+        self.assertEqual(load('antigravity'), ['antigravity', 'subagent:reviewer'])
+        self.write(self.template)
+        self.assertEqual(load(fallback='opencode'), ['codex', 'opencode', 'subagent:reviewer'])
+        self.assertEqual(load(fallback='none'), ['codex', 'subagent:reviewer'])
+        self.assertEqual(load('opencode'), ['opencode', 'antigravity', 'subagent:reviewer'])
+
+    def test_effort_leaves_the_opencode_variant_alone(self):
+        self.write(self.template)
+        seen = []
+
+        def started(*args):
+            seen.append(args[7])
+            raise cc.RunError('stop')
+
+        for argv in (['start', '--effort', 'high'], ['start', '--effort', 'high', '--opencode-effort', 'max']):
+            with patch.object(cc, 'ROOT', self.repo), patch.object(cc, 'start', started), \
+                    patch('sys.stdin', io.StringIO('task')), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(cc.main(argv), 1)
+        self.assertEqual([(e['codex'], e['antigravity'], e['opencode']) for e in seen],
+                         [('high', 'high', None), ('high', 'high', 'max')])
+
+    def test_resume_takes_the_chain_of_the_run_not_the_current_step(self):
+        self.behave(claude=['fail', 'ok'])
+        status = self.start(max_rounds=0)
+        self.assertEqual(status['status'], 'failed')
+        # The default step now names a client without a model; the run's own chain is codex alone.
+        self.write({**self.template, 'clients': {**self.template['clients'], 'opencode': {'model': None}}})
+        with self.assertRaisesRegex(cc.RunError, 'opencode.model'):
+            cc.load_config(self.repo)
+        out = io.StringIO()
+        with patch.object(cc, 'ROOT', self.repo), contextlib.redirect_stdout(out):
+            self.assertEqual(cc.main(['resume', status['run']]), 0, out.getvalue())
+            self.assertEqual(cc.main(['status', status['run']]), 0)
+        self.assertEqual(cc.read_status(Path(status['folder']))['agents'], ['claude', 'codex'])
+
     def test_a_cross_check_run_takes_external_agents_only(self):
         self.write(self.template)
         with self.assertRaisesRegex(cc.RunError, 'step queue.task-review names subagent:reviewer'):
@@ -1052,7 +1102,9 @@ class AgentsConfigTests(CrossCheckTestCase):
                  'only be the last'),
                 ({'steps': {**steps, 'parallel.review': {'inherit': 'nope'}}}, 'inherit names another step'),
                 ({'steps': {**steps, 'a': {'inherit': 'b'}, 'b': {'inherit': 'a'}}}, 'circle'),
-                ({'steps': {}}, 'steps maps')):
+                ({'steps': {}}, 'steps maps'),
+                ({'steps': {**steps, 'cross-check.second': {'agent': 'codex', 'fallbacks': 5}}}, '"fallbacks" is a list'),
+                ({'steps': {**steps, 'parallel.review': {'inherit': []}}}, 'inherit names another step')):
             with self.subTest(message):
                 self.write({**self.template, **change})
                 with self.assertRaisesRegex(cc.RunError, message):
@@ -1146,10 +1198,34 @@ class ChainTests(CrossCheckTestCase):
         self.assertEqual((status['status'], status['agents'][1]), ('done', 'opencode'))
         self.assertEqual(status['switch'][0]['from'], 'codex')
         self.assertIn('agy 1.5.17 or newer is needed', status['switch'][0]['why'])
-        # not_ready out of fallback_on: the second agent stays and the run fails on it.
+        # not_ready out of fallback_on: the run does not start.
         self.config['fallback_on'] = ['limit']
-        status = self.start(max_rounds=0)
-        self.assertEqual((status['status'], status['agents'][1]), ('failed', 'codex'))
+        with self.assertRaisesRegex(cc.RunError, 'codex is not installed'):
+            self.start(max_rounds=0)
+
+    def test_start_refuses_a_second_agent_that_cannot_run(self):
+        (self.bin / 'version').write_text('2.3.1')
+        self.config.update(second='opencode', fallbacks=[])
+        with self.assertRaisesRegex(cc.RunError, 'OpenCode 2.3.2 or newer is needed'):
+            self.start(max_rounds=0)
+        # A fallback that is ready does not help when not_ready is not a trigger.
+        self.config.update(fallbacks=['codex'], fallback_on=['limit'])
+        with self.assertRaisesRegex(cc.RunError, 'OpenCode 2.3.2 or newer is needed'):
+            self.start(max_rounds=0)
+        self.assertEqual(self.calls('opencode'), [])
+
+    def test_a_fallback_that_cannot_run_is_skipped_mid_run(self):
+        (self.bin / 'version').write_text('1.5.16')  # agy too old; the fake opencode reads no version file
+        (self.bin / 'opencode').write_text(FAKE.replace('PYTHON', sys.executable).replace(
+            "(here / 'version').read_text() if (here / 'version').exists() else ", ''))
+        self.behave(codex=['ok', 'limit'])
+        status = self.start(max_rounds=1)
+        self.assertEqual(status['status'], 'done')
+        self.assertEqual([(m['from'], m['to'], m['round'], m['on']) for m in status['switch']],
+                         [('codex', 'opencode', 1, 'limit')])
+        self.assertTrue(status['fallback_skipped'].startswith('round 1: agy 1.5.17 or newer is needed'),
+                        status['fallback_skipped'])
+        self.assertEqual(self.calls('agy'), [])
 
     def test_opencode_starts_apart_reads_only_and_reports_its_usage(self):
         self.config.update(second='opencode', fallbacks=[])
@@ -1165,6 +1241,9 @@ class ChainTests(CrossCheckTestCase):
         self.assertEqual(rules['external_directory'][f'{worktree}/**'], 'allow')
         self.assertNotEqual(call['env']['XDG_CONFIG_HOME'], os.environ.get('XDG_CONFIG_HOME'))
         self.assertFalse(Path(call['env']['XDG_CONFIG_HOME']).exists())
+        # ~/.claude/CLAUDE.md and Claude skills, the start folder's settings and instructions and self-updates stay out.
+        self.assertEqual([call['env'][name] for name in ('OPENCODE_DISABLE_CLAUDE_CODE', 'OPENCODE_DISABLE_PROJECT_CONFIG',
+                                                         'OPENCODE_DISABLE_AUTOUPDATE')], ['1', '1', '1'])
         used = status['usage']['0']['opencode']
         self.assertEqual((used['cost_usd'], used['steps'], used['input_tokens'], used['output_tokens'],
                           used['cache_read_tokens']), (0.03, 1, 1200, 65, 100))

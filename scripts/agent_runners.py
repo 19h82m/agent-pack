@@ -493,9 +493,18 @@ def codex_exec(cwd, output, schema=None, model=None, effort=None):
 
 
 # The agent an OpenCode run uses, defined in its settings. OpenCode starts in an empty folder, outside the worktree, so the
-# project's opencode.json, plugins and MCP servers never load; the user's own settings stay out too (XDG_CONFIG_HOME
-# points to an empty folder; the login, kept under XDG_DATA_HOME, stays).
+# worktree's opencode.json, plugins and MCP servers never load (the prompt tells it to read the worktree's AGENTS.md, as
+# for Antigravity). XDG_CONFIG_HOME points to an empty folder, so ~/.config/opencode (settings, AGENTS.md, agents,
+# plugins, MCP servers, providers) stays out; the login, kept under XDG_DATA_HOME, stays.
 OPENCODE_AGENT = 'cross-check-reader'
+# Variables of every OpenCode run, as OpenCode 2.3.2 reads them (names found in its binary): DISABLE_CLAUDE_CODE keeps
+# ~/.claude/CLAUDE.md, other CLAUDE.md files and the Claude Code skills out (it covers DISABLE_CLAUDE_CODE_PROMPT and
+# _SKILLS); DISABLE_PROJECT_CONFIG the settings and the instruction files (AGENTS.md) of the empty start folder and of
+# the folders above it, up to the home folder, but not the worktree's AGENTS.md, which the prompt has it read;
+# DISABLE_AUTOUPDATE its self-update. Sharing is off in opencode_settings(). HOME, the login and the model cache under XDG_DATA_HOME and
+# XDG_CACHE_HOME still apply.
+OPENCODE_ISOLATION = {'OPENCODE_DISABLE_CLAUDE_CODE': '1', 'OPENCODE_DISABLE_PROJECT_CONFIG': '1',
+                      'OPENCODE_DISABLE_AUTOUPDATE': '1'}
 
 
 def opencode_settings(worktree):
@@ -507,6 +516,13 @@ def opencode_settings(worktree):
     return json.dumps({'permission': rules, 'mcp': {}, 'plugin': [], 'share': 'disabled', 'autoupdate': False,
                        'agent': {OPENCODE_AGENT: {'mode': 'primary', 'description': 'Reads the files of one folder and answers',
                                                   'permission': rules}}})
+
+
+def opencode_env(worktree, config_home):
+    """The variables of an OpenCode run on worktree over the allowlisted ones: opencode_settings(), an empty
+    XDG_CONFIG_HOME and OPENCODE_ISOLATION."""
+    return {'OPENCODE_CONFIG_CONTENT': opencode_settings(worktree), 'XDG_CONFIG_HOME': str(config_home),
+            **OPENCODE_ISOLATION}
 
 
 def opencode_exec(prompt_file, model=None, effort=None):

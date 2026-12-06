@@ -208,6 +208,15 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(settings['agent'][ar.OPENCODE_AGENT]['permission'], rules)
         self.assertEqual(settings['agent'][ar.OPENCODE_AGENT]['mode'], 'primary')
 
+    def test_opencode_env_keeps_claude_code_project_settings_and_updates_out(self):
+        env = ar.opencode_env('/w/run', '/s/config')
+        self.assertEqual(env['XDG_CONFIG_HOME'], '/s/config')
+        self.assertEqual(json.loads(env['OPENCODE_CONFIG_CONTENT']), json.loads(ar.opencode_settings('/w/run')))
+        # Names read by OpenCode 2.3.2: ~/.claude/CLAUDE.md and Claude skills, the start folder's settings and
+        # instructions, and its self-update stay out.
+        for name in ('OPENCODE_DISABLE_CLAUDE_CODE', 'OPENCODE_DISABLE_PROJECT_CONFIG', 'OPENCODE_DISABLE_AUTOUPDATE'):
+            self.assertEqual(env[name], '1', name)
+
 
 class OutputTests(unittest.TestCase):
     def test_an_effort_a_client_does_not_take_is_refused(self):

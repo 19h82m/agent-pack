@@ -75,6 +75,8 @@ REVIEW_STEP = 'queue.task-review'
 STEPS = (DEFAULT_STEP, 'parallel.review', 'queue.held-review', REVIEW_STEP)
 SUBAGENT = re.compile(r'subagent:[a-z0-9][a-z0-9-]*')
 STEP_NAME = re.compile(r'[a-z0-9][a-z0-9.-]*')
+# The worktree of a review (review_name): its time, the pid and the start time of its process, the thread.
+REVIEW_NAME = re.compile(r'review-\d{8}-\d{6}-(\d+)-(\d+)-\d+')
 # review's exit code when the chain reached a subagent: the session runs it.
 USE_SUBAGENT = 3
 # How much of the file list Antigravity gets, which can neither search nor list.
@@ -239,13 +241,13 @@ def agents_errors(agents):
         if not STEP_NAME.fullmatch(str(name)) or not isinstance(step, dict):
             errors.append(f'steps.{name}: a step is {{"agent", "fallbacks"}} or {{"inherit": STEP}}')
         elif 'inherit' in step:
-            if set(step) != {'inherit'} or step['inherit'] not in steps:
+            if set(step) != {'inherit'} or not isinstance(step['inherit'], str) or step['inherit'] not in steps:
                 errors.append(f'steps.{name}.inherit names another step, alone')
+        elif not isinstance(step.get('fallbacks', []), list) or set(step) - {'agent', 'fallbacks'}:
+            errors.append(f'steps.{name}: "fallbacks" is a list')
         else:
             chain = [step.get('agent'), *(step.get('fallbacks') or [])]
-            if not isinstance(step.get('fallbacks', []), list) or set(step) - {'agent', 'fallbacks'}:
-                errors.append(f'steps.{name}: "fallbacks" is a list')
-            elif any(entry not in SECONDS and not (isinstance(entry, str) and SUBAGENT.fullmatch(entry)) for entry in chain):
+            if any(entry not in SECONDS and not (isinstance(entry, str) and SUBAGENT.fullmatch(entry)) for entry in chain):
                 errors.append(f'steps.{name}: each agent is {", ".join(SECONDS)} or subagent:NAME')
             elif len(set(chain)) != len(chain):
                 errors.append(f'steps.{name}: an agent comes once')
@@ -286,24 +288,35 @@ def load_agents(repo, config):
     return agents, AGENTS_CONFIG
 
 
-def load_config(repo, second=None, fallback=None, step=None, review=False):
+def load_config(repo, second=None, fallback=None, step=None, review=False, settings_only=False):
     """The project's settings: config/cross-check.json, with the clients, the step's agent and fallbacks (`second`,
     `fallbacks`, `chain`) and `fallback_on` of config/agents.json, else as derived_agents(). second and fallback (a comma
-    list of agents, or 'none') replace the step's for one run; a --second that is one of the fallbacks leaves that one
-    out. review: the step may end in a subagent (or be one), whose entry stays in `chain` only."""
+    list of agents, or 'none') replace the step's external agents for one run; a --second that is one of the fallbacks
+    leaves that one out, and a `subagent:` entry of the step stays last. review: the step may end in a subagent (or be
+    one), whose entry stays in `chain` only. settings_only (resume, status, clean): config/cross-check.json alone, without
+    the agents, which a run keeps in its status.json."""
     path = repo / CONFIG
     if not path.is_file():
         raise RunError(f'{CONFIG} is missing; copy templates/cross-check.json there')
     config = read_json(repo, CONFIG)
     if not isinstance(config, dict):
         raise RunError(f'{CONFIG}: it is a JSON object')
+    if settings_only:
+        errors = config_errors(config, agents=False)
+        if errors:
+            raise RunError(f'{CONFIG}: ' + '; '.join(errors))
+        return config
     agents, source = load_agents(repo, config)
     step = step or (REVIEW_STEP if review else DEFAULT_STEP)
     chain = step_chain(agents, step)
+    # The command line changes the external agents only; the session's subagent stays the last resort.
+    subagents = [entry for entry in chain if isinstance(entry, str) and SUBAGENT.fullmatch(entry)]
+    chain = [entry for entry in chain if entry not in subagents]
     if second:
         chain = [second, *(entry for entry in chain[1:] if entry != second)]
     if fallback:
-        chain = [chain[0], *([] if fallback == 'none' else [f.strip() for f in fallback.split(',') if f.strip()])]
+        chain = [*chain[:1], *([] if fallback == 'none' else [f.strip() for f in fallback.split(',') if f.strip()])]
+    chain += subagents
     external = [entry for entry in chain if entry in SECONDS or not (isinstance(entry, str) and SUBAGENT.fullmatch(entry))]
     if not review and len(external) < len(chain):
         raise RunError(f'{source}: step {step} names {", ".join(sorted(set(chain) - set(external)))}; a cross-check '
@@ -319,11 +332,10 @@ def load_config(repo, second=None, fallback=None, step=None, review=False):
     return config
 
 
-def config_errors(config, review=False):
+def agent_errors(config, review=False):
+    """What is wrong with the agents of the settings: the second agent, the fallbacks, when they take over and the
+    sections of the agents that take part."""
     errors = []
-    rounds = config.get('rounds')
-    if not isinstance(rounds, int) or isinstance(rounds, bool) or rounds < 0:
-        errors.append('rounds is a whole number from 0')
     if config.get('second') not in (None, *SECONDS):
         errors.append(f'second is {" or ".join(SECONDS)}')
     fallbacks = fallbacks_of(config)
@@ -340,6 +352,17 @@ def config_errors(config, review=False):
             continue
         if (why := ar.effort_error(name, section['model'], section.get('effort'))):
             errors.append(f'{name}.effort: {why}')
+    return errors
+
+
+def config_errors(config, review=False, agents=True):
+    """What is wrong with the settings; agents False leaves out the agents, their sections and when fallbacks take over."""
+    errors = []
+    rounds = config.get('rounds')
+    if not isinstance(rounds, int) or isinstance(rounds, bool) or rounds < 0:
+        errors.append('rounds is a whole number from 0')
+    if agents:
+        errors += agent_errors(config, review)
     if not isinstance(config.get('reports_dir'), str) or not config['reports_dir'].strip():
         errors.append('reports_dir is a folder of the project')
     if config.get('worktrees_dir') is not None and not isinstance(config.get('worktrees_dir'), str):
@@ -377,7 +400,7 @@ def client_problems(repo, name):
     if found['logged_in'] is False and name != 'opencode':
         return [f'{name} is not logged in']
     if name in APART and (why := check_clients.too_old(name, found['version'])):
-        return [why]
+        return [f"{why} (found {found['version'] or 'none'})"]
     return []
 
 
@@ -464,14 +487,25 @@ def unlocked_add_worktree(repo, base, run, sha, patch):
     return path
 
 
+def review_name(now=None):
+    """The worktree name of one review: its time, the pid and start time of the process that runs it (so that clean
+    leaves the worktree of a live review, as of a live run) and the thread."""
+    pid = os.getpid()
+    return (f"review-{(now or datetime.now()).strftime('%Y%m%d-%H%M%S')}-{pid}-{process_started(pid) or 0}-"
+            f"{threading.get_ident() % 10000}")
+
+
 def clean(repo, config):
-    """Remove the worktrees of runs that no process runs any more; a live run's worktree stays."""
+    """Remove the worktrees of runs and reviews that no process runs any more; a live one's worktree stays."""
     base, reports = worktrees_dir(repo, config), reports_dir(repo, config)
     removed = []
     for path in listed_worktrees(repo):
         if path.parent.resolve() == base.resolve():
             status_file = reports / path.name / 'status.json'
             if status_file.is_file() and alive(read_status(status_file.parent)):
+                continue
+            found = REVIEW_NAME.fullmatch(path.name)
+            if found and alive({'status': 'running', 'pid': int(found[1]), 'pid_started': int(found[2]) or None}):
                 continue
             remove_worktree(repo, base, path)
             removed.append(path)
@@ -695,7 +729,7 @@ def launch(repo, config, agent, worktree, text, log, on_start=None):
             prompt_file, stdin = cwd / 'prompt.md', None
             prompt_file.write_text(text)
             (scratch / 'config').mkdir()
-            extra = {'OPENCODE_CONFIG_CONTENT': ar.opencode_settings(worktree), 'XDG_CONFIG_HOME': str(scratch / 'config')}
+            extra = ar.opencode_env(worktree, scratch / 'config')
         argv = command(repo, config, agent, worktree, output, prompt_file)
         begun = time.monotonic()
         result = ar.run(argv, cwd=cwd, env_allowlist=config['env_allowlist'], timeout=config['timeout_seconds'],
@@ -1093,14 +1127,17 @@ def start(repo, config, task, name=None, max_rounds=None, with_changes=False, re
     if errors:
         raise RunError('; '.join(errors))
     switch = None
-    if 'not_ready' in triggers_of(config) and fallbacks and (problems := client_problems(repo, agents[1])):
-        # The second agent's client cannot run here: the first fallback whose client can answers from round 0.
-        for candidate in fallbacks:
+    if (problems := client_problems(repo, agents[1])):
+        # The second agent's client cannot run here (not installed, not logged in, too old): with not_ready in
+        # fallback_on the first fallback whose client can answers from round 0; otherwise the run does not start.
+        for candidate in fallbacks if 'not_ready' in triggers_of(config) else ():
             if not (found := client_problems(repo, candidate)):
                 switch = {'from': agents[1], 'to': candidate, 'round': 0, 'on': 'not_ready', 'why': '; '.join(problems)}
                 agents = ('claude', candidate)
                 break
             problems += found
+        if switch is None:
+            raise RunError('; '.join(problems))
     version = antigravity_version(repo, agents)
     sha = git(repo, 'rev-parse', '--verify', f'{ref or "HEAD"}^{{commit}}')
     reports = reports_dir(repo, config)
@@ -1262,7 +1299,7 @@ def review(repo, config, brief, output, ref=None, with_changes=False, now=None):
     output = Path(output).resolve()
     logs = output.parent / f'{output.stem}-logs'
     base, worktree = worktrees_dir(repo, config), None
-    name = f"review-{(now or datetime.now()).strftime('%Y%m%d-%H%M%S')}-{os.getpid()}-{threading.get_ident() % 10000}"
+    name = review_name(now)
     scratch = Path(tempfile.mkdtemp(prefix='cross-check-review-'))
     patch = None
     if with_changes:
@@ -1346,7 +1383,8 @@ def main(argv=None):
     begin.add_argument('--rounds', type=int)
     begin.add_argument('--with-changes', action='store_true')
     begin.add_argument('--ref')
-    begin.add_argument('--effort', help='effort of both agents and the fallbacks for this run (default: the settings)')
+    begin.add_argument('--effort', help='effort of both agents and the fallbacks for this run, OpenCode excepted (its '
+                                        'effort is a model variant: --opencode-effort; default: the settings)')
     for agent in AGENTS:
         begin.add_argument(f'--{agent}-effort', help=f'effort of {agent} for this run (overrides --effort)')
     again = sub.add_parser('resume', help='continue a run from its last finished round')
@@ -1408,12 +1446,15 @@ def main(argv=None):
             if (warning := login_warning(repo, config)):
                 print(warning)
             return 0
+        # resume, status and clean take the agents of each run from its status.json, not from the current step.
         config = load_config(repo, getattr(args, 'second', None), getattr(args, 'fallback', None),
-                             getattr(args, 'step', None))
+                             getattr(args, 'step', None), settings_only=args.command != 'start')
         if args.command == 'start':
             task = Path(args.task_file).read_text() if args.task_file else sys.stdin.read()
-            efforts = {a: getattr(args, f'{a}_effort') or (args.effort if a in (*pair(config), *fallbacks_of(config)) else None)
-                       for a in AGENTS}
+            # --effort leaves OpenCode out: its effort is a variant of its model (provider/model#variant), whose names
+            # depend on the model, so only --opencode-effort sets one.
+            efforts = {a: getattr(args, f'{a}_effort') or (args.effort if a != 'opencode' and a in (
+                *pair(config), *fallbacks_of(config)) else None) for a in AGENTS}
             status = start(repo, config, task, args.name, args.rounds, args.with_changes, args.ref, efforts)
         elif args.command == 'resume':
             status = resume(repo, config, args.run)
