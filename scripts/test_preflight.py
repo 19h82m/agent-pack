@@ -107,6 +107,17 @@ class PreflightTests(unittest.TestCase):
                     'statusCheckRollup': [{'name': 'ci', 'status': 'COMPLETED', 'conclusion': 'SUCCESS'}],
                 }))
 
+            def fake_no_checks(argv, **kwargs):
+                return subprocess.CompletedProcess(argv, 0, json.dumps({
+                    'number': 42, 'baseRefName': 'staging', 'headRefName': 'feat/x', 'url': 'u',
+                    'statusCheckRollup': []}))
+
+            # Right after a push no check is registered yet: not green.
+            with patch.object(preflight.subprocess, 'run', side_effect=fake_no_checks):
+                code, lines = preflight.check_pr(root, '42')
+            self.assertEqual(code, 1)
+            self.assertTrue(lines[0].startswith('NO CHECKS YET'), lines)
+
             # Green checks but a base with newer commits under "require up-to-date branches": not mergeable.
             with patch.object(preflight.subprocess, 'run', side_effect=fake_behind):
                 code, lines = preflight.check_pr(root, '42')

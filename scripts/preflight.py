@@ -185,6 +185,10 @@ def check_pr(root: Path = ROOT, pr: str | None = None) -> tuple[int, list[str]]:
     if not_green:
         problems = True
         lines.append('CHECKS NOT GREEN: ' + ', '.join(not_green) + ' — do not merge')
+    elif not rows:
+        # Right after a push GitHub has registered no check yet; an empty list is not a green one.
+        problems = True
+        lines.append(f'NO CHECKS YET: PR #{number} has no started check — wait and run --check-pr again')
     if not problems:
         lines.append(f'OK: PR #{number} base={actual_base} checks=green')
     return (1 if problems else 0), lines
