@@ -4,6 +4,8 @@ The pack version is in config/agent-pack.version; bootstrap records it in config
 
 ## [Unreleased]
 
+## [0.99.0] - 2026-12-06
+
 ### Added
 
 - Distribution & platform (#18): `pyproject.toml` and `scripts/cli.py` for `uvx --from git+https://github.com/19h82m/agent-pack agent-pack init|upgrade|doctor`, root `.claude-plugin/marketplace.json` (`source: ./plugins/fleet-board`), `macos-latest` in `.github/workflows/pack-ci.yml`, lazy `fcntl` import in `sync_agents.py`, and `docs/compatibility.md`.
