@@ -225,6 +225,21 @@ class ExistingProjectTests(unittest.TestCase):
         self.assertTrue((self.project / 'scripts/bootstrap.py').is_file())
         self.assertNotIn('scripts/test_old.py', json.loads((self.project / bootstrap.LOCK).read_text())['files'])
 
+    def test_the_changelog_stays_in_the_pack_and_the_preview_names_it(self):
+        self.assertNotIn('docs/agent-pack-changelog.md', bootstrap.pack_paths(self.source))
+        self.run_bootstrap()
+        self.assertFalse((self.project / 'docs/agent-pack-changelog.md').exists())
+        # A copy an older pack installed goes when unchanged, as any file the pack dropped.
+        lock = json.loads((self.project / bootstrap.LOCK).read_text())
+        (self.project / 'docs/agent-pack-changelog.md').write_text('old changelog\n')
+        lock['files']['docs/agent-pack-changelog.md'] = bootstrap.local_hash(self.project / 'docs/agent-pack-changelog.md')
+        self.write_lock(lock)
+        code, out = self.run_upgrade(preview=True)
+        self.assertIn(f"Changes: {self.source / 'docs/agent-pack-changelog.md'}", out)
+        code, _ = self.run_upgrade()
+        self.assertEqual(code, 0)
+        self.assertFalse((self.project / 'docs/agent-pack-changelog.md').exists())
+
     def test_upgrade_three_way_plan_and_apply(self):
         self.run_bootstrap()
         lock = json.loads((self.project / bootstrap.LOCK).read_text())

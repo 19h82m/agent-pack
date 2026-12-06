@@ -17,7 +17,7 @@ Fill templates/project-profile.md, copy it into .agents/rules/ and sync.
 
 ## Upgrade a project
 
-Bootstrap with --target writes config/agent-pack.lock.json: the pack source, its version (config/agent-pack.version), its commit and a hash of every pack file installed unchanged. The upgrade preview starts with the installed and the new version; docs/agent-pack-changelog.md lists what changed. Commit it. To take a newer pack, run its bootstrap against the project, preview first:
+Bootstrap with --target writes config/agent-pack.lock.json: the pack source, its version (config/agent-pack.version), its commit and a hash of every pack file installed unchanged. The upgrade preview starts with the installed and the new version and the path of the pack's docs/agent-pack-changelog.md, which lists what changed; the changelog stays in the pack, and an upgrade deletes the unchanged copy an older pack installed. Commit it. To take a newer pack, run its bootstrap against the project, preview first:
 
     python3 -B scripts/bootstrap.py --target /absolute/path/to/project --upgrade --preview
     python3 scripts/bootstrap.py --target /absolute/path/to/project --upgrade

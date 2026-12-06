@@ -19,11 +19,12 @@ from sync_backups import BACKUPS, check_parents
 
 PACK_TREES = ('.agents/rules', '.agents/skills', 'config/commands', 'config/subagents', 'scripts', 'templates')
 # The pack's own tests and their fixtures stay in the pack: its CI runs them, a project runs doctor.py instead. An
-# upgrade deletes the unchanged copies older packs installed.
+# upgrade deletes the unchanged copies older packs installed; the same goes for docs/agent-pack-changelog.md (in
+# LEGACY_FILES), whose pack copy the upgrade preview names instead.
 PACK_ONLY = ('scripts/test_*', 'scripts/fixtures/*')
 PACK_FILES = ('.claude/settings.json', 'config/agent-pack.json', 'docs/shared-agent-context.md',
               'docs/agent-memory/README.md', 'docs/agent-memory/CONTRACT.md', '.github/workflows/agent-pack.yml',
-              'config/agent-pack.version', 'docs/agent-pack-changelog.md', 'config/cross-check.json',
+              'config/agent-pack.version', 'config/cross-check.json',
               'config/parallel.json', 'config/agents.json', 'config/ci-checks.json', 'docs/cross-check.md',
               'AGENTS.md', 'CLAUDE.md', '.gitignore', '.pre-commit-config.yaml')
 # Copied only when absent; an existing project keeps its own and merges pack changes by hand.
@@ -33,10 +34,11 @@ PROJECT_OWNED = ('AGENTS.md', 'CLAUDE.md', '.gitignore', 'config/agent-pack.json
 # A project-owned file an upgrade does not add to a project that has the file it is otherwise derived from: such a
 # project keeps working as before and copies the template when it wants the new settings.
 DERIVED_OWNED = {'config/agents.json': 'config/cross-check.json'}
-# Retired pack files that a lock or journal from 0.97-0.99 may still list (0.99 keeps a Cursor hook script while
-# .claude/settings.json runs it): an upgrade deletes an unchanged one, and --recover can restore one.
+# Retired pack files that a lock or journal from 0.97 on may still list (0.99 keeps a Cursor hook script while
+# .claude/settings.json runs it; packs before 1.0 copied the changelog): an upgrade deletes an unchanged one, and
+# --recover can restore one.
 LEGACY_FILES = ('.cursor/hooks/sync_claude_rules.py', '.cursor/hooks/bootstrap_claude_memory.py',
-                '.cursor/hooks/test_claude_bridge.py', 'docs/task-workflow.md')
+                '.cursor/hooks/test_claude_bridge.py', 'docs/task-workflow.md', 'docs/agent-pack-changelog.md')
 JOURNAL = f'{BACKUPS}/upgrade-journal.json'
 # What a project's own files must contain for the pack to work, checked by integration_gaps().
 # The .env.* probe is a made-up name: projects may track templates such as .env.local or .env.example.
@@ -671,6 +673,7 @@ def bootstrap(target=None, preview=False, upgrade=False, accept_review=None, rec
     if preview:
         if upgrade:
             print(f"Pack version: {old_lock.get('pack_version') or 'unknown'} -> {pack_version(ROOT) or 'unknown'}")
+            print(f"Changes: {ROOT / 'docs/agent-pack-changelog.md'}")
         print_inventory(plan)
         print_gaps(integration_gaps(ROOT, root))
         return int(any(status == 'conflict' for status, _ in plan))
