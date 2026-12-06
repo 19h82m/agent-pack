@@ -6,6 +6,7 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ### Added
 
+- `scripts/preflight.py --conflicts` trial-merges HEAD (`git merge-tree --write-tree`, Git 2.38+, worktree untouched) with `origin/<pr_base>` and with the head of every other open pull request: a conflict with the base exits 1, an overlap with an open pull request is a WARN, and generated files are named as such (regenerate with sync_agents.py). `docs-sync-before-push` runs it before every push and pull request and, after a merge, on each other open pull request branch, which is rebased at once when it now conflicts; `/ap-preflight` documents it. Found because parallel pull requests kept conflicting in `[Unreleased]`, README tables, `.agents/agent-pack-state.json` and the AGENTS.md block, noticed only when the first one merged.
 - `scripts/test_single_source.py` checks that `pyproject.toml` has the version of `config/agent-pack.version` (0.99.0 found it still at 0.98.0); the test is skipped in projects, which have no pyproject.toml.
 
 ## [0.99.0] - 2026-12-06

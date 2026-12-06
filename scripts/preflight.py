@@ -186,6 +186,71 @@ def check_pr(root: Path = ROOT, pr: str | None = None) -> tuple[int, list[str]]:
     return (1 if problems else 0), lines
 
 
+def git(root: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(['git', *args], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+
+def merge_conflicts(root: Path, ours: str, theirs: str) -> list[str] | None:
+    """Files that a three-way merge of theirs into ours would leave conflicted, without touching the worktree
+    (git merge-tree --write-tree, Git 2.38+); None when Git cannot tell."""
+    out = git(root, 'merge-tree', '--write-tree', '--name-only', '--no-messages', ours, theirs)
+    if out.returncode not in (0, 1):
+        return None
+    return out.stdout.splitlines()[1:] if out.returncode == 1 else []
+
+
+def conflict_hint(root: Path, path: str) -> str:
+    try:
+        from sync_agents import STATE, desired
+        generated = set(desired(root)) | {STATE}
+    except Exception:  # a project's own sync errors are reported by sync_agents.py itself
+        generated = set()
+    if path == 'AGENTS.md':
+        return f'{path} (generated block: python3 scripts/sync_agents.py after the rebase; the rest by hand)'
+    return f'{path} (generated: python3 scripts/sync_agents.py after the rebase)' if path in generated else path
+
+
+def check_conflicts(root: Path = ROOT) -> tuple[int, list[str]]:
+    """Trial-merge HEAD with origin/<pr_base> and with the head of every other open pull request.
+    A conflict with the base fails (rebase now); one with an open pull request warns: whichever merges second
+    must rebase, so rebase the other branch as soon as the first one is merged."""
+    base = resolved_pr_base(root) or 'main'
+    fetch = git(root, 'fetch', '-q', 'origin', base)
+    if fetch.returncode != 0:
+        return 1, [f'conflicts: git fetch origin {base} failed: {fetch.stdout.strip()}']
+    lines, code = [], 0
+    found = merge_conflicts(root, 'HEAD', f'origin/{base}')
+    if found is None:
+        return 1, ['conflicts: git merge-tree --write-tree failed (Git 2.38 or newer needed)']
+    if found:
+        code = 1
+        lines.append(f'CONFLICT with origin/{base}: ' + ', '.join(conflict_hint(root, f) for f in found)
+                     + f' — rebase onto origin/{base} before the push')
+    branch = git(root, 'branch', '--show-current').stdout.strip()
+    listed = subprocess.run(['gh', 'pr', 'list', '--state', 'open', '--base', base,
+                             '--json', 'number,headRefName'],
+                            cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    if listed.returncode != 0:
+        lines.append(f'WARN: open pull requests not checked (gh pr list failed: {listed.stdout.strip()})')
+        prs = []
+    else:
+        prs = [pr for pr in json.loads(listed.stdout) if pr.get('headRefName') != branch]
+    for pr in prs:
+        number = pr['number']
+        if git(root, 'fetch', '-q', 'origin', f'pull/{number}/head').returncode != 0:
+            lines.append(f'WARN: PR #{number} not checked (fetch failed)')
+            continue
+        head = git(root, 'rev-parse', 'FETCH_HEAD').stdout.strip()
+        found = merge_conflicts(root, 'HEAD', head)
+        if found:
+            lines.append(f'WARN: overlaps PR #{number} ({pr["headRefName"]}): '
+                         + ', '.join(conflict_hint(root, f) for f in found)
+                         + ' — whichever merges second rebases right after the first merge')
+    if code == 0:
+        lines.append(f'OK: no conflict with origin/{base}; {len(prs)} other open pull request(s) checked')
+    return code, lines
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--root', type=Path, default=ROOT, help='project root (default: this repository)')
@@ -193,6 +258,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--pr-base', action='store_true', help='print the resolved PR base branch and exit')
     parser.add_argument('--check-pr', nargs='?', const='', metavar='PR',
                         help='check PR baseRefName and gh pr checks (current branch PR when omitted)')
+    parser.add_argument('--conflicts', action='store_true',
+                        help='trial-merge HEAD with origin/<pr_base> and every other open PR; exit 1 on a base conflict')
     args = parser.parse_args(argv)
     try:
         root = args.root.resolve()
@@ -203,6 +270,11 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.check_pr is not None:
             code, lines = check_pr(root, args.check_pr or None)
+            for line in lines:
+                print(line)
+            return code
+        if args.conflicts:
+            code, lines = check_conflicts(root)
             for line in lines:
                 print(line)
             return code

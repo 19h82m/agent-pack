@@ -7,7 +7,8 @@ Run the project's declared CI checks before pushing:
 1. Run `python3 -B scripts/preflight.py` from the current worktree (or pass `--path <changed-file>` for path-scoped checks).
 2. Report each check's `PASS` / `FAIL` / `SKIP` line verbatim.
 3. If any check fails, stop and fix the root cause before pushing.
-4. If `config/ci-checks.json` has no checks yet, fall back to the checks named in `AGENTS.md`, `README.md` or `.github/workflows/`.
+4. Before a push or a pull request, also run `python3 -B scripts/preflight.py --conflicts`: a trial merge (git merge-tree, worktree untouched) of HEAD with `origin/<pr_base>` and with the head of every other open pull request (`gh pr list`). A `CONFLICT` with the base exits 1: rebase first; generated files (sync state, the AGENTS.md block, client configs) are regenerated with `python3 scripts/sync_agents.py`, not merged by hand. A `WARN` about an open pull request means the one merged second must rebase right after the first merge.
+5. If `config/ci-checks.json` has no checks yet, fall back to the checks named in `AGENTS.md`, `README.md` or `.github/workflows/`.
 
 Settings (`config/ci-checks.json`, project-owned): `pr_base`, `workflow` (the CI workflow file whose commands the checks should match; doctor warns on a difference) and `checks`, a list of `{name, command, install, paths, timeout_seconds}`. `command` and each `install` step run through the shell in the worktree; `paths` (globs) limits a check to changed files; `timeout_seconds` (default 900) applies to each step, and a step that runs longer fails as timed out with its whole process group killed.
 
