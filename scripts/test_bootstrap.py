@@ -25,6 +25,18 @@ def snapshot(root):
             for p in sorted(root.rglob('*'))}
 
 
+def copy_pack_files(root, source):
+    """Copy bootstrap.PACK_FILES from root to source. In a project root may lack a derived project-owned file (an
+    upgrade does not add config/agents.json where config/cross-check.json exists); the copy then gets the pack's
+    template, as the pack itself has. Any other missing pack file still fails."""
+    for relative in bootstrap.PACK_FILES:
+        origin = root / relative
+        if not origin.exists() and relative in bootstrap.DERIVED_OWNED:
+            origin = root / 'templates' / Path(relative).name
+        (source / relative).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(origin, source / relative)
+
+
 class ExistingProjectTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -33,9 +45,7 @@ class ExistingProjectTests(unittest.TestCase):
         for relative in bootstrap.PACK_TREES:
             shutil.copytree(sa.ROOT / relative, self.source / relative, symlinks=True,
                             ignore=shutil.ignore_patterns('__pycache__'))
-        for relative in bootstrap.PACK_FILES:
-            (self.source / relative).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(sa.ROOT / relative, self.source / relative)
+        copy_pack_files(sa.ROOT, self.source)
         # In a project ROOT's trees also hold project files (scripts/backfill-*.py, own skills); keep only the pack
         # files its lock lists. Sync regenerates command skills, so dropping them is safe.
         lock = sa.ROOT / bootstrap.LOCK
@@ -902,3 +912,40 @@ class ParallelSettingsTests(unittest.TestCase):
         self.assertIn('disable-model-invocation: true', skill)
         self.assertIn('--queue', skill)
         self.assertIn('allow_implicit_invocation: false', files['.agents/skills/ap-parallel/agents/openai.yaml'])
+
+
+class ProjectRootTests(unittest.TestCase):
+    """The pack's tests are copied into projects; there ROOT is the project, which may lack derived files."""
+
+    def run_case(self, case, root, module):
+        with patch.object(module, 'ROOT', root):
+            result = unittest.TextTestRunner(stream=io.StringIO()).run(case)
+        return [text for _, text in result.errors + result.failures]
+
+    def test_pack_tests_pass_in_a_project_without_the_derived_agent_settings(self):
+        import cross_check
+        import test_cross_check
+        import test_sync_backups
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for relative in bootstrap.PACK_TREES:
+                shutil.copytree(sa.ROOT / relative, root / relative, symlinks=True,
+                                ignore=shutil.ignore_patterns('__pycache__'))
+            # A project with config/cross-check.json, to which an upgrade added no config/agents.json (DERIVED_OWNED).
+            for relative in bootstrap.PACK_FILES:
+                if relative != 'config/agents.json' and (sa.ROOT / relative).exists():
+                    (root / relative).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(sa.ROOT / relative, root / relative)
+            self.assertTrue((root / 'config/cross-check.json').is_file())
+            cases = [(ExistingProjectTests('test_upgrade_adds_the_agent_settings_only_where_nothing_derives_them'),
+                      sa),
+                     (test_sync_backups.BackupTests('test_bootstrap_copies_pack_sources_without_local_files_or_memory'),
+                      sa),
+                     (test_cross_check.AgentsConfigTests('test_template_is_valid_and_the_pack_uses_it'), cross_check)]
+            for case, module in cases:
+                self.assertEqual(self.run_case(case, root, module), [], case.id())
+            # Only a derived file may be missing: a pack file nothing derives still fails.
+            (root / 'docs/cross-check.md').unlink()
+            errors = self.run_case(ExistingProjectTests('test_inventory_classifies_paths'), root, sa)
+            self.assertEqual(len(errors), 1)
+            self.assertIn('FileNotFoundError', errors[0])

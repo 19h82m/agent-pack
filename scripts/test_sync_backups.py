@@ -285,10 +285,8 @@ class BackupTests(unittest.TestCase):
         for relative in bootstrap.PACK_TREES:
             shutil.copytree(sa.ROOT / relative, source / relative, symlinks=True,
                             ignore=shutil.ignore_patterns('__pycache__'))
-        for relative in bootstrap.PACK_FILES:
-            dest = source / relative
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(sa.ROOT / relative, dest)
+        from test_bootstrap import copy_pack_files
+        copy_pack_files(sa.ROOT, source)
         private_paths = ['.agents/sync-backups/old/private', '.claude/settings.local.json',
                          '.agents/private-local.txt', 'config/private-local.json', 'docs/private-local.md',
                          '.github/workflows/private-local.yml', 'scripts/.env', 'scripts/helper.local.py']
