@@ -11,6 +11,7 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ### Changed
 
+- `scripts/preflight.py --check-pr` reports `BEHIND` (exit 1) when GitHub's `mergeStateStatus` says the base has newer commits and branch protection requires up-to-date branches: #31 was blocked after #32 merged without any conflict, which `--conflicts` cannot see. Step 8 of `docs-sync-before-push` now rebases every other open pull request after a merge in that case.
 - Shared subagent prompts moved from inline `prompt` strings in `config/agent-pack.json` to pack-owned `config/subagents/<name>.md` files named by `prompt_file` (generated agent files unchanged). `config/subagents` is a pack tree in `scripts/bootstrap.py`, so bootstrap copies it, the lock tracks it and an upgrade delivers prompt fixes; before, they reached a project only as a REVIEW of its project-owned `config/agent-pack.json`. Inline `prompt` stays supported; a project's own prompt goes inline or in its own file outside `config/subagents/`. Upgrade note: an existing project gets `config/subagents/` but keeps its inline prompts until it accepts the `config/agent-pack.json` REVIEW (merge the `prompt_file` lines, or `python3 scripts/bootstrap.py --accept-review config/agent-pack.json` after copying the pack's file).
 
 ## [0.99.0] - 2026-12-06
