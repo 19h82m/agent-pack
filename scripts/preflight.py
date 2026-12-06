@@ -152,7 +152,7 @@ def resolved_pr_base(root: Path = ROOT) -> str | None:
 def check_pr(root: Path = ROOT, pr: str | None = None) -> tuple[int, list[str]]:
     """Verify a PR's base branch against resolved_pr_base() and confirm every started check is green."""
     ref = [pr] if pr else []
-    view = subprocess.run(['gh', 'pr', 'view', *ref, '--json', 'number,baseRefName,headRefName,url,statusCheckRollup'],
+    view = subprocess.run(['gh', 'pr', 'view', *ref, '--json', 'number,baseRefName,headRefName,url,statusCheckRollup,mergeStateStatus'],
                           cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     if view.returncode != 0:
         return 1, [f'pr-guard: gh pr view failed: {view.stdout.strip()}']
@@ -165,6 +165,10 @@ def check_pr(root: Path = ROOT, pr: str | None = None) -> tuple[int, list[str]]:
     if expected_base and actual_base != expected_base:
         problems = True
         lines.append(f'WRONG BASE: PR #{number} targets {actual_base!r}, expected {expected_base!r} — do not merge')
+    if info.get('mergeStateStatus') == 'BEHIND':
+        problems = True
+        lines.append(f'BEHIND: {actual_base} has newer commits and requires up-to-date branches — rebase PR #{number} '
+                     f'onto origin/{actual_base}, then push')
     rows = info.get('statusCheckRollup') or []
     not_green = []
     for row in rows:

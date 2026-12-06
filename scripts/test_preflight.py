@@ -100,6 +100,19 @@ class PreflightTests(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertIn('OK: PR #42 base=staging checks=green', lines[0])
 
+            def fake_behind(argv, **kwargs):
+                return subprocess.CompletedProcess(argv, 0, json.dumps({
+                    'number': 42, 'baseRefName': 'staging', 'headRefName': 'feat/x', 'url': 'u',
+                    'mergeStateStatus': 'BEHIND',
+                    'statusCheckRollup': [{'name': 'ci', 'status': 'COMPLETED', 'conclusion': 'SUCCESS'}],
+                }))
+
+            # Green checks but a base with newer commits under "require up-to-date branches": not mergeable.
+            with patch.object(preflight.subprocess, 'run', side_effect=fake_behind):
+                code, lines = preflight.check_pr(root, '42')
+            self.assertEqual(code, 1)
+            self.assertTrue(lines[0].startswith('BEHIND: staging has newer commits'), lines)
+
 
     def test_check_that_hangs_times_out_and_its_children_are_killed(self):
         with tempfile.TemporaryDirectory() as tmp:
