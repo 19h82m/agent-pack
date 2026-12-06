@@ -42,3 +42,14 @@ jobs:
           python3 -B scripts/sync_agents.py --check
           git diff --exit-code
           test -z "$(git ls-files --others --exclude-standard)"
+  fleet-board-tsx:
+    # The full fleet-board TSX suite (plugins/fleet-board/tests/fleet-board.test.tsx) runs on Claude Code's
+    # built-in `claude-code/testing` runtime, which is not published as a standalone package for CI.
+    # Typechecking both the plugin and its test suite with pinned TypeScript catches API and type regressions.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Typecheck fleet-board TSX and tests
+        run: npx --yes -p typescript@5.8.3 tsc --noEmit -p plugins/fleet-board/tsconfig.json

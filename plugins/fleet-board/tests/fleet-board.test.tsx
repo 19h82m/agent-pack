@@ -457,7 +457,7 @@ const world = (
   const calls: string[][] = []
   const toasts: string[] = []
   for (const path of Object.keys(files)) versions[path] = 1
-  on('env.get', (_$, e) => ({ value: { HOME: '/home/me', ...env }[e.name] }))
+  on('env.get', (_$, e) => ({ value: ({ HOME: '/home/me', ...env } as Record<string, string | undefined>)[e.name] }))
   on('process.run', async (_, e) => {
     calls.push([...e.argv])
     const done =
@@ -1745,4 +1745,27 @@ test('Пускания: a finished run shrinks to one line after 30 min and leav
   expect(await band.find({ type: 'Text', text: /parallel \d/ })).toBeUndefined()
   expect(await band.find({ type: 'Text', text: /^Fleet: .* · one-by-one 1\/1$/ })).toBeDefined()
   await band.unmount()
+})
+
+test('a running cross-check run whose pid_started no longer matches /proc/PID/stat shows as stopped', async ($, on) => {
+  const procStat = (start: number) => `4242 (python3) S ${'0 '.repeat(18)}${start} 0 0`
+  const files: Record<string, string> = {
+    '/proc/self/stat': procStat(100),
+    '/proc/4242/stat': procStat(999999),
+    [`${HOME}/runs/myapp-reused.json`]: JSON.stringify({
+      ...RUN,
+      run: 'reused-pid',
+      waiting: {},
+      pid: 4242,
+      pid_started: 123456,
+    }),
+  }
+  on('clock.now', () => ({ value: NOW }))
+  on('clock.every', () => ({ value: undefined }))
+  world(on, files, async () => ({ exitCode: 0, stdout: '[]', stderr: '' }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+
+  const listed = (await $.command.run({ command: 'fleet', args: 'text', origin: { kind: 'composer' }, presentation })).text
+  expect(listed).toContain('reused-pid')
+  expect(listed).not.toContain('работи')
 })

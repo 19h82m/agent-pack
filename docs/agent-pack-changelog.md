@@ -4,12 +4,18 @@ The pack version is in config/agent-pack.version; bootstrap records it in config
 
 ## [Unreleased]
 
+### Added
+
+- `plugins/fleet-board/tsconfig.json` and `plugins/fleet-board/types/claude-code.d.ts`: `.github/workflows/pack-ci.yml` and `scripts/local_ci.py` now typecheck `hooks/register.tsx` and `tests/fleet-board.test.tsx` with pinned `typescript@5.8.3` (`tsc --noEmit`; the native `claude-code/testing` runtime is bundled in Claude Code and not available standalone in CI).
+- `plugins/fleet-board/schemas/runs.schema.json` and `plugins/fleet-board/scripts/test_runs_schema.py`: written JSON Schema and matching TypeScript types (`CrossCheckRunRecord`, `ProgressRunRecord`) for `~/.claude-fleet/runs/*.json`, validated against real `cross_check.fleet_mirror` and `run_progress.py` outputs.
+
 ### Changed
 
 - Release hygiene (#7): removed `.gitlab-ci.yml` from `config/parallel.json` and `templates/parallel.json` risky paths, updated the release note header for GitHub Actions and GitHub releases, and revalidated `docs/agent-memory/session-handoffs.md`.
 
 ### Fixed
 
+- Fleet panel (`plugins/fleet-board/hooks/register.tsx`): cross-check runs now verify `pid_started` against `/proc/PID/stat` through `isAlive`, so a crashed run whose PID is gone or reused shows as stopped instead of running (#8).
 - `scripts/bootstrap.py --upgrade` no longer forgets a pending `REVIEW` of a project-owned file: `write_lock` keeps the old `project_owned` hash and records the new pack hash under `pending_reviews` whenever the project's copy still differs from the pack's. The `REVIEW` stays visible in subsequent `--upgrade --preview` runs and as a `WARN lock: pending review: <path>` in `scripts/doctor.py` until the project's file matches the pack's copy or the user runs `python3 scripts/bootstrap.py --accept-review <path>` (inside the project or from the pack with `--target`). Tests: 2 new (`test_bootstrap.py`, `test_doctor.py`).
 
 ## [0.98.0] - 2026-12-06

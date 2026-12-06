@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/19h82m/agent-pack/plugins/fleet-board/schemas/runs.schema.json",
+  "title": "Fleet runs record (~/.claude-fleet/runs/*.json)",
+  "description": "Shared contract between Python writers (scripts/cross_check.py fleet_mirror and scripts/run_progress.py) and the fleet-board TSX panel (plugins/fleet-board/hooks/register.tsx). Discriminated by the presence of 'kind': absent for cross-check runs, present for progress runs.",
+  "oneOf": [
+    { "$ref": "#/$defs/crossCheckRun" },
+    { "$ref": "#/$defs/progressRun" }
+  ],
+  "$defs": {
+    "crossCheckRun": {
+      "type": "object",
+      "required": ["run", "project", "status", "agents", "updated"],
+      "properties": {
+        "kind": { "not": {} },
+        "run": { "type": "string", "minLength": 1 },
+        "project": { "type": "string" },
+        "folder": { "type": ["string", "null"] },
+        "status": { "type": "string", "enum": ["starting", "running", "done", "failed", "stopped"] },
+        "agents": { "type": "array", "items": { "type": "string" } },
+        "second": { "type": ["string", "null"] },
+        "task": { "type": "string" },
+        "rounds": { "type": ["integer", "null"], "minimum": 0 },
+        "current_round": { "type": ["integer", "null"], "minimum": 0 },
+        "completed_round": { "type": ["integer", "null"], "minimum": 0 },
+        "created": { "type": ["string", "null"] },
+        "updated": { "type": "string", "minLength": 1 },
+        "pid": { "type": ["integer", "null"], "minimum": 1 },
+        "pid_started": { "type": ["integer", "null"], "minimum": 0 },
+        "error": { "type": ["string", "null"] },
+        "waiting": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "activity": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        }
+      },
+      "additionalProperties": true
+    },
+    "progressRun": {
+      "type": "object",
+      "required": ["kind", "run", "project", "status", "total", "created", "updated", "tasks", "lines", "reviews"],
+      "properties": {
+        "kind": { "type": "string", "enum": ["parallel", "parallel-queue", "one-by-one"] },
+        "run": { "type": "string", "minLength": 1 },
+        "project": { "type": "string" },
+        "session": { "type": "string" },
+        "title": { "type": "string" },
+        "status": { "type": "string", "enum": ["running", "done", "stopped"] },
+        "total": { "type": "integer", "minimum": 0 },
+        "current": { "type": ["string", "null"] },
+        "created": { "type": "string", "minLength": 1 },
+        "updated": { "type": "string", "minLength": 1 },
+        "finished": { "type": ["string", "null"] },
+        "tasks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "status"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "line": { "type": "string" },
+              "title": { "type": "string" },
+              "status": {
+                "type": "string",
+                "enum": ["queued", "running", "fixup", "done", "held", "needs_decision", "blocked", "external", "failed", "skipped", "later", "closed"]
+              },
+              "since": { "type": ["string", "null"] },
+              "note": { "type": "string" }
+            }
+          }
+        },
+        "lines": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "title": { "type": "string" }
+            }
+          }
+        },
+        "reviews": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["task", "status"],
+            "properties": {
+              "task": { "type": "string", "minLength": 1 },
+              "status": { "type": "string", "enum": ["running", "done"] },
+              "findings": { "type": "integer", "minimum": 0 },
+              "since": { "type": ["string", "null"] }
+            }
+          }
+        }
+      },
+      "additionalProperties": true
+    }
+  }
+}

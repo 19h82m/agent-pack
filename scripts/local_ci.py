@@ -18,8 +18,10 @@ ROOT = Path(__file__).resolve().parents[1]
 # The oldest supported Python and the newest stable one; raise the second when a new Python is released.
 VERSIONS = ('3.11', '3.14')
 RUFF = 'ruff@0.15.0'
+TYPESCRIPT = 'typescript@5.8.3'
 # The pack's plugin tests and public-content guard; a project that bootstrap copied this into has neither.
 PLUGIN_TESTS = 'plugins/fleet-board/scripts'
+PLUGIN_TSCONFIG = 'plugins/fleet-board/tsconfig.json'
 PUBLIC_CHECK = 'ci'
 
 
@@ -78,6 +80,18 @@ def lint(checkout):
     return 'ruff', 'OK' if passed else 'FAILED', ' '.join(paths) if passed else output.rstrip()
 
 
+def tsx_check(checkout):
+    """tsc --noEmit on fleet-board TSX and tests where the checkout has plugins/fleet-board/tsconfig.json.
+    The native claude-code/testing runtime is bundled in Claude Code and not available as a standalone package."""
+    if not (checkout / PLUGIN_TSCONFIG).is_file():
+        return 'fleet-board tsc', 'SKIP', f'no {PLUGIN_TSCONFIG}'
+    npx = shutil.which('npx')
+    if not npx:
+        return 'fleet-board tsc', 'NOT RUN', 'npx is not installed'
+    passed, output = step([npx, '--yes', '-p', TYPESCRIPT, 'tsc', '--noEmit', '-p', PLUGIN_TSCONFIG], checkout)
+    return 'fleet-board tsc', 'OK' if passed else 'FAILED', PLUGIN_TSCONFIG if passed else output.rstrip()
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     parser.add_argument('--ref', default='HEAD', help='the commit to check (default HEAD)')
@@ -88,9 +102,10 @@ def main(argv=None):
         for checkout in checkouts:
             subprocess.run(['git', '-C', str(ROOT), 'worktree', 'add', '-q', '--detach', str(checkout), args.ref],
                            check=True)
-        with ThreadPoolExecutor(len(VERSIONS) + 1) as pool:
+        with ThreadPoolExecutor(len(VERSIONS) + 2) as pool:
             linted = pool.submit(lint, checkouts[0])
-            found = [*pool.map(job, VERSIONS, checkouts), linted.result()]
+            typed = pool.submit(tsx_check, checkouts[0])
+            found = [*pool.map(job, VERSIONS, checkouts), linted.result(), typed.result()]
     finally:
         for checkout in checkouts:
             if checkout.exists():

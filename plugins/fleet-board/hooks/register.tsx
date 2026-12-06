@@ -246,12 +246,18 @@ async function procReadable($: EngineInterface) {
 async function isAlive($: EngineInterface, pid: number, procStart: unknown) {
   if (!(await procReadable($))) return true
   if (!(await $.fs.exists(`/proc/${pid}`).catch(() => false))) return false
-  if (typeof procStart !== 'string' || procStart === '') return true
+  const expected =
+    typeof procStart === 'number' && Number.isInteger(procStart)
+      ? String(procStart)
+      : typeof procStart === 'string'
+        ? procStart
+        : ''
+  if (expected === '') return true
   try {
     const stat = await $.fs.read(`/proc/${pid}/stat`)
     const fields = stat.slice(stat.lastIndexOf(')') + 2).trim().split(/\s+/)
 
-    return fields.length < 20 || fields[19] === procStart
+    return fields.length < 20 || fields[19] === expected
   } catch {
     return true
   }
@@ -453,10 +459,10 @@ const fromState = (state: Raw, now: number, self: string, subagents: Subagent[] 
 }
 
 // A cross-check run, as cross_check.py copies it to ~/.claude-fleet/runs/.
-const fromRun = (run: Raw, now: number): Worker | null => {
+const fromRun = (run: Raw, now: number, processAlive = true): Worker | null => {
   const raw = text(run.status)
   const updated = time(run.updated)
-  const isLive = raw === 'starting' || raw === 'running'
+  const isLive = (raw === 'starting' || raw === 'running') && processAlive
   if (!isLive && (updated === null || now - updated > KEEP_MS)) return null
   const waiting = (run.waiting ?? {}) as Record<string, string>
   const limited = Object.entries(waiting)
@@ -464,6 +470,11 @@ const fromRun = (run: Raw, now: number): Worker | null => {
   if (isLive && limited.length > 0) status = 'waiting'
   const agents = Array.isArray(run.agents) ? run.agents.map(text) : []
   const round = typeof run.current_round === 'number' ? `рунд ${run.current_round} от ${String(run.rounds ?? '?')}` : ''
+  const pid = typeof run.pid === 'number' && Number.isInteger(run.pid) && run.pid > 0 ? run.pid : null
+  const procStart =
+    typeof run.pid_started === 'number' && Number.isInteger(run.pid_started)
+      ? String(run.pid_started)
+      : text(run.pid_started)
 
   return {
     id: `run:${text(run.project)}:${text(run.run)}`,
@@ -487,8 +498,8 @@ const fromRun = (run: Raw, now: number): Worker | null => {
     panelMode: false,
     failure: null,
     subagents: [],
-    pid: null,
-    procStart: '',
+    pid,
+    procStart,
   }
 }
 
@@ -1057,7 +1068,16 @@ async function load($: EngineInterface) {
         if (one) progress.push(one)
         continue
       }
-      const worker = fromRun(run, now)
+      let processAlive = true
+      if (
+        (run.status === 'starting' || run.status === 'running') &&
+        typeof run.pid === 'number' &&
+        Number.isInteger(run.pid) &&
+        run.pid > 0
+      ) {
+        processAlive = await isAlive($, run.pid, run.pid_started)
+      }
+      const worker = fromRun(run, now, processAlive)
       if (worker) workers.push(worker)
     }
     // Runs still going first, then the newest.

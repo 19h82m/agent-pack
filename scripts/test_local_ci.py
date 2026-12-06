@@ -22,7 +22,8 @@ class LocalCiTests(unittest.TestCase):
         for command in ('scripts/check_memory.py', 'scripts/sync_agents.py --check', 'git diff --exit-code',
                         'git ls-files --others --exclude-standard', "unittest discover -s scripts -p 'test_*.py'",
                         "unittest discover -s plugins/fleet-board/scripts -p 'test_*.py'",
-                        "unittest discover -s ci -p 'test_*.py'", 'ci/check_public.py'):
+                        "unittest discover -s ci -p 'test_*.py'", 'ci/check_public.py',
+                        'plugins/fleet-board/tsconfig.json'):
             self.assertIn(command, ci)
         self.assertIn("python-version: ['3.11',", ci)
 
@@ -48,8 +49,14 @@ class LocalCiTests(unittest.TestCase):
             self.assertEqual(local_ci.lint(Path(tmp))[1], 'SKIP')
             (Path(tmp) / 'ruff.toml').write_text('')
             self.assertEqual(local_ci.lint(Path(tmp))[1], 'NOT RUN')
-        found = [('python 3.11', 'OK', ''), ('python 3.14', 'NOT RUN', 'no uv'), ('ruff', 'SKIP', '')]
+            self.assertEqual(local_ci.tsx_check(Path(tmp))[1], 'SKIP')
+            (Path(tmp) / local_ci.PLUGIN_TSCONFIG).parent.mkdir(parents=True)
+            (Path(tmp) / local_ci.PLUGIN_TSCONFIG).write_text('{}')
+            self.assertEqual(local_ci.tsx_check(Path(tmp))[1], 'NOT RUN')
+        found = [('python 3.11', 'OK', ''), ('python 3.14', 'NOT RUN', 'no uv'), ('ruff', 'SKIP', ''),
+                 ('fleet-board tsc', 'SKIP', '')]
         with patch.object(local_ci, 'job', side_effect=found[:2]), patch.object(local_ci, 'lint', return_value=found[2]), \
+                patch.object(local_ci, 'tsx_check', return_value=found[3]), \
                 patch.object(local_ci.subprocess, 'run'), patch('builtins.print'):
             self.assertEqual(local_ci.main([]), 1)
 
