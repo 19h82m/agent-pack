@@ -1,8 +1,12 @@
 # Agent pack changelog
 
-The pack version is in config/agent-pack.version; bootstrap records it in config/agent-pack.lock.json and `--upgrade --preview` shows the installed and the new version. In the pack's own repository each release commit gets the lightweight tag `vX.Y.Z`, pushed with it, and a GitHub release whose notes come from its section below (`gh release create vX.Y.Z --title vX.Y.Z --notes-file …`; a tag starts no workflow, see `.github/workflows/pack-ci.yml`); releases share a tag's commit only when one commit made them both (0.47.0 and 0.48.0). Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+The pack version is in config/agent-pack.version (the pack repository's pyproject.toml repeats it; scripts/test_single_source.py checks that they agree); bootstrap records it in config/agent-pack.lock.json and `--upgrade --preview` shows the installed and the new version. In the pack's own repository each release commit gets the lightweight tag `vX.Y.Z`, pushed with it, and a GitHub release whose notes come from its section below (`gh release create vX.Y.Z --title vX.Y.Z --notes-file …`; a tag starts no workflow, see `.github/workflows/pack-ci.yml`); releases share a tag's commit only when one commit made them both (0.47.0 and 0.48.0). Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+
+### Added
+
+- `scripts/test_single_source.py` checks that `pyproject.toml` has the version of `config/agent-pack.version` (0.99.0 found it still at 0.98.0); the test is skipped in projects, which have no pyproject.toml.
 
 ## [0.99.0] - 2026-12-06
 

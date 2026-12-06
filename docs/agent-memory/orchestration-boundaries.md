@@ -1,0 +1,17 @@
+# Orchestration boundaries
+
+Status: approved
+Created: 2026-12-06
+Updated: 2026-12-06
+Source: User decision 2026-12-06 on items 7-9 of the external analyses triage (sessions/2026-12-06-external-analyses.md); docs/cross-check.md (first role, issue 5)
+Paths: `config/commands/ap-parallel.md`, `config/commands/ap-parallel/**`, `scripts/queue_state.py`, `scripts/cross_check.py`, `plugins/fleet-board/hooks/register.tsx`
+
+## Validation
+
+- 2026-12-06: User accepted the three proposals below after the 0.99.0 release; checked against main @ b646a2c (ap-parallel.md 14.8 KB plus ap-parallel/queue.md 26 KB, register.tsx 2384 lines, cross_check.py 1494 lines).
+
+## Decisions (why)
+
+- **No separate orchestration runtime.** Claude Code subagents are started by the session itself; an external Python runtime could only start them through `claude -p`, losing the session's context and costing more. Instead, deterministic parts of the commands (state, checks, claims) move into scripts when a bug shows they need to, as `scripts/queue_state.py` did in 0.99.0. Judgment stays in the command text.
+- **The first role stays Claude Code.** A symmetric first role (Codex, OpenCode or Antigravity coordinating) was rejected; it contradicts the issue 5 decision in [docs/cross-check.md](../cross-check.md), where writing workers are Claude Code subagents. Reopen only for a concrete need, such as running `/ap-cross-check` from Codex.
+- **Split big files when touched, not in a mass refactor.** `ap-parallel.md` was already split into a core and `ap-parallel/queue.md` (0.99.0). `plugins/fleet-board/hooks/register.tsx` and `scripts/cross_check.py` are split into modules by the next change that touches them substantially.
