@@ -1,7 +1,7 @@
 ---
 name: docs-sync
 description: "Use before a commit or push to find the docs, rules, skills, indexes and changelog entries that a diff, commit or range leaves stale; read-only, returns the exact edits. Not for code review."
-model: "claude-opus-5-5"
+model: "claude-sonnet-5-5"
 effort: "medium"
 permissionMode: plan
 disallowedTools: Write, Edit, NotebookEdit

@@ -555,8 +555,10 @@ class PackTests(unittest.TestCase):
             self.assertEqual('action: edit' in opencode, readonly, name)
             self.assertEqual('inheritMcp: false' in antigravity, readonly, name)
             self.assertEqual('write_file' in antigravity, not readonly, name)
-            # Explicit defaults (user decision 2026-12-06), each only in its own client's file.
-            self.assertIn('\nmodel: "claude-opus-5-5"\neffort: "medium"\n', claude)
+            # Explicit models (user decisions 2026-12-06 and 2026-12-07), each only in its own client's file.
+            claude_model = {'explorer': 'claude-haiku-5-5', 'docs-sync': 'claude-sonnet-5-5',
+                            'test-runner': 'claude-sonnet-5-5'}.get(name, 'claude-opus-5-5')
+            self.assertIn(f'\nmodel: "{claude_model}"\neffort: "medium"\n', claude, name)
             self.assertEqual((codex['model'], codex['model_reasoning_effort']), ('gpt-6.2-sol', 'medium'))
             self.assertNotIn('model:', opencode + antigravity)
         implementer = prompts['task-implementer']

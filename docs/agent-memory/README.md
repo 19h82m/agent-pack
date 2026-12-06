@@ -12,7 +12,7 @@ Add `docs/agent-memory/<topic>.md` and a row here.
 
 | Note | Topic | Status | Updated |
 |------|-------|--------|---------|
-| [Codex import from Claude](codex-claude-import.md) | Codex Desktop's import writes .codex/hooks.json; keep it off | approved | 2026-10-30 |
+| [Codex import from Claude](codex-claude-import.md) | Codex Desktop's import writes .codex/hooks.json; keep it off | approved | 2026-12-07 |
 | [Cursor removal](cursor-removal.md) | Pack without Cursor: one rule copy, Claude links, @AGENTS.md, migration only up to 0.99 | approved | 2026-12-06 |
 | [Native history boundary](native-history-boundary.md) | Native client histories are read-only; no Cursor reader (Cursor dropped) | approved | 2026-11-25 |
 | [OpenCode 2 compatibility](opencode-2-compatibility.md) | Pack generates the native 2.x format (2.3.2+), no 1.x; sessions, probe and external_directory | approved | 2026-11-25 |

@@ -1,7 +1,7 @@
 ---
 name: test-runner
 description: "Use to run tests and, when they fail, find the root cause and propose the smallest fix. Not for a plain pass/fail summary of a scope (a project check-runner agent, where one exists, only reports) or for writing features."
-model: "claude-opus-5-5"
+model: "claude-sonnet-5-5"
 effort: "medium"
 ---
 
