@@ -26,15 +26,10 @@ def snapshot(root):
 
 
 def copy_pack_files(root, source):
-    """Copy bootstrap.PACK_FILES from root to source. In a project root may lack a derived project-owned file (an
-    upgrade does not add config/agents.json where config/cross-check.json exists); the copy then gets the pack's
-    template, as the pack itself has. Any other missing pack file still fails."""
+    """Copy bootstrap.PACK_FILES from root to source."""
     for relative in bootstrap.PACK_FILES:
-        origin = root / relative
-        if not origin.exists() and relative in bootstrap.DERIVED_OWNED:
-            origin = root / 'templates' / Path(relative).name
         (source / relative).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(origin, source / relative)
+        shutil.copy2(root / relative, source / relative)
 
 
 class ExistingProjectTests(unittest.TestCase):
@@ -46,14 +41,6 @@ class ExistingProjectTests(unittest.TestCase):
             shutil.copytree(sa.ROOT / relative, self.source / relative, symlinks=True,
                             ignore=shutil.ignore_patterns('__pycache__'))
         copy_pack_files(sa.ROOT, self.source)
-        # In a project ROOT's trees also hold project files (scripts/backfill-*.py, own skills); keep only the pack
-        # files its lock lists. Sync regenerates command skills, so dropping them is safe.
-        lock = sa.ROOT / bootstrap.LOCK
-        if lock.is_file():
-            pack = set(json.loads(lock.read_text())['files'])
-            for path in [p for tree in bootstrap.PACK_TREES for p in (self.source / tree).rglob('*')]:
-                if (path.is_file() or path.is_symlink()) and str(path.relative_to(self.source)) not in pack:
-                    path.unlink()
         # Its CLAUDE.md may import AGENTS.md and its pre-commit config may run formatters; use neutral copies,
         # and fixed pack rules (a project lacks the pack rules it skipped).
         (self.source / 'CLAUDE.md').write_text('# Pack\n')
@@ -206,6 +193,37 @@ class ExistingProjectTests(unittest.TestCase):
         with patch.object(bootstrap, 'ROOT', self.source), contextlib.redirect_stdout(io.StringIO()) as out:
             code = bootstrap.bootstrap(self.project, preview, upgrade=True)
         return code, out.getvalue()
+
+    def test_pack_tests_stay_in_the_pack_and_an_upgrade_removes_old_copies(self):
+        paths = bootstrap.pack_paths(self.source)
+        self.assertIn('scripts/bootstrap.py', paths)
+        self.assertTrue((self.source / 'scripts/test_bootstrap.py').is_file())
+        self.assertEqual([p for p in paths if p.startswith(('scripts/test_', 'scripts/fixtures/'))], [])
+        self.run_bootstrap()
+        self.assertFalse((self.project / 'scripts/test_bootstrap.py').exists())
+        self.assertFalse((self.project / 'scripts/fixtures').exists())
+        # A project from an older pack: the unchanged copy of a test goes; an edited one is a conflict, as for any file
+        # the pack dropped, so nothing edited is deleted silently.
+        lock = json.loads((self.project / bootstrap.LOCK).read_text())
+        for rel in ('scripts/test_old.py', 'scripts/fixtures/old/output.json'):
+            (self.project / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.project / rel).write_text('from the old pack\n')
+            lock['files'][rel] = bootstrap.local_hash(self.project / rel)
+        (self.project / 'scripts/test_edited.py').write_text('from the old pack\n')
+        lock['files']['scripts/test_edited.py'] = bootstrap.local_hash(self.project / 'scripts/test_edited.py')
+        (self.project / 'scripts/test_edited.py').write_text('edited in the project\n')
+        self.write_lock(lock)
+        with patch.object(bootstrap, 'ROOT', self.source):
+            plan = dict((rel, status) for status, rel in bootstrap.upgrade_plan(self.source, self.project)[0])
+        self.assertEqual((plan['scripts/test_old.py'], plan['scripts/fixtures/old/output.json']), ('delete', 'delete'))
+        self.assertEqual(plan['scripts/test_edited.py'], 'conflict')
+        (self.project / 'scripts/test_edited.py').unlink()
+        code, _ = self.run_upgrade()
+        self.assertEqual(code, 0)
+        self.assertFalse((self.project / 'scripts/test_old.py').exists())
+        self.assertFalse((self.project / 'scripts/fixtures').exists())  # emptied folders go too
+        self.assertTrue((self.project / 'scripts/bootstrap.py').is_file())
+        self.assertNotIn('scripts/test_old.py', json.loads((self.project / bootstrap.LOCK).read_text())['files'])
 
     def test_upgrade_three_way_plan_and_apply(self):
         self.run_bootstrap()
@@ -949,40 +967,3 @@ class ParallelSettingsTests(unittest.TestCase):
         self.assertIn('config/commands/ap-parallel/queue.md', skill)
         self.assertIn('config/commands/ap-parallel/queue.md', bootstrap.pack_paths(bootstrap.ROOT))
         self.assertNotIn('.agents/skills/queue/SKILL.md', files)
-
-
-class ProjectRootTests(unittest.TestCase):
-    """The pack's tests are copied into projects; there ROOT is the project, which may lack derived files."""
-
-    def run_case(self, case, root, module):
-        with patch.object(module, 'ROOT', root):
-            result = unittest.TextTestRunner(stream=io.StringIO()).run(case)
-        return [text for _, text in result.errors + result.failures]
-
-    def test_pack_tests_pass_in_a_project_without_the_derived_agent_settings(self):
-        import cross_check
-        import test_cross_check
-        import test_sync_backups
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-            for relative in bootstrap.PACK_TREES:
-                shutil.copytree(sa.ROOT / relative, root / relative, symlinks=True,
-                                ignore=shutil.ignore_patterns('__pycache__'))
-            # A project with config/cross-check.json, to which an upgrade added no config/agents.json (DERIVED_OWNED).
-            for relative in bootstrap.PACK_FILES:
-                if relative != 'config/agents.json' and (sa.ROOT / relative).exists():
-                    (root / relative).parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(sa.ROOT / relative, root / relative)
-            self.assertTrue((root / 'config/cross-check.json').is_file())
-            cases = [(ExistingProjectTests('test_upgrade_adds_the_agent_settings_only_where_nothing_derives_them'),
-                      sa),
-                     (test_sync_backups.BackupTests('test_bootstrap_copies_pack_sources_without_local_files_or_memory'),
-                      sa),
-                     (test_cross_check.AgentsConfigTests('test_template_is_valid_and_the_pack_uses_it'), cross_check)]
-            for case, module in cases:
-                self.assertEqual(self.run_case(case, root, module), [], case.id())
-            # Only a derived file may be missing: a pack file nothing derives still fails.
-            (root / 'docs/cross-check.md').unlink()
-            errors = self.run_case(ExistingProjectTests('test_inventory_classifies_paths'), root, sa)
-            self.assertEqual(len(errors), 1)
-            self.assertIn('FileNotFoundError', errors[0])

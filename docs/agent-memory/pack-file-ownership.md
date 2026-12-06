@@ -9,6 +9,7 @@ Review after: 2027-01-31
 
 ## Validation
 
+- 2026-12-06: Issue #19: bootstrap.PACK_ONLY keeps `scripts/test_*` and `scripts/fixtures/*` out of pack_paths, so projects no longer get the pack's tests and upgrade_plan deletes unchanged old copies (an edited one is a conflict). The 0.98.1 entry below (tests running in projects) is historical; its fallbacks were removed. Tested in scripts/test_bootstrap.py (test_pack_tests_stay_in_the_pack_and_an_upgrade_removes_old_copies).
 - 2026-12-06: config/subagents joins PACK_TREES (user decision 2026-12-06): the shipped subagent prompts are pack-managed files named by prompt_file, so an upgrade updates them while config/agent-pack.json stays project-owned (a project with inline prompts keeps them until it accepts the REVIEW). PROJECT_OWNED is unchanged. Tested in scripts/test_bootstrap.py.
 - 2026-12-06: The upgrade rules moved from README to docs/install-and-upgrade.md, which this note now links; config/ci-checks.json added to the project-owned list below, checked against PROJECT_OWNED in scripts/bootstrap.py (11 files).
 - 2026-12-06: Added `config/ci-checks.json` to `PACK_FILES` and `PROJECT_OWNED` (template `templates/ci-checks.json`) for declared CI preflight checks (#12). Tested in scripts/test_preflight.py and scripts/test_doctor.py.
