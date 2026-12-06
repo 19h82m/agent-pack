@@ -4,10 +4,12 @@
 - shared secret redaction vectors pass in both scripts/redact.py and fleet_state.py
 - .claude/settings.json hooks match bootstrap.HOOKS
 - agent-pack.json supports prompt_file for subagent prompts
+- pyproject.toml has the pack version of config/agent-pack.version
 """
 import json
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -52,6 +54,13 @@ class SingleSourceTests(unittest.TestCase):
                     self.assertNotIn(vec['must_not_contain'], out_fleet, f"fleet_state.py: {vec['name']}")
                 if 'must_contain' in vec:
                     self.assertIn(vec['must_contain'], out_fleet, f"fleet_state.py: {vec['name']}")
+
+    def test_pyproject_version_matches_pack_version(self):
+        pyproject = ROOT / 'pyproject.toml'
+        if not pyproject.is_file():
+            self.skipTest('pyproject.toml exists only in the pack repository')
+        version = tomllib.loads(pyproject.read_text(encoding='utf-8'))['project']['version']
+        self.assertEqual(version, (ROOT / 'config/agent-pack.version').read_text(encoding='utf-8').strip())
 
     def test_bootstrap_hooks_match_claude_settings_json(self):
         settings = json.loads((ROOT / '.claude/settings.json').read_text(encoding='utf-8'))
