@@ -101,13 +101,73 @@ def run_preflight(root: Path = ROOT, changed: list[str] | None = None) -> int:
     return 1 if failed else 0
 
 
+def resolved_pr_base(root: Path = ROOT) -> str | None:
+    """Single source for a project's expected PR base branch: config/ci-checks.json, then config/parallel.json."""
+    cfg = load_config(root)
+    if cfg.get('pr_base'):
+        return str(cfg['pr_base'])
+    parallel = root / 'config/parallel.json'
+    if parallel.is_file():
+        data = json.loads(parallel.read_text(encoding='utf-8'))
+        if isinstance(data, dict) and data.get('pr_base'):
+            return str(data['pr_base'])
+    return None
+
+
+def check_pr(root: Path = ROOT, pr: str | None = None) -> tuple[int, list[str]]:
+    """Verify a PR's base branch against resolved_pr_base() and confirm every started check is green."""
+    ref = [pr] if pr else []
+    view = subprocess.run(['gh', 'pr', 'view', *ref, '--json', 'number,baseRefName,headRefName,url'],
+                          cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    if view.returncode != 0:
+        return 1, [f'pr-guard: gh pr view failed: {view.stdout.strip()}']
+    info = json.loads(view.stdout)
+    number = info.get('number', '?')
+    actual_base = info.get('baseRefName', '')
+    expected_base = resolved_pr_base(root)
+    lines = []
+    problems = False
+    if expected_base and actual_base != expected_base:
+        problems = True
+        lines.append(f'WRONG BASE: PR #{number} targets {actual_base!r}, expected {expected_base!r} — do not merge')
+    checks = subprocess.run(['gh', 'pr', 'checks', *ref, '--json', 'name,bucket,state'],
+                            cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    if checks.returncode not in (0, 8):  # gh pr checks exits 8 while checks are pending
+        problems = True
+        lines.append(f'CHECKS ERROR: gh pr checks failed ({checks.returncode}): {checks.stdout.strip()} — do not merge')
+    else:
+        rows = json.loads(checks.stdout or '[]')
+        not_green = [f"{r.get('name', '?')} ({r.get('bucket') or r.get('state') or 'unknown'})"
+                     for r in rows if (r.get('bucket') or '').lower() not in ('pass', 'skipping')]
+        if not_green:
+            problems = True
+            lines.append('CHECKS NOT GREEN: ' + ', '.join(not_green) + ' — do not merge')
+    if not problems:
+        lines.append(f'OK: PR #{number} base={actual_base} checks=green')
+    return (1 if problems else 0), lines
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--root', type=Path, default=ROOT, help='project root (default: this repository)')
     parser.add_argument('--path', action='append', dest='paths', help='limit checks to those matching these changed paths')
+    parser.add_argument('--pr-base', action='store_true', help='print the resolved PR base branch and exit')
+    parser.add_argument('--check-pr', nargs='?', const='', metavar='PR',
+                        help='check PR baseRefName and gh pr checks (current branch PR when omitted)')
     args = parser.parse_args(argv)
     try:
-        return run_preflight(args.root.resolve(), changed=args.paths)
+        root = args.root.resolve()
+        if args.pr_base:
+            base = resolved_pr_base(root)
+            if base:
+                print(base)
+            return 0
+        if args.check_pr is not None:
+            code, lines = check_pr(root, args.check_pr or None)
+            for line in lines:
+                print(line)
+            return code
+        return run_preflight(root, changed=args.paths)
     except (ValueError, OSError) as error:
         print(f'preflight: {error}', file=sys.stderr)
         return 1

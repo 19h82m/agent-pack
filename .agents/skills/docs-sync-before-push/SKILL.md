@@ -11,7 +11,7 @@ description: Keep docs, rules, skills and adapters for Claude Code, Codex, OpenC
 4. Review python3 -B scripts/sync_agents.py --preview, then run python3 scripts/sync_agents.py, then python3 scripts/sync_agents.py --check. Resolve conflicts; never overwrite generated outputs to bypass a conflict. Changing runs print a local backup ID; use --rollback ID for guarded recovery, following docs/shared-agent-context.md.
 5. Run `python3 -B scripts/preflight.py` when `config/ci-checks.json` declares checks, plus `python3 -B scripts/check_memory.py` and `python3 -B -m unittest discover -s scripts -p 'test_*.py'` while working; after the commit, before the push, run `python3 -B scripts/local_ci.py` (the CI steps from a clean checkout of HEAD with Python 3.11 and the newest; NOT RUN counts as failed).
 6. Write the commit message as in "Commit message" below.
-7. Before an authorized push, commit the synchronized change set and emit this report. Do not push until all relevant items pass.
+7. Before an authorized push, commit the synchronized change set and emit this report. Do not push until all relevant items pass. For pull requests, read the target base with `python3 -B scripts/preflight.py --pr-base` (from `config/ci-checks.json`, falling back to `config/parallel.json`) for every compare link, and once a PR is open run `python3 -B scripts/preflight.py --check-pr` — report "do not merge" if the base differs or any started check is not green.
 
 Pre-push docs sync:
 - [ ] Diff scanned
