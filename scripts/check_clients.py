@@ -19,12 +19,13 @@ SKILL = 'pack-smoke-skill'
 AGENT = 'pack-smoke-agent'
 READONLY_AGENT = 'pack-smoke-readonly'
 COMMAND = 'pack-smoke-command'
+from clients import CLIENTS as CLIENT_TABLE
 # The oldest OpenCode the generated files are checked with.
-OPENCODE_MIN = (2, 3, 2)
+OPENCODE_MIN = CLIENT_TABLE['opencode']['min_version']
 # The Antigravity CLI the adapters were probed with. An older one may send a print-mode /skills to the model.
-ANTIGRAVITY_MIN = (1, 5, 17)
+ANTIGRAVITY_MIN = CLIENT_TABLE['antigravity']['min_version']
 # The executable of each client whose name differs.
-EXECUTABLES = {'antigravity': 'agy'}
+EXECUTABLES = {name: meta['executable'] for name, meta in CLIENT_TABLE.items() if meta['executable'] != name}
 
 
 def fixture(project):

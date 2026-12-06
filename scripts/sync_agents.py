@@ -17,7 +17,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.dont_write_bytecode = True
-from sync_backups import BACKUPS, apply_with_backup, prune, rollback as restore_backup  # noqa: E402 (after dont_write_bytecode)
+from sync_backups import BACKUPS, apply_with_backup, check_parents, prune, rollback as restore_backup  # noqa: E402 (after dont_write_bytecode)
 from check_memory import scoped_notes  # noqa: E402
 
 START = "<!-- BEGIN SHARED AGENT RULES -->"
@@ -291,11 +291,22 @@ def desired(root):
         if not isinstance(agent, dict):
             raise ValueError(f"{name}: agent entry must be an object")
         text = {k: v for k, v in agent.items() if k != "readonly"}
-        if set(text) != {"description", "prompt"} or not all(isinstance(v, str) and v.strip() for v in text.values()):
-            raise ValueError(f"{name}: agent needs exactly description and prompt, plus optional readonly")
+        has_prompt, has_file = "prompt" in text, "prompt_file" in text
+        if (has_prompt == has_file or set(text) - {"description", "prompt", "prompt_file"} or "description" not in text
+                or not all(isinstance(v, str) and v.strip() for v in text.values())):
+            raise ValueError(f"{name}: agent needs description and either prompt or prompt_file, plus optional readonly")
         if not isinstance(agent.get("readonly", False), bool):
             raise ValueError(f"{name}: readonly must be true or false")
-        description, prompt = agent["description"], agent["prompt"]
+        description = agent["description"]
+        if has_file:
+            prompt_path = check_parents(root, root / agent["prompt_file"])
+            if not prompt_path.is_file():
+                raise ValueError(f"{name}: prompt_file not found: {agent['prompt_file']}")
+            prompt = prompt_path.read_text(encoding="utf-8").strip()
+            if not prompt:
+                raise ValueError(f"{name}: prompt_file is empty: {agent['prompt_file']}")
+        else:
+            prompt = agent["prompt"]
         # Codex agent files cannot set a sandbox (subagents inherit the parent's), so it stays prompt-only.
         native = "permissionMode: plan\ndisallowedTools: Write, Edit, NotebookEdit\n" if agent.get("readonly") else ""
         md = "---\nname: " + name + "\ndescription: " + json.dumps(description) + "\n" + native + "---\n\n" + prompt + "\n"

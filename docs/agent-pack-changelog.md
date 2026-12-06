@@ -6,6 +6,7 @@ The pack version is in config/agent-pack.version; bootstrap records it in config
 
 ### Added
 
+- Single-source invariants (#17): `scripts/clients.py` table for client metadata, `scripts/redact_vectors.json` shared secret-redaction vectors tested against both `scripts/redact.py` and `plugins/fleet-board/scripts/fleet_state.py`, `prompt_file` support for subagents in `config/agent-pack.json`, and `scripts/test_single_source.py` guarding against drift between `.claude/settings.json` and `bootstrap.HOOKS`, `sync_backups.safe_path`, and client tables.
 - `scripts/queue_state.py`: Python bookkeeping for `/ap-parallel --queue` (`init`, `next-runnable`, `claim`, `record-review`, `release`, `summary`) and `parallel_errors()` validation of `config/parallel.json` against `templates/parallel.json`, wired into `scripts/doctor.py` and `/ap-parallel` (#16).
 - Durable run artifacts (`scripts/run_progress.py save --run ID --name FILE --from SRC`): copies plans, queues and briefs out of `/tmp` or scratchpads into the durable run folder (`~/.claude-fleet/runs/<run>/`), cleaned by `run_progress.py clean` after `keep_days_done` / `keep_days_stale`; `/ap-handoff` now directs agents to link durable run folders instead of `/tmp` (#15).
 - `scripts/worktrees.py` and `doctor.py` worktree gc check: lists sibling worktrees and leftover directories with branch, clean/merged/pushed state and owner, removes only merged clean worktrees with `--gc --yes`, prints a container-based delete command for root-owned files, and never touches dirty or unpushed worktrees (#14).

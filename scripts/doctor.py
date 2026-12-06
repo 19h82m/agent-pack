@@ -9,12 +9,11 @@ from pathlib import Path
 from bootstrap import LOCK, integration_gaps, load_lock, local_hash, pack_version
 from check_clients import readiness, too_old
 from check_memory import candidates, inspect_memory
+from clients import CLIENT_NAMES as CLIENTS
 from preflight import workflow_drift
 from queue_state import parallel_errors
 from sync_agents import ROOT, sync_pack
 from worktrees import inspect_worktrees
-
-CLIENTS = ('claude', 'codex', 'opencode', 'antigravity')
 
 
 def checks(root, timeout=10):
