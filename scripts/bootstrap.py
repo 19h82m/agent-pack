@@ -12,7 +12,8 @@ import shutil
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
-from sync_agents import CONFIGS, LINKS, ROOT, RULES, STATE, START, END, desired, frontmatter_list, legacy_layout, sync_pack
+from sync_agents import (CONFIGS, LINKS, LOCK, ROOT, RULES, STATE, desired, lock_state, refuse_legacy_layout, sync_pack,
+                         upgrade_first)
 from sync_backups import BACKUPS, check_parents
 
 
@@ -32,13 +33,11 @@ PROJECT_OWNED = ('AGENTS.md', 'CLAUDE.md', '.gitignore', 'config/agent-pack.json
 # A project-owned file an upgrade does not add to a project that has the file it is otherwise derived from: such a
 # project keeps working as before and copies the template when it wants the new settings.
 DERIVED_OWNED = {'config/agents.json': 'config/cross-check.json'}
-LOCK = 'config/agent-pack.lock.json'
-JOURNAL = f'{BACKUPS}/upgrade-journal.json'
-# Pack files of the Cursor era and of the removed task workflow: a lock may still list them, so an upgrade deletes the
-# unchanged ones (the workflow's other files lie in PACK_TREES). Its project-owned settings stay the project's.
+# Retired pack files that a lock or journal from 0.97-0.99 may still list (0.99 keeps a Cursor hook script while
+# .claude/settings.json runs it): an upgrade deletes an unchanged one, and --recover can restore one.
 LEGACY_FILES = ('.cursor/hooks/sync_claude_rules.py', '.cursor/hooks/bootstrap_claude_memory.py',
                 '.cursor/hooks/test_claude_bridge.py', 'docs/task-workflow.md')
-LEGACY_OWNED = ('.cursor/hooks.json', 'config/task-workflow.json')
+JOURNAL = f'{BACKUPS}/upgrade-journal.json'
 # What a project's own files must contain for the pack to work, checked by integration_gaps().
 # The .env.* probe is a made-up name: projects may track templates such as .env.local or .env.example.
 # Claude Code keeps subagent and background-session worktrees with changes under .claude/worktrees/.
@@ -104,16 +103,10 @@ def pack_content(source, rel):
     return data
 
 
-def node(root, rel, view=None):
-    """rel in the project after the planned migration: ('link', target), ('file', bytes) or None."""
-    view = view or {}
+def node(root, rel):
+    """rel in the project: ('link', target), ('file', bytes) or None."""
     if Path(rel).is_absolute() or '..' in Path(rel).parts:
         raise ValueError(f'Invalid project path: {rel}')
-    if rel in view:
-        return view[rel]
-    # A directory the migration moves into place holds only what the view lists.
-    if any(rel.startswith(prefix) for prefix in view if prefix.endswith('/')):
-        return None
     path = check_parents(root, root / rel)
     if path.is_symlink():
         return ('link', str(path.readlink()))
@@ -126,177 +119,22 @@ def node_hash(entry):
     return hashlib.sha256((b'link:' + entry[1].encode()) if entry[0] == 'link' else entry[1]).hexdigest()
 
 
-def same(source, target, rel, view=None):
-    s, t = source / rel, node(target, rel, view)
+def same(source, target, rel):
+    s, t = source / rel, node(target, rel)
     if s.is_symlink() or (t and t[0] == 'link'):
         return s.is_symlink() and t is not None and t == ('link', str(s.readlink()))
     return t is not None and t[1] == pack_content(source, rel)
 
 
-def convert_rule(text):
-    """A Cursor .mdc rule as an .agents/rules rule: globs become paths, always-on rules keep neither."""
-    text = text.replace('\r\n', '\n')
-    match = re.match(r'^---\n(.*?)\n---\n', text, re.S)
-    if not match:
-        return text  # sync reports the missing frontmatter
-    lines = match.group(1).splitlines()
-    def span(key):
-        for start, line in enumerate(lines):
-            if line.startswith(key + ':'):
-                end = start + 1
-                while end < len(lines) and re.match(r'\s*- ', lines[end]):
-                    end += 1
-                return start, end
-        return None
-    always = any(re.fullmatch(r'alwaysApply:\s*true\s*', line) for line in lines)
-    globs, paths = span('globs'), span('paths')
-    for drop in sorted([s for s in (globs if always or paths else None, paths if always else None) if s], reverse=True):
-        del lines[drop[0]:drop[1]]
-    if not always and (paths or globs):
-        start, end = span('paths') or span('globs')
-        value = lines[start].split(':', 1)[1].strip()
-        # Claude Code reads paths as a list; Cursor also accepts a comma-separated string. Commas inside
-        # {a,b} belong to the glob.
-        items = [item.strip().strip('"').strip("'") for item in re.split(r',(?![^{]*\})', value.strip('[]')) if item.strip()]
-        if value and not items or not value and end == start + 1:
-            del lines[start]
-        elif value:
-            lines[start:start + 1] = ['paths:'] + [f'  - "{item}"' for item in items]
-        else:
-            lines[start:end] = ['paths:'] + ['  - ' + line.lstrip()[2:] for line in lines[start + 1:end]]
-    return '---\n' + '\n'.join(lines) + '\n---\n' + text[match.end():]
-
-
-def cursor_migration(root):
-    """Plan moving a Cursor-era layout into .agents/: (operations, view, moves, conflicts).
-
-    Rules move to .agents/rules as .md (their old .claude/rules copies go), skills move to .agents/skills,
-    and pack-generated Cursor files are deleted. view maps each touched path to its planned node."""
-    operations, view, moves, conflicts = [], {}, [], []
-    def gone(rel):
-        operations.append(('delete', rel))
-        view[rel] = None
-    def exists(rel):
-        return node(root, rel) is not None
-    rules = check_parents(root, root / '.cursor/rules')
-    for path in sorted(rules.rglob('*.mdc')) if rules.is_dir() and not rules.is_symlink() else []:
-        sub = path.relative_to(rules).with_suffix('.md').as_posix()
-        source, dest, copy = f'.cursor/rules/{sub[:-3]}.mdc', f'{RULES}/{sub}', f'.claude/rules/{sub}'
-        if path.is_symlink():
-            conflicts.append(f'{source} (a link; replace it with the file it points to first)')
-            continue
-        text = path.read_text()
-        front = re.match(r'^---\r?\n(.*?)\r?\n---', text, re.S)
-        globs, paths = (frontmatter_list(front.group(1), key) for key in ('globs', 'paths')) if front else (None, None)
-        if globs and paths and globs != paths:
-            conflicts.append(f'{source} (globs and paths differ; keep one list)')
-            continue
-        claude = node(root, copy)
-        if exists(dest):
-            conflicts.append(f'{dest} (would receive {source})')
-            continue
-        if claude and claude[0] == 'file' and claude[1] != text.encode():
-            conflicts.append(f'{copy} (differs from {source}; merge the two copies first)')
-            continue
-        data = convert_rule(text).encode()
-        operations.append(('write', dest, data))
-        view[dest] = ('file', data)
-        gone(source)
-        if claude:
-            gone(copy)
-        moves.append(f'{source} -> {dest}')
-    skills = check_parents(root, root / '.cursor/skills')
-    if skills.is_dir() and not skills.is_symlink():
-        link = node(root, '.agents/skills')
-        if link not in (None, ('link', '../.cursor/skills')) or check_parents(root, root / '.agents/skills').is_dir() and link is None:
-            conflicts.append('.agents/skills (exists beside .cursor/skills; merge them first)')
-        else:
-            if link:
-                gone('.agents/skills')
-            operations.append(('rename', '.cursor/skills', '.agents/skills'))
-            view.update({'.cursor/skills/': None, '.agents/skills/': None})
-            for path in skills.rglob('*'):
-                if path.is_symlink() or path.is_file():
-                    sub = path.relative_to(skills).as_posix()
-                    view['.agents/skills/' + sub] = node(root, '.cursor/skills/' + sub)
-            moves.append('.cursor/skills/ -> .agents/skills/')
-    if node(root, '.claude/agents') == ('link', '../.cursor/agents'):
-        gone('.claude/agents')
-        view['.claude/agents/'] = None
-        moves.append('.claude/agents link -> generated directory')
-    old_state = check_parents(root, root / '.cursor/agent-pack-state.json')
-    if old_state.is_file():
-        state, old = {}, json.loads(old_state.read_text())
-        if not isinstance(old, dict):
-            raise ValueError('.cursor/agent-pack-state.json must be an object')
-        for rel, value in old.items():
-            if rel == '.cursor/mcp.json' or re.fullmatch(r'\.cursor/agents/[a-z][a-z0-9-]*\.md', rel):
-                current = node(root, rel)
-                if current is not None and node_hash(current) != value:
-                    conflicts.append(f'{rel} (generated file edited; move its settings to config/agent-pack.json)')
-                elif current is not None:
-                    gone(rel)
-                    moves.append(f'delete {rel} (generated for Cursor)')
-            elif re.fullmatch(r'\.cursor/skills/[a-z0-9-]+/(?:SKILL\.md|agents/openai\.yaml)', rel):
-                state['.agents/skills/' + rel[len('.cursor/skills/'):]] = value
-            elif rel.startswith('.cursor/'):
-                conflicts.append(f'.cursor/agent-pack-state.json (unexpected entry {rel})')
-            else:
-                state[rel] = value  # sync validates the remaining managed paths
-        if exists(STATE):
-            conflicts.append(f'{STATE} (exists beside .cursor/agent-pack-state.json)')
-        data = (json.dumps(state, indent=2, ensure_ascii=False) + '\n').encode()
-        operations.append(('write', STATE, data))
-        view[STATE] = ('file', data)
-        gone('.cursor/agent-pack-state.json')
-        moves.append(f'.cursor/agent-pack-state.json -> {STATE}')
-    if exists('.cursor/rules-sync-state.json'):
-        gone('.cursor/rules-sync-state.json')
-    return operations, view, moves, conflicts
-
-
-def migrate(root, operations):
-    """Apply a cursor_migration plan; return a function that undoes it."""
-    saved = snapshot([check_parents(root, root / op[1]) for op in operations if op[0] != 'rename'])
-    renamed = []
-    def undo():
-        for source, dest in reversed(renamed):
-            os.rename(root / dest, root / source)
-        restore(saved)
-    try:
-        for op in operations:
-            path = check_parents(root, root / op[1])
-            if op[0] == 'write':
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(op[2])
-            elif op[0] == 'delete':
-                path.unlink()
-            else:
-                dest = check_parents(root, root / op[2])
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                os.rename(path, dest)
-                renamed.append((op[1], op[2]))
-        rules = root / '.cursor/rules'
-        for directory in [*sorted((p for p in rules.rglob('*') if p.is_dir()), reverse=True), rules] if rules.is_dir() else []:
-            if not any(directory.iterdir()):
-                directory.rmdir()
-    except Exception:
-        undo()
-        raise
-    return undo
-
-
-def shadowed(source, target, view=None):
+def shadowed(source, target):
     """Pack rules the project already has under the same name in another folder, mapped to that project rule.
 
     They are not installed, so an always-on rule such as karpathy-guidelines is not loaded twice."""
-    view = view or {}
     rules = check_parents(target, target / RULES)
     found = {p.relative_to(target).as_posix() for p in rules.rglob('*.md')} if rules.is_dir() else set()
-    found |= {rel for rel in view if rel.startswith(RULES + '/')}
     names = {}
     for rel in sorted(found):
-        if node(target, rel, view) is not None:
+        if node(target, rel) is not None:
             names.setdefault(posixpath.basename(rel), []).append(rel)
     result = {}
     for rel in pack_paths(source):
@@ -306,10 +144,10 @@ def shadowed(source, target, view=None):
     return result
 
 
-def unmanaged_outputs(source, target, view=None):
+def unmanaged_outputs(source, target):
     """Conflicts: existing files at the paths of generated MCP and agent files that the project's state does not list;
     their content must be migrated into config/agent-pack.json first."""
-    state = node(target, STATE, view)
+    state = node(target, STATE)
     known = set(json.loads(state[1])) if state and state[0] == 'file' else set()
     config = target / 'config/agent-pack.json'
     agents = json.loads((config if config.exists() else source / 'config/agent-pack.json').read_text()).get('agents', {})
@@ -320,32 +158,32 @@ def unmanaged_outputs(source, target, view=None):
         wanted = desired(target)
     except (ValueError, OSError):
         wanted = {}
-    return [('conflict', rel) for rel in outputs if rel not in known and (found := node(target, rel, view)) is not None
+    return [('conflict', rel) for rel in outputs if rel not in known and (found := node(target, rel)) is not None
             and not (rel in wanted and found[0] == 'file' and found[1] == wanted[rel].encode())]
 
 
-def inventory(source, target, view=None):
+def inventory(source, target):
     """Classify every pack path as new, same, project-owned, shadowed, conflict or replaced (link migration)."""
     plan = []
-    skipped = shadowed(source, target, view)
+    skipped = shadowed(source, target)
     for rel in pack_paths(source):
         pack_rel(rel)
         if rel in skipped:
             status = 'shadowed'
-        elif node(target, rel, view) is None:
+        elif node(target, rel) is None:
             status = 'new'
-        elif same(source, target, rel, view):
+        elif same(source, target, rel):
             status = 'same'
         elif rel in PROJECT_OWNED:
             status = 'project-owned'
         else:
             status = 'conflict'
         plan.append((status, rel))
-    plan += unmanaged_outputs(source, target, view)
+    plan += unmanaged_outputs(source, target)
     # Sync with migrate archives these and puts the link in their place.
     for rel, link in LINKS.items():
         path = check_parents(target, target / rel)
-        if (path.exists() or path.is_symlink()) and node(target, rel, view) != ('link', link):
+        if (path.exists() or path.is_symlink()) and node(target, rel) != ('link', link):
             plan.append(('replaced', rel))
     return plan
 
@@ -366,7 +204,7 @@ def cross_check_reports(root):
     return (found if isinstance(found, str) and found.strip() else 'reports/cross-check').strip().rstrip('/')
 
 
-def integration_gaps(source, root, view=None):
+def integration_gaps(source, root):
     """What the project's own files still need or still refer to; the pack copy counts when a file is absent."""
     gaps = []
     gitignore = check_parents(root, root / '.gitignore')
@@ -406,34 +244,9 @@ def integration_gaps(source, root, view=None):
         found = []
     for command in sorted({c for c in found if any(script in c for script in LEGACY_HOOKS)}):
         gaps.append(f'.claude/settings.json: remove the Cursor-era hook {command}')
-    for rel in ('CLAUDE.md', 'AGENTS.md'):
-        path = pack_destination(root, rel)
-        text = path.read_text() if path.is_file() else ''
-        if START in text and END in text:
-            text = text[:text.index(START)] + text[text.index(END):]
-        if '.cursor/' in text:
-            gaps.append(f'{rel}: still refers to .cursor/; rules are in {RULES}/ and skills in .agents/skills/')
-    rules = check_parents(root, root / RULES)
-    found = {p.relative_to(root).as_posix() for p in rules.rglob('*.md')} if rules.is_dir() else set()
-    stale = sorted(rel for rel in found | {r for r in view or {} if r.startswith(RULES + '/')}
-                   if not (source / rel).is_file() and (node(root, rel, view) or ('link',))[0] == 'file'
-                   and b'.cursor/' in node(root, rel, view)[1])
-    if stale:
-        gaps.append(f'{RULES}: {len(stale)} project rules still refer to .cursor/ ({", ".join(stale)})')
-    for rel, other in shadowed(source, root, view).items():
-        if node(root, rel, view) is not None:
+    for rel, other in shadowed(source, root).items():
+        if node(root, rel) is not None:
             gaps.append(f'{rel}: duplicates the project rule {other}; delete one of them')
-    cursor = check_parents(root, root / '.cursor')
-    left = sorted(p.relative_to(root).as_posix() for p in cursor.rglob('*') if (p.is_file() or p.is_symlink())
-                  and '.cursor/agent-sync-backups/' not in p.relative_to(root).as_posix() + '/'
-                  and node(root, p.relative_to(root).as_posix(), view) is not None) if cursor.is_dir() else []
-    for rel in left:
-        if rel.startswith('.cursor/agents/') and rel.endswith('.md'):
-            gaps.append(f'{rel}: Cursor subagent; define shared agents in config/agent-pack.json (model fields are '
-                        'not translated) or keep a Claude Code copy in .claude/agents/')
-    if left:
-        gaps.append(f'.cursor/: the pack no longer reads it; {len(left)} files remain ('
-                    + ', '.join(sorted({rel.split('/')[1] for rel in left})) + '); keep what Cursor still needs, delete the rest')
     precommit = pack_destination(root, '.pre-commit-config.yaml')
     text = precommit.read_text() if precommit.is_file() else ''
     if text and 'sync_agents.py' not in text:
@@ -479,13 +292,6 @@ def excludes(text):
         except re.error:
             continue
     return patterns
-
-
-def print_moves(moves):
-    if moves:
-        print(f'MIGRATE FROM CURSOR ({len(moves)}):')
-        for move in moves:
-            print(f'  {move}')
 
 
 def print_gaps(gaps):
@@ -545,8 +351,8 @@ def pack_version(source):
 
 
 def write_lock(source, target, kept=None, owned_base=None):
-    """Record the pack commit, the hash of every pack file installed unchanged and, for an older pack that reads this
-    lock, that the removed task workflow is not installed.
+    """Record the pack commit, the hash of every pack file installed unchanged and task_workflow false, which tells
+    load_lock (and a pack older than 0.97.0) that this lock is not from before the task workflow's removal.
 
     When owned_base is given (an upgrade), a project-owned file whose pack copy changed keeps its old base and is
     recorded in pending_reviews until the project matches the pack copy or accepts it with --accept-review."""
@@ -572,44 +378,28 @@ def write_lock(source, target, kept=None, owned_base=None):
     pack_destination(target, LOCK).write_text(json.dumps(lock, indent=2) + '\n')
 
 
-def legacy_base(target, files):
-    """Lock entries of Cursor-era pack paths under their new names.
-
-    An unedited rule's base becomes the hash of its converted text; an edited or deleted one keeps the old
-    .mdc hash, which never matches, so the pack cannot overwrite or re-add it without a conflict."""
-    result = {}
-    for rel, value in files.items():
-        legal = '..' not in Path(rel).parts and not Path(rel).is_absolute()
-        if legal and rel.startswith('.cursor/skills/'):
-            result['.agents/skills/' + rel[len('.cursor/skills/'):]] = value
-        elif legal and rel.startswith('.cursor/rules/') and rel.endswith('.mdc'):
-            path = check_parents(target, target / rel)
-            if path.is_file() and not path.is_symlink() and local_hash(path) == value:
-                value = hashlib.sha256(convert_rule(path.read_text()).encode()).hexdigest()
-            result[f'{RULES}/{rel[len(".cursor/rules/"):-4]}.md'] = value
-        else:
-            result[rel] = value
-    return result
-
-
 def load_lock(target):
     """Read the lock and refuse entries that are not pack paths inside the project."""
     path = pack_destination(target, LOCK)
     if not path.is_file():
         raise ValueError(f"No {LOCK}; install with --target first")
-    lock = json.loads(path.read_text())
+    try:
+        lock = json.loads(path.read_text())
+    except ValueError:
+        raise ValueError(upgrade_first(target, f"{LOCK} is not valid JSON")) from None
     if not isinstance(lock, dict) or lock.get('version', 1) != 1:
         raise ValueError(f"{LOCK}: unsupported format or version")
     if not isinstance(lock.get('pack_version'), (str, type(None))):
         raise ValueError(f"{LOCK}: pack_version must be a string")
-    if not isinstance(lock.setdefault('task_workflow', True), bool):
+    if not isinstance(lock.get('task_workflow', True), bool):
         raise ValueError(f"{LOCK}: task_workflow must be true or false")
+    if not lock_state(target)[0]:
+        raise ValueError(upgrade_first(target, f"{LOCK} is from a pack older than 0.97.0 (pack_version "
+                                               f"{lock.get('pack_version') or 'absent'}, task_workflow "
+                                               f"{json.dumps(lock['task_workflow']) if 'task_workflow' in lock else 'absent'})"))
     files, owned, pending = lock.get('files'), lock.get('project_owned', {}), lock.get('pending_reviews', {})
     if not isinstance(files, dict) or not isinstance(owned, dict) or not isinstance(pending, dict):
         raise ValueError(f"{LOCK}: files, project_owned and pending_reviews must map pack paths to hashes")
-    files = lock['files'] = legacy_base(target, files)
-    owned = lock['project_owned'] = {rel: value for rel, value in owned.items() if rel not in LEGACY_OWNED}
-    pending = lock['pending_reviews'] = {rel: value for rel, value in pending.items() if rel not in LEGACY_OWNED}
     if (set(owned) | set(pending)) - set(PROJECT_OWNED):
         raise ValueError(f"{LOCK}: files, project_owned and pending_reviews must map pack paths to hashes")
     for rel, value in [*files.items(), *owned.items(), *pending.items()]:
@@ -622,19 +412,19 @@ def load_lock(target):
     return lock
 
 
-def upgrade_plan(source, target, view=None):
+def upgrade_plan(source, target):
     """Three-way compare: lock hash (base), the project's file (local) and the newer pack (upstream)."""
     lock = load_lock(target)
     base = lock['files']
     wanted = set(pack_paths(source))
-    skipped = shadowed(source, target, view)
+    skipped = shadowed(source, target)
     # Old locks also list skills generated from config/commands; sync owns those.
-    state = node(target, STATE, view)
+    state = node(target, STATE)
     generated = set(json.loads(state[1])) if state and state[0] == 'file' else set()
-    settings = node(target, '.claude/settings.json', view)
+    settings = node(target, '.claude/settings.json')
     plan = []
     for rel in sorted({p for p in wanted if p not in PROJECT_OWNED} | set(base) - generated):
-        local, old = node_hash(node(target, rel, view)), base.get(rel)
+        local, old = node_hash(node(target, rel)), base.get(rel)
         upstream = pack_hash(source, rel) if rel in wanted else None
         if rel in skipped and old is None:
             status = 'shadowed'
@@ -653,14 +443,14 @@ def upgrade_plan(source, target, view=None):
         plan.append((status, rel))
     for rel, old in lock.get('project_owned', {}).items():
         upstream = pack_hash(source, rel)
-        if upstream != old and node_hash(node(target, rel, view)) != upstream:
+        if upstream != old and node_hash(node(target, rel)) != upstream:
             plan.append(('review', rel))
     # A project-owned file new in the pack is copied when absent; one the lock knows was the project's to delete.
     for rel in PROJECT_OWNED:
-        if (rel not in lock.get('project_owned', {}) and (source / rel).exists() and node(target, rel, view) is None
-                and not (rel in DERIVED_OWNED and node(target, DERIVED_OWNED[rel], view) is not None)):
+        if (rel not in lock.get('project_owned', {}) and (source / rel).exists() and node(target, rel) is None
+                and not (rel in DERIVED_OWNED and node(target, DERIVED_OWNED[rel]) is not None)):
             plan.append(('add', rel))
-    plan += unmanaged_outputs(source, target, view)
+    plan += unmanaged_outputs(source, target)
     return plan, base
 
 
@@ -834,8 +624,7 @@ def recover_journal(root, preview=False):
     return 0
 
 
-def bootstrap(target=None, preview=False, upgrade=False, drop_task_workflow=False, accept_review=None, recover=False):
-    """drop_task_workflow: the consent an upgrade needs to delete the removed task workflow from a project that has it."""
+def bootstrap(target=None, preview=False, upgrade=False, accept_review=None, recover=False):
     if recover:
         root = ROOT if target is None else Path(target).resolve()
         return recover_journal(root, preview=preview)
@@ -844,21 +633,14 @@ def bootstrap(target=None, preview=False, upgrade=False, drop_task_workflow=Fals
         raise ValueError("--accept-review cannot be combined with --preview")
     if accepted and not upgrade:
         root = ROOT if target is None else Path(target).resolve()
+        refuse_legacy_layout(root)
         return accept_reviews(root, accepted, source=None if target is None else ROOT)
     if target is None:
-        if preview or upgrade or drop_task_workflow:
-            raise ValueError("--preview, --upgrade and --no-task-workflow need --target")
-        if legacy_layout(ROOT):
-            operations, _, moves, conflicts = cursor_migration(ROOT)
-            if conflicts:
-                raise ValueError("Resolve conflicts first: " + ", ".join(conflicts))
-            undo = migrate(ROOT, operations)
-            try:
-                sync_pack(ROOT, migrate=True)
-            except Exception:
-                undo()
-                raise
-            print_moves(moves)
+        if preview or upgrade:
+            raise ValueError("--preview and --upgrade need --target")
+        refuse_legacy_layout(ROOT)
+        if pack_destination(ROOT, LOCK).is_file():
+            load_lock(ROOT)
         sync_pack(ROOT, migrate=True)
         if sync_pack(ROOT, check=True):
             raise ValueError("Pack remains out of sync")
@@ -869,16 +651,15 @@ def bootstrap(target=None, preview=False, upgrade=False, drop_task_workflow=Fals
         if preview:
             return recover_journal(root, preview=True)
         raise ValueError(f"Interrupted upgrade journal found at {JOURNAL}; run with --recover to restore safe files first")
-    # An upgrade must not drop the workflow silently from a project that still has it.
-    old_lock = load_lock(root) if upgrade else None
-    if upgrade and not drop_task_workflow and old_lock['task_workflow']:
-        raise ValueError(f"{root} has, or may have (an old lock), the task workflow, which the pack no longer has; pass --no-task-workflow to remove it")
+    if root.is_dir():
+        refuse_legacy_layout(root)
+    # Every mode refuses a lock that only pack 0.99 can migrate, before planning or writing.
+    old_lock = load_lock(root) if upgrade or (root.is_dir() and pack_destination(root, LOCK).is_file()) else None
     # Catch configuration errors before anything is written (the generator also needs AGENTS.md).
     if pack_destination(root, 'config/agent-pack.json').is_file() and pack_destination(root, 'AGENTS.md').is_file():
         desired(root)
     fresh = not upgrade and (not root.exists() or not any(root.iterdir()))
-    operations, view, moves, moved_conflicts = cursor_migration(root) if root.is_dir() else ([], {}, [], [])
-    plan, base = upgrade_plan(ROOT, root, view) if upgrade else (inventory(ROOT, root, view), {})
+    plan, base = upgrade_plan(ROOT, root) if upgrade else (inventory(ROOT, root), {})
     accepted_set = set()
     for raw in accepted:
         rel = pack_rel(raw)
@@ -887,22 +668,18 @@ def bootstrap(target=None, preview=False, upgrade=False, drop_task_workflow=Fals
         accepted_set.add(rel)
     if accepted_set:
         plan = [(status, rel) for status, rel in plan if not (status == 'review' and rel in accepted_set)]
-    plan += [('conflict', rel) for rel in moved_conflicts]
     if preview:
         if upgrade:
             print(f"Pack version: {old_lock.get('pack_version') or 'unknown'} -> {pack_version(ROOT) or 'unknown'}")
-        print_moves(moves)
         print_inventory(plan)
-        print_gaps(integration_gaps(ROOT, root, view))
+        print_gaps(integration_gaps(ROOT, root))
         return int(any(status == 'conflict' for status, _ in plan))
     conflicts = [rel for status, rel in plan if status == 'conflict']
     if conflicts:
         raise ValueError("Resolve conflicts first (see --preview): " + ", ".join(conflicts))
     changed = [rel for status, rel in plan if status in ('new', 'add', 'update', 'delete')]
-    runs, saved, undo, journal = [], {}, None, None
+    runs, saved, journal = [], {}, None
     try:
-        # Move the Cursor-era sources first, so pack paths never resolve through the old links.
-        undo = migrate(root, operations) if operations else None
         saved = snapshot([pack_destination(root, rel) for rel in changed + [LOCK]]
                          + ([check_parents(root, root / "README.md")] if fresh else []))
         if not fresh:
@@ -949,17 +726,14 @@ def bootstrap(target=None, preview=False, upgrade=False, drop_task_workflow=Fals
                 sync_pack(root, rollback=run)
             except Exception as rollback_error:
                 problems.append(f"sync backup {run} not rolled back ({rollback_error}); run sync_agents.py --rollback {run}")
-        for step, name in ((lambda: restore(saved), 'pack files'), (undo, 'Cursor migration')):
-            try:
-                step and step()
-            except Exception as restore_error:
-                problems.append(f"{name} not fully restored ({restore_error}); use git status to finish by hand")
+        try:
+            restore(saved)
+        except Exception as restore_error:
+            problems.append(f"pack files not fully restored ({restore_error}); use git status to finish by hand")
         if not problems:
             journal_path(root).unlink(missing_ok=True)
-        detail = (f"restored {len(saved)} pack paths and the lock" + (f", rolled back sync {', '.join(runs)}" if runs else "")
-                  + (", undid the Cursor migration" if undo else ""))
+        detail = f"restored {len(saved)} pack paths and the lock" + (f", rolled back sync {', '.join(runs)}" if runs else "")
         raise ValueError("; ".join([str(error), detail, *problems])) from error
-    print_moves(moves)
     owned = [rel for status, rel in plan if status in ('project-owned', 'review')]
     if owned:
         print("Kept project files; merge pack changes by hand: " + ", ".join(owned))
@@ -973,15 +747,12 @@ if __name__ == "__main__":
     parser.add_argument("--target", type=Path)
     parser.add_argument("--preview", action="store_true", help="list what --target would copy, keep or conflict with; write nothing")
     parser.add_argument("--upgrade", action="store_true", help="update a --target installed from an older pack, using its lock file")
-    parser.add_argument("--no-task-workflow", dest="drop_task_workflow", action="store_true",
-                        help="with --upgrade: remove the task workflow, which the pack no longer has, from a project that has it")
     parser.add_argument("--accept-review", action="append", metavar="PATH", default=[],
                         help="record the current pack hash for a reviewed project-owned file and clear its pending review")
     parser.add_argument("--recover", action="store_true",
                         help="restore safe files from an interrupted upgrade journal without overwriting local edits")
     args = parser.parse_args()
     try:
-        raise SystemExit(bootstrap(args.target, args.preview, args.upgrade, args.drop_task_workflow,
-                                   args.accept_review, args.recover))
+        raise SystemExit(bootstrap(args.target, args.preview, args.upgrade, args.accept_review, args.recover))
     except (ValueError, OSError) as error:
         parser.exit(1, f"bootstrap: {error}\n")

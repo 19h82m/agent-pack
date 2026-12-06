@@ -297,20 +297,6 @@ class PackTests(unittest.TestCase):
         self.assertFalse((self.root / '.agents/skills/review').exists())
         self.assertNotIn('commands', json.loads((self.root / 'opencode.json').read_text()))
 
-    def test_legacy_command_source_and_links(self):
-        legacy = self.root / '.cursor/commands'
-        legacy.mkdir(parents=True)
-        (legacy / 'review.md').write_text('Review.\n')
-        with self.assertRaisesRegex(ValueError, 'config/commands'):
-            sa.sync_pack(self.root)
-        (legacy / 'review.md').unlink()
-        for rel in ('.claude/commands', '.opencode/commands'):
-            (self.root / rel).parent.mkdir(exist_ok=True)
-            (self.root / rel).symlink_to('../.cursor/commands')
-        sa.sync_pack(self.root)
-        self.assertFalse((self.root / '.claude/commands').is_symlink())
-        self.assertFalse((self.root / '.opencode/commands').is_symlink())
-
     def test_command_cannot_overwrite_a_skill(self):
         (self.root / '.agents/skills/review').mkdir()
         (self.root / '.agents/skills/review/SKILL.md').write_text('---\nname: review\n---\nMine.\n')
@@ -431,12 +417,12 @@ class PackTests(unittest.TestCase):
                 sa.sync_pack(self.root)
         self.assertFalse((self.root / '.claude').exists())
 
-    def test_cursor_era_layout_must_be_migrated_first(self):
+    def test_cursor_era_layout_must_be_migrated_with_0_99_first(self):
         for rel in ('.cursor/rules/old.mdc', '.cursor/skills/x/SKILL.md', '.cursor/agent-pack-state.json'):
             path = self.root / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text('{}')
-            with self.assertRaisesRegex(ValueError, 'Cursor-era layout.*bootstrap'):
+            with self.assertRaisesRegex(ValueError, 'Cursor-era layout.*agent-pack 0.99 first'):
                 sa.sync_pack(self.root, check=True)
             shutil.rmtree(self.root / '.cursor')
         (self.root / '.claude').mkdir()

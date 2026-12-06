@@ -27,7 +27,7 @@ Edit generated configuration through config/agent-pack.json. Edit shared command
 
 Claude Code loads CLAUDE.md and the generated links in .claude/rules/ (always-on and scoped rules). Codex, OpenCode and Antigravity read this file: the generated block below embeds always-on rules, indexes scoped and on-demand rules and lists memory notes that name files in Paths. If CLAUDE.md imports this file (@AGENTS.md), sync links only scoped rules, so always-on rules still load once. For matching tasks, read indexed rules explicitly; this is task-based guidance, not native glob enforcement.
 
-Read docs/shared-agent-context.md for bootstrap, migration from Cursor and supported formats. All four agents use the same in-repo memory; private session histories and account settings are not synchronized. LLM wiki is initialized only on first ingest; never ingest agent configuration or secrets.
+Read docs/shared-agent-context.md for bootstrap, upgrades and supported formats. All four agents use the same in-repo memory; private session histories and account settings are not synchronized. LLM wiki is initialized only on first ingest; never ingest agent configuration or secrets.
 
 <!-- BEGIN SHARED AGENT RULES -->
 
