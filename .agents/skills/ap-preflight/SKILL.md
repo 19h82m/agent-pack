@@ -12,3 +12,7 @@ Run the project's declared CI checks before pushing:
 2. Report each check's `PASS` / `FAIL` / `SKIP` line verbatim.
 3. If any check fails, stop and fix the root cause before pushing.
 4. If `config/ci-checks.json` has no checks yet, fall back to the checks named in `AGENTS.md`, `README.md` or `.github/workflows/`.
+
+Settings (`config/ci-checks.json`, project-owned): `pr_base`, `workflow` (the CI workflow file whose commands the checks should match; doctor warns on a difference) and `checks`, a list of `{name, command, install, paths, timeout_seconds}`. `command` and each `install` step run through the shell in the worktree; `paths` (globs) limits a check to changed files; `timeout_seconds` (default 900) applies to each step, and a step that runs longer fails as timed out with its whole process group killed.
+
+Trust: these commands run with your rights, as the project's CI would. In a repository you did not write, read `config/ci-checks.json` (and a diff that changes it) before running preflight.

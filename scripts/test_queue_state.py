@@ -64,5 +64,84 @@ class QueueStateTests(unittest.TestCase):
             self.assertIn('T-3 [blocked]', summary)
 
 
+    def make_queue(self, tmp, tasks, max_lines=6):
+        q = Path(tmp) / 'queue.json'
+        queue_state.init_queue(q, tasks, max_lines)
+        return q
+
+    def test_claim_rechecks_slots_needs_and_write_overlap_under_the_lock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            q = self.make_queue(tmp, [
+                {'id': 'T-1', 'line': 'A', 'writes': ['app/auth.py']},
+                {'id': 'T-2', 'line': 'B', 'writes': ['app/auth.py']},
+                {'id': 'T-3', 'line': 'C', 'needs': ['T-1'], 'writes': ['c.py']},
+                {'id': 'T-4', 'line': 'D', 'writes': ['d.py']},
+                {'id': 'T-5', 'line': 'E', 'writes': ['e.py']},
+            ], max_lines=2)
+            # Two coordinators both saw T-1 and T-2 as runnable before either claimed.
+            queue_state.claim_task(q, 'T-1')
+            with self.assertRaisesRegex(ValueError, 'overlaps a running task'):
+                queue_state.claim_task(q, 'T-2')
+            with self.assertRaisesRegex(ValueError, r'needs T-1 \(running\)'):
+                queue_state.claim_task(q, 'T-3')
+            queue_state.claim_task(q, 'T-4')
+            with self.assertRaisesRegex(ValueError, 'no free slot'):
+                queue_state.claim_task(q, 'T-5')
+            self.assertEqual([t['status'] for t in queue_state.read_queue(q)['tasks']],
+                             ['running', 'queued', 'queued', 'running', 'queued'])
+
+    def test_write_sets_with_globs_and_folders_overlap(self):
+        overlap = queue_state.writes_overlap
+        self.assertTrue(overlap('app/auth/**', 'app/auth/login.py'))
+        self.assertTrue(overlap('backend/**', 'backend/models.py'))
+        self.assertTrue(overlap('**/*.py', 'app/main.py'))
+        self.assertTrue(overlap('app/auth', 'app/auth/login.py'))
+        self.assertTrue(overlap('app/*.py', 'app/**/*.py'))
+        self.assertFalse(overlap('app/auth/**', 'app/billing/x.py'))
+        self.assertFalse(overlap('app/*.py', 'app/sub/x.py'))
+        self.assertFalse(overlap('docs/a.md', 'docs/b.md'))
+        with tempfile.TemporaryDirectory() as tmp:
+            q = self.make_queue(tmp, [
+                {'id': 'T-1', 'line': 'A', 'writes': ['app/auth/**']},
+                {'id': 'T-2', 'line': 'B', 'writes': ['app/auth/login.py']},
+                {'id': 'T-3', 'line': 'C', 'writes': ['docs/x.md']},
+            ])
+            queue_state.claim_task(q, 'T-1')
+            self.assertEqual([t['id'] for t in queue_state.next_runnable(queue_state.read_queue(q))], ['T-3'])
+
+    def test_review_and_release_refuse_impossible_transitions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            q = self.make_queue(tmp, [{'id': 'T-1', 'line': 'A'}, {'id': 'T-2', 'line': 'B'}])
+            with self.assertRaisesRegex(ValueError, 'no commit to review'):
+                queue_state.record_review(q, 'T-1')
+            with self.assertRaisesRegex(ValueError, "cannot go from 'queued' to 'done'"):
+                queue_state.release_task(q, 'T-1', 'done')
+            with self.assertRaisesRegex(ValueError, "unknown status 'finished'"):
+                queue_state.release_task(q, 'T-1', 'finished')
+            queue_state.release_task(q, 'T-2', 'skipped')
+            with self.assertRaisesRegex(ValueError, "cannot go from 'skipped' to 'queued'"):
+                queue_state.release_task(q, 'T-2', 'queued')
+            self.assertEqual(queue_state.main(['release', '--file', str(q), 'T-1', '--status', 'done']), 1)
+
+    def test_held_or_skipped_dependency_does_not_start_the_dependent_task(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            q = self.make_queue(tmp, [
+                {'id': 'T-1', 'line': 'H', 'held': True, 'writes': ['db/migration.sql']},
+                {'id': 'T-2', 'line': 'A', 'needs': ['T-1'], 'writes': ['app/model.py']},
+                {'id': 'T-3', 'line': 'B', 'writes': ['x.py']},
+                {'id': 'T-4', 'line': 'C', 'needs': ['T-3'], 'writes': ['y.py']},
+            ])
+            queue_state.claim_task(q, 'T-1')
+            self.assertEqual(queue_state.record_review(q, 'T-1')['status'], 'held')
+            queue_state.release_task(q, 'T-3', 'skipped')
+            self.assertEqual([t['id'] for t in queue_state.next_runnable(queue_state.read_queue(q))], [])
+            summary = queue_state.format_summary(queue_state.read_queue(q))
+            self.assertIn('T-2 [waits]', summary)
+            self.assertIn('T-1 (held)', summary)
+            self.assertIn('T-3 (skipped)', summary)
+            queue_state.release_task(q, 'T-1', 'done')      # the user's cross-check merged the held branch
+            self.assertEqual([t['id'] for t in queue_state.next_runnable(queue_state.read_queue(q))], ['T-2'])
+
+
 if __name__ == '__main__':
     unittest.main()

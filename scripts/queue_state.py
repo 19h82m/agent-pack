@@ -10,9 +10,28 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
+from check_memory import glob_regex
+
 ROOT = Path(__file__).resolve().parents[1]
-DONE_STATES = ('done', 'held', 'skipped', 'closed')
+# A dependency is met only when its change is on the integration line: a held task waits for the user's
+# cross-check (its branch is never pushed) and a skipped or failed one never made the change.
+SATISFIED_STATES = ('done', 'closed')
 ACTIVE_STATES = ('running', 'fixup')
+# Status changes release_task may make; record_review and claim_task make their own (running -> fixup/done/held,
+# queued/fixup -> running). Anything else is a coordinator error and is refused.
+TRANSITIONS = {
+    'queued': {'blocked', 'external', 'needs_decision', 'skipped', 'failed', 'closed'},
+    'running': {'done', 'held', 'fixup', 'needs_decision', 'blocked', 'failed', 'queued'},
+    'fixup': {'done', 'held', 'needs_decision', 'blocked', 'failed', 'queued'},
+    'needs_decision': {'queued', 'running', 'blocked', 'external', 'skipped', 'failed', 'closed'},
+    'blocked': {'queued', 'needs_decision', 'skipped', 'failed', 'closed'},
+    'external': {'queued', 'needs_decision', 'skipped', 'failed', 'closed'},
+    'failed': {'queued', 'skipped', 'closed'},
+    'held': {'done', 'closed'},
+    'done': {'closed'},
+    'skipped': set(),
+    'closed': set(),
+}
 VALID_AUTOSTART = ('off', 'clear', 'clear-and-held')
 VALID_PUSH = ('hold', 'backup', 'pr')
 
@@ -109,36 +128,76 @@ def init_queue(path: Path, tasks: list[dict], max_lines: int = 6) -> dict:
     return data
 
 
-def next_runnable(data: dict, max_lines: int | None = None) -> list[dict]:
-    """Return queued tasks whose dependencies are met, waits_for is clear, write-sets do not overlap active tasks,
-    within max_lines free slots."""
-    limit = max_lines if max_lines is not None else int(data.get('max_lines', 6))
+def _literal_prefix(pattern: str) -> str:
+    """The path segments of a write-set entry before its first wildcard segment."""
+    parts = []
+    for part in pattern.strip('/').split('/'):
+        if any(ch in part for ch in '*?['):
+            break
+        parts.append(part)
+    return '/'.join(parts)
+
+
+def _under(path: str, folder: str) -> bool:
+    return folder == '' or path == folder or path.startswith(folder + '/')
+
+
+def writes_overlap(a: str, b: str) -> bool:
+    """Whether two write-set entries (paths, folders or globs with * ? **) may name a common file.
+
+    Conservative: when it cannot tell, it says they overlap, so the tasks run one after the other."""
+    a, b = a.strip().strip('/'), b.strip().strip('/')
+    wild_a, wild_b = any(ch in a for ch in '*?['), any(ch in b for ch in '*?[')
+    if not wild_a and not wild_b:
+        return _under(a, b) or _under(b, a)          # equal, or one is a folder holding the other
+    if not wild_b:
+        return bool(glob_regex(a).fullmatch(b)) or _under(_literal_prefix(a), b)
+    if not wild_a:
+        return bool(glob_regex(b).fullmatch(a)) or _under(_literal_prefix(b), a)
+    pa, pb = _literal_prefix(a), _literal_prefix(b)
+    return _under(pa, pb) or _under(pb, pa)
+
+
+def _writes_conflict(writes: list[str], taken: list[str]) -> bool:
+    return any(writes_overlap(w, t) for w in writes for t in taken)
+
+
+def _blockers(data: dict, task: dict, limit: int, taken_lines=None, taken_writes=None) -> list[str]:
+    """Why a queued or fixup task cannot run now; empty when it can."""
     tasks = data.get('tasks', [])
     by_id = {t['id']: t for t in tasks}
-    active = [t for t in tasks if t['status'] in ACTIVE_STATES]
-    active_lines = {t['line'] for t in active if t.get('line')}
-    active_writes = {w for t in active for w in t.get('writes', [])}
-    free_slots = max(0, limit - len(active))
-    if free_slots == 0:
-        return []
-    runnable = []
-    for task in tasks:
+    others = [t for t in tasks if t['status'] in ACTIVE_STATES and t['id'] != task['id']]
+    lines = {t['line'] for t in others if t.get('line')} | set(taken_lines or ())
+    writes = [w for t in others for w in t.get('writes', [])] + list(taken_writes or ())
+    reasons = []
+    if task['status'] == 'queued':
+        if len(others) + len(taken_lines or ()) >= limit:
+            reasons.append(f'no free slot ({limit} running)')
+        if task.get('waits_for'):
+            reasons.append('waits for an event')
+        unmet = [dep for dep in task.get('needs', []) if by_id.get(dep, {}).get('status') not in SATISFIED_STATES]
+        if unmet:
+            reasons.append('needs ' + ', '.join(f"{dep} ({by_id.get(dep, {}).get('status', 'unknown')})" for dep in unmet))
+    if task.get('line') and task['line'] in lines:
+        reasons.append(f"line {task['line']} is busy")
+    if _writes_conflict(task.get('writes', []), writes):
+        reasons.append('its write set overlaps a running task')
+    return reasons
+
+
+def next_runnable(data: dict, max_lines: int | None = None) -> list[dict]:
+    """Return queued tasks whose dependencies are done, waits_for is clear, write-sets do not overlap active tasks,
+    within max_lines free slots."""
+    limit = max_lines if max_lines is not None else int(data.get('max_lines', 6))
+    runnable, lines, writes = [], [], []
+    for task in data.get('tasks', []):
         if task['status'] != 'queued':
             continue
-        if task.get('waits_for'):
-            continue
-        if any(by_id.get(dep, {}).get('status') not in DONE_STATES for dep in task.get('needs', [])):
-            continue
-        if task.get('line') and task['line'] in active_lines:
-            continue
-        if active_writes & set(task.get('writes', [])):
+        if _blockers(data, task, limit, lines, writes):
             continue
         runnable.append(task)
-        if task.get('line'):
-            active_lines.add(task['line'])
-        active_writes.update(task.get('writes', []))
-        if len(runnable) >= free_slots:
-            break
+        lines.append(task.get('line') or f"#{task['id']}")
+        writes.extend(task.get('writes', []))
     return runnable
 
 
@@ -155,9 +214,13 @@ def claim_task(path: Path, task_id: str, line: str | None = None) -> dict:
         task = _find(data, task_id)
         if task['status'] not in ('queued', 'fixup'):
             raise ValueError(f"task {task_id} cannot be claimed from status '{task['status']}'")
-        task['status'] = 'running'
         if line:
             task['line'] = line
+        # The same checks as next-runnable, under the lock: another coordinator may have claimed since.
+        reasons = _blockers(data, task, int(data.get('max_lines', 6)))
+        if reasons:
+            raise ValueError(f"task {task_id} cannot run now: {'; '.join(reasons)}")
+        task['status'] = 'running'
         write_queue(path, data)
         return task
 
@@ -166,6 +229,8 @@ def record_review(path: Path, task_id: str, blocking: int = 0, fix_before_deploy
     with locked_queue(path):
         data = read_queue(path)
         task = _find(data, task_id)
+        if task['status'] != 'running':
+            raise ValueError(f"task {task_id} has no commit to review (status '{task['status']}', expected 'running')")
         task.setdefault('reviews', []).append({
             'at': now_iso(), 'blocking': blocking, 'fix_before_deploy': fix_before_deploy, 'low': low, 'note': note,
         })
@@ -183,6 +248,10 @@ def release_task(path: Path, task_id: str, status: str, note: str = '') -> dict:
     with locked_queue(path):
         data = read_queue(path)
         task = _find(data, task_id)
+        if status not in TRANSITIONS:
+            raise ValueError(f"unknown status '{status}' (one of {', '.join(TRANSITIONS)})")
+        if status not in TRANSITIONS.get(task['status'], set()):
+            raise ValueError(f"task {task_id} cannot go from '{task['status']}' to '{status}'")
         task['status'] = status
         if note:
             task['note'] = note
@@ -197,9 +266,17 @@ def format_summary(data: dict) -> str:
         counts[task['status']] = counts.get(task['status'], 0) + 1
     parts = [f'{k}={v}' for k, v in sorted(counts.items())]
     lines = [f"Queue ({len(tasks)} tasks): " + (', '.join(parts) if parts else 'empty')]
+    by_id = {t['id']: t for t in tasks}
     for task in tasks:
         if task['status'] in ('needs_decision', 'blocked', 'failed', 'fixup'):
             lines.append(f"  - {task['id']} [{task['status']}] {task.get('title', '')} {task.get('note', '')}".rstrip())
+        elif task['status'] == 'queued':
+            # A dependency that ended without its change on the line (held, skipped, failed, ...) stalls the task.
+            stuck = [d for d in task.get('needs', []) if by_id.get(d, {}).get('status') in
+                     (set(TRANSITIONS) - set(SATISFIED_STATES) - {'queued', 'running', 'fixup'}) | {None}]
+            if stuck:
+                lines.append(f"  - {task['id']} [waits] {task.get('title', '')} needs "
+                             + ', '.join(f"{d} ({by_id.get(d, {}).get('status', 'unknown')})" for d in stuck))
     return '\n'.join(lines)
 
 

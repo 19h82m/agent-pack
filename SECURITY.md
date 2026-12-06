@@ -22,6 +22,7 @@ Include:
 - **Secret redaction and public-repo guards:** `scripts/redact.py`, `scripts/check_memory.py --staged`, `ci/check_public.py`, `plugins/fleet-board/scripts/fleet_state.py`.
 - **Safe file sync and upgrades:** path traversal or symlink escapes in `scripts/bootstrap.py`, `scripts/sync_agents.py`, `scripts/sync_backups.py`.
 - **Subprocess and sandbox isolation:** `scripts/cross_check.py`, `scripts/agent_runners.py` (`env_allowlist`, read-only agent invocation, MCP/config isolation).
+- **Declared CI commands:** `scripts/preflight.py` runs the shell commands of a project's `config/ci-checks.json` with the user's rights and a per-step timeout. Running them is intended; a way to make preflight run a command the file does not declare, or to escape the timeout, is in scope.
 - **Fleet panel control boundary:** `plugins/fleet-board/` decision/panel file protection (note: processes running as the same OS user share filesystem permissions unless isolated by an external sandbox; see `docs/fleet-board.md#who-may-decide`).
 
 ## Disclosure
