@@ -157,22 +157,7 @@ python3 -B scripts/sessions.py handoffs [--topic REGEX]
 
 ## Verify
 
-Run the full CI mirror before pushing:
-
-```bash
-python3 -B scripts/local_ci.py
-```
-
-Or run individual checks:
-
-```bash
-python3 -B -m unittest discover -s scripts -p 'test_*.py'
-python3 -B -m unittest discover -s plugins/fleet-board/scripts -p 'test_*.py'
-python3 -B scripts/check_memory.py
-python3 -B scripts/sync_agents.py --check
-python3 -B scripts/doctor.py
-python3 -B scripts/check_clients.py --json
-```
+Before pushing, run `python3 -B scripts/local_ci.py`: it runs the same checks as CI from a clean checkout of `HEAD`. The single steps are listed in [CONTRIBUTING.md](CONTRIBUTING.md#development-checks).
 
 For full bootstrap, migration, upgrade, hook and client details, see [docs/install-and-upgrade.md](docs/install-and-upgrade.md), [docs/shared-agent-context.md](docs/shared-agent-context.md), [docs/compatibility.md](docs/compatibility.md) and [docs/agent-pack-changelog.md](docs/agent-pack-changelog.md).
 
