@@ -457,7 +457,9 @@ const world = (
   const calls: string[][] = []
   const toasts: string[] = []
   for (const path of Object.keys(files)) versions[path] = 1
-  on('env.get', (_$, e) => ({ value: ({ HOME: '/home/me', ...env } as Record<string, string | undefined>)[e.name] }))
+  on('env.get', (_$, e) => ({
+    value: ({ HOME: '/home/me', FLEET_LANG: 'bg', ...env } as Record<string, string | undefined>)[e.name],
+  }))
   on('process.run', async (_, e) => {
     calls.push([...e.argv])
     const done =
@@ -1768,4 +1770,21 @@ test('a running cross-check run whose pid_started no longer matches /proc/PID/st
   const listed = (await $.command.run({ command: 'fleet', args: 'text', origin: { kind: 'composer' }, presentation })).text
   expect(listed).toContain('reused-pid')
   expect(listed).not.toContain('работи')
+})
+
+test('English is the default UI language when FLEET_LANG is unset', async ($, on) => {
+  const files: Record<string, string> = {
+    [`${HOME}/runs/myapp-queue.json`]: JSON.stringify(QUEUE_RUN),
+    [`${HOME}/sessions/bbbb2222-app.json`]: JSON.stringify(SESSIONS['bbbb2222-app.json']),
+  }
+  on('clock.now', () => ({ value: NOW }))
+  on('clock.every', () => ({ value: undefined }))
+  world(on, files, async () => ({ exitCode: 0, stdout: JSON.stringify(AGENTS), stderr: '' }), { FLEET_LANG: '' })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+
+  const listed = (await $.command.run({ command: 'fleet', args: 'text', origin: { kind: 'composer' }, presentation })).text
+  expect(listed).toContain('Runs\n')
+  expect(listed).toContain('ap-parallel, queue mode')
+  expect(listed).toContain('◐ waiting for YOU · approval')
+  expect(listed).toContain('Asks: Bash: uv add python-dateutil')
 })

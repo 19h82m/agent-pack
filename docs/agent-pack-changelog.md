@@ -11,6 +11,7 @@ The pack version is in config/agent-pack.version; bootstrap records it in config
 
 ### Changed
 
+- Fleet panel (`plugins/fleet-board/`): extracted all UI strings into `plugins/fleet-board/hooks/strings.ts` with English as the default and Bulgarian available via `FLEET_LANG=bg` or plugin option `lang: "bg"`; updated `README.md`, `docs/fleet-board.md`, `config/commands/ap-parallel.md` and `config/commands/ap-one-by-one.md` to quote the English labels (#9).
 - Release hygiene (#7): removed `.gitlab-ci.yml` from `config/parallel.json` and `templates/parallel.json` risky paths, updated the release note header for GitHub Actions and GitHub releases, and revalidated `docs/agent-memory/session-handoffs.md`.
 
 ### Fixed

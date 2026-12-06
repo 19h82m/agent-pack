@@ -10,6 +10,13 @@
       "description": "Tell the person when one of this session's subagents finishes or reports NEEDS_DECISION: off, toast (a line in the session) or push (a notification through the person's notification channel). FLEET_SUBAGENT_NOTIFY in the environment wins.",
       "default": "off",
       "options": ["off", "toast", "push"]
+    },
+    "lang": {
+      "type": "string",
+      "title": "Panel language",
+      "description": "Language of the Fleet panel UI: en (default) or bg. FLEET_LANG in the environment wins.",
+      "default": "en",
+      "options": ["en", "bg"]
     }
   }
 }

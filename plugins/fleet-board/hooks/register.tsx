@@ -1,5 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
+import { STRINGS, resolveLang } from './strings'
+import type { Lang } from './strings'
 
 import type {
   Board,
@@ -21,7 +23,7 @@ import type {
 // ~/.claude/sessions/ and `claude agents --json`), the state that the plugin's
 // hook (scripts/fleet_state.py) keeps per session in ~/.claude-fleet/sessions/, and the Codex and Antigravity runs
 // that cross_check.py copies to ~/.claude-fleet/runs/, with the /ap-parallel and /ap-one-by-one runs that
-// scripts/run_progress.py writes there (the Пускания block). A session in panel mode takes the person's decisions from
+// scripts/run_progress.py writes there (the Runs block). A session in panel mode takes the person's decisions from
 // here through ~/.claude-fleet/decisions/. This session's mod also writes its own tool steps into its state file and
 // its subagents into ~/.claude-fleet/subagents/.
 
@@ -87,30 +89,14 @@ const selected = atom({ plugin: 'fleet-board', key: 'selected' } as const, null)
 const confirming = atom({ plugin: 'fleet-board', key: 'confirming' } as const, null)
 const closing = atom({ plugin: 'fleet-board', key: 'closing' } as const, null)
 
+let lang: Lang = 'en'
+const S = () => STRINGS[lang]
+
 const AGENT: Record<string, string> = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity', agy: 'Antigravity' }
-const KIND: Record<Kind, string> = {
-  interactive: 'интерактивна',
-  background: 'background',
-  headless: 'headless',
-  run: 'cross-check run',
-}
 // Project colours: assigned in name order, so one project keeps its colour.
 const PROJECT_COLORS = ['merged', 'autoAccept', 'planMode', 'ide', 'remember', 'claude']
 
 const CATEGORY_NEXT: Record<Category, Category> = { task: 'rule', rule: 'decision', decision: 'task' }
-const CATEGORY_LABEL: Record<Category, string> = {
-  task: 'Запис: задачата',
-  rule: 'Запис: правило',
-  decision: 'Запис: решение',
-}
-const SENT_LABEL: Record<string, string> = {
-  approve: 'одобрено',
-  deny: 'отказано',
-  skip_task: 'пропусни задачата',
-  pause: 'пауза',
-  answer: 'отговор',
-  decide_self: 'реши сам',
-}
 
 type Raw = Record<string, unknown>
 
@@ -295,7 +281,7 @@ const recordWait = (waitingFor: string): { reason: string; request: Request } =>
     ? { reason: 'approval', request: { id: null, kind: 'approval', action: '', why: '', questions: [] } }
     : {
         reason: /dialog/i.test(waitingFor) ? 'dialog' : 'input',
-        request: { id: null, kind: 'input', action: waitingFor || 'вход', why: '', questions: [] },
+        request: { id: null, kind: 'input', action: waitingFor || S().inputFallback, why: '', questions: [] },
       }
 
 const toRequest = (raw: unknown): Request | null => {
@@ -469,7 +455,7 @@ const fromRun = (run: Raw, now: number, processAlive = true): Worker | null => {
   let status: WorkerStatus = raw === 'done' ? 'done' : raw === 'failed' ? 'failed' : isLive ? 'running' : 'stopped'
   if (isLive && limited.length > 0) status = 'waiting'
   const agents = Array.isArray(run.agents) ? run.agents.map(text) : []
-  const round = typeof run.current_round === 'number' ? `рунд ${run.current_round} от ${String(run.rounds ?? '?')}` : ''
+  const round = typeof run.current_round === 'number' ? S().round(run.current_round, String(run.rounds ?? '?')) : ''
   const pid = typeof run.pid === 'number' && Number.isInteger(run.pid) && run.pid > 0 ? run.pid : null
   const procStart =
     typeof run.pid_started === 'number' && Number.isInteger(run.pid_started)
@@ -487,7 +473,7 @@ const fromRun = (run: Raw, now: number, processAlive = true): Worker | null => {
     isSelf: false,
     status,
     waitingFor: status === 'waiting' ? 'process' : null,
-    reason: limited.map(([agent, until]) => `${AGENT[agent] ?? agent}: usage limit до ${until}`).join(', '),
+    reason: limited.map(([agent, until]) => S().usageLimitUntil(AGENT[agent] ?? agent, until)).join(', '),
     startedAt: time(run.created),
     lastActivityAt: updated,
     waitingSince: null,
@@ -583,11 +569,8 @@ const progressCounts = (run: ProgressRun) => {
   return counts
 }
 
-const PROGRESS_LABEL: Record<ProgressRun['kind'], string> = {
-  parallel: 'ap-parallel',
-  'parallel-queue': 'ap-parallel, режим опашка',
-  'one-by-one': 'ap-one-by-one',
-}
+const progressLabel = (kind: ProgressRun['kind']): string =>
+  kind === 'parallel-queue' ? S().parallelQueueMode : kind === 'parallel' ? 'ap-parallel' : 'ap-one-by-one'
 const isProgressOver = (run: ProgressRun) => run.status === 'done' || run.status === 'stopped'
 
 // isWhole: a row that is never cut (a title), so the client wraps it.
@@ -595,42 +578,44 @@ type ProgressRow = { text: string; color: string; right?: string; isHeader?: boo
 
 // Whether anything works on a run now, told apart at a glance: its mark (the header's), a label and a colour.
 const progressState = (run: ProgressRun, counts: Record<ProgressGroup, number>, now: number) => {
-  if (run.status === 'stopped') return { mark: '■', label: 'спряно', color: 'inactive' }
-  if (isProgressOver(run)) return { mark: '✓', label: 'завърши', color: 'success' }
-  if (run.kind === 'one-by-one' && run.current) return { mark: '▶', label: `работи сега: точка ${run.current} от ${run.total}`, color: 'suggestion' }
+  const s = S()
+  if (run.status === 'stopped') return { mark: '■', label: s.runStopped, color: 'inactive' }
+  if (isProgressOver(run)) return { mark: '✓', label: s.runDone, color: 'success' }
+  if (run.kind === 'one-by-one' && run.current) return { mark: '▶', label: s.runOneByOneNow(run.current, run.total), color: 'suggestion' }
   if (counts.running > 0) {
-    return { mark: '▶', label: `работи сега: ${counts.running} ${counts.running === 1 ? 'задача' : 'задачи'}`, color: 'suggestion' }
+    return { mark: '▶', label: s.runTasksNow(counts.running), color: 'suggestion' }
   }
-  if (counts.asking > 0) return { mark: '✋', label: `спряло, чака теб: ${counts.asking} ${counts.asking === 1 ? 'въпрос' : 'въпроса'}`, color: 'warning' }
+  if (counts.asking > 0) return { mark: '✋', label: s.runWaitingYou(counts.asking), color: 'warning' }
   if (run.updatedAt !== null && now - run.updatedAt > PROGRESS_QUIET_MS) {
-    return { mark: '⏸', label: `не работи: тихо от ${span(now - run.updatedAt)}`, color: 'inactive' }
+    return { mark: '⏸', label: s.runQuiet(span(now - run.updatedAt)), color: 'inactive' }
   }
 
-  return { mark: '⏳', label: 'между задачи: нищо не работи в момента', color: 'subtle' }
+  return { mark: '⏳', label: s.runBetweenTasks, color: 'subtle' }
 }
 
-// The rows of one run in the Пускания block, each cut to `width`: a header (the right part: since when), the counts,
+// The rows of one run in the Runs block, each cut to `width`: a header (the right part: since when), the counts,
 // the reviews, one row per line; a finished run is one row after PROGRESS_FULL_MS.
 const progressRows = (run: ProgressRun, now: number, width: number): ProgressRow[] => {
+  const s = S()
   const counts = progressCounts(run)
   const isOver = isProgressOver(run)
   const state = progressState(run, counts, now)
   const { color } = state
-  const name = [`${state.mark} ${PROGRESS_LABEL[run.kind]}`, run.project].filter(Boolean).join(' · ')
+  const name = [`${state.mark} ${progressLabel(run.kind)}`, run.project].filter(Boolean).join(' · ')
   const isOneByOne = run.kind === 'one-by-one'
   const decided = counts.done + counts.later + counts.skipped + counts.closed
   const tally = isOneByOne ? `${decided}/${run.total}` : `${counts.done}/${run.total}`
   const ended = run.finishedAt ?? run.updatedAt
   if (isOver && ended !== null && now - ended > PROGRESS_FULL_MS) {
-    const right = `${run.status === 'stopped' ? 'спряно' : 'завърши'} ${started(ended, now)}`
+    const right = `${run.status === 'stopped' ? s.runStopped : s.runDone} ${started(ended, now)}`
 
     return [
       { text: `${name} · ${tally}`, color, right, isHeader: true, isWhole: true },
       ...(run.title ? [{ text: `  ${run.title}`, color: '', isWhole: true }] : []),
     ]
   }
-  let right = run.createdAt === null ? '' : `от ${started(run.createdAt, now)}`
-  if (isOver && ended !== null) right = `${run.status === 'stopped' ? 'спряно' : 'завърши'} ${started(ended, now)}`
+  let right = run.createdAt === null ? '' : s.since(started(run.createdAt, now))
+  if (isOver && ended !== null) right = `${run.status === 'stopped' ? s.runStopped : s.runDone} ${started(ended, now)}`
   const rows: ProgressRow[] = [{ text: name, color, right, isHeader: true, isWhole: true }]
   const row = (line: string, tone = '') => rows.push({ text: short(`  ${line}`, width), color: tone })
   if (run.title) rows.push({ text: `  ${run.title}`, color: '', isWhole: true })
@@ -641,11 +626,11 @@ const progressRows = (run: ProgressRun, now: number, width: number): ProgressRow
     const turn = run.current && !isOver ? `  🔄 ${run.current}/${run.total}${current?.title ? ` «${current.title}»` : ''}` : ''
     row(`📋 ${run.total}${turn}`)
     const parts = [
-      `✅ ${counts.done} направени`,
-      `⏳ ${counts.later} за по-късно`,
-      `⏭️ ${counts.skipped} пропуснати`,
-      `☑️ ${counts.closed} вече затворени`,
-      counts.failed > 0 ? `❌ ${counts.failed} неуспешни` : '',
+      s.oneByOneDone(counts.done),
+      s.oneByOneLater(counts.later),
+      s.oneByOneSkipped(counts.skipped),
+      s.oneByOneClosed(counts.closed),
+      counts.failed > 0 ? s.oneByOneFailed(counts.failed) : '',
     ]
     row(parts.filter(Boolean).join(' · '))
 
@@ -667,7 +652,7 @@ const progressRows = (run: ProgressRun, now: number, width: number): ProgressRow
     const running = run.reviews.filter(one => one.status === 'running').length
     const done = run.reviews.filter(one => one.status === 'done')
     const found = done.filter(one => one.findings > 0).length
-    row(`🔍 ревю ${running} сега · ✅ ${done.length} минали · ⚠️ ${found} с находки`, found > 0 ? 'warning' : '')
+    row(s.reviewsSummary(running, done.length, found), found > 0 ? 'warning' : '')
   }
   const names = [...new Set([...run.lines.map(one => one.name), ...run.tasks.map(one => one.line).filter(Boolean)])]
   for (const lineName of names.slice(0, PROGRESS_LINES)) {
@@ -681,10 +666,10 @@ const progressRows = (run: ProgressRun, now: number, width: number): ProgressRow
     if (active) state = `🔄 ${active.id}${active.since === null ? '' : `  ${span(now - active.since)}`}`
     else if (asking) state = `✋ ${asking.id}`
     else if (failed) state = `❌ ${failed.id}`
-    else if (tasks.length > 0 && finished === tasks.length) state = '✅ завършена'
+    else if (tasks.length > 0 && finished === tasks.length) state = s.lineDone
     row(`▸ ${[lineName, title].filter(Boolean).join(' ')}  ${finished}/${tasks.length}  ${state}`, failed && !active ? 'error' : '')
   }
-  if (names.length > PROGRESS_LINES) row(`+${names.length - PROGRESS_LINES} линии`, 'subtle')
+  if (names.length > PROGRESS_LINES) row(s.moreLines(names.length - PROGRESS_LINES), 'subtle')
 
   return rows
 }
@@ -704,10 +689,10 @@ const progressBand = (runs: ProgressRun[]) => {
   return parts.length > 0 ? ` · ${parts.join(' · ')}` : ''
 }
 
-// The Пускания block as text lines (for /fleet text): a heading, then each run's rows, a blank line between runs.
+// The Runs block as text lines (for /fleet text): a heading, then each run's rows, a blank line between runs.
 const progressText = (runs: ProgressRun[], now: number, width = 100) => {
   if (runs.length === 0) return []
-  const lines = ['Пускания']
+  const lines = [S().runsHeading]
   runs.forEach((run, index) => {
     if (index > 0) lines.push('')
     for (const row of progressRows(run, now, width)) lines.push(row.right ? `${row.text}  ${row.right}` : row.text)
@@ -728,44 +713,36 @@ const idleFor = (worker: Worker, now: number) => {
 }
 
 const look = (worker: Worker, now: number): Look => {
+  const s = S()
   const idle = worker.lastActivityAt === null ? 0 : now - worker.lastActivityAt
   if (worker.status === 'running' && worker.lastActivityAt !== null && idle > STUCK_MS) {
-    return { label: '⚠ заседнал?', color: 'error', rank: 1, isStuck: true }
+    return { label: s.stuck, color: 'error', rank: 1, isStuck: true }
   }
   if (worker.status === 'failed' && worker.failure) {
     const { kind, until } = worker.failure
-    const label = kind === 'limit' ? `⏸ usage limit${until ? ` до ${until}` : ''}` : kind === 'auth' ? '✗ logged out' : '✗ API грешка'
+    const label = kind === 'limit' ? s.usageLimitLabel(until) : kind === 'auth' ? s.loggedOut : s.apiError
 
     return { label, color: kind === 'limit' ? 'warning' : 'error', rank: 1, isStuck: false }
   }
   if (worker.status === 'waiting' && worker.waitingFor === 'user') {
-    const what: Record<string, string> = {
-      approval: 'одобрение',
-      question: 'въпрос',
-      plan: 'план',
-      blocked: 'вход',
-      input: 'отговор',
-      dialog: 'диалог',
-    }
-
     return {
-      label: `◐ чака ТЕБ · ${what[worker.reason] ?? worker.reason}`,
+      label: s.waitingForYou(s.waitReasons[worker.reason] ?? worker.reason),
       color: worker.reason === 'approval' ? 'permission' : 'warning',
       rank: worker.isSelf ? 3 : 0,
       isStuck: false,
     }
   }
   const inactive = idleFor(worker, now)
-  if (inactive !== null) return { label: `○ неактивна ${span(inactive)}`, color: 'inactive', rank: 5, isStuck: false }
+  if (inactive !== null) return { label: s.inactive(span(inactive)), color: 'inactive', rank: 5, isStuck: false }
   const fixed: Record<WorkerStatus, Look> = {
-    running: { label: '● работи', color: 'suggestion', rank: 2, isStuck: false },
-    waiting: { label: '◌ чака процес', color: 'subtle', rank: 4, isStuck: false },
-    idle: { label: '○ свободна', color: 'subtle', rank: 5, isStuck: false },
-    failed: { label: '✗ грешка', color: 'error', rank: 1, isStuck: false },
-    done: { label: '✓ готов', color: 'success', rank: 6, isStuck: false },
-    stopped: { label: '■ спрян', color: 'inactive', rank: 7, isStuck: false },
+    running: { label: s.status.running, color: 'suggestion', rank: 2, isStuck: false },
+    waiting: { label: s.status.waiting, color: 'subtle', rank: 4, isStuck: false },
+    idle: { label: s.status.idle, color: 'subtle', rank: 5, isStuck: false },
+    failed: { label: s.status.failed, color: 'error', rank: 1, isStuck: false },
+    done: { label: s.status.done, color: 'success', rank: 6, isStuck: false },
+    stopped: { label: s.status.stopped, color: 'inactive', rank: 7, isStuck: false },
     // Last: nothing runs and nothing waits; the card only says how to clean up.
-    lost: { label: '✗ изгубена', color: 'inactive', rank: 8, isStuck: false },
+    lost: { label: s.status.lost, color: 'inactive', rank: 8, isStuck: false },
   }
 
   return fixed[worker.status]
@@ -791,10 +768,7 @@ const isHidden = (worker: Worker, all: Record<string, number>, now: number) => {
 }
 
 // What a lost session's card says: its process ended with the reboot, and how to deal with what is left.
-const lostLines = (ref: string) => [
-  'Процесът ѝ спря с рестарта на машината.',
-  `Разговорът: claude attach ${ref} · записът: ${jobsDir}/${ref} (изтрий го сам, ако не ти трябва)`,
-]
+const lostLines = (ref: string) => [S().lostLine1, S().lostLine2(ref, jobsDir)]
 
 // The shell line that opens a session's conversation in its own folder: `claude attach` for a background session,
 // `claude --resume` for one that has ended. None for this session, a run, or an id or folder a shell could misread.
@@ -819,47 +793,50 @@ const started = (ms: number, now: number) => {
 }
 
 const span = (ms: number) => {
+  const s = S()
   const minutes = Math.max(0, Math.round(ms / 60_000))
-  if (minutes < 60) return `${minutes} мин`
-  if (minutes < 48 * 60) return `${Math.floor(minutes / 60)} ч ${minutes % 60} мин`
+  if (minutes < 60) return s.minutes(minutes)
+  if (minutes < 48 * 60) return s.hoursMinutes(Math.floor(minutes / 60), minutes % 60)
 
-  return `${Math.floor(minutes / 1440)} дни`
+  return s.days(Math.floor(minutes / 1440))
 }
 
 const summary = (workers: Worker[], now: number) => {
+  const s = S()
   const looks = workers.map(one => look(one, now))
   const counts: [string, number][] = [
-    ['чакат теб', looks.filter(one => one.rank === 0).length],
-    ['заседнали', looks.filter(one => one.isStuck).length],
-    ['с грешка', workers.filter(one => one.status === 'failed').length],
-    ['работят', looks.filter(one => one.rank === 2).length],
-    ['чакат процес', looks.filter(one => one.rank === 4).length],
-    ['свободни', workers.filter(one => one.status === 'idle' && idleFor(one, now) === null).length],
-    ['неактивни', workers.filter(one => idleFor(one, now) !== null).length],
+    [s.summaryWaiting, looks.filter(one => one.rank === 0).length],
+    [s.summaryStuck, looks.filter(one => one.isStuck).length],
+    [s.summaryFailed, workers.filter(one => one.status === 'failed').length],
+    [s.summaryRunning, looks.filter(one => one.rank === 2).length],
+    [s.summaryProcess, looks.filter(one => one.rank === 4).length],
+    [s.summaryIdle, workers.filter(one => one.status === 'idle' && idleFor(one, now) === null).length],
+    [s.summaryInactive, workers.filter(one => idleFor(one, now) !== null).length],
   ]
   const parts = counts.filter(([, n]) => n > 0).map(([label, n]) => `${n} ${label}`)
 
-  return parts.length > 0 ? parts.join(' · ') : 'няма сесии'
+  return parts.length > 0 ? parts.join(' · ') : s.noSessions
 }
 
 // While refreshes fail, the board keeps the last good workers and says since when they are old, and why.
 const staleNote = (state: Board) =>
-  state.staleSince === null ? '' : `остаряло от ${clock(state.staleSince)} · ${state.error ?? ''}`
+  state.staleSince === null ? '' : S().staleSince(clock(state.staleSince), state.error ?? '')
 
 // What a session stopped on an API error says beside its label.
-const failureLine = (failure: Failure) => `Грешка: ${[failure.error, failure.text].filter(Boolean).join(' · ')}`
+const failureLine = (failure: Failure) => S().errorLine([failure.error, failure.text].filter(Boolean).join(' · '))
 
 // What a card says of one subagent beside its line: type, model, background, how long it ran, when it ended and how
 // many tool calls it made.
 const subagentFacts = (one: Subagent, now: number) => {
-  const parts = [one.type === one.description ? '' : one.type, one.model, one.background ? 'фон' : '']
+  const s = S()
+  const parts = [one.type === one.description ? '' : one.type, one.model, one.background ? s.backgroundTag : '']
   if (one.doneAt === null) {
-    parts.push(`от ${clock(one.startedAt)}`, `работи ${span(now - one.startedAt)}`)
+    parts.push(...s.subagentRunning(clock(one.startedAt), span(now - one.startedAt)))
   } else {
-    const verb = one.status === 'failed' ? 'грешка' : one.status === 'stopped' ? 'спрян' : 'готов'
-    parts.push(`работи ${span(one.doneAt - one.startedAt)}`, `${verb} ${clock(one.doneAt)} (преди ${span(now - one.doneAt)})`)
+    const verb = one.status === 'failed' ? s.subagentVerb.failed : one.status === 'stopped' ? s.subagentVerb.stopped : s.subagentVerb.done
+    parts.push(...s.subagentFinished(span(one.doneAt - one.startedAt), verb, clock(one.doneAt), span(now - one.doneAt)))
   }
-  if (one.stepCount > 0) parts.push(`${one.stepCount} ${one.stepCount === 1 ? 'стъпка' : 'стъпки'}`)
+  if (one.stepCount > 0) parts.push(s.stepsCount(one.stepCount))
 
   return parts.filter(Boolean).join(' · ')
 }
@@ -872,6 +849,7 @@ type SubagentRow = { text: string; color: string; depth: 0 | 1 | 2 }
 // current step, cut to `width` less the facts' indent.
 const subagentLines = (list: Subagent[], now: number, width = 100): SubagentRow[] => {
   if (list.length === 0) return []
+  const s = S()
   const newest = (a: Subagent, b: Subagent) => (b.doneAt ?? b.startedAt) - (a.doneAt ?? a.startedAt)
   const running = list.filter(one => one.doneAt === null && !one.needsDecision).sort(newest)
   const asking = list.filter(one => one.needsDecision).sort(newest)
@@ -879,22 +857,21 @@ const subagentLines = (list: Subagent[], now: number, width = 100): SubagentRow[
   const rows: SubagentRow[] = []
   const add = (one: Subagent, line: string, color: string) => {
     rows.push({ text: line, color, depth: 1 }, { text: subagentFacts(one, now), color: '', depth: 2 })
-    if (one.doneAt === null && one.lastStep) rows.push({ text: short(`сега: ${one.lastStep}`, Math.max(10, width - 2)), color: '', depth: 2 })
+    if (one.doneAt === null && one.lastStep) rows.push({ text: short(s.nowStep(one.lastStep), Math.max(10, width - 2)), color: '', depth: 2 })
   }
   for (const one of running) add(one, `● ${one.description}`, 'suggestion')
-  for (const one of asking) add(one, `◐ ${one.description} · чака решение`, 'warning')
+  for (const one of asking) add(one, s.subagentNeedsDecision(one.description), 'warning')
   for (const one of done) {
     const isBad = one.status === 'failed' || one.status === 'stopped'
     add(one, `${isBad ? '✗' : '✓'} ${one.description}`, isBad ? 'error' : 'success')
   }
   const live = list.filter(one => one.doneAt === null).length
 
-  return [{ text: `Subagents: ${live} работят · ${list.length - live} готови`, color: '', depth: 0 }, ...rows]
+  return [{ text: s.subagentsHeader(live, list.length - live), color: '', depth: 0 }, ...rows]
 }
 
 // The heading of a subagent's steps on an opened card: whose they are, and how many of all its calls they are.
-const subagentStepsTitle = (one: Subagent) =>
-  `стъпки на subagent «${one.description}»${one.stepCount > one.steps.length ? ` (последните ${one.steps.length} от ${one.stepCount})` : ''}:`
+const subagentStepsTitle = (one: Subagent) => S().subagentStepsHeader(one.description, one.steps.length, one.stepCount)
 
 // The band's subagent count over the sessions it counts: running (●) and waiting for a decision (◐); empty without.
 const subagentBand = (workers: Worker[]) => {
@@ -918,51 +895,52 @@ const asText = (
   gits: GitBoard = EMPTY_GIT,
   progress: ProgressRun[] = [],
 ) => {
+  const s = S()
   const sorted = byActivity(workers, now)
-  const lines = [`Fleet: ${summary(workers, now)}${collisionBand(gits.count)} (${stale || `обновено ${clock(now)}`})`]
+  const lines = [`Fleet: ${summary(workers, now)}${collisionBand(gits.count)} (${stale || s.updatedAt(clock(now))})`]
   const runs = progressText(progress, now)
   if (runs.length > 0) lines.push('', ...runs)
   for (const worker of sorted) {
     const status = look(worker, now)
     const when = [
-      worker.waitingSince === null ? '' : `чака ${span(now - worker.waitingSince)}`,
-      worker.lastActivityAt === null ? '' : `активност преди ${span(now - worker.lastActivityAt)}`,
+      worker.waitingSince === null ? '' : s.waitingForDuration(span(now - worker.waitingSince)),
+      worker.lastActivityAt === null ? '' : s.activityAgo(span(now - worker.lastActivityAt)),
     ].filter(Boolean)
     lines.push('', `${status.label}  [${worker.project}] ${worker.name}${when.length ? ` · ${when.join(' · ')}` : ''}`)
     const found = gits.byWorker[worker.id]
     if (found?.git) lines.push(`  ${gitLine(found.git)}`)
     lines.push(...collisionRows(found?.collisions ?? []).map(line => `  ${line}`))
-    if (worker.reason && worker.waitingFor === 'process') lines.push(`  Чака: ${worker.reason}`)
+    if (worker.reason && worker.waitingFor === 'process') lines.push(`  ${s.waitingPrefix(worker.reason)}`)
     if (worker.failure) lines.push(`  ${failureLine(worker.failure)}`)
-    if (worker.lastStep) lines.push(`  последно: ${worker.lastStep}`)
+    if (worker.lastStep) lines.push(`  ${s.lastStepPrefix(worker.lastStep)}`)
     lines.push(...subagentLines(worker.subagents, now).map(row => `${'  '.repeat(row.depth + 1)}${row.text}`))
     if (worker.status === 'lost') lines.push(...lostLines(worker.ref).map(line => `  ${line}`))
     const request = worker.request
     if (!request) continue
     if (request.kind === 'approval') {
-      lines.push(`  Иска: ${request.action || 'разрешение'}`)
-      if (request.why) lines.push(`  Защо: ${request.why}`)
+      lines.push(`  ${s.asksPrefix(request.action || s.permissionWord)}`)
+      if (request.why) lines.push(`  ${s.whyPrefix(request.why)}`)
     }
     for (const one of request.kind === 'question' ? request.questions : []) {
       lines.push(`  ${one.question}`, ...one.options.map((option, index) => `    ${index + 1}) ${option}`))
     }
-    if (request.kind === 'plan') lines.push('  Чака одобрение на план в самата сесия.')
-    if (request.kind === 'blocked') lines.push(`  Чака вход: claude attach ${worker.ref}`)
-    if (request.kind === 'input') lines.push(`  Чака в самата сесия: ${request.action}`)
+    if (request.kind === 'plan') lines.push(`  ${s.planWaitingText}`)
+    if (request.kind === 'blocked') lines.push(`  ${s.blockedWaitingText(worker.ref)}`)
+    if (request.kind === 'input') lines.push(`  ${s.inputWaiting(request.action)}`)
     const decided = request.id ? done[request.id] : undefined
-    if (decided) lines.push(`  Изпратено: ${SENT_LABEL[decided] ?? decided}`)
+    if (decided) lines.push(`  ${s.sentPrefix(s.sentLabel[decided] ?? decided)}`)
     const command =
       request.kind === 'approval'
-        ? `/fleet-deny ${request.id} [указание]`
+        ? s.denyCmd(request.id ?? '')
         : request.kind === 'question'
-          ? `/fleet-answer ${request.id} <отговор>`
+          ? s.answerCmd(request.id ?? '')
           : ''
-    if (worker.panelMode && request.id && command && !decided) lines.push(`  Искане ${request.id}: ${command}`)
+    if (worker.panelMode && request.id && command && !decided) lines.push(`  ${s.requestCmd(request.id, command)}`)
     if (!worker.panelMode && command) {
-      lines.push(`  Реши в самата сесия${worker.kind === 'background' ? ` (claude attach ${worker.ref})` : ''}.`)
+      lines.push(`  ${s.decideInSessionText(worker.kind === 'background' ? worker.ref : '')}`)
     }
   }
-  if (hiddenCount > 0) lines.push('', `${hiddenCount} скрити`)
+  if (hiddenCount > 0) lines.push('', s.hiddenCount(hiddenCount))
 
   return lines.join('\n')
 }
@@ -1290,7 +1268,8 @@ async function notifyMode($: EngineInterface, configured: NotifyMode): Promise<N
 }
 
 const subagentNotice = (description: string, status: string, needsDecision: boolean) => {
-  const what = needsDecision ? 'чака решение' : status === 'failed' ? 'грешка' : status === 'stopped' ? 'спрян' : 'готов'
+  const s = S().subagentNotifyWhat
+  const what = needsDecision ? s.needsDecision : status === 'failed' ? s.failed : status === 'stopped' ? s.stopped : s.done
 
   return `Subagent ${what}: ${description}`
 }
@@ -1544,15 +1523,16 @@ const collide = (trees: Tree[], rule: CollisionRule | undefined) => {
   for (const [index, one] of trees.entries()) {
     for (const other of trees.slice(index + 1)) {
       // The rules' findings first: a shared path is often only a merge to do.
+      const s = S()
       const found: string[] = [
-        ...[...one.numbers].filter(n => other.numbers.has(n)).map(n => `${rule?.decision_file ?? ''}: нов номер ${n}`),
+        ...[...one.numbers].filter(n => other.numbers.has(n)).map(n => s.decisionNewNumber(rule?.decision_file ?? '', n)),
         ...[...one.downs].filter(rev => other.downs.has(rev)).map(rev => `Alembic down_revision ${rev}`),
         ...[...one.files].filter(path => other.files.has(path)).sort(),
       ]
       count += found.length
       for (const what of found) {
-        lines.get(one.top)?.push(`⚠ сблъсък: ${what} и в ${other.label}`)
-        lines.get(other.top)?.push(`⚠ сблъсък: ${what} и в ${one.label}`)
+        lines.get(one.top)?.push(s.collisionLine(what, other.label))
+        lines.get(other.top)?.push(s.collisionLine(what, one.label))
       }
     }
   }
@@ -1643,16 +1623,17 @@ async function maybeScanGit($: EngineInterface) {
   return scanning
 }
 
-// A card's git line: `⎇ branch · 2 некомитнати · ↑3 ↓0 · PR #687 ✓ CI`.
+// A card's git line: `⎇ branch · 2 uncommitted · ↑3 ↓0 · PR #687 ✓ CI`.
 const gitLine = (state: GitState) => {
+  const s = S()
   const parts = [`⎇ ${state.branch || '?'}`]
-  if (state.dirty > 0) parts.push(`${state.dirty} некомитнати`)
-  parts.push(state.ahead === null ? 'без upstream' : state.ahead === 0 && state.behind === 0 ? 'синхрон с upstream' : `↑${state.ahead} ↓${state.behind ?? 0}`)
-  if (state.noBase) parts.push('без база')
-  if (state.pr === null) parts.push('няма PR')
+  if (state.dirty > 0) parts.push(s.uncommitted(state.dirty))
+  parts.push(state.ahead === null ? s.noUpstream : state.ahead === 0 && state.behind === 0 ? s.inSync : `↑${state.ahead} ↓${state.behind ?? 0}`)
+  if (state.noBase) parts.push(s.noBase)
+  if (state.pr === null) parts.push(s.noPr)
   else if (state.pr) {
     const { number, state: prState, ci } = state.pr
-    const what = prState === 'MERGED' ? ' слят' : prState === 'CLOSED' ? ' затворен' : ''
+    const what = prState === 'MERGED' ? s.prMerged : prState === 'CLOSED' ? s.prClosed : ''
     const checks = ci === 'success' ? ' ✓ CI' : ci === 'failure' ? ' ✗ CI' : ci === 'pending' ? ' … CI' : ''
     parts.push(`PR #${number}${what}${checks}`)
   }
@@ -1661,9 +1642,9 @@ const gitLine = (state: GitState) => {
 }
 
 const collisionRows = (lines: string[]) =>
-  lines.length > COLLISIONS_SHOWN ? [...lines.slice(0, COLLISIONS_SHOWN), `+${lines.length - COLLISIONS_SHOWN} сблъсъка`] : lines
+  lines.length > COLLISIONS_SHOWN ? [...lines.slice(0, COLLISIONS_SHOWN), S().moreCollisions(lines.length - COLLISIONS_SHOWN)] : lines
 
-const collisionBand = (count: number) => (count === 0 ? '' : ` · ⚠ ${count} ${count === 1 ? 'сблъсък' : 'сблъсъка'}`)
+const collisionBand = (count: number) => S().collisionBand(count)
 
 type Decision = { kind: string; text?: string; category?: Category }
 
@@ -1680,18 +1661,14 @@ async function decide($: EngineInterface, worker: Worker, decision: Decision) {
   const action = worker.request?.action || worker.request?.questions[0]?.question || ''
   await $.fs.write(history, `${before}${JSON.stringify({ ...row, action })}\n`)
   await update($, sent, all => ({ ...all, [id]: decision.kind }))
-  const label = SENT_LABEL[decision.kind] ?? decision.kind
+  const label = S().sentLabel[decision.kind] ?? decision.kind
   $.ui.toast(`${worker.name} · ${label}${decision.text ? `: ${decision.text}` : ''}`)
 }
 
 async function setPanelMode($: EngineInterface, worker: Worker, isOn: boolean) {
   const dir = await home($)
   await $.fs.write(`${dir}/panel/${worker.id}`, isOn ? 'on\n' : 'off\n')
-  $.ui.toast(
-    isOn
-      ? `${worker.name}: следващите искания се решават от панела`
-      : `${worker.name}: исканията пак се решават в самата сесия`,
-  )
+  $.ui.toast(isOn ? S().toastPanelOn(worker.name) : S().toastPanelOff(worker.name))
   await refresh($)
 }
 
@@ -1699,8 +1676,8 @@ async function control($: EngineInterface, worker: Worker, verb: 'stop' | 'respa
   const done = await $.process.run(['claude', verb, worker.ref], { timeoutMs: 30_000 })
   $.ui.toast(
     done.exitCode === 0
-      ? `${worker.name}: ${verb === 'stop' ? 'спрян' : 'рестартиран'}`
-      : `${worker.name}: claude ${verb} не успя: ${done.stderr.trim() || done.exitCode}`,
+      ? S().toastControlOk(worker.name, verb)
+      : S().toastControlFail(worker.name, verb, done.stderr.trim() || done.exitCode),
   )
   await refresh($)
 }
@@ -1717,15 +1694,15 @@ async function closeSession($: EngineInterface, worker: Worker) {
     isSame = /claude/i.test(command)
   }
   if (!isSame || pid === null) {
-    $.ui.toast(`${worker.name}: процесът вече го няма или е друг; нищо не е затворено.`)
+    $.ui.toast(S().toastProcessGone(worker.name))
     await refresh($)
     return
   }
   const done = await $.process.run(['kill', '-TERM', String(pid)], { timeoutMs: 10_000 })
   $.ui.toast(
     done.exitCode === 0
-      ? `${worker.name}: затворена. Разговорът: claude --resume ${worker.id}`
-      : `${worker.name}: kill не успя: ${done.stderr.trim() || done.exitCode}`,
+      ? S().toastClosed(worker.name, worker.id)
+      : S().toastKillFail(worker.name, done.stderr.trim() || done.exitCode),
   )
   await refresh($)
 }
@@ -1737,7 +1714,7 @@ async function setHidden($: EngineInterface, worker: Worker, isHiding: boolean) 
   else delete all[worker.id]
   await $.fs.write(`${dir}/hidden.json`, JSON.stringify(all))
   await update($, hidden, () => all)
-  if (isHiding) $.ui.toast(`${worker.name}: скрита; връща се, ако поиска нещо от теб или стане активна`)
+  if (isHiding) $.ui.toast(S().toastHidden(worker.name))
 }
 
 // The panel opens by itself only where it is a sidebar beside the conversation, never inline over it: where
@@ -1760,7 +1737,7 @@ let isDockSeen = false
 async function copyReopen($: EngineInterface, worker: Worker, args: string[], surface: Parameters<EngineInterface['ui']['copy']>[0]['surface']) {
   const line = reopenLine(worker, args)
   const copied = await $.ui.copy({ text: line, surface })
-  $.ui.toast(copied.isCopied ? `Копирано: ${line}` : `Копирай сам: ${line}`)
+  $.ui.toast(copied.isCopied ? S().toastCopied(line) : S().toastCopyManual(line))
 }
 
 // Opens the conversation in a new terminal window on this machine: a tmux window inside tmux, a Ghostty window
@@ -1775,14 +1752,14 @@ async function openReopen($: EngineInterface, worker: Worker, args: string[]) {
     argv = ['osascript', '-e', `tell application "Terminal" to do script "${script}"`, '-e', 'tell application "Terminal" to activate']
   }
   if (!argv) {
-    $.ui.toast(`Няма как да отворя нов прозорец тук; копирай: ${reopenLine(worker, args)}`)
+    $.ui.toast(S().toastCannotOpenWindow(reopenLine(worker, args)))
     return
   }
   const done = await $.process.run(argv, { timeoutMs: 10_000 })
   $.ui.toast(
     done.exitCode === 0
-      ? `${worker.name}: отворена в нов прозорец`
-      : `${worker.name}: не успях да отворя прозорец (${done.stderr.trim() || done.exitCode}); копирай: ${reopenLine(worker, args)}`,
+      ? S().toastOpenedWindow(worker.name)
+      : S().toastOpenWindowFail(worker.name, done.stderr.trim() || done.exitCode, reopenLine(worker, args)),
   )
 }
 
@@ -1822,9 +1799,11 @@ const refused = (kind: string) =>
   shown(`Refused: fleet decisions are taken only from a person at the prompt (this came from "${kind}").`)
 
 export const register: Register = (on, options) => {
-  const configured = NOTIFY_MODES.find(mode => mode === options.subagentNotify) ?? 'off'
+  const configured = NOTIFY_MODES.find(mode => mode === options?.subagentNotify) ?? 'off'
+  const configuredLang = options?.lang
 
   on('session.start', async ($, e, next) => {
+    lang = resolveLang(await $.env.get('FLEET_LANG'), configuredLang)
     await $.command.register({
       name: 'fleet',
       description: 'Open the Fleet panel: every session and what waits for you (/fleet text: the same as text)',
@@ -2040,12 +2019,13 @@ export const register: Register = (on, options) => {
       const worker = await findRequest($, requestId)
       const isDecided = Boolean((await read($, sent))[requestId])
       if (!worker || worker.request?.kind !== 'approval' || !worker.panelMode || isDecided) {
-        $.ui.toast('Искането се смени или вече е решено: нищо не е изпратено.')
+        $.ui.toast(S().toastRequestChanged)
         return
       }
       await decide($, worker, { kind })
     }
 
+    const s = S()
     const card = (worker: Worker) => {
       const status = look(worker, now)
       const color = projectColor(worker.project)
@@ -2056,13 +2036,13 @@ export const register: Register = (on, options) => {
       const canDecide = worker.panelMode && Boolean(requestId) && !decided && request?.kind !== 'plan'
       const category = chosen[requestId] ?? 'task'
       const single = request?.kind === 'question' && request.questions.length === 1 ? request.questions[0] : undefined
-      const meta = [AGENT[worker.agent] ?? worker.agent, KIND[worker.kind], worker.isSelf ? 'тази сесия' : '']
+      const meta = [AGENT[worker.agent] ?? worker.agent, s.kind[worker.kind], worker.isSelf ? s.thisSession : '']
         .filter(Boolean)
         .join(' · ')
       const times = [
-        worker.startedAt === null ? '' : `започна ${started(worker.startedAt, now)} (${span(now - worker.startedAt)})`,
-        worker.lastActivityAt === null ? '' : `активност преди ${span(now - worker.lastActivityAt)}`,
-        worker.waitingSince === null ? '' : `чака ${span(now - worker.waitingSince)}`,
+        worker.startedAt === null ? '' : s.startedAgo(started(worker.startedAt, now), span(now - worker.startedAt)),
+        worker.lastActivityAt === null ? '' : s.activityAgo(span(now - worker.lastActivityAt)),
+        worker.waitingSince === null ? '' : s.waitingForDuration(span(now - worker.waitingSince)),
       ].filter(Boolean)
       const isBackground = worker.kind === 'background'
       const isCardHidden = isHidden(worker, hiddenAt, now)
@@ -2100,11 +2080,9 @@ export const register: Register = (on, options) => {
             <Text color={status.color}>{status.label}</Text>
           </Box>
           <Text dimColor>{meta}</Text>
-          {isCardHidden && <Text dimColor>скрита</Text>}
+          {isCardHidden && <Text dimColor>{s.hiddenTag}</Text>}
           {toClose === worker.id && canClose && (
-            <Text color="warning">
-              Затваряне: процесът ({worker.pid}) получава SIGTERM. Разговорът остава: claude --resume {worker.id}
-            </Text>
+            <Text color="warning">{s.closingConfirm(worker.pid, worker.id)}</Text>
           )}
           {times.length > 0 && <Text dimColor>{times.join(' · ')}</Text>}
           {found?.git && <Text dimColor>{gitLine(found.git)}</Text>}
@@ -2112,11 +2090,11 @@ export const register: Register = (on, options) => {
             <Text color="warning">{line}</Text>
           ))}
           {status.isStuck && worker.lastActivityAt !== null && (
-            <Text color="error">Няма активност {span(now - worker.lastActivityAt)}</Text>
+            <Text color="error">{s.noActivityFor(span(now - worker.lastActivityAt))}</Text>
           )}
-          {worker.reason && worker.waitingFor === 'process' && <Text dimColor>Чака: {worker.reason}</Text>}
+          {worker.reason && worker.waitingFor === 'process' && <Text dimColor>{s.waitingPrefix(worker.reason)}</Text>}
           {worker.failure && <Text color="error">{failureLine(worker.failure)}</Text>}
-          {worker.lastStep && <Text dimColor>последно: {worker.lastStep}</Text>}
+          {worker.lastStep && <Text dimColor>{s.lastStepPrefix(worker.lastStep)}</Text>}
           {subagentLines(worker.subagents, now, rowWidth).map(row =>
             row.depth === 0 ? (
               <Text dimColor>{row.text}</Text>
@@ -2129,8 +2107,8 @@ export const register: Register = (on, options) => {
 
           {request?.kind === 'approval' && (
             <Box flexDirection="column" marginTop={1}>
-              <Text color="permission">Иска: {request.action || 'разрешение'}</Text>
-              {request.why && <Text>Защо: {request.why}</Text>}
+              <Text color="permission">{s.asksPrefix(request.action || s.permissionWord)}</Text>
+              {request.why && <Text>{s.whyPrefix(request.why)}</Text>}
             </Box>
           )}
           {request?.kind === 'question' &&
@@ -2141,30 +2119,21 @@ export const register: Register = (on, options) => {
                   one.options.map((option, index) => <Text dimColor>  {index + 1}) {option}</Text>)}
               </Box>
             ))}
-          {request?.kind === 'plan' && <Text color="warning">Чака одобрение на план: одобри го в самата сесия.</Text>}
-          {request?.kind === 'input' && <Text color="warning">Чака в самата сесия: {request.action}</Text>}
-          {request?.kind === 'blocked' && (
-            <Text color="warning">
-              Чака вход. Отвори я с: claude attach {worker.ref}
-            </Text>
-          )}
+          {request?.kind === 'plan' && <Text color="warning">{s.planWaitingPane}</Text>}
+          {request?.kind === 'input' && <Text color="warning">{s.inputWaiting(request.action)}</Text>}
+          {request?.kind === 'blocked' && <Text color="warning">{s.blockedWaitingPane(worker.ref)}</Text>}
           {worker.status === 'lost' && lostLines(worker.ref).map(line => <Text color="warning">{line}</Text>)}
-          {decided && <Text color="success">Изпратено: {SENT_LABEL[decided] ?? decided}</Text>}
+          {decided && <Text color="success">{s.sentPrefix(s.sentLabel[decided] ?? decided)}</Text>}
           {request && !['plan', 'blocked', 'input'].includes(request.kind) && !worker.panelMode && (
-            <Text dimColor>
-              Реши в самата сесия{isBackground ? ` (claude attach ${worker.ref})` : ''}, или включи
-              решаване от панела за следващите искания.
-            </Text>
+            <Text dimColor>{s.decideInSessionPane(isBackground ? worker.ref : '')}</Text>
           )}
 
           {isOpen && (
             <Box flexDirection="column" marginTop={1}>
               <Text dimColor>id: {worker.id}</Text>
-              {worker.cwd && <Text dimColor>папка: {worker.cwd}</Text>}
-              {worker.hasHooks && (
-                <Text dimColor>решения от панела: {worker.panelMode ? 'включени' : 'изключени'}</Text>
-              )}
-              {worker.steps.length > 0 && <Text dimColor>стъпки на главната сесия:</Text>}
+              {worker.cwd && <Text dimColor>{s.folderPrefix(worker.cwd)}</Text>}
+              {worker.hasHooks && <Text dimColor>{s.panelModeLine(worker.panelMode)}</Text>}
+              {worker.steps.length > 0 && <Text dimColor>{s.mainStepsHeader}</Text>}
               {worker.steps.map(step => (
                 <Text dimColor>  – {step}</Text>
               ))}
@@ -2186,22 +2155,20 @@ export const register: Register = (on, options) => {
 
           {asked && (
             <Box gap={1} marginTop={1}>
-              <Text color="permission">
-                {`${asked === 'approve' ? 'Одобри' : 'Откажи без указание'} за ${worker.name}: ${request?.action || 'разрешение'}?`}
-              </Text>
-              <Button key={`${worker.id}:yes`} plain hotkey="y" label="да" onPress={() => confirm(requestId, asked)} />
-              <Button key={`${worker.id}:no`} plain hotkey="n" label="не" onPress={() => update($, confirming, () => null)} />
+              <Text color="permission">{s.confirmPrompt(asked, worker.name, request?.action || s.permissionWord)}</Text>
+              <Button key={`${worker.id}:yes`} plain hotkey="y" label={s.btnYes} onPress={() => confirm(requestId, asked)} />
+              <Button key={`${worker.id}:no`} plain hotkey="n" label={s.btnNo} onPress={() => update($, confirming, () => null)} />
             </Box>
           )}
           {isPicked && !asked && (
             <Box gap={1} marginTop={1}>
-              <Button key={`${worker.id}:key-open`} plain hotkey="o" label={isOpen ? 'свий' : 'разгъни'} onPress={() => toggle(worker.id)} />
+              <Button key={`${worker.id}:key-open`} plain hotkey="o" label={isOpen ? s.btnCollapse : s.btnExpand} onPress={() => toggle(worker.id)} />
               {canDecide && request?.kind === 'approval' && (
                 <Button
                   key={`${worker.id}:key-approve`}
                   plain
                   hotkey="a"
-                  label="одобри…"
+                  label={s.btnApproveKey}
                   onPress={() => update($, confirming, () => ({ id: worker.id, requestId, kind: 'approve' as const }))}
                 />
               )}
@@ -2210,7 +2177,7 @@ export const register: Register = (on, options) => {
                   key={`${worker.id}:key-deny`}
                   plain
                   hotkey="d"
-                  label="откажи…"
+                  label={s.btnDenyKey}
                   onPress={() => update($, confirming, () => ({ id: worker.id, requestId, kind: 'deny' as const }))}
                 />
               )}
@@ -2221,7 +2188,7 @@ export const register: Register = (on, options) => {
             {canDecide && request?.kind === 'approval' && (
               <Button
                 key={`${worker.id}:approve`}
-                label="Одобри"
+                label={s.btnApprove}
                 variant="primary"
                 onPress={() => decide($, worker, { kind: 'approve' })}
               />
@@ -2229,7 +2196,7 @@ export const register: Register = (on, options) => {
             {canDecide && request?.kind === 'approval' && (
               <Button
                 key={`${worker.id}:deny`}
-                label="Откажи…"
+                label={s.btnDeny}
                 onPress={() => $.prompt.fill({ text: `/fleet-deny ${requestId} ` })}
               />
             )}
@@ -2245,31 +2212,31 @@ export const register: Register = (on, options) => {
             {canDecide && request?.kind === 'question' && (
               <Button
                 key={`${worker.id}:other`}
-                label="Друго…"
+                label={s.btnOther}
                 onPress={() => $.prompt.fill({ text: `/fleet-answer ${requestId} ` })}
               />
             )}
             {canDecide && request?.kind === 'question' && (
               <Button
                 key={`${worker.id}:self`}
-                label="Реши сам"
+                label={s.btnDecideSelf}
                 onPress={() => decide($, worker, { kind: 'decide_self' })}
               />
             )}
             {canDecide && (
               <Button
                 key={`${worker.id}:skip`}
-                label="Пропусни задачата"
+                label={s.btnSkipTask}
                 onPress={() => decide($, worker, { kind: 'skip_task' })}
               />
             )}
             {canDecide && (
-              <Button key={`${worker.id}:pause`} label="Пауза" onPress={() => decide($, worker, { kind: 'pause' })} />
+              <Button key={`${worker.id}:pause`} label={s.btnPause} onPress={() => decide($, worker, { kind: 'pause' })} />
             )}
             {canDecide && request?.kind === 'question' && (
               <Button
                 key={`${worker.id}:category`}
-                label={CATEGORY_LABEL[category]}
+                label={s.categoryLabel[category]}
                 onPress={() =>
                   update($, categories, all => ({ ...all, [requestId]: CATEGORY_NEXT[all[requestId] ?? 'task'] }))
                 }
@@ -2278,48 +2245,48 @@ export const register: Register = (on, options) => {
             {worker.hasHooks && !worker.panelMode && request && !['plan', 'input'].includes(request.kind) && (
               <Button
                 key={`${worker.id}:panel-on`}
-                label="Решавай от панела"
+                label={s.btnPanelModeOn}
                 onPress={() => setPanelMode($, worker, true)}
               />
             )}
             {isControllable && status.isStuck && (
-              <Button key={`${worker.id}:respawn`} label="Рестартирай" onPress={() => control($, worker, 'respawn')} />
+              <Button key={`${worker.id}:respawn`} label={s.btnRespawn} onPress={() => control($, worker, 'respawn')} />
             )}
             {isOpen && worker.hasHooks && (
               <Button
                 key={`${worker.id}:panel-toggle`}
-                label={worker.panelMode ? 'Решения в сесията' : 'Решавай от панела'}
+                label={worker.panelMode ? s.btnPanelModeOff : s.btnPanelModeOn}
                 onPress={() => setPanelMode($, worker, !worker.panelMode)}
               />
             )}
             {isOpen && isControllable && (
-              <Button key={`${worker.id}:log`} label="Виж лога" onPress={() => showLog($, worker)} />
+              <Button key={`${worker.id}:log`} label={s.btnViewLog} onPress={() => showLog($, worker)} />
             )}
             {(isOpen || status.isStuck) && isControllable && (
-              <Button key={`${worker.id}:stop`} label="Спри агента" onPress={() => control($, worker, 'stop')} />
+              <Button key={`${worker.id}:stop`} label={s.btnStopAgent} onPress={() => control($, worker, 'stop')} />
             )}
             {canClose && toClose !== worker.id && (isOpen || isIdle || status.isStuck) && (
-              <Button key={`${worker.id}:close`} label="Затвори сесията" onPress={() => update($, closing, () => worker.id)} />
+              <Button key={`${worker.id}:close`} label={s.btnCloseSession} onPress={() => update($, closing, () => worker.id)} />
             )}
             {canClose && toClose === worker.id && (
-              <Button key={`${worker.id}:close-yes`} label="Да, затвори я" onPress={() => closeSession($, worker)} />
+              <Button key={`${worker.id}:close-yes`} label={s.btnCloseYes} onPress={() => closeSession($, worker)} />
             )}
             {canClose && toClose === worker.id && (
-              <Button key={`${worker.id}:close-no`} label="Не" onPress={() => update($, closing, () => null)} />
+              <Button key={`${worker.id}:close-no`} label={s.btnCloseNo} onPress={() => update($, closing, () => null)} />
             )}
             {reopen && (isOpen || isOver || request?.kind === 'blocked') && (
-              <Button key={`${worker.id}:copy`} label="Копирай командата" onPress={press => copyReopen($, worker, reopen, press.surface)} />
+              <Button key={`${worker.id}:copy`} label={s.btnCopyCmd} onPress={press => copyReopen($, worker, reopen, press.surface)} />
             )}
             {reopen && e.surface === 'terminal' && (isOpen || isOver || request?.kind === 'blocked') && (
-              <Button key={`${worker.id}:open`} label="Отвори ↗" onPress={() => openReopen($, worker, reopen)} />
+              <Button key={`${worker.id}:open`} label={s.btnOpenWindow} onPress={() => openReopen($, worker, reopen)} />
             )}
             {isCardHidden && (
-              <Button key={`${worker.id}:unhide`} label="Покажи пак" onPress={() => setHidden($, worker, false)} />
+              <Button key={`${worker.id}:unhide`} label={s.btnUnhide} onPress={() => setHidden($, worker, false)} />
             )}
             {!isCardHidden && status.rank !== 0 && (isOpen || isOver) && (
-              <Button key={`${worker.id}:hide`} label="Скрий" onPress={() => setHidden($, worker, true)} />
+              <Button key={`${worker.id}:hide`} label={s.btnHide} onPress={() => setHidden($, worker, true)} />
             )}
-            <Button key={`${worker.id}:more`} label={isOpen ? '⋯ свий' : '⋯'} onPress={() => toggle(worker.id)} />
+            <Button key={`${worker.id}:more`} label={isOpen ? s.btnMoreCollapse : '⋯'} onPress={() => toggle(worker.id)} />
           </Box>
         </Box>
       )
@@ -2340,13 +2307,13 @@ export const register: Register = (on, options) => {
           {summary(visible, now)}
           {collisionBand(gits.count)}
         </Text>
-        <Text dimColor>обновено {state.refreshedAt ? clock(state.staleSince ?? state.refreshedAt) : '—'}</Text>
+        <Text dimColor>{s.updatedAt(state.refreshedAt ? clock(state.staleSince ?? state.refreshedAt) : '—')}</Text>
         {(hiddenCount > 0 || isShowingHidden) && (
           <Box gap={1}>
-            <Text dimColor>{hiddenCount} скрити</Text>
+            <Text dimColor>{s.hiddenCount(hiddenCount)}</Text>
             <Button
               key="show-hidden"
-              label={isShowingHidden ? 'Скрий скритите' : 'Покажи скритите'}
+              label={isShowingHidden ? s.btnHideHidden : s.btnShowHidden}
               onPress={() => update($, showHidden, isOn => !isOn)}
             />
           </Box>
@@ -2354,7 +2321,7 @@ export const register: Register = (on, options) => {
         {state.error && <Text color="error">{staleNote(state) || state.error}</Text>}
         {(state.progress ?? []).length > 0 && (
           <Box flexDirection="column" marginTop={1}>
-            <Text bold>Пускания</Text>
+            <Text bold>{s.runsHeading}</Text>
             {(state.progress ?? []).map(run => (
               <Box key={`progress:${run.id}`} flexDirection="column" marginBottom={1}>
                 {progressRows(run, now, Math.max(20, e.props.bodyColumns || 40)).map(row =>
@@ -2376,10 +2343,8 @@ export const register: Register = (on, options) => {
         <Box flexDirection="column" marginTop={1}>
           {sorted.map(card)}
         </Box>
-        {e.surface === 'terminal' && (
-          <Text dimColor>Клавиши (ctrl+x tab): 1–9 избира чакаща карта · o разгъва · a/d одобри/откажи, после y/n</Text>
-        )}
-        <Text dimColor>клиент: {e.surface}</Text>
+        {e.surface === 'terminal' && <Text dimColor>{s.hotkeysHint}</Text>}
+        <Text dimColor>{s.clientPrefix(e.surface)}</Text>
       </Box>
     )
   })
@@ -2412,7 +2377,7 @@ export const register: Register = (on, options) => {
           {collisionBand(gits.count)}
           {stale ? ` · ${short(stale, 80)}` : ''}
         </Text>
-        <Button key="open" label="Панел" onPress={() => $.ui.open({ id: PANE, title: TITLE })} />
+        <Button key="open" label={S().btnPanel} onPress={() => $.ui.open({ id: PANE, title: TITLE })} />
       </Box>
     )
   })
