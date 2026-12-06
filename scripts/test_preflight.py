@@ -67,14 +67,12 @@ class PreflightTests(unittest.TestCase):
 
             def fake_run(argv, **kwargs):
                 class Res:
-                    pass
+                    returncode = 0
                 r = Res()
-                if argv[:3] == ['gh', 'pr', 'view']:
-                    r.returncode = 0
-                    r.stdout = json.dumps({'number': 42, 'baseRefName': 'main', 'headRefName': 'feat/x', 'url': 'u'})
-                else:
-                    r.returncode = 8
-                    r.stdout = json.dumps([{'name': 'ci', 'bucket': 'pending', 'state': 'IN_PROGRESS'}])
+                r.stdout = json.dumps({
+                    'number': 42, 'baseRefName': 'main', 'headRefName': 'feat/x', 'url': 'u',
+                    'statusCheckRollup': [{'name': 'ci', 'status': 'IN_PROGRESS', 'conclusion': ''}],
+                })
                 return r
 
             with patch.object(preflight.subprocess, 'run', side_effect=fake_run):
@@ -89,10 +87,10 @@ class PreflightTests(unittest.TestCase):
                 class Res:
                     returncode = 0
                 r = Res()
-                if argv[:3] == ['gh', 'pr', 'view']:
-                    r.stdout = json.dumps({'number': 42, 'baseRefName': 'staging', 'headRefName': 'feat/x', 'url': 'u'})
-                else:
-                    r.stdout = json.dumps([{'name': 'ci', 'bucket': 'pass', 'state': 'SUCCESS'}])
+                r.stdout = json.dumps({
+                    'number': 42, 'baseRefName': 'staging', 'headRefName': 'feat/x', 'url': 'u',
+                    'statusCheckRollup': [{'name': 'ci', 'status': 'COMPLETED', 'conclusion': 'SUCCESS'}],
+                })
                 return r
 
             with patch.object(preflight.subprocess, 'run', side_effect=fake_green):

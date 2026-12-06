@@ -117,7 +117,7 @@ def resolved_pr_base(root: Path = ROOT) -> str | None:
 def check_pr(root: Path = ROOT, pr: str | None = None) -> tuple[int, list[str]]:
     """Verify a PR's base branch against resolved_pr_base() and confirm every started check is green."""
     ref = [pr] if pr else []
-    view = subprocess.run(['gh', 'pr', 'view', *ref, '--json', 'number,baseRefName,headRefName,url'],
+    view = subprocess.run(['gh', 'pr', 'view', *ref, '--json', 'number,baseRefName,headRefName,url,statusCheckRollup'],
                           cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     if view.returncode != 0:
         return 1, [f'pr-guard: gh pr view failed: {view.stdout.strip()}']
@@ -130,18 +130,22 @@ def check_pr(root: Path = ROOT, pr: str | None = None) -> tuple[int, list[str]]:
     if expected_base and actual_base != expected_base:
         problems = True
         lines.append(f'WRONG BASE: PR #{number} targets {actual_base!r}, expected {expected_base!r} — do not merge')
-    checks = subprocess.run(['gh', 'pr', 'checks', *ref, '--json', 'name,bucket,state'],
-                            cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    if checks.returncode not in (0, 8):  # gh pr checks exits 8 while checks are pending
+    rows = info.get('statusCheckRollup') or []
+    not_green = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        name = row.get('name') or row.get('context') or '?'
+        status = (row.get('status') or row.get('state') or '').upper()
+        conclusion = (row.get('conclusion') or '').upper()
+        if status == 'COMPLETED' and conclusion in ('SUCCESS', 'SKIPPED', 'NEUTRAL'):
+            continue
+        if status in ('SUCCESS', 'SKIPPED'):
+            continue
+        not_green.append(f'{name} ({conclusion or status or "PENDING"})')
+    if not_green:
         problems = True
-        lines.append(f'CHECKS ERROR: gh pr checks failed ({checks.returncode}): {checks.stdout.strip()} — do not merge')
-    else:
-        rows = json.loads(checks.stdout or '[]')
-        not_green = [f"{r.get('name', '?')} ({r.get('bucket') or r.get('state') or 'unknown'})"
-                     for r in rows if (r.get('bucket') or '').lower() not in ('pass', 'skipping')]
-        if not_green:
-            problems = True
-            lines.append('CHECKS NOT GREEN: ' + ', '.join(not_green) + ' — do not merge')
+        lines.append('CHECKS NOT GREEN: ' + ', '.join(not_green) + ' — do not merge')
     if not problems:
         lines.append(f'OK: PR #{number} base={actual_base} checks=green')
     return (1 if problems else 0), lines
