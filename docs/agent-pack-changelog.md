@@ -4,6 +4,12 @@ The pack version is in config/agent-pack.version; bootstrap records it in config
 
 ## [Unreleased]
 
+## [0.98.1] - 2026-12-06
+
+### Fixed
+
+- The pack's tests pass in a project without config/agents.json (an upgrade does not add it where config/cross-check.json exists, `DERIVED_OWNED`): the bootstrap and sync-backup tests copy a missing derived file's template instead of failing with FileNotFoundError (any other missing pack file still fails), and the agent settings test compares config/agents.json with its template only where the file exists, as it always does in the pack (issue 22).
+
 ## [0.98.0] - 2026-12-06
 
 ### Added
