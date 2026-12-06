@@ -9,6 +9,7 @@ Review after: 2027-01-31
 
 ## Validation
 
+- 2026-12-06: Added `config/ci-checks.json` to `PACK_FILES` and `PROJECT_OWNED` (template `templates/ci-checks.json`) for declared CI preflight checks (#12). Tested in scripts/test_preflight.py and scripts/test_doctor.py.
 - 2026-12-06: Added crash-safe on-disk upgrade journal (#11) at `.agents/sync-backups/upgrade-journal.json` with `--recover` restoring only unmodified post-crash files while preserving local edits. Tested in scripts/test_bootstrap.py.
 - 2026-12-06: Fixed pending REVIEW tracking on upgrade (#6): `write_lock` keeps the previous `project_owned` hash and records `pending_reviews` when an upgraded project-owned file still differs from the pack copy; `--accept-review PATH` records the new hash and clears it, and `doctor.py` warns while pending. Tested in scripts/test_bootstrap.py and scripts/test_doctor.py.
 - 2026-12-06: 0.98.0 adds config/agents.json to PACK_FILES and PROJECT_OWNED (11 files), defaults in templates/agents.json. DERIVED_OWNED keeps an upgrade from adding it to a project that has config/cross-check.json, from which cross_check.py derives the same settings when the file is absent (issue 5 asked for full backwards compatibility); a new project gets it. Tested in scripts/test_bootstrap.py.

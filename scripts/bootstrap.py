@@ -20,12 +20,12 @@ PACK_TREES = ('.agents/rules', '.agents/skills', 'config/commands', 'scripts', '
 PACK_FILES = ('.claude/settings.json', 'config/agent-pack.json', 'docs/shared-agent-context.md',
               'docs/agent-memory/README.md', 'docs/agent-memory/CONTRACT.md', '.github/workflows/agent-pack.yml',
               'config/agent-pack.version', 'docs/agent-pack-changelog.md', 'config/cross-check.json',
-              'config/parallel.json', 'config/agents.json', 'docs/cross-check.md',
+              'config/parallel.json', 'config/agents.json', 'config/ci-checks.json', 'docs/cross-check.md',
               'AGENTS.md', 'CLAUDE.md', '.gitignore', '.pre-commit-config.yaml')
 # Copied only when absent; an existing project keeps its own and merges pack changes by hand.
 PROJECT_OWNED = ('AGENTS.md', 'CLAUDE.md', '.gitignore', 'config/agent-pack.json', 'docs/agent-memory/README.md',
                  '.claude/settings.json', '.pre-commit-config.yaml', 'config/cross-check.json', 'config/parallel.json',
-                 'config/agents.json')
+                 'config/agents.json', 'config/ci-checks.json')
 # A project-owned file an upgrade does not add to a project that has the file it is otherwise derived from: such a
 # project keeps working as before and copies the template when it wants the new settings.
 DERIVED_OWNED = {'config/agents.json': 'config/cross-check.json'}

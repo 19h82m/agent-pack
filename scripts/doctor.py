@@ -9,6 +9,7 @@ from pathlib import Path
 from bootstrap import LOCK, integration_gaps, load_lock, local_hash, pack_version
 from check_clients import readiness, too_old
 from check_memory import candidates, inspect_memory
+from preflight import workflow_drift
 from sync_agents import ROOT, sync_pack
 
 CLIENTS = ('claude', 'codex', 'opencode', 'antigravity')
@@ -69,6 +70,8 @@ def checks(root, timeout=10):
     if (root / 'config/task-workflow.json').is_file():
         results.append(('WARN', 'task workflow', 'config/task-workflow.json is unused, the pack no longer has the task '
                                                  'workflow; delete it'))
+    for warning in workflow_drift(root):
+        results.append(('WARN', 'ci-checks', warning))
     return results
 
 

@@ -18,6 +18,7 @@ At session start read docs/agent-memory/README.md, then only notes relevant to t
 | Parallel work on a plan | — | ap-parallel (shared command: waves of independent groups, one background subagent and worktree per group in Claude Code, one board of status and questions; `--queue`: a long list unattended on line branches, risky tasks held for cross-check, questions at the end, settings config/parallel.json; docs/shared-agent-context.md) |
 | All sessions and what waits for the user | — | fleet-board Claude Code plugin of agent-pack (installed per user from the pack's plugins/, not copied into projects; docs/fleet-board.md) |
 | Checking another agent's answer | — | ap-cross-check (shared command: Claude Code and Codex, Antigravity or OpenCode in rounds via scripts/cross_check.py, the second agent and its ordered fallbacks per step in config/agents.json, else one read-only check; docs/cross-check.md) |
+| Pre-push CI checks | docs-and-skills-sync (always on) | ap-preflight (shared command: runs declared CI checks from config/ci-checks.json via scripts/preflight.py) |
 | Wiki | llm-wiki (scoped) | karpathy-llm-wiki |
 
 Run python3 scripts/sync_agents.py after editing rules, commands or config/agent-pack.json. Run python3 scripts/sync_agents.py --check before finishing; python3 -B scripts/doctor.py gives a read-only health report. Before every push, follow docs-sync-before-push.
