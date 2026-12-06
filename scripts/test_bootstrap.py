@@ -329,6 +329,25 @@ class ExistingProjectTests(unittest.TestCase):
         self.run_upgrade()
         self.assertEqual((self.project / rel).read_text(), '{"max_lines": 1}\n')
 
+    def test_upgrade_adds_the_agent_settings_only_where_nothing_derives_them(self):
+        self.run_bootstrap()
+        rel = 'config/agents.json'
+        self.assertIn(rel, bootstrap.PACK_FILES)
+        self.assertIn(rel, bootstrap.PROJECT_OWNED)
+        self.assertEqual((self.project / rel).read_bytes(), (self.source / rel).read_bytes())
+        lock = json.loads((self.project / bootstrap.LOCK).read_text())
+        del lock['project_owned'][rel]  # a lock from a pack before 0.98.0
+        self.write_lock(lock)
+        (self.project / rel).unlink()
+        # The project's config/cross-check.json keeps saying which agents run, as before the file existed.
+        self.assertNotIn(('add', rel), bootstrap.upgrade_plan(self.source, self.project)[0])
+        self.run_upgrade()
+        self.assertFalse((self.project / rel).exists())
+        # Without config/cross-check.json nothing derives it: copied as any new project-owned file.
+        self.write_lock(lock)
+        (self.project / 'config/cross-check.json').unlink()
+        self.assertIn(('add', rel), bootstrap.upgrade_plan(self.source, self.project)[0])
+
     def test_upgrade_keeps_a_customised_parallel_settings_file_without_the_new_keys(self):
         self.run_bootstrap()
         rel = 'config/parallel.json'

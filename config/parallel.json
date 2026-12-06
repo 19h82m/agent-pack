@@ -27,7 +27,7 @@
   "checks": [],
   "prechecks": [],
   "constraints": [],
-  "cross_check_command": "/ap-cross-check --ref {branch}",
+  "cross_check_command": "/ap-cross-check --ref {branch} --step queue.held-review",
   "wait_poll_minutes": 3,
   "max_groups_per_wave": 3,
   "keep_days_done": 7,

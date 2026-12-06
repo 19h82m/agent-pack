@@ -18,11 +18,15 @@ PACK_TREES = ('.agents/rules', '.agents/skills', 'config/commands', 'scripts', '
 PACK_FILES = ('.claude/settings.json', 'config/agent-pack.json', 'docs/shared-agent-context.md',
               'docs/agent-memory/README.md', 'docs/agent-memory/CONTRACT.md', '.github/workflows/agent-pack.yml',
               'config/agent-pack.version', 'docs/agent-pack-changelog.md', 'config/cross-check.json',
-              'config/parallel.json', 'docs/cross-check.md',
+              'config/parallel.json', 'config/agents.json', 'docs/cross-check.md',
               'AGENTS.md', 'CLAUDE.md', '.gitignore', '.pre-commit-config.yaml')
 # Copied only when absent; an existing project keeps its own and merges pack changes by hand.
 PROJECT_OWNED = ('AGENTS.md', 'CLAUDE.md', '.gitignore', 'config/agent-pack.json', 'docs/agent-memory/README.md',
-                 '.claude/settings.json', '.pre-commit-config.yaml', 'config/cross-check.json', 'config/parallel.json')
+                 '.claude/settings.json', '.pre-commit-config.yaml', 'config/cross-check.json', 'config/parallel.json',
+                 'config/agents.json')
+# A project-owned file an upgrade does not add to a project that has the file it is otherwise derived from: such a
+# project keeps working as before and copies the template when it wants the new settings.
+DERIVED_OWNED = {'config/agents.json': 'config/cross-check.json'}
 LOCK = 'config/agent-pack.lock.json'
 # Pack files of the Cursor era and of the removed task workflow: a lock may still list them, so an upgrade deletes the
 # unchanged ones (the workflow's other files lie in PACK_TREES). Its project-owned settings stay the project's.
@@ -629,7 +633,8 @@ def upgrade_plan(source, target, view=None):
             plan.append(('review', rel))
     # A project-owned file new in the pack is copied when absent; one the lock knows was the project's to delete.
     for rel in PROJECT_OWNED:
-        if rel not in lock.get('project_owned', {}) and (source / rel).exists() and node(target, rel, view) is None:
+        if (rel not in lock.get('project_owned', {}) and (source / rel).exists() and node(target, rel, view) is None
+                and not (rel in DERIVED_OWNED and node(target, DERIVED_OWNED[rel], view) is not None)):
             plan.append(('add', rel))
     plan += unmanaged_outputs(source, target, view)
     return plan, base

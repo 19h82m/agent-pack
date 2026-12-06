@@ -1,4 +1,4 @@
-"""What /ap-cross-check runs of scripts/agent_runners.py, with fake claude and codex executables."""
+"""What /ap-cross-check runs of scripts/agent_runners.py, with fake claude, codex and opencode executables."""
 from datetime import UTC, datetime
 import json
 import os
@@ -27,8 +27,8 @@ if step == 'limit':
 if step == 'model':
     print('ERROR: {"status":400,"error":{"message":"The model is not supported","code":"model_not_found"}}',
           file=sys.stderr); sys.exit(1)
-if step == 'replay':
-    sys.stdout.write((Path(__file__).resolve().parent / 'replay.txt').read_text()); sys.exit(1)
+if step in ('replay', 'replay0'):
+    sys.stdout.write((Path(__file__).resolve().parent / 'replay.txt').read_text()); sys.exit(step == 'replay')
 if step == 'sleep':
     time.sleep(30)
 if step == 'echo':
@@ -44,7 +44,7 @@ class RunnerTests(unittest.TestCase):
         self.base = Path(self.tmp.name)
         self.bin = self.base / 'bin'
         self.bin.mkdir()
-        for name in ('claude', 'codex'):
+        for name in ('claude', 'codex', 'opencode'):
             path = self.bin / name
             path.write_text(FAKE.replace('PYTHON', sys.executable))
             path.chmod(0o755)
@@ -56,11 +56,11 @@ class RunnerTests(unittest.TestCase):
         self.env.stop()
         self.tmp.cleanup()
 
-    def run_fake(self, step, argv=('codex',), timeout=20, stdin_text=None):
+    def run_fake(self, step, argv=('codex',), timeout=20, stdin_text=None, env_extra=None):
         (self.bin / 'behavior.txt').write_text(step)
         log = self.base / 'logs/run.log'
         return ar.run(list(argv), cwd=self.base, env_allowlist=['PATH', 'HOME'], timeout=timeout, log_path=log,
-                      stdin_text=stdin_text), log
+                      stdin_text=stdin_text, env_extra=env_extra), log
 
     def test_success_filtered_environment_and_literal_arguments(self):
         tricky = ['codex', 'a b', '$(touch pwned)', "it's", 'line\nbreak', 'ünï', ';rm -rf x']
@@ -124,6 +124,32 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(ar.codex_errors('{"type": "error", "message": "a"}\nnot json\n{"type": "turn.failed", "error": '
                                          '{"message": "b"}}'), ['a', 'b'])
 
+    def test_opencode_errors_come_from_its_error_events_also_after_exit_0(self):
+        work = [{'type': 'step_start', 'part': {}},
+                {'type': 'tool_use', 'part': {'tool': 'read', 'state': {'status': 'completed', 'input': {
+                    'filePath': '/w/a.py'}, 'output': '401\tdef login(): raise Unauthorized'}}}]
+        for error, expected in (({'name': 'ProviderAuthError', 'data': {'message': 'Unauthorized: invalid api key'}}, 'auth'),
+                                ({'name': 'APIError', 'data': {'message': 'Rate limit exceeded, try again in 5 minutes'}},
+                                 'limit'),
+                                ('Model not found: opencode/gone', 'model'), ('stream closed', 'nonzero')):
+            with self.subTest(expected):
+                lines = [*work, {'type': 'error', 'error': error}]
+                (self.bin / 'replay.txt').write_text(''.join(json.dumps(event) + '\n' for event in lines))
+                result, _ = self.run_fake('replay0', ('opencode', 'run'))
+                self.assertEqual(result.error, expected)
+                self.assertEqual(result.code, 0)
+                if expected != 'limit':
+                    self.assertIn(ar.error_message(error), result.summary())
+        # The agent's own work (a line numbered 401) is no error when no error event came.
+        (self.bin / 'replay.txt').write_text(''.join(json.dumps(event) + '\n' for event in work))
+        self.assertIsNone(self.run_fake('replay0', ('opencode', 'run'))[0].error)
+
+    def test_env_extra_sets_variables_of_the_run(self):
+        result, _ = self.run_fake('echo', ('opencode',), env_extra={'OPENCODE_CONFIG_CONTENT': '{}', 'XDG_CONFIG_HOME': '/x'})
+        env = json.loads(result.stdout)['env']
+        self.assertEqual((env['OPENCODE_CONFIG_CONTENT'], env['XDG_CONFIG_HOME']), ('{}', '/x'))
+        self.assertNotIn('SECRET_TOKEN', env)
+
     def test_on_start_gets_the_pid(self):
         seen = []
         result = ar.run([sys.executable, '-c', 'pass'], cwd=self.base, env_allowlist=['PATH'], timeout=10,
@@ -155,7 +181,41 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(agy[agy.index('--agent') + 1], ar.ANTIGRAVITY_AGENT)
         self.assertIn('\ntools: [read_file]\n', ar.ANTIGRAVITY_AGENT_FILE)
         self.assertEqual(agy[-4:], ['--model', 'gemini-x', '--effort', 'low'])
-        self.assertFalse([arg for arg in claude + codex + agy if 'bypass' in arg or 'danger' in arg])
+        opencode = ar.opencode_exec('/s/start/prompt.md', model='opencode/m', effort='high')
+        self.assertEqual(opencode[:2], ['opencode', 'run'])
+        for flag in ('--standalone', '--archived'):
+            self.assertIn(flag, opencode)
+        self.assertEqual(opencode[opencode.index('--agent') + 1], ar.OPENCODE_AGENT)
+        self.assertEqual(opencode[opencode.index('--format') + 1], 'json')
+        self.assertEqual(opencode[opencode.index('-m') + 1], 'opencode/m#high')
+        self.assertEqual(opencode[opencode.index('--file') + 1], '/s/start/prompt.md')
+        self.assertNotIn('--auto', opencode)
+        self.assertNotIn('-m', ar.opencode_exec('/p'))
+        self.assertEqual(ar.opencode_exec('/p', 'p/m')[ar.opencode_exec('/p', 'p/m').index('-m') + 1], 'p/m')
+        self.assertFalse([arg for arg in claude + codex + agy + opencode if 'bypass' in arg or 'danger' in arg])
+
+    def test_opencode_may_only_read_the_worktree(self):
+        settings = json.loads(ar.opencode_settings('/w/run'))
+        rules = settings['permission']
+        # The last matching rule wins: everything refused first, then reads and searches, the worktree alone outside.
+        self.assertEqual(list(rules)[0], '*')
+        self.assertEqual(rules['*'], 'deny')
+        self.assertEqual({k: v for k, v in rules.items() if v == 'allow'}, dict.fromkeys(('read', 'glob', 'grep', 'list'), 'allow'))
+        for tool in ('edit', 'bash', 'webfetch', 'websearch', 'task', 'question'):
+            self.assertNotIn(tool, rules)
+        self.assertEqual(rules['external_directory'], {'*': 'deny', '/w/run': 'allow', '/w/run/**': 'allow'})
+        self.assertEqual((settings['mcp'], settings['plugin'], settings['share']), ({}, [], 'disabled'))
+        self.assertEqual(settings['agent'][ar.OPENCODE_AGENT]['permission'], rules)
+        self.assertEqual(settings['agent'][ar.OPENCODE_AGENT]['mode'], 'primary')
+
+    def test_opencode_env_keeps_claude_code_project_settings_and_updates_out(self):
+        env = ar.opencode_env('/w/run', '/s/config')
+        self.assertEqual(env['XDG_CONFIG_HOME'], '/s/config')
+        self.assertEqual(json.loads(env['OPENCODE_CONFIG_CONTENT']), json.loads(ar.opencode_settings('/w/run')))
+        # Names read by OpenCode 2.3.2: ~/.claude/CLAUDE.md and Claude skills, the start folder's settings and
+        # instructions, and its self-update stay out.
+        for name in ('OPENCODE_DISABLE_CLAUDE_CODE', 'OPENCODE_DISABLE_PROJECT_CONFIG', 'OPENCODE_DISABLE_AUTOUPDATE'):
+            self.assertEqual(env[name], '1', name)
 
 
 class OutputTests(unittest.TestCase):
@@ -166,6 +226,11 @@ class OutputTests(unittest.TestCase):
         self.assertIsNone(ar.effort_error('antigravity', 'x', 'xhigh'))
         for name, effort in (('claude', 'minimal'), ('codex', 'max'), ('codex', 3)):
             self.assertTrue(ar.effort_error(name, 'x', effort), (name, effort))
+        # OpenCode's effort is a variant of its model: any short lowercase name, only with a model that names none.
+        self.assertIsNone(ar.effort_error('opencode', 'opencode/m', 'high'))
+        self.assertIsNone(ar.effort_error('opencode', 'opencode/m', None))
+        for model, effort in (('opencode/m', 'High'), ('opencode/m#low', 'high'), (None, 'high'), ('p/m', 'a b')):
+            self.assertTrue(ar.effort_error('opencode', model, effort), (model, effort))
 
     def test_only_what_a_client_reports_is_read(self):
         self.assertIsNone(ar.usage(ar.Result(['claude'], 0, None, 'plain text', '')))
@@ -225,6 +290,33 @@ class OutputTests(unittest.TestCase):
         # Text clients keep their lines, without colour codes.
         self.assertEqual(ar.actions('codex', '\x1b[0m  exec ls\x1b[90m '), [{'kind': 'line', 'text': 'exec ls'}])
         self.assertEqual(len(ar.actions('codex', 'x' * 1000)[0]['text']), ar.ACTION_TEXT)
+
+    def test_opencode_answer_usage_and_steps(self):
+        # The shape of OpenCode 2's --format json (from the retired task workflow's runs); not checked against 2.3.2 here.
+        events = [{'type': 'step_start', 'part': {'type': 'step-start'}},
+                  {'type': 'text', 'part': {'type': 'text', 'text': 'Let me read the files.'}},
+                  {'type': 'tool_use', 'part': {'tool': 'read', 'state': {'status': 'completed', 'input': {
+                      'filePath': '/w/app.py'}}}},
+                  {'type': 'tool_use', 'part': {'tool': 'grep', 'state': {'status': 'error', 'input': {'pattern': 'x'},
+                                                                          'error': 'refused'}}},
+                  {'type': 'step_finish', 'part': {'cost': 0.0125, 'tokens': {
+                      'input': 1000, 'output': 50, 'reasoning': 10, 'cache': {'read': 400, 'write': 20}}}},
+                  {'type': 'step_start', 'part': {}},
+                  {'type': 'text', 'part': {'text': '# Review\n'}}, {'type': 'text', 'part': {'text': 'No findings.'}},
+                  {'type': 'step_finish', 'part': {'cost': 0.0025, 'tokens': {'input': 200, 'output': 30}}},
+                  {'type': 'step_start', 'part': {}}, {'type': 'step_finish', 'part': {'tokens': {}}}]
+        stdout = 'not json\n' + ''.join(json.dumps(event) + '\n' for event in events)
+        self.assertEqual(ar.opencode_text(stdout), '# Review\nNo findings.')
+        self.assertEqual(ar.opencode_text('{"type": "text", "part": {"text": "only"}}'), 'only')
+        self.assertEqual(ar.opencode_text(''), '')
+        self.assertEqual(ar.usage(ar.Result(['opencode'], 0, None, stdout, '')), {'cost_usd': 0.015, 'tokens': 1710})
+        self.assertIsNone(ar.usage(ar.Result(['opencode'], 0, None, 'plain', '')))
+        self.assertEqual([action for line in stdout.splitlines() for action in ar.actions('opencode', line)], [
+            {'kind': 'line', 'text': 'not json'}, {'kind': 'says', 'text': 'Let me read the files.'},
+            {'kind': 'tool', 'tool': 'read', 'target': '/w/app.py'}, {'kind': 'tool', 'tool': 'grep', 'target': 'x'},
+            {'kind': 'failed', 'text': 'refused'}, {'kind': 'says', 'text': '# Review'}, {'kind': 'says', 'text': 'No findings.'}])
+        self.assertEqual(ar.actions('opencode', json.dumps({'type': 'error', 'error': {'data': {'message': 'no key'}}})),
+                         [{'kind': 'failed', 'text': 'no key'}])
 
     def test_limit_reset_reads_the_clients_messages(self):
         now = datetime(2026, 11, 1, 10, 0, tzinfo=UTC)

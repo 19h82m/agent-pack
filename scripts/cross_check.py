@@ -1,20 +1,27 @@
 #!/usr/bin/env python3
-"""Cross-check between Claude Code and a second agent, Codex or Antigravity, in rounds (the shared command /ap-cross-check).
+"""Cross-check between Claude Code and a second agent, Codex, Antigravity or OpenCode, in rounds (the shared command
+/ap-cross-check), and one-shot read-only reviews by an external agent (review, for /ap-parallel --queue).
 
 start: the task comes on stdin; a run folder <reports_dir>/<YYYY-MM-DD-HHMM-name>/ gets task.md and status.json, a
 detached worktree of the checked commit is made in <worktrees_dir>/<run> (by default ../<project>-cross-check), both
 agents check the task there independently (round 0), then each checks the other's last result (rounds 1..N). The
 rounds stop early when both answers of a round leave nothing open. The agents only read: Claude Code with Read, Glob and
-Grep, Codex in its read-only sandbox, Antigravity with read_file only, started outside the worktree; this script writes
+Grep, Codex in its read-only sandbox, Antigravity with read_file only and OpenCode with read, glob, grep and list only,
+both started outside the worktree; this script writes
 their final messages as NN-AGENT-result.md, in English unless `language` says otherwise. The worktree is removed at the end, also after an
 error or an interruption. The session that started the command writes final-result.md from the last results.
 
 Several runs may go at once, from one session or several: each has its own folder and worktree, status.json keeps the
 pid of the process that runs it (with its start time, so a reused pid does not count), and clean and resume leave a run alone while that process lives.
 
-With a fallback (`fallback` in the settings or --fallback), a second agent that hits its usage limit is replaced at once
-by the fallback, which reruns that round and keeps the second role to the end of the run; without one, or when the
-fallback hits its limit too, the run waits for the reset.
+Which agent takes the second role, and its ordered fallbacks, come from a step of config/agents.json (cross-check.second
+unless --step names another; without that file from `second` and `fallback` of config/cross-check.json). A second agent
+whose run ends on a trigger of `fallback_on` (a usage limit, a client that cannot run, a sign-in, model or timeout error)
+is replaced at once by the next ready fallback, which reruns that round and keeps the second role until it fails too;
+when no fallback is left, a usage limit waits for the reset and any other error fails the run.
+
+review runs the brief on stdin as one read-only answer of the first ready agent of a step (queue.task-review by default),
+falling back along its chain; a `subagent:NAME` entry ends the chain with exit 3, for the session to run that subagent.
 
 resume RUN continues from the last finished round, status [RUN] shows where a run is, clean removes leftover worktrees
 and check says whether the full mode can run here (exit 0) or why not."""
@@ -40,12 +47,38 @@ from sync_backups import atomic_bytes
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = 'config/cross-check.json'
+# Which agent each step uses and its fallbacks; without it they come from CONFIG (derived_agents).
+AGENTS_CONFIG = 'config/agents.json'
 TEMPLATES = ROOT / 'templates/cross-check'
-AGENTS = ('claude', 'codex', 'antigravity')
-# Who may be the second agent of a run; Claude Code is always the first.
+AGENTS = ('claude', 'codex', 'antigravity', 'opencode')
+# Who may be the second agent of a run or a fallback; Claude Code is always the first.
 SECONDS = AGENTS[1:]
-PREFIX = {'claude': 'C', 'codex': 'X', 'antigravity': 'A'}
-NAMES = {'claude': 'Claude Code', 'codex': 'Codex', 'antigravity': 'Antigravity'}
+# The agents started in an empty folder outside the worktree, which they read by absolute paths.
+APART = ('antigravity', 'opencode')
+PREFIX = {'claude': 'C', 'codex': 'X', 'antigravity': 'A', 'opencode': 'O'}
+NAMES = {'claude': 'Claude Code', 'codex': 'Codex', 'antigravity': 'Antigravity', 'opencode': 'OpenCode'}
+# Why the second role may pass to the next fallback: a usage limit, a client that cannot run here (not installed, not
+# logged in, too old), a sign-in error, a model the account does not offer, a timeout. Without config/agents.json only
+# the first two, as before it existed.
+TRIGGERS = ('limit', 'not_ready', 'auth', 'model', 'timeout')
+LEGACY_TRIGGERS = ('limit', 'not_ready')
+# The trigger of each error of agent_runners.run.
+TRIGGER_OF = {'limit': 'limit', 'missing_cli': 'not_ready', 'auth': 'auth', 'model': 'model', 'timeout': 'timeout'}
+WHY = {'limit': 'hit its usage limit', 'not_ready': 'could not run here', 'auth': 'was not signed in',
+       'model': 'refused its model', 'timeout': 'timed out'}
+WHEN = {'limit': 'hits its usage limit', 'not_ready': 'cannot run', 'auth': 'is not signed in',
+        'model': 'refuses its model', 'timeout': 'times out'}
+# The steps of config/agents.json the pack's commands use. Projects may add their own; cross-check runs (start, check)
+# take only external agents, review also ends in a subagent of the session.
+DEFAULT_STEP = 'cross-check.second'
+REVIEW_STEP = 'queue.task-review'
+STEPS = (DEFAULT_STEP, 'parallel.review', 'queue.held-review', REVIEW_STEP)
+SUBAGENT = re.compile(r'subagent:[a-z0-9][a-z0-9-]*')
+STEP_NAME = re.compile(r'[a-z0-9][a-z0-9.-]*')
+# The worktree of a review (review_name): its time, the pid and the start time of its process, the thread.
+REVIEW_NAME = re.compile(r'review-\d{8}-\d{6}-(\d+)-(\d+)-\d+')
+# review's exit code when the chain reached a subagent: the session runs it.
+USE_SUBAGENT = 3
 # How much of the file list Antigravity gets, which can neither search nor list.
 FILES_LIMIT = 60_000
 # The kinds of tokens Claude Code reports, by the key in its JSON usage; Codex's are counted alike in run_usage.
@@ -115,23 +148,54 @@ def pair(config):
     return 'claude', config.get('second') or 'codex'
 
 
+def fallbacks_of(config):
+    """The ordered fallbacks of these settings (or a run's status): `fallbacks`, else the one `fallback` of settings and
+    runs from before the chain."""
+    if 'fallbacks' in config:
+        return list(config['fallbacks'] or [])
+    return [config['fallback']] if config.get('fallback') else []
+
+
+def triggers_of(config):
+    """When the second role passes to a fallback (`fallback_on` of the settings or a run's status)."""
+    return list(config['fallback_on']) if isinstance(config.get('fallback_on'), list) else list(LEGACY_TRIGGERS)
+
+
 def agents_of(status):
-    """The two agents of a run now; a run from before the choice had Claude Code and Codex. After the fallback took
-    over, the second is the fallback."""
+    """The two agents of a run now; a run from before the choice had Claude Code and Codex. After a fallback took over,
+    the second is that fallback."""
     return tuple(status.get('agents') or ('claude', 'codex'))
 
 
+def switches(status):
+    """Each time a fallback took over the second role, in order; a run from before the chain kept one as an object."""
+    found = status.get('switch')
+    return list(found) if isinstance(found, list) else [found] if isinstance(found, dict) else []
+
+
+def chain_of(status):
+    """The second agent a run started with and its fallbacks, in order."""
+    moves = switches(status)
+    return list(dict.fromkeys((moves[0]['from'] if moves else agents_of(status)[1], *fallbacks_of(status))))
+
+
+def fallbacks_left(status):
+    """The fallbacks that may still take over the second role of a run, in order."""
+    chain, now = chain_of(status), agents_of(status)[1]
+    return [name for name in chain[chain.index(now) + 1:] if name not in members(status)] if now in chain else []
+
+
 def members(status):
-    """Every agent that took part in a run: Claude Code, the second agent and, after a switch, the agent it replaced."""
-    switch = status.get('switch') or {}
-    return tuple(dict.fromkeys(('claude', *([switch['from']] if switch else []), *agents_of(status)[1:])))
+    """Every agent that took part in a run: Claude Code, each agent a fallback replaced and the second agent now."""
+    return tuple(dict.fromkeys(('claude', *(move['from'] for move in switches(status)), *agents_of(status)[1:])))
 
 
 def second_at(status, round_no):
-    """The agent in the second role in a round: the one that took part before the fallback took over, else the second
-    agent of the run now."""
-    switch = status.get('switch') or {}
-    return switch['from'] if switch and round_no < switch['round'] else agents_of(status)[1]
+    """The agent in the second role in a round: the one a later switch replaced, else the second agent of the run now."""
+    for move in switches(status):
+        if round_no < move['round']:
+            return move['from']
+    return agents_of(status)[1]
 
 
 def writer(status, round_no, agent):
@@ -139,44 +203,166 @@ def writer(status, round_no, agent):
     return 'claude' if agent == 'claude' else second_at(status, round_no)
 
 
-def load_config(repo, second=None, fallback=None):
-    """The project's settings, with second and fallback in place of theirs when given; fallback 'none' turns it off. A
-    --second that is the settings' fallback leaves the run without one."""
+def read_json(repo, name):
+    try:
+        return json.loads((repo / name).read_text())
+    except ValueError as error:
+        raise RunError(f'{name}: {error}') from error
+
+
+def derived_agents(config):
+    """config/agents.json as config/cross-check.json alone says it, for a project without the former: the second agent
+    and its one fallback for every step that runs cross-check, the old triggers, and the reviewer subagent for the
+    queue's task review."""
+    first = {'agent': config.get('second') or 'codex', 'fallbacks': [config['fallback']] if config.get('fallback') else []}
+    return {'clients': {name: config[name] for name in AGENTS if isinstance(config.get(name), dict)},
+            'fallback_on': list(LEGACY_TRIGGERS),
+            'steps': {DEFAULT_STEP: first, 'parallel.review': {'inherit': DEFAULT_STEP},
+                      'queue.held-review': {'inherit': DEFAULT_STEP},
+                      REVIEW_STEP: {'agent': 'subagent:reviewer', 'fallbacks': []}}}
+
+
+def agents_errors(agents):
+    """What is wrong with the shape of config/agents.json; models and efforts are checked with the run's settings."""
+    if not isinstance(agents, dict):
+        return ['it is a JSON object']
+    errors = []
+    clients = agents.get('clients', {})
+    if not isinstance(clients, dict) or any(name not in AGENTS or not isinstance(section, dict)
+                                            for name, section in clients.items()):
+        errors.append(f'clients maps {", ".join(AGENTS)} to their model and effort')
+    triggers = agents.get('fallback_on', list(TRIGGERS))
+    if not isinstance(triggers, list) or any(t not in TRIGGERS for t in triggers):
+        errors.append(f'fallback_on is a list of {", ".join(TRIGGERS)}')
+    steps = agents.get('steps')
+    if not isinstance(steps, dict) or not steps:
+        return [*errors, 'steps maps a step name to {"agent", "fallbacks"} or {"inherit"}']
+    for name, step in steps.items():
+        if not STEP_NAME.fullmatch(str(name)) or not isinstance(step, dict):
+            errors.append(f'steps.{name}: a step is {{"agent", "fallbacks"}} or {{"inherit": STEP}}')
+        elif 'inherit' in step:
+            if set(step) != {'inherit'} or not isinstance(step['inherit'], str) or step['inherit'] not in steps:
+                errors.append(f'steps.{name}.inherit names another step, alone')
+        elif not isinstance(step.get('fallbacks', []), list) or set(step) - {'agent', 'fallbacks'}:
+            errors.append(f'steps.{name}: "fallbacks" is a list')
+        else:
+            chain = [step.get('agent'), *(step.get('fallbacks') or [])]
+            if any(entry not in SECONDS and not (isinstance(entry, str) and SUBAGENT.fullmatch(entry)) for entry in chain):
+                errors.append(f'steps.{name}: each agent is {", ".join(SECONDS)} or subagent:NAME')
+            elif len(set(chain)) != len(chain):
+                errors.append(f'steps.{name}: an agent comes once')
+            elif any(SUBAGENT.fullmatch(entry) for entry in chain[:-1]):
+                errors.append(f'steps.{name}: a subagent can only be the last entry')
+    if not errors:
+        for name in steps:
+            try:
+                step_chain(agents, name)
+            except RunError as error:
+                errors.append(str(error))
+    return errors
+
+
+def step_chain(agents, step):
+    """The agents of a step in order: its agent, then its fallbacks; an "inherit" step takes another's."""
+    seen = []
+    while True:
+        found = (agents.get('steps') or {}).get(step)
+        if not isinstance(found, dict):
+            raise RunError(f'{AGENTS_CONFIG}: no step {step}' + (f" (from {' → '.join(seen)})" if seen else ''))
+        if step in seen:
+            raise RunError(f"steps.{seen[0]}: inherit goes round in a circle ({' → '.join([*seen, step])})")
+        seen.append(step)
+        if 'inherit' not in found:
+            return [found.get('agent'), *(found.get('fallbacks') or [])]
+        step = found['inherit']
+
+
+def load_agents(repo, config):
+    """config/agents.json, or what config/cross-check.json alone says when it is absent; with the source's name."""
+    if not (repo / AGENTS_CONFIG).is_file():
+        return derived_agents(config), CONFIG
+    agents = read_json(repo, AGENTS_CONFIG)
+    errors = agents_errors(agents)
+    if errors:
+        raise RunError(f'{AGENTS_CONFIG}: ' + '; '.join(errors))
+    return agents, AGENTS_CONFIG
+
+
+def load_config(repo, second=None, fallback=None, step=None, review=False, settings_only=False):
+    """The project's settings: config/cross-check.json, with the clients, the step's agent and fallbacks (`second`,
+    `fallbacks`, `chain`) and `fallback_on` of config/agents.json, else as derived_agents(). second and fallback (a comma
+    list of agents, or 'none') replace the step's external agents for one run; a --second that is one of the fallbacks
+    leaves that one out, and a `subagent:` entry of the step stays last. review: the step may end in a subagent (or be
+    one), whose entry stays in `chain` only. settings_only (resume, status, clean): config/cross-check.json alone, without
+    the agents, which a run keeps in its status.json."""
     path = repo / CONFIG
     if not path.is_file():
         raise RunError(f'{CONFIG} is missing; copy templates/cross-check.json there')
-    try:
-        config = json.loads(path.read_text())
-    except ValueError as error:
-        raise RunError(f'{CONFIG}: {error}') from error
-    if second and isinstance(config, dict):
-        config['second'] = second
-        if fallback is None and config.get('fallback') == second:
-            config['fallback'] = None
-    if fallback and isinstance(config, dict):
-        config['fallback'] = None if fallback == 'none' else fallback
-    errors = config_errors(config)
+    config = read_json(repo, CONFIG)
+    if not isinstance(config, dict):
+        raise RunError(f'{CONFIG}: it is a JSON object')
+    if settings_only:
+        errors = config_errors(config, agents=False)
+        if errors:
+            raise RunError(f'{CONFIG}: ' + '; '.join(errors))
+        return config
+    agents, source = load_agents(repo, config)
+    step = step or (REVIEW_STEP if review else DEFAULT_STEP)
+    chain = step_chain(agents, step)
+    # The command line changes the external agents only; the session's subagent stays the last resort.
+    subagents = [entry for entry in chain if isinstance(entry, str) and SUBAGENT.fullmatch(entry)]
+    chain = [entry for entry in chain if entry not in subagents]
+    if second:
+        chain = [second, *(entry for entry in chain[1:] if entry != second)]
+    if fallback:
+        chain = [*chain[:1], *([] if fallback == 'none' else [f.strip() for f in fallback.split(',') if f.strip()])]
+    chain += subagents
+    external = [entry for entry in chain if entry in SECONDS or not (isinstance(entry, str) and SUBAGENT.fullmatch(entry))]
+    if not review and len(external) < len(chain):
+        raise RunError(f'{source}: step {step} names {", ".join(sorted(set(chain) - set(external)))}; a cross-check '
+                       f'run takes {", ".join(SECONDS)} only')
+    config.update({name: section for name, section in (agents.get('clients') or {}).items()},
+                  step=step, chain=chain, fallback_on=agents.get('fallback_on', list(TRIGGERS)),
+                  second=external[0] if external and chain[0] == external[0] else None, fallbacks=external[1:])
+    if config['second'] is None:
+        config['fallbacks'] = []
+    errors = config_errors(config, review=review)
     if errors:
         raise RunError(f'{CONFIG}: ' + '; '.join(errors))
     return config
 
 
-def config_errors(config):
+def agent_errors(config, review=False):
+    """What is wrong with the agents of the settings: the second agent, the fallbacks, when they take over and the
+    sections of the agents that take part."""
     errors = []
-    rounds = config.get('rounds')
-    if not isinstance(rounds, int) or isinstance(rounds, bool) or rounds < 0:
-        errors.append('rounds is a whole number from 0')
     if config.get('second') not in (None, *SECONDS):
         errors.append(f'second is {" or ".join(SECONDS)}')
-    if config.get('fallback') is not None and (config['fallback'] not in SECONDS or config['fallback'] == pair(config)[1]):
-        errors.append(f'fallback is {" or ".join(SECONDS)} other than the second agent, or null')
-    for name in (n for n in (*pair(config), fallback_of(config)) if n in AGENTS):
+    fallbacks = fallbacks_of(config)
+    if (any(name not in SECONDS for name in fallbacks) or len(set(fallbacks)) != len(fallbacks)
+            or pair(config)[1] in fallbacks):
+        errors.append(f'fallback is {", ".join(SECONDS)} other than the second agent, each once, or none')
+    if not isinstance(config.get('fallback_on', []), list) or any(t not in TRIGGERS for t in config.get('fallback_on', [])):
+        errors.append(f'fallback_on is a list of {", ".join(TRIGGERS)}')
+    taking_part = [*pair(config), *fallbacks] if config.get('second') or not review else ['claude']
+    for name in (n for n in taking_part if n in AGENTS):
         section = config.get(name)
         if not isinstance(section, dict) or not isinstance(section.get('model'), str) or not section['model'].strip():
             errors.append(f'{name}.model must name one model (no list, no default)')
             continue
         if (why := ar.effort_error(name, section['model'], section.get('effort'))):
             errors.append(f'{name}.effort: {why}')
+    return errors
+
+
+def config_errors(config, review=False, agents=True):
+    """What is wrong with the settings; agents False leaves out the agents, their sections and when fallbacks take over."""
+    errors = []
+    rounds = config.get('rounds')
+    if not isinstance(rounds, int) or isinstance(rounds, bool) or rounds < 0:
+        errors.append('rounds is a whole number from 0')
+    if agents:
+        errors += agent_errors(config, review)
     if not isinstance(config.get('reports_dir'), str) or not config['reports_dir'].strip():
         errors.append('reports_dir is a folder of the project')
     if config.get('worktrees_dir') is not None and not isinstance(config.get('worktrees_dir'), str):
@@ -198,21 +384,23 @@ def config_errors(config):
     return errors
 
 
-def fallback_of(config):
-    """The fallback second agent of these settings, or None."""
-    return config.get('fallback') if config.get('fallback') in SECONDS else None
+def when_text(triggers):
+    """When a fallback takes over, in words: "hits its usage limit or cannot run"."""
+    said = [WHEN[t] for t in TRIGGERS if t in triggers]
+    return ', '.join(said[:-1]) + f' or {said[-1]}' if len(said) > 1 else said[0] if said else 'never'
 
 
 def client_problems(repo, name):
-    """Why a client cannot run here (not installed, not logged in, too old), or [] when it can; what check asks."""
+    """Why a client cannot run here (not installed, not logged in, too old), or [] when it can; what check asks.
+    OpenCode's free models need no login, so a missing credential does not count for it."""
     import check_clients
     found = check_clients.readiness(name, repo)
     if not found['installed']:
         return [f'{name} is not installed or not on PATH']
-    if found['logged_in'] is False:
+    if found['logged_in'] is False and name != 'opencode':
         return [f'{name} is not logged in']
-    if name == 'antigravity' and (why := check_clients.too_old(name, found['version'])):
-        return [why]
+    if name in APART and (why := check_clients.too_old(name, found['version'])):
+        return [f"{why} (found {found['version'] or 'none'})"]
     return []
 
 
@@ -299,14 +487,25 @@ def unlocked_add_worktree(repo, base, run, sha, patch):
     return path
 
 
+def review_name(now=None):
+    """The worktree name of one review: its time, the pid and start time of the process that runs it (so that clean
+    leaves the worktree of a live review, as of a live run) and the thread."""
+    pid = os.getpid()
+    return (f"review-{(now or datetime.now()).strftime('%Y%m%d-%H%M%S')}-{pid}-{process_started(pid) or 0}-"
+            f"{threading.get_ident() % 10000}")
+
+
 def clean(repo, config):
-    """Remove the worktrees of runs that no process runs any more; a live run's worktree stays."""
+    """Remove the worktrees of runs and reviews that no process runs any more; a live one's worktree stays."""
     base, reports = worktrees_dir(repo, config), reports_dir(repo, config)
     removed = []
     for path in listed_worktrees(repo):
         if path.parent.resolve() == base.resolve():
             status_file = reports / path.name / 'status.json'
             if status_file.is_file() and alive(read_status(status_file.parent)):
+                continue
+            found = REVIEW_NAME.fullmatch(path.name)
+            if found and alive({'status': 'running', 'pid': int(found[1]), 'pid_started': int(found[2]) or None}):
                 continue
             remove_worktree(repo, base, path)
             removed.append(path)
@@ -403,8 +602,13 @@ def result_name(round_no, agent):
 # Prompts
 
 
-def access(worktree):
-    """What Antigravity must know to read the worktree: it starts elsewhere and has only read_file."""
+def access(worktree, agent='antigravity'):
+    """What an agent started outside the worktree must know to read it: Antigravity has only read_file, OpenCode also
+    searches and lists, both by absolute paths."""
+    if agent == 'opencode':
+        return (f'\n\nYou start outside that folder: give its absolute path, {worktree}, or a path under it to every read, '
+                'list, glob and grep. Anything outside it is refused, and so is every other tool. Cite paths relative to '
+                'it. Read its AGENTS.md first.')
     listed = subprocess.run(['git', '-C', str(worktree), 'ls-files', '-z'], capture_output=True).stdout
     files = '\n'.join(name for name in listed.decode(errors='replace').split('\0')
                       if name and os.path.lexists(worktree / name))
@@ -430,19 +634,22 @@ def tree_state(worktree):
 
 
 def takeover(status, agent, round_no):
-    """What a cross round's prompt says after the fallback took over the second role in an earlier round's place, or ''.
-    The IDs stay as they were given: the replaced agent's keep their prefix, the fallback numbers its own with its own."""
-    switch = status.get('switch') or {}
-    if not switch or round_no < 1 or switch['round'] < 1:
+    """What a cross round's prompt says after a fallback took over the second role in an earlier round's place, or ''.
+    The IDs stay as they were given: each replaced agent's keep their prefix, a fallback numbers its own with its own."""
+    moves = [move for move in switches(status) if move['round'] >= 1]
+    if not moves or round_no < 1:
         return ''
-    old, new = switch['from'], switch['to']
-    text = (f"\n\nIn round {switch['round']} {NAMES[new]} took over the second role from {NAMES[old]}, which hit its usage "
-            f"limit. {NAMES[old]}'s points keep their IDs ({PREFIX[old]}-NN) and {NAMES[new]}'s own are "
-            f'{PREFIX[new]}-NN; refer to every point by the ID it was given.')
-    if agent == new:
-        text += (f' The answer under <your-previous-answer> is your side\'s previous answer, written by {NAMES[old]}: '
-                 f'check it like your own, keep its IDs as given and number points you add {PREFIX[new]}-NN, from '
-                 f'{PREFIX[new]}-01 unless you used that prefix already.')
+    text = ''
+    for move in moves:
+        old, new = move['from'], move['to']
+        text += (f"\n\nIn round {move['round']} {NAMES[new]} took over the second role from {NAMES[old]}, which "
+                 f"{WHY.get(move.get('on'), WHY['limit'])}. {NAMES[old]}'s points keep their IDs ({PREFIX[old]}-NN) and "
+                 f'{NAMES[new]}\'s own are {PREFIX[new]}-NN; refer to every point by the ID it was given.')
+    previous = second_at(status, round_no - 1)
+    if agent != 'claude' and previous != agent:
+        text += (f' The answer under <your-previous-answer> is your side\'s previous answer, written by {NAMES[previous]}: '
+                 f'check it like your own, keep its IDs as given and number points you add {PREFIX[agent]}-NN, from '
+                 f'{PREFIX[agent]}-01 unless you used that prefix already.')
     return text
 
 
@@ -450,11 +657,12 @@ def prompt(folder, status, config, agent, round_no, worktree):
     agents = agents_of(status)
     # Claude Code checks the previous answer of the second role, whichever agent wrote it.
     other = 'claude' if agent != 'claude' else second_at(status, round_no - 1) if round_no else agents[1]
-    apart = agent == 'antigravity'
+    apart = agent in APART
     language = config.get('language') or 'English'
     values = {
         'AGENT': NAMES[agent], 'OTHER': NAMES[other], 'PAIR': ' and '.join(NAMES[a] for a in agents),
-        'FOLDER': f'The folder {worktree}' if apart else 'Your working folder', 'ACCESS': access(worktree) if apart else '',
+        'FOLDER': f'The folder {worktree}' if apart else 'Your working folder',
+        'ACCESS': access(worktree, agent) if apart else '',
         'PREFIX': PREFIX[agent], 'OTHER_PREFIX': PREFIX[other], 'SHA': status['sha'],
         'CHANGES': ('with the uncommitted changes of tracked files applied' if status['with_changes'] else
                     'as committed'),
@@ -469,12 +677,76 @@ def prompt(folder, status, config, agent, round_no, worktree):
         values['OWN'] = (folder / result_name(round_no - 1, writer(status, round_no - 1, agent))).read_text()
         values['OTHER_RESULT'] = (folder / result_name(round_no - 1, writer(status, round_no - 1, other))).read_text()
         values['TAKEOVER'] = takeover(status, agent, round_no)
+    return fill(template, values)
+
+
+def fill(template, values):
     for key, value in values.items():
         template = template.replace('{{' + key + '}}', value)
     return template
 
 
 # Agent runs
+
+
+def command(repo, config, agent, worktree, output, prompt_file=None):
+    """The argument list of one read-only run of agent on worktree."""
+    section = config[agent]
+    if agent == 'claude':
+        extra = []
+        for item in config.get('extra_read_dirs') or []:
+            path = Path(item).expanduser()
+            path = path if path.is_absolute() else repo / path
+            if path.is_dir():
+                extra += ['--add-dir', str(path.resolve())]
+        budget = config.get('max_budget_usd')
+        return (ar.claude_intake(section['model'], section.get('effort'), output='json') + extra
+                + ['--tools', CLAUDE_TOOLS, '--strict-mcp-config'] + (['--max-budget-usd', str(budget)] if budget is not None else []))
+    if agent == 'antigravity':
+        return ar.antigravity_exec(worktree, model=section['model'], effort=section.get('effort'))
+    if agent == 'opencode':
+        return ar.opencode_exec(prompt_file, model=section['model'], effort=section.get('effort'))
+    return ar.codex_exec(worktree, output, model=section['model'], effort=section.get('effort'))
+
+
+def launch(repo, config, agent, worktree, text, log, on_start=None):
+    """One read-only run of agent on worktree with the prompt text: (result, answer, usage, files the run changed). An
+    agent of APART starts in a new empty folder, never in the worktree; the worktree's files are compared before and
+    after its run, since it is not sandboxed."""
+    before = tree_state(worktree) if agent in APART else None
+    scratch = Path(tempfile.mkdtemp(prefix='cross-check-'))
+    output = scratch / 'final.md'
+    cwd, stdin, extra, prompt_file = worktree, text, None, None
+    try:
+        if agent in APART:
+            cwd = scratch / 'start'
+            cwd.mkdir()
+        if agent == 'antigravity':
+            stdin = ar.antigravity_message(text)
+            (cwd / '.agents/agents').mkdir(parents=True)
+            (cwd / f'.agents/agents/{ar.ANTIGRAVITY_AGENT}.md').write_text(ar.ANTIGRAVITY_AGENT_FILE)
+        elif agent == 'opencode':
+            prompt_file, stdin = cwd / 'prompt.md', None
+            prompt_file.write_text(text)
+            (scratch / 'config').mkdir()
+            extra = ar.opencode_env(worktree, scratch / 'config')
+        argv = command(repo, config, agent, worktree, output, prompt_file)
+        begun = time.monotonic()
+        result = ar.run(argv, cwd=cwd, env_allowlist=config['env_allowlist'], timeout=config['timeout_seconds'],
+                        log_path=log, stdin_text=stdin, on_start=on_start, env_extra=extra)
+        used = run_usage(result, time.monotonic() - begun)
+        answer = (output.read_text() if agent == 'codex' and output.is_file() else
+                  str(ar.antigravity_result(result.stdout).get('response') or '') if agent == 'antigravity' else
+                  ar.opencode_text(result.stdout) if agent == 'opencode' else claude_answer(result.stdout))
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+    after = tree_state(worktree) if before is not None else None
+    changed = sorted(name for name in {*before, *after} if before.get(name) != after.get(name)) if after != before else []
+    return result, answer, used, changed
+
+
+def changed_text(changed):
+    return ', '.join(changed[:10]) + (f' and {len(changed) - 10} more' if len(changed) > 10 else '')
 
 
 class Runner:
@@ -492,22 +764,6 @@ class Runner:
             self.status.update(changes)
             write_status(self.folder, self.status)
 
-    def command(self, agent, worktree, output):
-        section = self.config[agent]
-        if agent == 'claude':
-            extra = []
-            for item in self.config.get('extra_read_dirs') or []:
-                path = Path(item).expanduser()
-                path = path if path.is_absolute() else self.repo / path
-                if path.is_dir():
-                    extra += ['--add-dir', str(path.resolve())]
-            budget = self.config.get('max_budget_usd')
-            return (ar.claude_intake(section['model'], section.get('effort'), output='json') + extra
-                    + ['--tools', CLAUDE_TOOLS, '--strict-mcp-config'] + (['--max-budget-usd', str(budget)] if budget is not None else []))
-        if agent == 'antigravity':
-            return ar.antigravity_exec(worktree, model=section['model'], effort=section.get('effort'))
-        return ar.codex_exec(worktree, output, model=section['model'], effort=section.get('effort'))
-
     def started(self, pid):
         with self.lock:
             self.pids.add(pid)
@@ -523,73 +779,62 @@ class Runner:
             except (ProcessLookupError, PermissionError):
                 pass
 
-    def take_over(self, agent, round_no, result):
-        """The fallback in place of the second agent that hit a usage limit, recorded in the status; None when there is
-        none, it already took over or its client is not ready (then the run waits as before)."""
-        fallback = self.status.get('fallback')
-        if agent == 'claude' or not fallback or fallback == agent or self.status.get('switch'):
+    def take_over(self, agent, round_no, result, trigger):
+        """The next ready fallback after agent in the run's chain, in place of the second agent whose run ended on
+        trigger, recorded in the status; None for Claude Code, a trigger not in fallback_on, or when no fallback is left
+        or ready (then a limit waits and another error fails the run, as without one). An agent never comes back."""
+        chain = chain_of(self.status)
+        if agent == 'claude' or trigger not in triggers_of(self.status) or agent not in chain:
             return None
-        problems = client_problems(self.repo, fallback)
-        version = None
-        if not problems and fallback == 'antigravity':
-            try:
-                version = antigravity_version(self.repo, (fallback,))
-            except RunError as error:
-                problems = [str(error)]
-        with self.lock:
+        used, skipped = members(self.status), []
+        for candidate in chain[chain.index(agent) + 1:]:
+            if candidate in used:
+                continue
+            problems = client_problems(self.repo, candidate)
+            version = None
+            if not problems and candidate == 'antigravity':
+                try:
+                    version = antigravity_version(self.repo, (candidate,))
+                except RunError as error:
+                    problems = [str(error)]
             if problems:
-                self.status['fallback_skipped'] = f'round {round_no}: ' + '; '.join(problems)
-            else:
-                self.status.update(agents=['claude', fallback], switch={
-                    'from': agent, 'to': fallback, 'round': round_no, 'why': result.summary()})
+                skipped.append('; '.join(problems))
+                continue
+            with self.lock:
+                self.status.update(agents=['claude', candidate], switch=[*switches(self.status), {
+                    'from': agent, 'to': candidate, 'round': round_no, 'on': trigger, 'why': result.summary()}])
+                if skipped:
+                    self.status['fallback_skipped'] = f'round {round_no}: ' + '; '.join(skipped)
                 if version and version not in (known := self.status.get('agy_versions') or []):
                     self.status['agy_versions'] = [*known, version]
-            write_status(self.folder, self.status)
-        return None if problems else fallback
+                write_status(self.folder, self.status)
+            return candidate
+        if skipped:
+            self.save(fallback_skipped=f'round {round_no}: ' + '; '.join(skipped))
+        return None
 
     def run(self, agent, round_no, worktree):
         """One side's run of a round: returns the agent that answered, its answer and block, and the usage of each
-        agent that ran (the second agent and, after it hit a limit, the fallback)."""
+        agent that ran (the second agent and, after it failed on a trigger, each fallback that took over)."""
         text = prompt(self.folder, self.status, self.config, agent, round_no, worktree)
-        before = tree_state(worktree) if agent == 'antigravity' else None
         waits = retried = limit_waited = 0
         used = {}
         logs = self.folder / 'logs'
         while True:
             if self.stopping:
                 raise RunError(f'{agent}: stopped')
-            scratch = Path(tempfile.mkdtemp(prefix='cross-check-'))
-            output = scratch / 'final.md'
-            cwd, stdin = worktree, text
-            try:
-                if agent == 'antigravity':
-                    cwd, stdin = scratch / 'start', ar.antigravity_message(text)
-                    (cwd / '.agents/agents').mkdir(parents=True)
-                    (cwd / f'.agents/agents/{ar.ANTIGRAVITY_AGENT}.md').write_text(ar.ANTIGRAVITY_AGENT_FILE)
-                argv = self.command(agent, worktree, output)
-                attempt = waits + retried
-                log = logs / f"{round_no:02d}-{agent}{f'-{attempt}' if attempt else ''}.log"
-                begun = time.monotonic()
-                result = ar.run(argv, cwd=cwd, env_allowlist=self.config['env_allowlist'],
-                                timeout=self.config['timeout_seconds'], log_path=log, stdin_text=stdin,
-                                on_start=self.started)
-                used[agent] = combine(used.get(agent), run_usage(result, time.monotonic() - begun))
-                answer = (output.read_text() if agent == 'codex' and output.is_file() else
-                          str(ar.antigravity_result(result.stdout).get('response') or '') if agent == 'antigravity' else
-                          claude_answer(result.stdout))
-            finally:
-                shutil.rmtree(scratch, ignore_errors=True)
-            after = tree_state(worktree) if before is not None else None
-            if after != before:
-                changed = sorted(name for name in {*before, *after} if before.get(name) != after.get(name))
-                shown = ', '.join(changed[:10]) + (f' and {len(changed) - 10} more' if len(changed) > 10 else '')
-                raise RunError(f'{agent}, round {round_no}: the worktree changed during its run ({shown}); its answer is not '
-                               f'used (log {log})')
-            if result.error == 'limit' and not self.stopping and (fallback := self.take_over(agent, round_no, result)):
-                # At once, without waiting: the same round again with the fallback, which keeps the role to the end.
+            attempt = waits + retried
+            log = logs / f"{round_no:02d}-{agent}{f'-{attempt}' if attempt else ''}.log"
+            result, answer, spent, changed = launch(self.repo, self.config, agent, worktree, text, log, self.started)
+            used[agent] = combine(used.get(agent), spent)
+            if changed:
+                raise RunError(f'{agent}, round {round_no}: the worktree changed during its run ({changed_text(changed)}); '
+                               f'its answer is not used (log {log})')
+            trigger = TRIGGER_OF.get(result.error)
+            if trigger and not self.stopping and (fallback := self.take_over(agent, round_no, result, trigger)):
+                # At once, without waiting: the same round again with the fallback, which keeps the role from now on.
                 agent = fallback
                 text = prompt(self.folder, self.status, self.config, agent, round_no, worktree)
-                before = tree_state(worktree) if agent == 'antigravity' else None
                 waits = retried = limit_waited = 0
                 continue
             if result.error == 'limit' and waits < LIMIT_WAITS and not self.stopping:
@@ -645,7 +890,8 @@ def over_budget(stdout):
 
 def run_usage(result, seconds):
     """What one agent run used: its time, and what its client reports. steps: Claude Code's turns, the commands Codex
-    ran (from its --json events) or the tools Antigravity called. tokens are None when the client says nothing; only Claude Code gives a cost. Tokens by
+    ran (from its --json events) or the tools Antigravity or OpenCode called. tokens are None when the client says nothing;
+    only Claude Code and OpenCode give a cost. Tokens by
     kind as Claude Code counts them: input without the cached part, cache read, cache write, output (Codex's
     input_tokens include cached_input_tokens and cache_write_input_tokens, which Codex 0.171 reports)."""
     used = ar.usage(result) or {}
@@ -662,6 +908,16 @@ def run_usage(result, seconds):
         counts = counts if isinstance(counts, dict) else {}
         kinds = {kind: counts[kind] for kind in ('input_tokens', 'cache_read_tokens', 'output_tokens')
                  if isinstance(counts.get(kind), int)}
+    elif result.argv[0] == 'opencode':
+        steps = sum(ar.json_event(line).get('type') == 'tool_use' for line in result.stdout.splitlines())
+        found = [step['tokens'] for step in ar.opencode_steps(result.stdout) if isinstance(step.get('tokens'), dict)]
+        if found:
+            total = lambda key: sum(tokens.get(key) or 0 for tokens in found)
+            cache = lambda key: sum((tokens.get('cache') if isinstance(tokens.get('cache'), dict) else {}).get(key) or 0
+                                    for tokens in found)
+            # Reasoning is output the model is billed for.
+            kinds = {'input_tokens': total('input'), 'cache_read_tokens': cache('read'), 'cache_write_tokens': cache('write'),
+                     'output_tokens': total('output') + total('reasoning')}
     else:
         events = [ar.json_event(line) for line in result.stdout.splitlines()]
         steps = sum(action.get('tool') == 'shell' for event in events for action in ar.codex_actions(event))
@@ -707,7 +963,7 @@ def describe(used):
 
 def usage_table(status):
     """What each agent used over the whole run, as a Markdown table, and the run's time (the two sides of a round run
-    side by side, so a round takes as long as its slower side; a second agent and the fallback that took over from it
+    side by side, so a round takes as long as its slower side; a second agent and the fallbacks that took over from it
     run one after the other); [] before a round has finished."""
     rounds = status.get('usage') or {}
     totals = {}
@@ -731,8 +987,7 @@ def usage_table(status):
     elapsed = status.get('elapsed_seconds')
     rows.append(f"run time: {duration(wall)}, round{'s 0-' if last else ' '}{last}"
                 + (f'; from start to end {duration(elapsed)}' if elapsed is not None else ''))
-    if (line := switch_line(status)):
-        rows.append(line)
+    rows += switch_lines(status)
     for agent, seconds in sorted((status.get('waited_seconds') or {}).items()):
         rows.append(f'{NAMES[agent]} waited {duration(seconds)} for its usage limit')
     for agent in (a for a in members(status) if a in totals):
@@ -743,13 +998,12 @@ def usage_table(status):
     return rows
 
 
-def switch_line(status):
-    """From which round the fallback answered in the second agent's place and why, or None."""
-    switch = status.get('switch')
-    if not switch:
-        return None
-    return (f"fallback: {NAMES[switch['to']]} took over from {NAMES[switch['from']]} in round {switch['round']} and kept "
-            f"the second role to the end; why: {switch['why']}")
+def switch_lines(status):
+    """From which round each fallback answered in the second role and why, [] without a switch."""
+    moves = switches(status)
+    return [f"fallback: {NAMES[move['to']]} took over from {NAMES[move['from']]} in round {move['round']}"
+            f"{' and kept the second role to the end' if index == len(moves) - 1 else ''}; why: {move['why']}"
+            for index, move in enumerate(moves)]
 
 
 def points_table(status):
@@ -793,7 +1047,7 @@ def header(status, config, agent, round_no):
 def rounds(repo, folder, config, status, sleep=time.sleep):
     """Run the rounds left in a run, in a worktree removed at the end; returns the status."""
     # The run keeps its agents and their models and effort, also on resume after the settings changed.
-    config = {**config, **{agent: status[agent] for agent in (*members(status), status.get('fallback')) if agent in status}}
+    config = {**config, **{agent: status[agent] for agent in (*members(status), *fallbacks_of(status)) if agent in status}}
     base = worktrees_dir(repo, config)
     runner = Runner(repo, folder, config, status, sleep=sleep)
     patch = folder / 'changes.patch' if status['with_changes'] else None
@@ -812,7 +1066,7 @@ def rounds(repo, folder, config, status, sleep=time.sleep):
                     pid_started=process_started(os.getpid()))
         for round_no in range(status['completed_round'] + 1, status['rounds'] + 1):
             runner.save(current_round=round_no)
-            # The second agent of this round: after the fallback took over, the fallback.
+            # The second agent of this round: after a fallback took over, that fallback.
             agents = agents_of(status)
             with ThreadPoolExecutor(max_workers=len(agents)) as pool:
                 futures = [pool.submit(runner.run, agent, round_no, worktree) for agent in agents]
@@ -864,8 +1118,8 @@ def start(repo, config, task, name=None, max_rounds=None, with_changes=False, re
     if not task.strip():
         raise RunError('the task is empty')
     efforts = {a: e for a, e in (efforts or {}).items() if e is not None}
-    agents, fallback = pair(config), fallback_of(config)
-    taking_part = (*agents, *([fallback] if fallback else []))
+    agents, fallbacks = pair(config), fallbacks_of(config)
+    taking_part = (*agents, *fallbacks)
     if (absent := [a for a in efforts if a not in taking_part]):
         raise RunError(f"{', '.join(absent)}: not an agent of this run ({' and '.join(taking_part)})")
     config = {**config, **{a: {**config[a], 'effort': e} for a, e in efforts.items()}}
@@ -873,10 +1127,17 @@ def start(repo, config, task, name=None, max_rounds=None, with_changes=False, re
     if errors:
         raise RunError('; '.join(errors))
     switch = None
-    if fallback and (problems := client_problems(repo, agents[1])) and not client_problems(repo, fallback):
-        # The second agent's client cannot run here but the fallback's can: the fallback answers from round 0.
-        switch = {'from': agents[1], 'to': fallback, 'round': 0, 'why': '; '.join(problems)}
-        agents = ('claude', fallback)
+    if (problems := client_problems(repo, agents[1])):
+        # The second agent's client cannot run here (not installed, not logged in, too old): with not_ready in
+        # fallback_on the first fallback whose client can answers from round 0; otherwise the run does not start.
+        for candidate in fallbacks if 'not_ready' in triggers_of(config) else ():
+            if not (found := client_problems(repo, candidate)):
+                switch = {'from': agents[1], 'to': candidate, 'round': 0, 'on': 'not_ready', 'why': '; '.join(problems)}
+                agents = ('claude', candidate)
+                break
+            problems += found
+        if switch is None:
+            raise RunError('; '.join(problems))
     version = antigravity_version(repo, agents)
     sha = git(repo, 'rev-parse', '--verify', f'{ref or "HEAD"}^{{commit}}')
     reports = reports_dir(repo, config)
@@ -903,7 +1164,8 @@ def start(repo, config, task, name=None, max_rounds=None, with_changes=False, re
               'with_changes': with_changes, 'warnings': warnings, 'created': (now or datetime.now()).isoformat(
                   timespec='seconds'),
               'rounds': config['rounds'] if max_rounds is None else max_rounds, 'completed_round': -1,
-              'agents': list(agents), 'fallback': fallback, **({'switch': switch} if switch else {}),
+              'agents': list(agents), 'step': config.get('step') or DEFAULT_STEP, 'fallbacks': fallbacks,
+              'fallback_on': triggers_of(config), **({'switch': [switch]} if switch else {}),
               **{a: config[a] for a in taking_part}, 'status': 'starting', 'pid': os.getpid(),
               'pid_started': process_started(os.getpid()),
               **({'agy_versions': [version]} if version else {})}
@@ -914,7 +1176,7 @@ def start(repo, config, task, name=None, max_rounds=None, with_changes=False, re
     for warning in warnings:
         print(f'warning: {warning}', flush=True)
     if switch:
-        print(f"fallback: {fallback} from round 0, because {switch['why']}", flush=True)
+        print(f"fallback: {switch['to']} from round 0, because {switch['why']}", flush=True)
     return rounds(repo, folder, config, status, sleep=sleep)
 
 
@@ -968,12 +1230,11 @@ def summary(status):
         lines.append(f"running: round {status['current_round']}")
     for agent, until in (status.get('waiting') or {}).items():
         lines.append(f'waiting: {agent} for its usage limit until {until}')
-    if status.get('fallback') and not status.get('switch'):
-        lines.append(f"fallback: {status['fallback']} if {agents_of(status)[1]} hits its usage limit")
-    if (line := switch_line(status)):
-        lines.append(line)
+    if (left := fallbacks_left(status)):
+        lines.append(f"fallback: {', then '.join(left)} if {agents_of(status)[1]} {when_text(triggers_of(status))}")
+    lines += switch_lines(status)
     if status.get('fallback_skipped'):
-        lines.append(f"fallback not ready, waited instead: {status['fallback_skipped']}")
+        lines.append(f"fallback not ready, skipped: {status['fallback_skipped']}")
     if status.get('error'):
         lines.append(f"error: {status['error']}")
     if status['completed_round'] >= 0:
@@ -993,25 +1254,106 @@ def summary(status):
     return '\n'.join(lines)
 
 
-def check(repo, second=None, fallback=None):
+def check(repo, second=None, fallback=None, step=None):
     """Why the full mode cannot run here, or [] when it can. A second agent whose client cannot run does not count when
-    the fallback's can: start then runs the fallback from round 0."""
+    a fallback's can and `fallback_on` has not_ready: start then runs that fallback from round 0."""
     problems = []
     if git(repo, 'rev-parse', '--is-inside-work-tree', check=False) != 'true':
         return ['not a Git repository']
     config = {'second': second}
     try:
-        config = load_config(repo, second, fallback)
+        config = load_config(repo, second, fallback, step)
     except RunError as error:
         problems.append(str(error))
     # With unreadable settings and no choice, the second agent is not known.
     readable = not problems
     for name in pair(config) if readable or second else ('claude',):
         found = client_problems(repo, name)
-        if found and name != 'claude' and readable and (spare := fallback_of(config)) and not client_problems(repo, spare):
+        if (found and name != 'claude' and readable and 'not_ready' in triggers_of(config)
+                and any(not client_problems(repo, spare) for spare in fallbacks_of(config))):
             continue
         problems += found
     return problems
+
+
+def fallback_list(value):
+    """--fallback: 'none' or a comma list of agents, checked by load_config."""
+    names = [name.strip() for name in value.split(',') if name.strip()]
+    if value != 'none' and (not names or any(name not in SECONDS for name in names)):
+        raise argparse.ArgumentTypeError(f"'none' or a comma list of {', '.join(SECONDS)}")
+    return value
+
+
+def review(repo, config, brief, output, ref=None, with_changes=False, now=None):
+    """One read-only answer to brief from the first agent of the step's chain (config['chain']) whose client is ready,
+    in a temporary worktree of ref (HEAD, with the uncommitted changes of tracked files when with_changes), written to
+    output; logs go to the folder <output stem>-logs next to it. An agent whose run ends on a trigger of fallback_on
+    hands over to the next; no usage limit is waited for. Returns {'agent', 'answered', 'tried', 'usage'}: answered
+    False when the chain reached a `subagent:NAME` entry (agent), which the session then runs."""
+    if not brief.strip():
+        raise RunError('the brief is empty')
+    if with_changes and ref:
+        raise RunError('--with-changes applies to HEAD only, not to --ref')
+    triggers, tried = triggers_of(config), []
+    sha = git(repo, 'rev-parse', '--verify', f'{ref or "HEAD"}^{{commit}}')
+    output = Path(output).resolve()
+    logs = output.parent / f'{output.stem}-logs'
+    base, worktree = worktrees_dir(repo, config), None
+    name = review_name(now)
+    scratch = Path(tempfile.mkdtemp(prefix='cross-check-review-'))
+    patch = None
+    if with_changes:
+        found = subprocess.run(['git', '-C', str(repo), 'diff', 'HEAD', '--binary'], capture_output=True)
+        if found.returncode:
+            raise RunError(f'git diff HEAD --binary: {found.stderr.decode(errors="replace").strip()}')
+        patch = scratch / 'changes.patch'
+        patch.write_bytes(found.stdout)
+    try:
+        for entry in config['chain']:
+            if SUBAGENT.fullmatch(entry):
+                return {'agent': entry.partition(':')[2], 'answered': False, 'tried': tried, 'usage': None}
+            problems = client_problems(repo, entry)
+            if not problems and entry == 'antigravity':
+                try:
+                    antigravity_version(repo, (entry,))
+                except RunError as error:
+                    problems = [str(error)]
+            if problems:
+                tried.append(f"{entry}: not ready: {'; '.join(problems)}")
+                if 'not_ready' not in triggers:
+                    raise RunError('; '.join(tried))
+                continue
+            if worktree is None:
+                worktree = add_worktree(repo, base, name, sha, patch)
+            values = {'AGENT': NAMES[entry], 'SHA': sha, 'LANGUAGE': config.get('language') or 'English',
+                      'FOLDER': f'The folder {worktree}' if entry in APART else 'Your working folder',
+                      'ACCESS': access(worktree, entry) if entry in APART else '', 'TASK': brief.rstrip(),
+                      'CHANGES': 'with the uncommitted changes of tracked files applied' if with_changes else 'as committed'}
+            log = logs / f'{entry}.log'
+            result, answer, used, changed = launch(repo, config, entry, worktree, fill(
+                (TEMPLATES / 'review.md').read_text(), values), log)
+            if changed:
+                raise RunError(f'{entry}: the worktree changed during its run ({changed_text(changed)}); its answer is '
+                               f'not used (log {log})')
+            if not result.error and not answer.strip():
+                tried.append(f'{entry}: an empty answer (log {log})')
+                continue
+            if result.error:
+                tried.append(f'{entry}: {result.summary()} (log {log})')
+                if TRIGGER_OF.get(result.error) in triggers:
+                    continue
+                raise RunError('; '.join(tried))
+            section = config[entry]
+            atomic_bytes(output, (f"<!-- review by {entry}, model {section['model']}, effort "
+                                  f"{section.get('effort') or 'default'}, commit {sha}"
+                                  f"{', with uncommitted changes' if with_changes else ''} -->\n\n"
+                                  + answer.strip() + '\n').encode(), 0o644)
+            return {'agent': entry, 'answered': True, 'tried': tried, 'usage': used}
+        raise RunError(f"no agent of step {config.get('step')} answered: " + ('; '.join(tried) or 'none is named'))
+    finally:
+        if worktree is not None:
+            remove_worktree(repo, base, worktree)
+        shutil.rmtree(scratch, ignore_errors=True)
 
 
 def login_warning(repo, config, now=None):
@@ -1041,7 +1383,8 @@ def main(argv=None):
     begin.add_argument('--rounds', type=int)
     begin.add_argument('--with-changes', action='store_true')
     begin.add_argument('--ref')
-    begin.add_argument('--effort', help='effort of both agents and the fallback for this run (default: config/cross-check.json)')
+    begin.add_argument('--effort', help='effort of both agents and the fallbacks for this run, OpenCode excepted (its '
+                                        'effort is a model variant: --opencode-effort; default: the settings)')
     for agent in AGENTS:
         begin.add_argument(f'--{agent}-effort', help=f'effort of {agent} for this run (overrides --effort)')
     again = sub.add_parser('resume', help='continue a run from its last finished round')
@@ -1050,41 +1393,68 @@ def main(argv=None):
     show.add_argument('run', nargs='?')
     sub.add_parser('clean', help='remove leftover worktrees of this project')
     ready = sub.add_parser('check', help='exit 0 when the full mode can run here')
-    for command in (begin, ready):
-        command.add_argument('--second', choices=SECONDS, help='the second agent (default: config/cross-check.json, else codex)')
-        command.add_argument('--fallback', choices=(*SECONDS, 'none'),
-                             help='the agent that takes over at once when the second agent hits its usage limit '
-                                  '(default: config/cross-check.json, else none)')
+    one = sub.add_parser('review', help=f'one read-only answer of the first ready agent of a step (default {REVIEW_STEP}); '
+                                        f'the brief comes on stdin or from --task-file; exit {USE_SUBAGENT}: run the '
+                                        'subagent it names')
+    one.add_argument('--output', required=True, help='the file the answer is written to')
+    one.add_argument('--task-file')
+    one.add_argument('--ref')
+    one.add_argument('--with-changes', action='store_true')
+    for command in (begin, ready, one):
+        command.add_argument('--step', help=f'the step of {AGENTS_CONFIG} that names the second agent and its fallbacks '
+                                            f'(default {DEFAULT_STEP}, for review {REVIEW_STEP})')
+        command.add_argument('--second', choices=SECONDS, help="the second agent (default: the step's agent)")
+        command.add_argument('--fallback', type=fallback_list,
+                             help='the agents that take over in this order, comma separated, or none '
+                                  "(default: the step's fallbacks)")
     args = parser.parse_args(argv)
     repo = ROOT
     try:
+        if args.command == 'review':
+            config = load_config(repo, args.second, args.fallback, args.step, review=True)
+            brief = Path(args.task_file).read_text() if args.task_file else sys.stdin.read()
+            found = review(repo, config, brief, args.output, args.ref, args.with_changes)
+            print('\n'.join(f'skipped {line}' for line in found['tried']))
+            if not found['answered']:
+                print(f"review: no external agent of step {config['step']} answered; run the subagent {found['agent']}")
+                return USE_SUBAGENT
+            print(f"review: {found['agent']} ({NAMES[found['agent']]}) answered in {Path(args.output).resolve()}; "
+                  f"{describe(found['usage'])}")
+            return 0
         if args.command == 'check':
-            problems = check(repo, args.second, args.fallback)
+            problems = check(repo, args.second, args.fallback, args.step)
             if problems:
                 print('\n'.join(problems))
                 return 1
-            config = load_config(repo, args.second, args.fallback)
+            config = load_config(repo, args.second, args.fallback, args.step)
             print('full mode: ready', f"rounds: {config['rounds']}", sep='\n')
-            second, fallback = pair(config)[1], fallback_of(config)
-            for agent in (*pair(config), *([fallback] if fallback else [])):
+            second, fallbacks = pair(config)[1], fallbacks_of(config)
+            for agent in (*pair(config), *fallbacks):
                 ready = ('' if agent == 'claude' else
                          f"; {'not ready: ' + '; '.join(found) if (found := client_problems(repo, agent)) else 'ready'}")
-                print(f"{'fallback ' if agent == fallback else ''}{agent}: {NAMES[agent]}, model {config[agent]['model']}, "
+                print(f"{'fallback ' if agent in fallbacks else ''}{agent}: {NAMES[agent]}, model {config[agent]['model']}, "
                       f"effort {config[agent].get('effort') or 'default'}"
                       + (f", at most ${config['max_budget_usd']} per round"
                          if agent == 'claude' and config.get('max_budget_usd') is not None else '') + ready)
-            if fallback and client_problems(repo, second):
-                print(f'start uses the fallback {fallback} from round 0')
-            elif fallback:
-                print(f'fallback: {fallback} takes over at once if {second} hits its usage limit')
+            spare = next((name for name in fallbacks if not client_problems(repo, name)), None)
+            if fallbacks and client_problems(repo, second) and 'not_ready' in triggers_of(config) and spare:
+                print(f'start uses the fallback {spare} from round 0')
+            elif fallbacks:
+                print(f"fallback: {', then '.join(fallbacks)} take{'s' if len(fallbacks) == 1 else ''} over at once, in "
+                      f'this order, if {second} {when_text(triggers_of(config))}')
+            print(f"step: {config['step']} of {AGENTS_CONFIG if (repo / AGENTS_CONFIG).is_file() else CONFIG}")
             if (warning := login_warning(repo, config)):
                 print(warning)
             return 0
-        config = load_config(repo, getattr(args, 'second', None), getattr(args, 'fallback', None))
+        # resume, status and clean take the agents of each run from its status.json, not from the current step.
+        config = load_config(repo, getattr(args, 'second', None), getattr(args, 'fallback', None),
+                             getattr(args, 'step', None), settings_only=args.command != 'start')
         if args.command == 'start':
             task = Path(args.task_file).read_text() if args.task_file else sys.stdin.read()
-            efforts = {a: getattr(args, f'{a}_effort') or (args.effort if a in (*pair(config), fallback_of(config)) else None)
-                       for a in AGENTS}
+            # --effort leaves OpenCode out: its effort is a variant of its model (provider/model#variant), whose names
+            # depend on the model, so only --opencode-effort sets one.
+            efforts = {a: getattr(args, f'{a}_effort') or (args.effort if a != 'opencode' and a in (
+                *pair(config), *fallbacks_of(config)) else None) for a in AGENTS}
             status = start(repo, config, task, args.name, args.rounds, args.with_changes, args.ref, efforts)
         elif args.command == 'resume':
             status = resume(repo, config, args.run)
