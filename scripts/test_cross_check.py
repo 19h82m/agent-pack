@@ -42,6 +42,10 @@ if sys.argv[1:] in (['auth', 'status'], ['login', 'status']):
         print(json.dumps({'loggedIn': logged_in, **({'loginExpiresAt': ends} if ends else {})}))
         sys.exit(0 if logged_in else 1)
     print('Logged in using ChatGPT' if logged_in else 'Not logged in'); sys.exit(0 if logged_in else 1)
+if name == 'opencode' and sys.argv[1:2] == ['models']:
+    # As `opencode models` lists them; the file models replaces the list.
+    print((here / 'models').read_text() if (here / 'models').exists() else
+          'ollama/qwen3.5:2b\nopencode/a-free\nopencode/paid\nopencode/b-free', end='\n'); sys.exit(0)
 # The session a run continues (each client's flag), and whether this client lost its sessions.
 flag = {'claude': '--resume', 'codex': 'resume', 'opencode': '--session', 'agy': '--conversation'}[name]
 resumed = sys.argv[sys.argv.index(flag) + 1] if flag in sys.argv else None
@@ -871,7 +875,7 @@ class CheckOutputTests(unittest.TestCase):
     def test_ready_names_the_rounds_models_and_effort(self):
         out = io.StringIO()
         with patch.object(cc, 'check', return_value=[]), patch.object(cc, 'login_warning', return_value=None), \
-                contextlib.redirect_stdout(out):
+                patch.object(cc.ar, 'opencode_models', return_value=[]), contextlib.redirect_stdout(out):
             self.assertEqual(cc.main(['check']), 0)
         config = cc.load_config(cc.ROOT)
         lines = out.getvalue().splitlines()
@@ -1523,6 +1527,81 @@ class ChainTests(CrossCheckTestCase):
         self.assertEqual((status['status'], self.slept), ('done', [120]))
 
 
+class FreeModelTests(CrossCheckTestCase):
+    """OpenCode's auto-free: the free models `opencode models` lists, in order, the next after a limit or refused model."""
+    def setUp(self):
+        super().setUp()
+        self.config.update(second='opencode', fallbacks=['antigravity'], fallback_on=list(cc.TRIGGERS),
+                           opencode={'model': 'auto-free', 'effort': None})
+
+    def models(self):
+        return [c['argv'][c['argv'].index('-m') + 1] for c in self.calls('opencode')]
+
+    def test_the_first_free_model_answers(self):
+        status = self.start(max_rounds=0)
+        self.assertEqual((status['status'], self.models()), ('done', ['opencode/a-free']))
+        self.assertEqual(status['free_models'], [{'round': 0, 'model': 'opencode/a-free', 'skipped': []}])
+        self.assertIn('opencode free model, round 0: opencode/a-free answered', cc.summary(status))
+
+    def test_a_limit_or_a_refused_model_goes_on_to_the_next_free_model(self):
+        for step in ('limit', 'model'):
+            with self.subTest(step=step):
+                (self.bin / 'calls.log').unlink(missing_ok=True)
+                self.behave(opencode=[step, 'ok'])
+                status = self.start(max_rounds=0)
+                self.assertEqual((status['status'], status['agents'][1], self.slept), ('done', 'opencode', []))
+                self.assertEqual(self.models(), ['opencode/a-free', 'opencode/b-free'])
+                entry = status['free_models'][0]
+                self.assertEqual((entry['model'], [s['model'] for s in entry['skipped']]),
+                                 ('opencode/b-free', ['opencode/a-free']))
+                self.assertIn('opencode free model, round 0: opencode/b-free answered; skipped opencode/a-free: opencode',
+                              cc.summary(status))
+                self.assertTrue((Path(status['folder']) / 'logs' / '00-opencode-free1.log').is_file())
+
+    def test_when_every_free_model_fails_the_agent_fallback_takes_over(self):
+        self.behave(opencode=['limit', 'model'])
+        status = self.start(max_rounds=0)
+        self.assertEqual((status['status'], status['agents'][1], status['switch'][0]['on']),
+                         ('done', 'antigravity', 'model'))
+        self.assertEqual(self.models(), ['opencode/a-free', 'opencode/b-free'])
+        entry = status['free_models'][0]
+        self.assertEqual((entry['model'], [s['model'] for s in entry['skipped']]),
+                         (None, ['opencode/a-free', 'opencode/b-free']))
+        self.assertIn('opencode free model, round 0: none answered', cc.summary(status))
+
+    def test_no_free_model_hands_over_without_a_run(self):
+        (self.bin / 'models').write_text('opencode/paid\n')
+        status = self.start(max_rounds=0)
+        self.assertEqual((status['status'], status['agents'][1], self.calls('opencode')), ('done', 'antigravity', []))
+        self.assertIn(cc.NO_FREE_MODEL, status['switch'][0]['why'])
+
+    def test_a_named_model_runs_once_as_before(self):
+        self.config.update(opencode={'model': 'opencode/paid', 'effort': None}, fallbacks=[])
+        self.behave(opencode=['model', 'ok'])
+        status = self.start(max_rounds=0)
+        self.assertEqual((status['status'], self.models()), ('failed', ['opencode/paid']))
+        self.assertNotIn('free_models', status)
+
+    def test_auto_free_takes_no_effort(self):
+        with self.assertRaisesRegex(cc.RunError, 'opencode effort: OpenCode takes an effort only with a named model'):
+            self.start(max_rounds=0, efforts={'opencode': 'high'})
+
+    def test_check_prints_the_free_list(self):
+        (self.repo / 'config').mkdir()
+        (self.repo / cc.CONFIG).write_text(json.dumps(self.config))
+        (self.repo / cc.AGENTS_CONFIG).write_text((cc.ROOT / 'templates/agents.json').read_text())
+        for listing, expected in (('opencode/big-pickle\nopencode/paid\nopencode/x-free\n',
+                                   '  free models, in this order: opencode/big-pickle, opencode/x-free'),
+                                  ('opencode/paid\n', f'  {cc.NO_FREE_MODEL}')):
+            (self.bin / 'models').write_text(listing)
+            out = io.StringIO()
+            with patch.object(cc, 'ROOT', self.repo), patch.object(cc, 'login_warning', return_value=None), \
+                    contextlib.redirect_stdout(out):
+                self.assertEqual(cc.main(['check']), 0, out.getvalue())
+            self.assertIn(f'fallback opencode: OpenCode, model auto-free, effort default; ready\n{expected}\n',
+                          out.getvalue())
+
+
 class ReviewTests(CrossCheckTestCase):
     """review: one read-only answer of the first ready agent of a step, else the subagent it ends in (exit 3)."""
     def setUp(self):
@@ -1567,12 +1646,15 @@ class ReviewTests(CrossCheckTestCase):
         self.assertIn('skipped codex: codex hit a usage or rate limit', out)
         self.assertIn('skipped antigravity: agy exited', out)
         self.assertIn('review: opencode (OpenCode) answered', out)
+        self.assertTrue(self.output.read_text().startswith('<!-- review by opencode, model auto-free (opencode/a-free)'))
         self.assertEqual(self.slept, [])
         self.assertIn('The folder', self.calls('opencode')[0]['stdin'])
-        self.behave(codex=['model'], agy=['limit'], opencode=['error'])
+        self.behave(codex=['model'], agy=['limit'], opencode=['limit', 'model'])
         self.output.unlink()
         code, out = self.main()
         self.assertEqual(code, cc.USE_SUBAGENT, out)
+        self.assertIn('skipped opencode free model opencode/a-free: opencode hit a usage or rate limit', out)
+        self.assertIn('skipped opencode free model opencode/b-free: opencode exited 1', out)
         self.assertIn('run the subagent reviewer', out)
         self.assertFalse(self.output.exists())
 

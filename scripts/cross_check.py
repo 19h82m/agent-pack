@@ -103,6 +103,7 @@ LIMIT_WAITS = 5
 MAX_LIMIT_WAIT = 7200
 # How long a run waits for another run of the same repository to finish adding or removing its worktree.
 WORKTREE_LOCK_WAIT = 300
+NO_FREE_MODEL = 'no free model available (opencode models lists none)'
 STATUS_BLOCK = re.compile(r'```cross-check-status\s*\n(.*?)\n```', re.S)
 TRANSLIT = {'а': 'a', 'б': 'b', 'в': 'v', 'г': 'g', 'д': 'd', 'е': 'e', 'ж': 'zh', 'з': 'z', 'и': 'i', 'й': 'y',
             'к': 'k', 'л': 'l', 'м': 'm', 'н': 'n', 'о': 'o', 'п': 'p', 'р': 'r', 'с': 's', 'т': 't', 'у': 'u',
@@ -726,10 +727,11 @@ def fill(template, values):
 # Agent runs
 
 
-def command(repo, config, agent, worktree, output, prompt_file=None, session=None, keep=False):
+def command(repo, config, agent, worktree, output, prompt_file=None, session=None, keep=False, model=None):
     """The argument list of one read-only run of agent on worktree; session: continue that session of the agent, with
-    the same restrictions; keep: save a new session, so later rounds can continue it (Codex's --ephemeral otherwise)."""
-    section = config[agent]
+    the same restrictions; keep: save a new session, so later rounds can continue it (Codex's --ephemeral otherwise);
+    model: in place of the settings' one (the free model OpenCode's auto-free tries)."""
+    section = {**config[agent], **({'model': model} if model else {})}
     if agent == 'claude':
         extra = []
         for item in config.get('extra_read_dirs') or []:
@@ -769,11 +771,27 @@ def launch(repo, config, agent, worktree, text, log, on_start=None, session=None
             prompt_file.write_text(text)
             (scratch / 'config').mkdir()
             extra = ar.opencode_env(worktree, scratch / 'config')
-        argv = command(repo, config, agent, worktree, output, prompt_file, session, keep)
-        begun = time.monotonic()
-        result = ar.run(argv, cwd=cwd, env_allowlist=config['env_allowlist'], timeout=config['timeout_seconds'],
-                        log_path=log, stdin_text=stdin, on_start=on_start, env_extra=extra)
-        used = run_usage(result, time.monotonic() - begun)
+        # OpenCode's auto-free: the free models in their order, the next one after a refused model or a limit. A run
+        # that continues a session continues it with the next model too.
+        free = agent == 'opencode' and config[agent]['model'] == ar.AUTO_FREE
+        models, skipped, used = ar.opencode_models(config['env_allowlist']) if free else [None], [], None
+        if not models:
+            result = ar.Result(['opencode', 'models'], None, 'model', '', NO_FREE_MODEL, skipped=skipped)
+            atomic_bytes(Path(log), f'$ opencode models\n{NO_FREE_MODEL}\n'.encode(), 0o600)
+            used = run_usage(result, 0)
+        for index, model in enumerate(models):
+            argv = command(repo, config, agent, worktree, output, prompt_file, session, keep, model)
+            begun = time.monotonic()
+            result = ar.run(argv, cwd=cwd, env_allowlist=config['env_allowlist'], timeout=config['timeout_seconds'],
+                            log_path=Path(log).with_name(f'{Path(log).stem}-free{index}.log') if index else log,
+                            stdin_text=stdin, on_start=on_start, env_extra=extra)
+            used = combine(used, run_usage(result, time.monotonic() - begun))
+            if free:
+                result.model, result.skipped = model, skipped
+                if TRIGGER_OF.get(result.error) in ('limit', 'model'):
+                    skipped.append({'model': model, 'why': result.summary()})
+                    continue
+            break
         answer = (output.read_text() if agent == 'codex' and output.is_file() else
                   str(ar.antigravity_result(result.stdout).get('response') or '') if agent == 'antigravity' else
                   ar.opencode_text(result.stdout) if agent == 'opencode' else claude_answer(result.stdout))
@@ -863,6 +881,15 @@ class Runner:
             return None
         return session
 
+    def free_model(self, round_no, result):
+        """Record which free model an OpenCode run with auto-free answered with (None when none did) and the ones it
+        skipped, with why."""
+        with self.lock:
+            self.status.setdefault('free_models', []).append({
+                'round': round_no, 'model': None if result.error else result.model,
+                'skipped': [dict(entry) for entry in result.skipped]})
+            write_status(self.folder, self.status)
+
     def fresh(self, agent, round_no, why):
         """Record that agent's session could not be continued in this round, which then starts a new one."""
         with self.lock:
@@ -910,6 +937,8 @@ class Runner:
             log = logs / f"{round_no:02d}-{agent}{f'-{attempt}' if attempt else ''}.log"
             result, answer, spent, changed = launch(self.repo, self.config, agent, worktree, text, log, self.started,
                                                     session, keep)
+            if result.model or result.skipped:
+                self.free_model(round_no, result)
             found = ar.session_id(result.argv[0], result.stdout) if keep else None
             spent, totals = self.own_usage(agent, spent, baseline, not result.error and not changed)
             if found and totals:
@@ -1355,6 +1384,10 @@ def summary(status):
         lines.append(f"error: {status['error']}")
     lines += [f"session: {move['agent']} started a new session in round {move['round']}; why: {move['why']}"
               for move in status.get('session_fallback') or []]
+    lines += [f"opencode free model, round {entry['round']}: "
+              + (f"{entry['model']} answered" if entry['model'] else 'none answered')
+              + ''.join(f"; skipped {skip['model']}: {skip['why']}" for skip in entry['skipped'])
+              for entry in status.get('free_models') or []]
     if status['completed_round'] >= 0:
         last = status['completed_round']
         lines.append('last results: ' + ', '.join(str(folder / result_name(last, writer(status, last, a)))
@@ -1453,6 +1486,7 @@ def review(repo, config, brief, output, ref=None, with_changes=False, now=None):
             if changed:
                 raise RunError(f'{entry}: the worktree changed during its run ({changed_text(changed)}); its answer is '
                                f'not used (log {log})')
+            tried += [f"{entry} free model {skip['model']}: {skip['why']}" for skip in result.skipped]
             if not result.error and not answer.strip():
                 tried.append(f'{entry}: an empty answer (log {log})')
                 continue
@@ -1462,7 +1496,8 @@ def review(repo, config, brief, output, ref=None, with_changes=False, now=None):
                     continue
                 raise RunError('; '.join(tried))
             section = config[entry]
-            atomic_bytes(output, (f"<!-- review by {entry}, model {section['model']}, effort "
+            model = f"{section['model']} ({result.model})" if result.model else section['model']
+            atomic_bytes(output, (f"<!-- review by {entry}, model {model}, effort "
                                   f"{section.get('effort') or 'default'}, commit {sha}"
                                   f"{', with uncommitted changes' if with_changes else ''} -->\n\n"
                                   + answer.strip() + '\n').encode(), 0o644)
@@ -1554,6 +1589,9 @@ def main(argv=None):
                       f"effort {config[agent].get('effort') or 'default'}"
                       + (f", at most ${config['max_budget_usd']} per round"
                          if agent == 'claude' and config.get('max_budget_usd') is not None else '') + ready)
+                if agent == 'opencode' and config[agent]['model'] == ar.AUTO_FREE:
+                    free = ar.opencode_models(config['env_allowlist'])
+                    print(f"  free models, in this order: {', '.join(free)}" if free else f'  {NO_FREE_MODEL}')
             spare = next((name for name in fallbacks if not client_problems(repo, name)), None)
             if fallbacks and client_problems(repo, second) and 'not_ready' in triggers_of(config) and spare:
                 print(f'start uses the fallback {spare} from round 0')

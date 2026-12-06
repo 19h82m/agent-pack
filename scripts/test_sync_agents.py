@@ -244,6 +244,45 @@ class PackTests(unittest.TestCase):
                 sa.sync_pack(self.root)
             self.assertFalse((self.root / '.codex').exists())
 
+    def test_each_client_gets_only_its_own_subagent_model(self):
+        models = {'claude': {'model': 'claude-x-1', 'effort': 'high'}, 'codex': {'model': 'gpt-x-2', 'effort': 'minimal'}}
+        self.configure({'agents': {'reviewer': {'description': 'Review', 'prompt': 'Find bugs.', 'models': models},
+                                   'runner': {'description': 'Run', 'prompt': 'Run.',
+                                              'models': {'codex': {'model': 'gpt-x-2'}}}}})
+        sa.sync_pack(self.root)
+        claude = (self.root / '.claude/agents/reviewer.md').read_text()
+        self.assertIn('\ndescription: "Review"\nmodel: claude-x-1\neffort: high\n---\n', claude)
+        codex = tomllib.loads((self.root / '.codex/agents/reviewer.toml').read_text())
+        self.assertEqual((codex['model'], codex['model_reasoning_effort']), ('gpt-x-2', 'minimal'))
+        self.assertEqual(set(tomllib.loads((self.root / '.codex/agents/runner.toml').read_text())),
+                         {'name', 'description', 'model', 'developer_instructions'})
+        self.assertNotIn('model', (self.root / '.claude/agents/runner.md').read_text())
+        # No client file names another client's model, and OpenCode and Antigravity name none.
+        for path, own in (('.claude/agents/reviewer.md', 'claude-x-1'), ('.codex/agents/reviewer.toml', 'gpt-x-2'),
+                          ('.opencode/agents/reviewer.md', None), ('.agents/agents/reviewer.md', None),
+                          ('.claude/agents/runner.md', None), ('.opencode/agents/runner.md', None),
+                          ('.agents/agents/runner.md', None)):
+            text = (self.root / path).read_text()
+            for model in ('claude-x-1', 'gpt-x-2'):
+                self.assertEqual(model in text, model == own, f'{path}: {model}')
+            self.assertEqual('model' in text.replace('model-invocation', ''), own is not None, path)
+
+    def test_subagent_models_are_checked_strictly(self):
+        for models, message in (({'antigravity': {'model': 'gemini-4-neon'}}, 'agy 1.5.25 agent files have no effort'),
+                                ({'opencode': {'model': 'opencode/big-pickle'}}, "OpenCode subagents use the session"),
+                                ({'gemini': {'model': 'x'}}, 'unknown client'),
+                                ({'claude': {'model': 'x', 'temperature': 1}}, 'effort optional'),
+                                ({'claude': {'effort': 'medium'}}, 'effort optional'),
+                                ({'claude': {'model': 'x\ny: z'}}, 'one model id'),
+                                ({'claude': {'model': 'x', 'effort': 'minimal'}}, 'effort is one of low'),
+                                ({'codex': {'model': 'x', 'effort': 'max'}}, 'effort is one of minimal'),
+                                ('claude-x', 'models maps')):
+            with self.subTest(models=models):
+                self.configure({'agents': {'reviewer': {'description': 'Review', 'prompt': 'Find.', 'models': models}}})
+                with self.assertRaisesRegex(ValueError, message):
+                    sa.sync_pack(self.root)
+                self.assertFalse((self.root / '.claude/agents/reviewer.md').exists())
+
     def test_readonly_must_be_boolean(self):
         self.configure({'agents': {'reviewer': {'description': 'Review', 'prompt': 'Find bugs.', 'readonly': 'yes'}}})
         with self.assertRaisesRegex(ValueError, 'readonly'):
@@ -496,6 +535,10 @@ class PackTests(unittest.TestCase):
             self.assertEqual('action: edit' in opencode, readonly, name)
             self.assertEqual('inheritMcp: false' in antigravity, readonly, name)
             self.assertEqual('write_file' in antigravity, not readonly, name)
+            # Explicit defaults (user decision 2026-12-06), each only in its own client's file.
+            self.assertIn('\nmodel: claude-opus-5-5\neffort: medium\n', claude)
+            self.assertEqual((codex['model'], codex['model_reasoning_effort']), ('gpt-6.2-sol', 'medium'))
+            self.assertNotIn('model:', opencode + antigravity)
         implementer = prompts['task-implementer']
         for phrase in ('STATUS: NEEDS_DECISION', 'git checkout --', 'git apply', 'Never use git stash', 'test_lock',
                        'Never push'):

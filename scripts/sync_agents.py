@@ -34,6 +34,18 @@ READONLY_SHELL_ASK = ("*>*", "*--ou*")
 # and without run_command it can neither search nor list, so a readonly agent keeps it and only loses the writing tools.
 ANTIGRAVITY_TOOLS = ("read_file", "edit_file", "write_file", "run_command", "manage_task", "search_web")
 ANTIGRAVITY_READONLY = ("read_file", "run_command", "manage_task")
+# The clients whose agent files take a subagent's `models` entry, with the efforts each takes: Claude Code's model and
+# effort frontmatter, Codex's model and model_reasoning_effort keys. agy 1.5.25 drops an agent whose file names a model
+# (probed 2026-12-07) and has no effort field; OpenCode subagents keep the session's model.
+AGENT_EFFORTS = {"claude": ("low", "medium", "high", "xhigh", "max"),
+                 "codex": ("minimal", "low", "medium", "high", "xhigh")}
+UNSUPPORTED_MODELS = {
+    "antigravity": "agy 1.5.25 agent files have no effort field and an agent file naming a model does not load; agy's "
+                   "model and effort come from clients.antigravity of config/agents.json, passed as --model and "
+                   "--effort where the pack starts agy",
+    "opencode": "OpenCode subagents use the session's model; cross-check's OpenCode model is clients.opencode of "
+                "config/agents.json"}
+MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@-]*")
 # The generated files with one fixed name; the others match MANAGED.
 CONFIGS = (".mcp.json", ".codex/config.toml", "opencode.json", ".agents/mcp_config.json")
 MANAGED = re.compile(r"(?:\.claude/agents/[a-z][a-z0-9-]*\.md|\.opencode/agents/[a-z][a-z0-9-]*\.md|\.codex/agents/[a-z][a-z0-9-]*\.toml"
@@ -265,6 +277,25 @@ def rule_links(root):
     return links
 
 
+def agent_models(name, models):
+    """A subagent's `models`: {client: {"model", optional "effort"}} for the clients of AGENT_EFFORTS, each written only
+    into that client's agent file, model first."""
+    if not isinstance(models, dict):
+        raise ValueError(f"{name}: models maps {', '.join(AGENT_EFFORTS)} to {{\"model\", \"effort\"}}")
+    for client, entry in models.items():
+        if client in UNSUPPORTED_MODELS:
+            raise ValueError(f"{name}: models.{client} is not supported: {UNSUPPORTED_MODELS[client]}")
+        if client not in AGENT_EFFORTS:
+            raise ValueError(f"{name}: models.{client}: unknown client; models takes {', '.join(AGENT_EFFORTS)}")
+        if not isinstance(entry, dict) or set(entry) - {"model", "effort"} or "model" not in entry:
+            raise ValueError(f"{name}: models.{client} is {{\"model\": ID, \"effort\": LEVEL}}, effort optional")
+        if not isinstance(entry["model"], str) or not MODEL_ID.fullmatch(entry["model"]):
+            raise ValueError(f"{name}: models.{client}.model is one model id")
+        if "effort" in entry and entry["effort"] not in AGENT_EFFORTS[client]:
+            raise ValueError(f"{name}: models.{client}.effort is one of {', '.join(AGENT_EFFORTS[client])}")
+    return {client: {key: entry[key] for key in ("model", "effort") if key in entry} for client, entry in models.items()}
+
+
 def desired(root):
     config = json.loads((root / "config/agent-pack.json").read_text())
     if not isinstance(config, dict):
@@ -289,13 +320,15 @@ def desired(root):
             raise ValueError(f"Invalid agent name: {name}")
         if not isinstance(agent, dict):
             raise ValueError(f"{name}: agent entry must be an object")
-        text = {k: v for k, v in agent.items() if k != "readonly"}
+        text = {k: v for k, v in agent.items() if k not in ("readonly", "models")}
         has_prompt, has_file = "prompt" in text, "prompt_file" in text
         if (has_prompt == has_file or set(text) - {"description", "prompt", "prompt_file"} or "description" not in text
                 or not all(isinstance(v, str) and v.strip() for v in text.values())):
-            raise ValueError(f"{name}: agent needs description and either prompt or prompt_file, plus optional readonly")
+            raise ValueError(f"{name}: agent needs description and either prompt or prompt_file, plus optional readonly "
+                             "and models")
         if not isinstance(agent.get("readonly", False), bool):
             raise ValueError(f"{name}: readonly must be true or false")
+        models = agent_models(name, agent.get("models", {}))
         description = agent["description"]
         if has_file:
             prompt_path = check_parents(root, root / agent["prompt_file"])
@@ -308,7 +341,9 @@ def desired(root):
             prompt = agent["prompt"]
         # Codex agent files cannot set a sandbox (subagents inherit the parent's), so it stays prompt-only.
         native = "permissionMode: plan\ndisallowedTools: Write, Edit, NotebookEdit\n" if agent.get("readonly") else ""
-        md = "---\nname: " + name + "\ndescription: " + json.dumps(description) + "\n" + native + "---\n\n" + prompt + "\n"
+        chosen = "".join(f"{key}: {value}\n" for key, value in models.get("claude", {}).items())
+        md = ("---\nname: " + name + "\ndescription: " + json.dumps(description) + "\n" + chosen + native + "---\n\n"
+              + prompt + "\n")
         files[f".claude/agents/{name}.md"] = md
         mode = "mode: subagent\n"
         if agent.get("readonly"):
@@ -324,8 +359,11 @@ def desired(root):
         files[f".agents/agents/{name}.md"] = ("---\nname: " + name + "\ndescription: " + json.dumps(description)
                                               + "\nmainAgent: false\nsubagent: true\n" + native
                                               + "tools: [" + ", ".join(tools) + "]\n---\n\n" + prompt + "\n")
+        codex_keys = {"model": "model", "effort": "model_reasoning_effort"}
         files[f".codex/agents/{name}.toml"] = "\n".join(["name = " + toml_value(name),
-            "description = " + toml_value(description), "developer_instructions = " + toml_value(prompt), ""])
+            "description = " + toml_value(description),
+            *(f"{codex_keys[key]} = {toml_value(value)}" for key, value in models.get("codex", {}).items()),
+            "developer_instructions = " + toml_value(prompt), ""])
     commands = {}
     for path in sorted((root / "config/commands").glob("*.md")):
         name = path.stem

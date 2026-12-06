@@ -131,6 +131,9 @@ class RunnerTests(unittest.TestCase):
         for error, expected in (({'name': 'ProviderAuthError', 'data': {'message': 'Unauthorized: invalid api key'}}, 'auth'),
                                 ({'name': 'APIError', 'data': {'message': 'Rate limit exceeded, try again in 5 minutes'}},
                                  'limit'),
+                                # OpenCode 2.3.2 on a free model of OpenCode Zen (seen 2026-12-07, status 429).
+                                ({'type': 'provider.free-limit', 'message': 'Free usage limit reached. Connect a provider '
+                                  'or subscribe to OpenCode Go to keep going, or switch models.', 'status': 429}, 'limit'),
                                 ('Model not found: opencode/gone', 'model'), ('stream closed', 'nonzero')):
             with self.subTest(expected):
                 lines = [*work, {'type': 'error', 'error': error}]

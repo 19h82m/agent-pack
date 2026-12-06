@@ -29,6 +29,12 @@ class ClientFixtureTests(unittest.TestCase):
                 result = agent_runners.Result([data['cli']], data['code'], error, data['stdout'], data['stderr'])
                 self.assertEqual(agent_runners.session_lost(result), data['expect'].get('session_lost', False))
 
+    def test_the_free_models_come_from_a_recorded_model_list_in_its_order(self):
+        """opencode-models.json: `opencode models`, whose free models auto-free tries in order."""
+        data = json.loads((FIXTURES / 'opencode-models.json').read_text(encoding='utf-8'))
+        self.assertEqual(agent_runners.free_models(data['stdout']), data['expect']['free'])
+        self.assertNotIn('ollama/qwen3.5:2b', data['expect']['free'])
+
     def test_every_client_has_a_recorded_model_error(self):
         clients = {json.loads(p.read_text(encoding='utf-8'))['client']
                    for p in FIXTURES.glob('*-model.json')}
