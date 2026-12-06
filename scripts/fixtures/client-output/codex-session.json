@@ -1,0 +1,15 @@
+{
+ "client": "codex",
+ "cli": "codex",
+ "version": "codex-cli 0.172.0",
+ "recorded": "2026-12-06",
+ "how": "agent_runners command of a cross-check run continuing the session of an earlier run (prompt: the word it replied with last time and the tools it can call), in a scratch folder",
+ "case": "session",
+ "expect": {
+  "error": null,
+  "session": "01a24d50-0ac5-7130-86ed-a8a718a9cd55"
+ },
+ "code": 0,
+ "stdout": "{\"type\":\"thread.started\",\"thread_id\":\"01a24d50-0ac5-7130-86ed-a8a718a9cd55\"}\n{\"type\":\"turn.started\"}\n{\"type\":\"item.completed\",\"item\":{\"id\":\"item_0\",\"type\":\"agent_message\",\"text\":\"OK\"}}\n{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":39177,\"cached_input_tokens\":32768,\"cache_write_input_tokens\":0,\"output_tokens\":10,\"reasoning_output_tokens\":0}}\n",
+ "stderr": ""
+}

@@ -194,6 +194,52 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(ar.opencode_exec('/p', 'p/m')[ar.opencode_exec('/p', 'p/m').index('-m') + 1], 'p/m')
         self.assertFalse([arg for arg in claude + codex + agy + opencode if 'bypass' in arg or 'danger' in arg])
 
+    def test_a_continued_session_keeps_the_restrictions_of_a_new_run(self):
+        """Each client's resume flag is added to the argv of a new run; nothing of it is left out."""
+        fresh, resumed = ar.claude_intake('opus', 'high', 'json'), ar.claude_intake('opus', 'high', 'json', session='S')
+        self.assertEqual(resumed[resumed.index('--resume') + 1], 'S')
+        self.assertEqual([a for a in resumed if a not in ('--resume', 'S')], fresh)
+        fresh = ar.codex_exec('/w', '/o', model='gpt-x', effort='low')
+        kept = ar.codex_exec('/w', '/o', model='gpt-x', effort='low', keep=True)
+        resumed = ar.codex_exec('/w', '/o', model='gpt-x', effort='low', session='T')
+        # A session to continue must be saved: --ephemeral only when no later run continues it.
+        self.assertIn('--ephemeral', fresh)
+        self.assertEqual([a for a in fresh if a != '--ephemeral'], kept)
+        self.assertEqual(resumed, [*kept[:-1], 'resume', 'T', '-'])
+        fresh, resumed = ar.opencode_exec('/p', 'p/m'), ar.opencode_exec('/p', 'p/m', session='ses_1')
+        self.assertEqual(resumed, [*fresh[:2], '--session', 'ses_1', *fresh[2:]])
+        fresh, resumed = ar.antigravity_exec('/w', 'g', 'low'), ar.antigravity_exec('/w', 'g', 'low', session='C')
+        self.assertEqual(resumed, [fresh[0], '--conversation', 'C', *fresh[1:]])
+
+    def test_session_ids_and_a_lost_session(self):
+        self.assertEqual(ar.session_id('claude', json.dumps({'type': 'result', 'session_id': 'a'})), 'a')
+        self.assertEqual(ar.session_id('codex', '{"type":"thread.started","thread_id":"b"}\n{"type":"turn.started"}'), 'b')
+        self.assertEqual(ar.session_id('opencode', '{"type":"step_start","sessionID":"ses_c","part":{}}'), 'ses_c')
+        self.assertEqual(ar.session_id('agy', '{"event":"result","result":{"conversation_id":"d","status":"SUCCESS"}}'), 'd')
+        self.assertIsNone(ar.session_id('claude', 'not json'))
+        self.assertIsNone(ar.session_id('codex', '{"type":"turn.started"}'))
+        lost = ar.Result(['claude'], 1, 'nonzero', '', 'No conversation found with session ID: x\n')
+        self.assertTrue(ar.session_lost(lost))
+        self.assertFalse(ar.session_lost(ar.Result(['claude'], 2, 'nonzero', '', 'boom\n')))
+        # A limit stays a limit, also with a lost session's words in the output.
+        self.assertFalse(ar.session_lost(ar.Result(['claude'], 1, 'limit', '', 'no conversation found; usage limit')))
+
+    def test_an_opencode_session_is_looked_up_isolated(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp) / 'opencode'
+            fake.write_text(f'#!{sys.executable}\nimport json, os, sys\n'
+                            f'open({str(Path(tmp) / "seen")!r}, "w").write(json.dumps([sys.argv[1:], '
+                            'os.environ.get("XDG_CONFIG_HOME"), os.environ.get("OPENCODE_DISABLE_PROJECT_CONFIG")]))\n'
+                            'sys.exit(0 if sys.argv[-1] == "ses_ok" else 1)\n')
+            fake.chmod(0o755)
+            with patch.dict(os.environ, {'PATH': f"{tmp}:{os.environ['PATH']}"}):
+                self.assertTrue(ar.opencode_session_exists('ses_ok', '/w', ['PATH']))
+                argv, config_home, isolated = json.loads((Path(tmp) / 'seen').read_text())
+                self.assertFalse(ar.opencode_session_exists('ses_gone', '/w', ['PATH']))
+        self.assertEqual(argv, ['session', 'export', '--standalone', 'ses_ok'])
+        self.assertNotEqual(config_home, os.environ.get('XDG_CONFIG_HOME'))
+        self.assertEqual(isolated, '1')
+
     def test_opencode_may_only_read_the_worktree(self):
         settings = json.loads(ar.opencode_settings('/w/run'))
         rules = settings['permission']

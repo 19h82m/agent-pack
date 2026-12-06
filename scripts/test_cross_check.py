@@ -41,6 +41,12 @@ if sys.argv[1:] in (['auth', 'status'], ['login', 'status']):
         print(json.dumps({'loggedIn': logged_in, **({'loginExpiresAt': ends} if ends else {})}))
         sys.exit(0 if logged_in else 1)
     print('Logged in using ChatGPT' if logged_in else 'Not logged in'); sys.exit(0 if logged_in else 1)
+# The session a run continues (each client's flag), and whether this client lost its sessions.
+flag = {'claude': '--resume', 'codex': 'resume', 'opencode': '--session', 'agy': '--conversation'}[name]
+resumed = sys.argv[sys.argv.index(flag) + 1] if flag in sys.argv else None
+lost = (here / f'lost-{name}').exists()
+if sys.argv[1:3] == ['session', 'export']:
+    print('Session not found', file=sys.stderr) if lost else print('{}'); sys.exit(1 if lost else 0)
 stdin = sys.stdin.read()
 import os, time
 if name == 'opencode':
@@ -50,6 +56,11 @@ with (here / 'calls.log').open('a') as log:
                           'seen': sorted(p.name for p in Path.cwd().iterdir()),
                           'env': {k: os.environ.get(k) for k in ('OPENCODE_CONFIG_CONTENT', 'XDG_CONFIG_HOME', 'OPENCODE_DISABLE_CLAUDE_CODE',
                                                     'OPENCODE_DISABLE_PROJECT_CONFIG', 'OPENCODE_DISABLE_AUTOUPDATE')}}) + '\n')
+if resumed and lost:
+    print(f'No conversation found with session ID: {resumed}', file=sys.stderr); sys.exit(1)
+session = resumed or f"{name}-{len((here / 'calls.log').read_text().splitlines())}"
+# Claude Code's cost, Codex's and agy's usage are the session's totals: the run that made it and each that continued it.
+turns = 1 + sum(resumed in json.loads(line)['argv'] for line in (here / 'calls.log').read_text().splitlines()) if resumed else 1
 # One file per client: both run at the same time.
 steps = json.loads((here / f'behavior-{name}.json').read_text())
 # The last step repeats; the file is left alone then, so runs at once never read it half written.
@@ -82,8 +93,8 @@ if name == 'agy':
         (Path(rule[len('read_file('):-1]) / 'written.txt').write_text('x')
     for index, state in ((1, 'ACTIVE'), (1, 'DONE'), (2, 'ACTIVE')):
         print(json.dumps({'event': 'step_update', 'step_update': {'step_index': index, 'state': state, 'step_type': 'tool'}}))
-    result = {'status': 'SUCCESS', 'response': text, 'num_turns': 1,
-              'usage': {'input_tokens': 900, 'output_tokens': 60, 'cache_read_tokens': 300, 'total_tokens': 960}}
+    result = {'conversation_id': session, 'status': 'SUCCESS', 'response': text, 'num_turns': 1,
+              'usage': {'input_tokens': 900 * turns, 'output_tokens': 60 * turns, 'cache_read_tokens': 300 * turns, 'total_tokens': 960 * turns}}
     if step == 'denied':
         result.update(response='', denied_actions=[{'action': 'read_file'}])
     if step == 'error':
@@ -101,12 +112,13 @@ elif name == 'opencode':
                   {'type': 'step_finish', 'part': {'cost': 0.01, 'tokens': {'input': 500, 'output': 20, 'cache': {'read': 100}}}},
                   {'type': 'step_start', 'part': {}}, {'type': 'text', 'part': {'text': text}},
                   {'type': 'step_finish', 'part': {'cost': 0.02, 'tokens': {'input': 700, 'output': 40, 'reasoning': 5}}}):
-        print(json.dumps(event))
+        print(json.dumps({**event, 'sessionID': session}))
 elif '-o' in sys.argv and '--json' in sys.argv:
+    print(json.dumps({'type': 'thread.started', 'thread_id': session}))
     for command in ('ls', 'pwd'):
         print(json.dumps({'type': 'item.started', 'item': {'type': 'command_execution', 'command': command}}))
-    print(json.dumps({'type': 'turn.completed', 'usage': {'input_tokens': 1200, 'cached_input_tokens': 1000,
-                                                          'cache_write_input_tokens': 100, 'output_tokens': 34,
+    print(json.dumps({'type': 'turn.completed', 'usage': {'input_tokens': 1200 * turns, 'cached_input_tokens': 1000 * turns,
+                                                          'cache_write_input_tokens': 100 * turns, 'output_tokens': 34 * turns,
                                                           'reasoning_output_tokens': 10}}))
     print('tokens used\n234', file=sys.stderr)
     Path(sys.argv[sys.argv.index('-o') + 1]).write_text(text)
@@ -114,7 +126,7 @@ elif '-o' in sys.argv:
     print('exec\n/bin/bash -lc ls\nexec\n/bin/bash -lc pwd\ntokens used\n1,234', file=sys.stderr)
     Path(sys.argv[sys.argv.index('-o') + 1]).write_text(text)
 elif 'json' in sys.argv:
-    print(json.dumps({'type': 'result', 'result': text, 'num_turns': 3, 'total_cost_usd': 0.25,
+    print(json.dumps({'type': 'result', 'session_id': session, 'result': text, 'num_turns': 3, 'total_cost_usd': 0.25 * turns,
                       'usage': {'input_tokens': 100, 'output_tokens': 20, 'cache_read_input_tokens': 400}}))
 else:
     print(text)
@@ -251,6 +263,8 @@ class RoundTests(CrossCheckTestCase):
         self.assertEqual(git(self.repo, 'status', '--porcelain'), '')
 
     def test_round_prompts_carry_both_answers_as_data(self):
+        # A new session each round, as before reuse_sessions: the full prompt every time.
+        self.config['reuse_sessions'] = False
         self.start()
         round1 = self.calls('claude')[1]['stdin']
         self.assertIn('<your-previous-answer>\n<!-- cross-check', round1)
@@ -415,6 +429,146 @@ class RoundTests(CrossCheckTestCase):
         self.assertEqual(status['status'], 'interrupted')
         self.assertFalse(self.base().exists())
         self.assertEqual(cc.read_status(Path(status['folder']))['status'], 'interrupted')
+
+
+class SessionTests(CrossCheckTestCase):
+    """reuse_sessions: round 0 records each agent's session, rounds 1..N continue it with only the round's instructions
+    and the other agent's answer, and the restrictions of a new run."""
+    def test_round_0_records_the_sessions_and_later_rounds_continue_them_read_only(self):
+        status = self.start(max_rounds=2)
+        self.assertEqual((status['status'], status['reuse_sessions']), ('done', True))
+        claude, codex = self.calls('claude'), self.calls('codex')
+        self.assertEqual(status['sessions'], {'claude': next(c['argv'][c['argv'].index('--resume') + 1] for c in claude[1:]),
+                                              'codex': codex[1]['argv'][codex[1]['argv'].index('resume') + 1]})
+        self.assertNotIn('--resume', claude[0]['argv'])
+        self.assertNotIn('resume', codex[0]['argv'])
+        # Codex keeps its session (no --ephemeral) to continue it.
+        self.assertNotIn('--ephemeral', codex[0]['argv'])
+        for call in claude[1:]:
+            argv = call['argv']
+            self.assertEqual(argv[argv.index('--resume') + 1], status['sessions']['claude'])
+            self.assertEqual(argv[argv.index('--tools') + 1], 'Read,Glob,Grep')
+            self.assertEqual(argv[argv.index('--permission-mode') + 1], 'dontAsk')
+            self.assertIn('--strict-mcp-config', argv)
+            self.assertEqual(Path(call['cwd']), Path(claude[0]['cwd']))
+        for call in codex[1:]:
+            argv = call['argv']
+            self.assertEqual(argv[argv.index('-s') + 1], 'read-only')
+            self.assertEqual(argv[argv.index('-C') + 1], codex[0]['argv'][codex[0]['argv'].index('-C') + 1])
+            for option in ('--ignore-rules', '--ignore-user-config', 'features.apps=false'):
+                self.assertIn(option, argv)
+            # The options of exec come before resume, which takes the session and the prompt on stdin.
+            self.assertEqual(argv[-3:], ['resume', status['sessions']['codex'], '-'])
+        # A continued session gets the round's instructions and the other's answer, not the task or its own answer.
+        round1 = claude[1]['stdin']
+        self.assertNotIn('Провери импортите', round1)
+        self.assertNotIn('<your-previous-answer>', round1)
+        self.assertNotIn('{{', round1)
+        self.assertRegex(round1, r'(?s)<other-answer agent="Codex">.*# codex answer')
+        self.assertIn('cross-check-status', round1)
+        self.assertIn('Провери импортите', claude[0]['stdin'])
+        # Each resumed round reports its own tokens and cost, marked as resumed: the clients report the session's
+        # totals (the fake as they do), so the previous run's are taken off.
+        kinds = ('tokens', 'cost_usd', 'input_tokens', 'cache_read_tokens', 'cache_write_tokens', 'output_tokens')
+        for round_no in ('1', '2'):
+            for agent in ('claude', 'codex'):
+                used = status['usage'][round_no][agent]
+                self.assertEqual(used['resumed'], 1)
+                self.assertEqual({k: used.get(k) for k in kinds},
+                                 {k: status['usage']['0'][agent].get(k) for k in kinds}, (round_no, agent))
+        self.assertEqual(status['usage']['2']['claude']['cost_usd'], 0.25)
+        self.assertEqual(status['session_usage']['codex']['input_tokens'], 3 * 100)
+        self.assertNotIn('resumed', status['usage']['0']['claude'])
+
+    def test_reuse_sessions_false_runs_as_before(self):
+        self.config['reuse_sessions'] = False
+        status = self.start(max_rounds=2)
+        self.assertEqual((status['status'], status['reuse_sessions']), ('done', False))
+        self.assertNotIn('sessions', status)
+        self.assertFalse(any('--resume' in c['argv'] for c in self.calls('claude')))
+        self.assertTrue(all('--ephemeral' in c['argv'] and 'resume' not in c['argv'] for c in self.calls('codex')))
+        self.assertIn('<your-previous-answer>', self.calls('claude')[1]['stdin'])
+        self.assertIn('Провери импортите', self.calls('codex')[2]['stdin'])
+        self.assertNotIn('resumed', status['usage']['1']['claude'])
+
+    def test_the_setting_is_checked(self):
+        self.config['reuse_sessions'] = 'yes'
+        self.assertIn('reuse_sessions is true or false', cc.config_errors(self.config))
+
+    def test_a_lost_session_gives_way_to_a_new_one_with_the_full_prompt(self):
+        (self.bin / 'lost-claude').write_text('')
+        status = self.start(max_rounds=2)
+        self.assertEqual(status['status'], 'done')
+        self.assertEqual([(m['agent'], m['round']) for m in status['session_fallback']], [('claude', 1), ('claude', 2)])
+        self.assertIn('No conversation found', status['session_fallback'][0]['why'])
+        claude = self.calls('claude')
+        # Round 0, then in each round a failed resume and a new session with the full prompt.
+        self.assertEqual(len(claude), 5)
+        self.assertIn('--resume', claude[1]['argv'])
+        self.assertNotIn('--resume', claude[2]['argv'])
+        self.assertIn('Провери импортите', claude[2]['stdin'])
+        self.assertIn('<your-previous-answer>', claude[2]['stdin'])
+        self.assertEqual(status['usage']['1']['claude']['runs'], 2)
+        self.assertIn('session: claude started a new session in round 1; why: claude exited 1', cc.summary(status))
+        # Codex kept its session.
+        self.assertIn('resume', self.calls('codex')[2]['argv'])
+
+    def test_another_error_of_a_continued_session_fails_as_before(self):
+        self.behave(claude=['ok', 'fail'])
+        status = self.start(max_rounds=1)
+        self.assertEqual((status['status'], status.get('session_fallback')), ('failed', None))
+        self.assertIn('claude exited 2', status['error'])
+
+    def test_a_missing_block_is_asked_again_in_the_same_session(self):
+        self.behave(claude=['noblock', 'ok'])
+        status = self.start(max_rounds=0)
+        self.assertEqual(status['status'], 'done')
+        first, again = self.calls('claude')
+        self.assertEqual(again['argv'][again['argv'].index('--resume') + 1], status['sessions']['claude'])
+        self.assertTrue(again['stdin'].startswith('Your previous answer ended without a valid cross-check-status block'))
+
+    def test_resume_continues_the_recorded_sessions(self):
+        self.behave(claude=['ok', 'ok', 'fail', 'ok'])
+        status = self.start(max_rounds=2)
+        self.assertEqual((status['status'], status['completed_round']), ('failed', 1))
+        sessions = dict(status['sessions'])
+        with contextlib.redirect_stdout(io.StringIO()):
+            status = cc.resume(self.repo, self.config, status['run'], sleep=self.slept.append)
+        self.assertEqual(status['status'], 'done')
+        last = self.calls('claude')[-1]['argv']
+        self.assertEqual(last[last.index('--resume') + 1], sessions['claude'])
+        last = self.calls('codex')[-1]['argv']
+        self.assertEqual(last[-3:], ['resume', sessions['codex'], '-'])
+
+    def test_opencode_and_antigravity_continue_apart_with_the_same_restrictions(self):
+        self.config.update(second='opencode', fallbacks=[], opencode={'model': 'opencode/free', 'effort': None})
+        status = self.start(max_rounds=1)
+        self.assertEqual(status['status'], 'done')
+        first, later = self.calls('opencode')
+        self.assertEqual(later['argv'][later['argv'].index('--session') + 1], status['sessions']['opencode'])
+        self.assertNotIn('--session', first['argv'])
+        self.assertEqual(later['env']['OPENCODE_CONFIG_CONTENT'], first['env']['OPENCODE_CONFIG_CONTENT'])
+        self.assertEqual(later['seen'], ['prompt.md'])
+        self.assertNotIn('Провери импортите', later['stdin'])
+        self.config.update(second='antigravity')
+        status = self.start(max_rounds=1)
+        first, later = self.calls('agy')
+        self.assertEqual(later['argv'][later['argv'].index('--conversation') + 1], status['sessions']['antigravity'])
+        self.assertEqual(later['argv'][later['argv'].index('--settings') + 1],
+                         first['argv'][first['argv'].index('--settings') + 1])
+        self.assertEqual(status['usage']['1']['antigravity']['tokens'], status['usage']['0']['antigravity']['tokens'])
+        # The file list is in the session already.
+        self.assertNotIn('<files>', json.loads(later['stdin'])['message']['content'])
+        self.assertIn('<files>', json.loads(first['stdin'])['message']['content'])
+
+    def test_a_lost_opencode_session_is_found_before_the_run(self):
+        # OpenCode would make a new, empty session under an id it does not know.
+        self.config.update(second='opencode', fallbacks=[], opencode={'model': 'opencode/free', 'effort': None})
+        (self.bin / 'lost-opencode').write_text('')
+        status = self.start(max_rounds=1)
+        self.assertEqual(status['status'], 'done')
+        self.assertTrue(all('--session' not in c['argv'] for c in self.calls('opencode')))
+        self.assertIn('opencode has no session', status['session_fallback'][0]['why'])
 
 
 class ChangesTests(CrossCheckTestCase):
@@ -892,8 +1046,15 @@ class FallbackTests(CrossCheckTestCase):
         self.assertRegex(claude1, r'(?s)<other-answer agent="Codex">.*# codex answer')
         self.assertRegex(claude2, r'(?s)<other-answer agent="Antigravity">.*# agy answer')
         self.assertIn("Codex's points keep their IDs (X-NN) and Antigravity's own are A-NN", claude2)
-        second = json.loads(self.calls('agy')[1]['stdin'])['message']['content']
-        self.assertRegex(second, r'(?s)<your-previous-answer>.*# agy answer.*</your-previous-answer>')
+        # The fallback has no session of its own when it takes over: a new one with the full prompt (above). Codex's
+        # round 1 continued its round-0 session; round 2 continues the fallback's own session of round 1.
+        self.assertNotIn('--conversation', self.calls('agy')[0]['argv'])
+        self.assertIn('resume', self.calls('codex')[1]['argv'])
+        agy2 = self.calls('agy')[1]
+        self.assertEqual(agy2['argv'][agy2['argv'].index('--conversation') + 1], status['sessions']['antigravity'])
+        second = json.loads(agy2['stdin'])['message']['content']
+        self.assertNotIn('<your-previous-answer>', second)
+        self.assertRegex(second, r'(?s)<other-answer agent="Claude Code">.*# claude answer')
         text = cc.summary(status)
         self.assertIn('Codex open / new / decisions | Antigravity open / new / decisions', text)
         self.assertIn('| 0 | 1 / 1 / 0 | 1 / 1 / 0 | — |', text)

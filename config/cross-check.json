@@ -1,5 +1,6 @@
 {
   "rounds": 2,
+  "reuse_sessions": true,
   "reports_dir": "reports/cross-check",
   "worktrees_dir": null,
   "language": null,

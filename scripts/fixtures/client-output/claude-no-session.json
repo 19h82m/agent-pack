@@ -1,0 +1,15 @@
+{
+ "client": "claude",
+ "cli": "claude",
+ "version": "2.1.337 (Claude Code)",
+ "recorded": "2026-12-06",
+ "how": "agent_runners command of a cross-check run continuing a session id that does not exist (no model call)",
+ "case": "no-session",
+ "expect": {
+  "error": "nonzero",
+  "session_lost": true
+ },
+ "code": 1,
+ "stdout": "",
+ "stderr": "No conversation found with session ID: 00000000-0000-4000-8000-000000000000\n"
+}

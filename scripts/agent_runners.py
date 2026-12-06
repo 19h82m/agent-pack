@@ -10,6 +10,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import tempfile
 import threading
 import time
 from dataclasses import dataclass
@@ -28,6 +29,9 @@ AUTH = re.compile(r'(?i)not logged in|please (?:run )?\S*\s*login|log in to|unau
 MODEL = re.compile(r'(?i)model_not_found|model ?not ?found|invalid model selection|model is not supported'
                    r'|(?:unknown|unsupported|invalid|unrecognized)[ _]model|model unavailable'
                    r'|issue with the selected model')
+# A session to continue that the client no longer has: Claude Code 2.1 "No conversation found with session ID", Codex
+# 0.172 "no rollout found for thread id", agy 1.5 'conversation "ID" not found' (scripts/fixtures/client-output/).
+NO_SESSION = re.compile(r'(?i)no conversation found|no rollout found|conversation "[^"\n]*" not found')
 # The length of one step's text, and the colour codes to leave out.
 ACTION_TEXT = 300
 ANSI = re.compile(r'\x1b\[[0-9;]*m')
@@ -150,6 +154,26 @@ def claude_result(stdout):
         if isinstance(data, dict) and data.get('type') == 'result':
             return data
     return None
+
+
+def session_id(cli, stdout):
+    """The id of the session a run worked in, from its JSON output, to continue that session in the next round; None
+    when the output does not name one. Claude Code's result has session_id, Codex's --json starts with thread.started
+    (thread_id), OpenCode's events carry sessionID and agy's result conversation_id (scripts/fixtures/client-output/
+    *-session.json)."""
+    if cli == 'claude':
+        found = (claude_result(stdout) or {}).get('session_id')
+    elif cli == 'agy':
+        found = antigravity_result(stdout).get('conversation_id')
+    else:
+        key = 'thread_id' if cli == 'codex' else 'sessionID'
+        found = next((event[key] for event in map(json_event, stdout.splitlines()) if event.get(key)), None)
+    return found if isinstance(found, str) and found else None
+
+
+def session_lost(result):
+    """Whether a run that continued a session failed because the client no longer has it."""
+    return result.error == 'nonzero' and bool(NO_SESSION.search(result.stderr[-2000:] + '\n' + result.stdout[-2000:]))
 
 
 def antigravity_result(stdout):
@@ -441,11 +465,12 @@ def classify(cli, code, out, err, timed_out=False):
     return error, (limit_reset(tail) if error == 'limit' else None)
 
 
-def claude_intake(model=None, effort=None, output='text'):
+def claude_intake(model=None, effort=None, output='text', session=None):
     """Headless Claude Code that may only read the repository; its final message is on
-    stdout. output 'json': that message is the "result" of one JSON object, which also gives the usage and the turns."""
-    return ['claude', '-p', '--permission-mode', 'dontAsk', '--output-format', output,
-            *(['--model', model] if model else []), *(['--effort', effort] if effort else []),
+    stdout. output 'json': that message is the "result" of one JSON object, which also gives the usage and the turns.
+    session: continue that session (--resume, in the same folder) with the same tools and permission mode."""
+    return ['claude', '-p', *(['--resume', session] if session else []), '--permission-mode', 'dontAsk',
+            '--output-format', output, *(['--model', model] if model else []), *(['--effort', effort] if effort else []),
             '--allowedTools', 'Read', 'Glob', 'Grep']
 
 
@@ -468,13 +493,15 @@ You read files and answer. You never change anything.
 ANTIGRAVITY_DENY = ('write_file(*)', 'command(*)', 'mcp(*)', 'read_url(*)', 'execute_url(*)', 'unsandboxed(*)')
 
 
-def antigravity_exec(worktree, model=None, effort=None):
+def antigravity_exec(worktree, model=None, effort=None, session=None):
     """Antigravity's CLI as a reader of worktree, to be started in an empty folder that holds only ANTIGRAVITY_AGENT_FILE;
     the prompt comes on stdin as antigravity_message(). Reads outside worktree are refused: request-review cannot ask
-    without a person, and the mode is not auto, which would allow them."""
+    without a person, and the mode is not auto, which would allow them. session: continue that conversation
+    (--conversation) with the same agent and settings; agy 1.5.25 then reports the same agent, permission mode and
+    tools as a new one."""
     settings = {'agentMode': 'accept-edits', 'toolPermission': 'request-review',
                 'permissions': {'allow': [f'read_file({worktree})'], 'deny': list(ANTIGRAVITY_DENY)}}
-    return ['agy', '--agent', ANTIGRAVITY_AGENT, '--print=', '--input-format', 'stream-json', '--output-format', 'stream-json',
+    return ['agy', *(['--conversation', session] if session else []), '--agent', ANTIGRAVITY_AGENT, '--print=', '--input-format', 'stream-json', '--output-format', 'stream-json',
             '--settings', json.dumps(settings), *(['--model', model] if model else []),
             *(['--effort', effort] if effort else [])]
 
@@ -488,18 +515,21 @@ def codex_effort(effort):
     return ['-c', f'model_reasoning_effort={effort}'] if effort else []
 
 
-def codex_exec(cwd, output, schema=None, model=None, effort=None):
+def codex_exec(cwd, output, schema=None, model=None, effort=None, session=None, keep=False):
     """Codex in its read-only sandbox; the final message is written to output, the prompt comes on stdin. --ignore-rules
     keeps execpolicy .rules files out: an "allow" rule, the user's in ~/.codex/rules or one the repository carries in
     .codex/rules, runs its command outside the sandbox. MCP servers also run outside the sandbox, so none may start:
     --ignore-user-config leaves out those of ~/.codex/config.toml (and the rest of that file; the login stays) and
     features.apps=false the built-in codex_apps server. `-c mcp_servers={}` does not do it: Codex 0.172 merges an empty
     table into the user's. --json prints each step and the usage by kind, cached input included (the "tokens used" line
-    without it leaves the cache out)."""
+    without it leaves the cache out). keep: save the session (no --ephemeral), so a later run can continue it;
+    session: continue that one (`exec resume`), with the options of `exec` given before `resume`, so its sandbox
+    stays read-only (Codex 0.172 records read-only for each turn of the resumed session)."""
     argv = ['codex', 'exec', '-C', str(cwd), '-s', 'read-only', '--ignore-rules', '--ignore-user-config',
-            '-c', 'features.apps=false', '--ephemeral', '--color', 'never', '--json', '-o', str(output)]
+            '-c', 'features.apps=false', *([] if keep or session else ['--ephemeral']), '--color', 'never', '--json',
+            '-o', str(output)]
     return (argv + (['-m', model] if model else []) + codex_effort(effort)
-            + (['--output-schema', str(schema)] if schema else []) + ['-'])
+            + (['--output-schema', str(schema)] if schema else []) + (['resume', session] if session else []) + ['-'])
 
 
 # The agent an OpenCode run uses, defined in its settings. OpenCode starts in an empty folder, outside the worktree, so the
@@ -535,12 +565,34 @@ def opencode_env(worktree, config_home):
             **OPENCODE_ISOLATION}
 
 
-def opencode_exec(prompt_file, model=None, effort=None):
+def opencode_exec(prompt_file, model=None, effort=None, session=None):
     """OpenCode as a reader, started in the folder that holds prompt_file (attached; the message only points to it),
     with opencode_settings() in its environment. --standalone: a private server per run, not the shared background
     service; --archived keeps the run out of the session lists; --format json prints each step, the final text and the
-    usage."""
+    usage. session: continue that session (--session) with the same agent and settings, which come from the
+    environment of each run. OpenCode 2.3.2 makes a new, empty session under an id it does not know, so check
+    opencode_session_exists() first."""
     model = f'{model}#{effort}' if model and effort else model
-    return ['opencode', 'run', '--standalone', '--archived', '--agent', OPENCODE_AGENT, '--format', 'json',
+    return ['opencode', 'run', *(['--session', session] if session else []), '--standalone', '--archived', '--agent',
+            OPENCODE_AGENT, '--format', 'json',
             *(['-m', model] if model else []), '--file', str(prompt_file),
             'Follow the attached instructions. Return only the requested final answer.']
+
+
+def opencode_session_exists(session, worktree, env_allowlist, timeout=60):
+    """Whether OpenCode still has that session (`opencode session export`, which exits 1 with "Session not found"),
+    run as isolated as a reader of worktree, in an empty folder."""
+    scratch = Path(tempfile.mkdtemp(prefix='cross-check-session-'))
+    try:
+        (scratch / 'config').mkdir()
+        env = {**environment(env_allowlist), **opencode_env(worktree, scratch / 'config')}
+        executable = shutil.which('opencode', path=env.get('PATH'))
+        if executable is None:
+            return False
+        done = subprocess.run([executable, 'session', 'export', '--standalone', session], cwd=scratch, env=env,
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
+        return done.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
