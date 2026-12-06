@@ -477,9 +477,10 @@ Fleet panel of the fleet-board plugin shows it as its Пускания block and
 `/ap-parallel --queue <source>` is the queue mode for a long task list the user does not want to approve item by item.
 It classifies each task as CLEAR, RISKY, BLOCKED (needs a user decision not recorded) or EXTERNAL (needs another person,
 data or production access). CLEAR tasks run unattended in lines: one worktree and branch per line, created by the
-session with `git worktree add`, one background subagent and one commit per task, a review of every commit by the first
-ready external agent of the step `queue.task-review` (`scripts/cross_check.py review`; Codex, then Antigravity, then
-OpenCode in the template) or else the reviewer subagent, blocking findings fixed as the next commit of the line. RISKY
+session with `git worktree add`, one background subagent and one commit per task, a review of each commit by its review tier
+(low: none; normal: the first ready external agent of the step `queue.task-review`, `scripts/cross_check.py review`;
+Codex, then Antigravity, then OpenCode in the template, or else the reviewer subagent; high: also a second review on
+`parallel.review-2` by another agent), blocking findings fixed as the next commit of the line. RISKY
 tasks run the same way on held branches that are never pushed; the end page gives the cross-check line for each. Task
 agents are the `task-implementer` subagent with a short brief when the project defines it (a general-purpose agent with
 the full brief otherwise); one that needs a decision returns `STATUS: NEEDS_DECISION` and changes nothing; questions are
