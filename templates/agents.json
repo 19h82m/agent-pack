@@ -29,6 +29,10 @@
     "queue.held-review": {
       "inherit": "cross-check.second"
     },
+    "parallel.review-2": {
+      "agent": "antigravity",
+      "fallbacks": ["opencode"]
+    },
     "queue.task-review": {
       "agent": "codex",
       "fallbacks": ["antigravity", "opencode", "subagent:reviewer"]
