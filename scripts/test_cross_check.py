@@ -96,6 +96,13 @@ if step == 'model':
     sys.exit(1)
 if step == 'fail':
     print('boom', file=sys.stderr); sys.exit(2)
+if step == 'fail-after-codex-turn-2':
+    # Fails only once a Codex session has counted its second turn, so the run that stop() ends after this failure
+    # has always answered (on a slow machine Codex was still running and the test counted 100 instead of 200).
+    end = time.time() + 10
+    while time.time() < end and not any(p.read_text() == '2' for p in here.glob('turns-codex-*')):
+        time.sleep(0.05)
+    print('boom', file=sys.stderr); sys.exit(2)
 if step == 'auth':
     print('Error: not logged in', file=sys.stderr); sys.exit(1)
 if step == 'sleep':
@@ -640,7 +647,7 @@ class SessionTests(CrossCheckTestCase):
     def test_an_interrupted_round_neither_loses_nor_counts_twice(self):
         # Codex answers round 1 in its session, Claude Code fails: the round is not saved, so its usage is counted
         # when resume runs the round again, Codex's discarded run included.
-        self.behave(claude=['ok', 'fail', 'ok'])
+        self.behave(claude=['ok', 'fail-after-codex-turn-2', 'ok'])
         status = self.start(max_rounds=1)
         self.assertEqual((status['status'], status['completed_round']), ('failed', 0))
         self.assertEqual(status['session_usage']['codex']['input_tokens'], 100)
