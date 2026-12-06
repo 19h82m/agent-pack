@@ -992,12 +992,16 @@ class AgentsConfigTests(CrossCheckTestCase):
     def test_template_is_valid_and_the_pack_uses_it(self):
         self.assertEqual(cc.agents_errors(self.template), [])
         self.assertEqual(json.loads((cc.ROOT / cc.AGENTS_CONFIG).read_text()), self.template)
-        self.assertEqual(set(self.template['steps']), set(cc.STEPS))
+        self.assertEqual(set(self.template['steps']), {*cc.STEPS, 'parallel.review-2'})
         self.assertEqual(self.template['fallback_on'], list(cc.TRIGGERS))
         self.assertEqual(cc.step_chain(self.template, 'queue.held-review'), ['codex', 'antigravity', 'opencode'])
         # Decision 3 of issue 5: an external agent reviews each queue task, the reviewer subagent only when none can.
         self.assertEqual(cc.step_chain(self.template, cc.REVIEW_STEP)[-1], 'subagent:reviewer')
         self.assertIn(cc.step_chain(self.template, cc.REVIEW_STEP)[0], cc.SECONDS)
+        # /ap-parallel's high tier: a second review by other external agents than the first one's agent.
+        self.assertEqual(cc.step_chain(self.template, 'parallel.review-2'), ['antigravity', 'opencode'])
+        self.assertNotIn(cc.step_chain(self.template, 'parallel.review')[0],
+                         cc.step_chain(self.template, 'parallel.review-2'))
 
     def test_without_it_everything_comes_from_cross_check_json_as_before(self):
         self.config.update(second='antigravity', fallback='codex')
