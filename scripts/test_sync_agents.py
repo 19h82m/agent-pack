@@ -513,7 +513,7 @@ class PackTests(unittest.TestCase):
         for phrase in ('STATUS: NEEDS_DECISION', 'git checkout --', 'git apply', 'Never use git stash', 'test_lock',
                        'Never push'):
             self.assertIn(phrase, implementer)
-        queue = (sa.ROOT / 'config/commands/ap-parallel.md').read_text()
+        queue = (sa.ROOT / 'config/commands/ap-parallel/queue.md').read_text()
         # The test lock: only for tests on the shared resource, always with an acquire timeout, BLOCKED instead of
         # waiting forever, on a path every worktree shares.
         for text in (implementer, shipped['reviewer']['prompt'], shipped['test-runner']['prompt'], queue):

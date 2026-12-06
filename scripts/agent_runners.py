@@ -22,9 +22,12 @@ from sync_backups import atomic_bytes
 AUTH = re.compile(r'(?i)not logged in|please (?:run )?\S*\s*login|log in to|unauthori[sz]ed|authentication (?:failed|required)'
                   r'|invalid api key|\b401\b')
 # A model the account or provider does not offer, such as Codex's default model with a ChatGPT account.
-# OpenCode says ProviderModelNotFoundError or "Model not found".
+# OpenCode says ProviderModelNotFoundError, "Model not found" or (2.3.2, provider.no-route) "Model unavailable";
+# Claude Code 2.1 "There's an issue with the selected model" and [claude-code:unrecognized_model].
+# scripts/fixtures/client-output/ has the real texts.
 MODEL = re.compile(r'(?i)model_not_found|model ?not ?found|invalid model selection|model is not supported'
-                   r'|(?:unknown|unsupported|invalid) model')
+                   r'|(?:unknown|unsupported|invalid|unrecognized)[ _]model|model unavailable'
+                   r'|issue with the selected model')
 # The length of one step's text, and the colour codes to leave out.
 ACTION_TEXT = 300
 ANSI = re.compile(r'\x1b\[[0-9;]*m')
@@ -404,31 +407,38 @@ def run(argv, *, cwd, env_allowlist, timeout, log_path, stdin_text=None, on_star
         if on_start:
             on_start(process.pid)
         out, err, timed_out = stream(process, stdin_text, timeout)
-        said, failed = out, process.returncode != 0
-        if argv[0] == 'agy':
-            # agy exits 0 after an error it reports in its result; the rest of its stream is the agent's work.
-            answer = antigravity_result(out)
-            said, failed = str(answer.get('error') or ''), failed or answer.get('status') != 'SUCCESS'
-        elif argv[0] == 'codex':
-            # Codex's --json stream carries the agent's own work too (command output such as a line numbered 401),
-            # so only its error events say why it stopped; without one, the end of the stream.
-            said = '\n'.join(codex_errors(out)) or out[-2000:]
-        elif argv[0] == 'opencode':
-            # Its stream carries the agent's work too; an "error" event says why it stopped, also when it exits 0.
-            errors = opencode_errors(out)
-            said, failed = '\n'.join(errors), failed or bool(errors)
-        tail = (said[-2000:] + '\n' + err[-2000:])
-        error = ('timeout' if timed_out else None if not failed
-                 else 'auth' if AUTH.search(err + '\n' + said)
-                 else 'model' if MODEL.search(err + '\n' + said)
-                 else 'limit' if LIMIT.search(tail) else 'nonzero')
-        result = Result(list(argv), process.returncode, error, out, err,
-                        limit_reset(tail) if error == 'limit' else None)
+        error, reset = classify(argv[0], process.returncode, out, err, timed_out)
+        result = Result(list(argv), process.returncode, error, out, err, reset)
     log = (f'$ {shlex.join(result.argv)}\ncwd: {cwd}\n'
            f'exit: {result.code}  error: {result.error}\n'
            f'--- stdout ---\n{redact(result.stdout)}\n--- stderr ---\n{redact(result.stderr)}\n')
     atomic_bytes(Path(log_path), log.encode(), 0o600)
     return result
+
+
+def classify(cli, code, out, err, timed_out=False):
+    """Why a client run failed, from its exit code and output: (error, reset seconds). error is None, timeout, auth,
+    model, limit or nonzero; reset is set only for a limit whose reset time the client gave. scripts/fixtures/
+    client-output/ holds real outputs of each client to test this against."""
+    said, failed = out, code != 0
+    if cli == 'agy':
+        # agy exits 0 after an error it reports in its result; the rest of its stream is the agent's work.
+        answer = antigravity_result(out)
+        said, failed = str(answer.get('error') or ''), failed or answer.get('status') != 'SUCCESS'
+    elif cli == 'codex':
+        # Codex's --json stream carries the agent's own work too (command output such as a line numbered 401),
+        # so only its error events say why it stopped; without one, the end of the stream.
+        said = '\n'.join(codex_errors(out)) or out[-2000:]
+    elif cli == 'opencode':
+        # Its stream carries the agent's work too; an "error" event says why it stopped, also when it exits 0.
+        errors = opencode_errors(out)
+        said, failed = '\n'.join(errors), failed or bool(errors)
+    tail = (said[-2000:] + '\n' + err[-2000:])
+    error = ('timeout' if timed_out else None if not failed
+             else 'auth' if AUTH.search(err + '\n' + said)
+             else 'model' if MODEL.search(err + '\n' + said)
+             else 'limit' if LIMIT.search(tail) else 'nonzero')
+    return error, (limit_reset(tail) if error == 'limit' else None)
 
 
 def claude_intake(model=None, effort=None, output='text'):

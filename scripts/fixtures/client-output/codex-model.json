@@ -1,0 +1,14 @@
+{
+ "client": "codex",
+ "cli": "codex",
+ "version": "codex-cli 0.172.0",
+ "recorded": "2026-12-06",
+ "how": "agent_runners command of cross-check run with an unknown model (--model no-such-model-x; OpenCode nope/no-such-model-x)",
+ "case": "model",
+ "expect": {
+  "error": "model"
+ },
+ "code": 1,
+ "stdout": "{\"type\":\"thread.started\",\"thread_id\":\"01a24ccb-89bf-7511-a918-a7fb467729d6\"}\n{\"type\":\"item.completed\",\"item\":{\"id\":\"item_0\",\"type\":\"error\",\"message\":\"Model metadata for `no-such-model-x` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.\"}}\n{\"type\":\"turn.started\"}\n{\"type\":\"error\",\"message\":\"The 'no-such-model-x' model is not supported when using Codex with a ChatGPT account.\"}\n{\"type\":\"turn.failed\",\"error\":{\"message\":\"The 'no-such-model-x' model is not supported when using Codex with a ChatGPT account.\"}}\n",
+ "stderr": ""
+}

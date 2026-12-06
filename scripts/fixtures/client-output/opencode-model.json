@@ -1,0 +1,14 @@
+{
+ "client": "opencode",
+ "cli": "opencode",
+ "version": "opencode v2.3.2",
+ "recorded": "2026-12-06",
+ "how": "agent_runners command of cross-check run with an unknown model (--model no-such-model-x; OpenCode nope/no-such-model-x)",
+ "case": "model",
+ "expect": {
+  "error": "model"
+ },
+ "code": 1,
+ "stdout": "{\"type\":\"error\",\"timestamp\":1796584756291,\"sessionID\":\"ses_db3342d14ffeV1Gm01bLTw4mAj\",\"error\":{\"type\":\"provider.no-route\",\"message\":\"Model unavailable: nope/no-such-model-x\"}}\n",
+ "stderr": ""
+}

@@ -1,0 +1,14 @@
+{
+ "client": "claude",
+ "cli": "claude",
+ "version": "2.1.337 (Claude Code)",
+ "recorded": "2026-12-06",
+ "how": "agent_runners command of cross-check run with an unknown model (--model no-such-model-x; OpenCode nope/no-such-model-x)",
+ "case": "model",
+ "expect": {
+  "error": "model"
+ },
+ "code": 1,
+ "stdout": "There's an issue with the selected model (no-such-model-x). It may not exist or you may not have access to it. Run --model to pick a different model.\n",
+ "stderr": "Claude Code doesn't recognize the model \"no-such-model-x\", so it assumes a context window of 1m tokens. Update Claude Code, or see https://code.claude.com/docs/en/model-config#correct-the-window-for-a-gateway-or-custom-model-id to set the window.\n[claude-code:unrecognized_model] {\"model\":\"no-such-model-x\",\"query_source\":\"sdk\"}\n"
+}
