@@ -12,7 +12,8 @@ import shutil
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
-from sync_agents import CONFIGS, LINKS, ROOT, RULES, STATE, UPGRADE_FIRST, desired, refuse_legacy_layout, sync_pack
+from sync_agents import (CONFIGS, LINKS, LOCK, ROOT, RULES, STATE, desired, lock_state, refuse_legacy_layout, sync_pack,
+                         upgrade_first)
 from sync_backups import BACKUPS, check_parents
 
 
@@ -32,7 +33,10 @@ PROJECT_OWNED = ('AGENTS.md', 'CLAUDE.md', '.gitignore', 'config/agent-pack.json
 # A project-owned file an upgrade does not add to a project that has the file it is otherwise derived from: such a
 # project keeps working as before and copies the template when it wants the new settings.
 DERIVED_OWNED = {'config/agents.json': 'config/cross-check.json'}
-LOCK = 'config/agent-pack.lock.json'
+# Retired pack files that a lock or journal from 0.97-0.99 may still list (0.99 keeps a Cursor hook script while
+# .claude/settings.json runs it): an upgrade deletes an unchanged one, and --recover can restore one.
+LEGACY_FILES = ('.cursor/hooks/sync_claude_rules.py', '.cursor/hooks/bootstrap_claude_memory.py',
+                '.cursor/hooks/test_claude_bridge.py', 'docs/task-workflow.md')
 JOURNAL = f'{BACKUPS}/upgrade-journal.json'
 # What a project's own files must contain for the pack to work, checked by integration_gaps().
 # The .env.* probe is a made-up name: projects may track templates such as .env.local or .env.example.
@@ -53,6 +57,7 @@ HOOKS = (('.claude/settings.json', 'PostToolUse', 'scripts/sync_agents.py',
          *(('.claude/settings.json', event, 'scripts/context_watch.py',
             'python3 "${CLAUDE_PROJECT_DIR}/scripts/context_watch.py" --hook')
            for event in ('PostToolUse', 'UserPromptSubmit')))
+LEGACY_HOOKS = ('sync_claude_rules.py', '.cursor/hooks/bootstrap_claude_memory.py')
 IGNORED = ('__pycache__', '*.pyc', '.env', '.env.*', '*.local.*')
 
 
@@ -79,7 +84,7 @@ def pack_rel(rel):
     path = Path(rel)
     if path.is_absolute() or '..' in path.parts or str(path) != rel:
         raise ValueError(f'Invalid pack path: {rel}')
-    if (rel not in PACK_FILES and rel != LOCK
+    if (rel not in PACK_FILES and rel not in LEGACY_FILES and rel != LOCK
             and not any(rel.startswith(tree + '/') for tree in PACK_TREES)):
         raise ValueError(f'Not a pack path: {rel}')
     return rel
@@ -232,6 +237,13 @@ def integration_gaps(source, root):
             found = []
         if not any(script in command and '--hook' in command for command in found):
             gaps.append(f'{rel}: add a {event} hook with command {wanted}')
+    settings = pack_destination(root, '.claude/settings.json')
+    try:
+        found = commands(json.loads(settings.read_text()).get('hooks', {})) if settings.is_file() else []
+    except (ValueError, AttributeError):
+        found = []
+    for command in sorted({c for c in found if any(script in c for script in LEGACY_HOOKS)}):
+        gaps.append(f'.claude/settings.json: remove the Cursor-era hook {command}')
     for rel, other in shadowed(source, root).items():
         if node(root, rel) is not None:
             gaps.append(f'{rel}: duplicates the project rule {other}; delete one of them')
@@ -371,18 +383,20 @@ def load_lock(target):
     path = pack_destination(target, LOCK)
     if not path.is_file():
         raise ValueError(f"No {LOCK}; install with --target first")
-    lock = json.loads(path.read_text())
+    try:
+        lock = json.loads(path.read_text())
+    except ValueError:
+        raise ValueError(upgrade_first(target, f"{LOCK} is not valid JSON")) from None
     if not isinstance(lock, dict) or lock.get('version', 1) != 1:
         raise ValueError(f"{LOCK}: unsupported format or version")
     if not isinstance(lock.get('pack_version'), (str, type(None))):
         raise ValueError(f"{LOCK}: pack_version must be a string")
-    # Packs since 0.97.0 write task_workflow false; true or absent is a lock from before, which only 0.99 migrates.
-    workflow = lock.get('task_workflow', True)
-    if not isinstance(workflow, bool):
+    if not isinstance(lock.get('task_workflow', True), bool):
         raise ValueError(f"{LOCK}: task_workflow must be true or false")
-    if workflow:
-        raise ValueError(f"{LOCK} is from a pack older than 0.97.0 (task_workflow {'true' if 'task_workflow' in lock else 'absent'}); "
-                         + UPGRADE_FIRST.format("its scripts/bootstrap.py --target <project> --upgrade --no-task-workflow"))
+    if not lock_state(target)[0]:
+        raise ValueError(upgrade_first(target, f"{LOCK} is from a pack older than 0.97.0 (pack_version "
+                                               f"{lock.get('pack_version') or 'absent'}, task_workflow "
+                                               f"{json.dumps(lock['task_workflow']) if 'task_workflow' in lock else 'absent'})"))
     files, owned, pending = lock.get('files'), lock.get('project_owned', {}), lock.get('pending_reviews', {})
     if not isinstance(files, dict) or not isinstance(owned, dict) or not isinstance(pending, dict):
         raise ValueError(f"{LOCK}: files, project_owned and pending_reviews must map pack paths to hashes")
@@ -407,6 +421,7 @@ def upgrade_plan(source, target):
     # Old locks also list skills generated from config/commands; sync owns those.
     state = node(target, STATE)
     generated = set(json.loads(state[1])) if state and state[0] == 'file' else set()
+    settings = node(target, '.claude/settings.json')
     plan = []
     for rel in sorted({p for p in wanted if p not in PROJECT_OWNED} | set(base) - generated):
         local, old = node_hash(node(target, rel)), base.get(rel)
@@ -417,6 +432,8 @@ def upgrade_plan(source, target):
             status = 'same'
         elif old is None:
             status = 'add' if local is None else 'conflict'
+        elif local == old and upstream is None and rel in LEGACY_FILES and settings and rel.encode() in settings[1]:
+            status = 'kept'  # a project hook still runs it; MANUAL MERGE says to remove the hook first
         elif local == old:
             status = 'delete' if upstream is None else 'update'
         elif upstream == old:
@@ -616,10 +633,14 @@ def bootstrap(target=None, preview=False, upgrade=False, accept_review=None, rec
         raise ValueError("--accept-review cannot be combined with --preview")
     if accepted and not upgrade:
         root = ROOT if target is None else Path(target).resolve()
+        refuse_legacy_layout(root)
         return accept_reviews(root, accepted, source=None if target is None else ROOT)
     if target is None:
         if preview or upgrade:
             raise ValueError("--preview and --upgrade need --target")
+        refuse_legacy_layout(ROOT)
+        if pack_destination(ROOT, LOCK).is_file():
+            load_lock(ROOT)
         sync_pack(ROOT, migrate=True)
         if sync_pack(ROOT, check=True):
             raise ValueError("Pack remains out of sync")
@@ -632,7 +653,8 @@ def bootstrap(target=None, preview=False, upgrade=False, accept_review=None, rec
         raise ValueError(f"Interrupted upgrade journal found at {JOURNAL}; run with --recover to restore safe files first")
     if root.is_dir():
         refuse_legacy_layout(root)
-    old_lock = load_lock(root) if upgrade else None
+    # Every mode refuses a lock that only pack 0.99 can migrate, before planning or writing.
+    old_lock = load_lock(root) if upgrade or (root.is_dir() and pack_destination(root, LOCK).is_file()) else None
     # Catch configuration errors before anything is written (the generator also needs AGENTS.md).
     if pack_destination(root, 'config/agent-pack.json').is_file() and pack_destination(root, 'AGENTS.md').is_file():
         desired(root)

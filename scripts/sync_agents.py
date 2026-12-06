@@ -38,8 +38,10 @@ ANTIGRAVITY_READONLY = ("read_file", "run_command", "manage_task")
 CONFIGS = (".mcp.json", ".codex/config.toml", "opencode.json", ".agents/mcp_config.json")
 MANAGED = re.compile(r"(?:\.claude/agents/[a-z][a-z0-9-]*\.md|\.opencode/agents/[a-z][a-z0-9-]*\.md|\.codex/agents/[a-z][a-z0-9-]*\.toml"
                      r"|\.agents/agents/[a-z][a-z0-9-]*\.md|\.agents/skills/[a-z0-9-]+/(?:SKILL\.md|agents/openai\.yaml))")
-# This pack no longer migrates a Cursor-era layout or a lock from before 0.97.0; pack 0.99 is the last that does.
-UPGRADE_FIRST = "this pack no longer migrates it; upgrade the project with agent-pack 0.99 first ({}), then with this pack"
+LOCK = "config/agent-pack.lock.json"
+# This pack no longer migrates a Cursor-era layout or a lock that a pack before 0.97.0 wrote; pack 0.99 is the last that
+# does. Sync refuses only the layout; it reads the lock just to choose the advice. Bootstrap and doctor refuse the lock.
+SUPPORTED_LOCK = (0, 97, 0)
 
 
 def digest(text):
@@ -414,21 +416,60 @@ def legacy_layout(root):
     """Cursor-era paths that only pack 0.99 or older can migrate."""
     found = [rel for rel in (".cursor/skills", ".cursor/agent-pack-state.json")
              if (root / rel).exists() or (root / rel).is_symlink()]
-    found += [rel for rel, old in ((".agents/skills", "../.cursor/skills"), (".claude/agents", "../.cursor/agents"))
+    found += [rel for rel, old in ((".agents/skills", "../.cursor/skills"), (".claude/agents", "../.cursor/agents"),
+                                   (".claude/commands", "../.cursor/commands"), (".opencode/commands", "../.cursor/commands"))
               if (root / rel).is_symlink() and str((root / rel).readlink()) == old]
+    found += [".cursor/commands"] * any((root / ".cursor/commands").glob("*.md"))
     return found + [".cursor/rules"] * any((root / ".cursor/rules").rglob("*.mdc"))
+
+
+def lock_state(root):
+    """None without a lock, else (supported, workflow): supported when a pack 0.97.0 or newer wrote it, workflow when
+    it may still record the removed task workflow (task_workflow true or absent; 0.99 needs --no-task-workflow then).
+    An unreadable lock counts as an old one."""
+    path = Path(root) / LOCK
+    if not (path.is_file() or path.is_symlink()):
+        return None
+    try:
+        lock = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return False, True
+    if not isinstance(lock, dict):
+        return False, True
+    workflow = lock.get("task_workflow", True) is not False
+    match = re.match(r"(\d+)\.(\d+)\.(\d+)", lock["pack_version"]) if isinstance(lock.get("pack_version"), str) else None
+    return bool(match) and tuple(map(int, match.groups())) >= SUPPORTED_LOCK and not workflow, workflow
+
+
+def upgrade_first(root, what):
+    """The error for what only pack 0.99 migrates, with the 0.99 command that fits the project."""
+    state = lock_state(root)
+    command = ("--target <project> --preview" if state is None else
+               "--target <project> --upgrade" + " --no-task-workflow" * state[1] + " --preview")
+    return (f"{what}; this pack no longer migrates it: upgrade the project with agent-pack 0.99 first (its "
+            f"scripts/bootstrap.py {command}, then without --preview), then with this pack")
 
 
 def refuse_legacy_layout(root):
     legacy = legacy_layout(root)
-    if legacy:
-        raise ValueError("Cursor-era layout (" + ", ".join(legacy) + "); " + UPGRADE_FIRST.format(
-            "its scripts/bootstrap.py --target <project> --preview, then without --preview"))
+    if not legacy:
+        return
+    state = lock_state(root)
+    if state and state[0] and set(legacy) <= {".cursor/rules", ".cursor/commands"}:
+        # A current project: Cursor rules or commands added later, which pack 0.99 would not migrate either.
+        raise ValueError("Cursor files the pack does not read: " + "; ".join(
+            {".cursor/rules": ".cursor/rules/*.mdc (move each into .agents/rules as .md, paths instead of globs, or "
+                              "remove it)",
+             ".cursor/commands": ".cursor/commands/*.md (move each into config/commands or remove it)"}[rel]
+            for rel in legacy))
+    raise ValueError(upgrade_first(root, "Cursor-era layout (" + ", ".join(legacy) + ")"))
 
 
 def sync_pack(root, *, check=False, migrate=False, preview=False, rollback=None, backups=None):
     """Synchronize, check, preview or roll back; a changing run appends its backup ID to backups."""
     root = Path(root).resolve()
+    if rollback is None:
+        refuse_legacy_layout(root)  # before the lock file in the temp directory; checked again under the lock
     with pack_lock(root):
         if rollback is not None:
             if check or migrate or preview:

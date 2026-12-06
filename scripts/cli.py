@@ -15,17 +15,18 @@ def main(argv: list[str] | None = None) -> int:
         print('Usage: agent-pack <init|upgrade|doctor|sync|preflight|worktrees> [args...]')
         return 0
     cmd, rest = args[0], args[1:]
-    if cmd == 'init':
+    if cmd in ('init', 'upgrade'):
         import bootstrap
         target = rest[0] if rest and not rest[0].startswith('-') else '.'
         flags = rest[1:] if rest and not rest[0].startswith('-') else rest
-        return bootstrap.bootstrap(target=Path(target), preview='--preview' in flags)
-    if cmd == 'upgrade':
-        import bootstrap
-        target = rest[0] if rest and not rest[0].startswith('-') else '.'
-        flags = rest[1:] if rest and not rest[0].startswith('-') else rest
-        return bootstrap.bootstrap(target=Path(target), preview='--preview' in flags, upgrade=True,
-                                   recover='--recover' in flags)
+        try:
+            if cmd == 'init':
+                return bootstrap.bootstrap(target=Path(target), preview='--preview' in flags)
+            return bootstrap.bootstrap(target=Path(target), preview='--preview' in flags, upgrade=True,
+                                       recover='--recover' in flags)
+        except (ValueError, OSError) as error:  # as bootstrap.py reports them: one line, no traceback
+            print(f'agent-pack: {error}', file=sys.stderr)
+            return 1
     if cmd == 'doctor':
         import doctor
         return doctor.main(rest)

@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 import bootstrap
+import cli
 import sync_agents as sa
 import sync_backups as sb
 
@@ -523,19 +524,108 @@ class ExistingProjectTests(unittest.TestCase):
         self.assertTrue((self.project / '.claude/agents/reviewer.md').read_text().endswith('\n\nOld reviewer prompt.\n'))
         self.assertEqual(sa.sync_pack(self.project, check=True), [])
 
-    def test_a_lock_from_before_0_97_must_be_upgraded_with_0_99_first(self):
+    def entry_points(self):
+        """Every way into bootstrap that reads the project, each run with the test pack as ROOT where it has a target."""
+        def cli_upgrade():
+            err = io.StringIO()
+            with patch.object(bootstrap, 'ROOT', self.source), contextlib.redirect_stderr(err), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                code = cli.main(['upgrade', str(self.project)])
+            if code:
+                raise ValueError(err.getvalue())
+        def self_bootstrap():
+            with patch.object(bootstrap, 'ROOT', self.project), contextlib.redirect_stdout(io.StringIO()):
+                bootstrap.bootstrap()
+        def accept_review():
+            with patch.object(bootstrap, 'ROOT', self.source), contextlib.redirect_stdout(io.StringIO()):
+                bootstrap.bootstrap(self.project, accept_review=['config/parallel.json'])
+        return {'install preview': lambda: self.run_bootstrap(preview=True), 'install': self.run_bootstrap,
+                'upgrade preview': lambda: self.run_upgrade(preview=True), 'upgrade': self.run_upgrade,
+                'accept-review': accept_review, 'self-bootstrap': self_bootstrap, 'cli upgrade': cli_upgrade}
+
+    def assert_refused_everywhere(self, pattern):
+        before = snapshot(self.project)
+        for name, run in self.entry_points().items():
+            with self.subTest(name), self.assertRaisesRegex(ValueError, pattern):
+                run()
+            self.assertEqual(snapshot(self.project), before, name)  # the lock included
+
+    def test_a_lock_from_before_0_97_is_refused_everywhere_with_the_0_99_command(self):
         self.run_bootstrap()
         lock = json.loads((self.project / bootstrap.LOCK).read_text())
-        self.assertIs(lock['task_workflow'], False)  # what packs since 0.97.0 write; it reads fine
-        self.assertEqual(bootstrap.load_lock(self.project)['files'], lock['files'])
-        before = snapshot(self.project)
-        for old in ({**lock, 'task_workflow': True}, {k: v for k, v in lock.items() if k != 'task_workflow'}):
-            self.write_lock(old)
-            for preview in (True, False):
-                with self.assertRaisesRegex(ValueError, 'older than 0.97.0.*agent-pack 0.99 first'):
-                    self.run_upgrade(preview=preview)
-            self.assertEqual({k: v for k, v in snapshot(self.project).items() if k != bootstrap.LOCK},
-                             {k: v for k, v in before.items() if k != bootstrap.LOCK})
+        self.assertEqual((lock['task_workflow'], lock['pack_version']), (False, (self.source / 'config/agent-pack.version').read_text().strip()))
+        self.assertEqual(bootstrap.load_lock(self.project)['files'], lock['files'])  # a lock of 0.97+ reads fine
+        no_key = {k: v for k, v in lock.items() if k != 'task_workflow'}
+        for old, flag in (({**lock, 'task_workflow': True}, ' --no-task-workflow'), (no_key, ' --no-task-workflow'),
+                          ({**lock, 'pack_version': '0.96.0'}, ''), ({**lock, 'pack_version': None}, ''),
+                          ('{"version": 1, "files": {', ' --no-task-workflow')):
+            (self.project / bootstrap.LOCK).write_text(old if isinstance(old, str) else json.dumps(old))
+            self.assert_refused_everywhere(r'agent-pack 0\.99 first \(its scripts/bootstrap\.py --target <project> '
+                                           rf'--upgrade{flag} --preview, then without --preview\)')
+
+    def test_the_cli_prints_a_refusal_on_one_line(self):
+        self.run_bootstrap()
+        lock = json.loads((self.project / bootstrap.LOCK).read_text())
+        self.write_lock({**lock, 'pack_version': '0.96.0'})
+        err = io.StringIO()
+        with patch.object(bootstrap, 'ROOT', self.source), contextlib.redirect_stderr(err):
+            self.assertEqual(cli.main(['upgrade', str(self.project)]), 1)
+        self.assertRegex(err.getvalue(), r'\Aagent-pack: config/agent-pack\.lock\.json is from a pack older than 0\.97\.0 '
+                                         r'\(pack_version 0\.96\.0, task_workflow false\).*0\.99 first[^\n]*\n\Z')
+
+    def test_a_cursor_hook_kept_by_0_99_stays_in_the_lock_until_its_hook_goes(self):
+        self.run_bootstrap()
+        rel, settings = '.cursor/hooks/bootstrap_claude_memory.py', self.project / '.claude/settings.json'
+        hook = self.project / rel
+        hook.parent.mkdir(parents=True)
+        hook.write_text('# old pack\n')
+        old_settings = settings.read_text()
+        settings.write_text(json.dumps({'hooks': {'SessionStart': [{'hooks': [{'command': f'python3 {rel} --hook'}]}]}}))
+        lock = json.loads((self.project / bootstrap.LOCK).read_text())
+        lock['files'][rel] = bootstrap.local_hash(hook)  # what 0.99 writes for a KEPT hook script
+        self.write_lock(lock)
+        self.assertIn(('kept', rel), bootstrap.upgrade_plan(self.source, self.project)[0])
+        self.assertIn(f'.claude/settings.json: remove the Cursor-era hook python3 {rel} --hook',
+                      bootstrap.integration_gaps(self.source, self.project))
+        self.run_upgrade()
+        self.assertTrue(hook.is_file())
+        self.assertEqual(json.loads((self.project / bootstrap.LOCK).read_text())['files'][rel], lock['files'][rel])
+        settings.write_text(old_settings)  # the hook is gone: the next upgrade deletes the unchanged script
+        self.assertIn(('delete', rel), bootstrap.upgrade_plan(self.source, self.project)[0])
+        self.run_upgrade()
+        self.assertFalse(hook.exists())
+        lock['files']['.cursor/hooks/other.py'] = lock['files'][rel]
+        self.write_lock(lock)
+        with self.assertRaisesRegex(ValueError, 'Not a pack path: .cursor/hooks/other.py'):
+            bootstrap.load_lock(self.project)
+
+    def test_recover_restores_a_retired_file_from_a_0_99_journal(self):
+        self.run_bootstrap()
+        rel, data = '.cursor/hooks/sync_claude_rules.py', b'# old pack\n'
+        entry = {'existed': True, 'kind': 'file', 'mode': 0o755, 'before_sha256': bootstrap.hashlib.sha256(data).hexdigest(),
+                 'content_b64': bootstrap.base64.b64encode(data).decode(), 'expected_after_sha256': None}
+        journal = {'version': 1, 'mode': 'upgrade', 'started_at': '2026-12-06T00:00:00+00:00', 'stage': 'syncing',
+                   'sync_runs': [], 'files': {rel: entry}}  # 0.99 deleted the hook, then the run was killed
+        bootstrap.write_journal(self.project, journal)
+        self.assertEqual(bootstrap.inspect_journal(self.project)['restorable'], [rel])
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(bootstrap.bootstrap(self.project, recover=True), 0)
+        self.assertEqual(((self.project / rel).read_bytes(), (self.project / rel).stat().st_mode & 0o7777), (data, 0o755))
+        bootstrap.write_journal(self.project, {**journal, 'files': {'.cursor/other.py': entry}})
+        with self.assertRaisesRegex(ValueError, 'Not a pack path'):
+            bootstrap.inspect_journal(self.project)
+
+    def test_upgrade_leaves_generated_command_skills_in_an_old_lock_to_sync(self):
+        self.run_bootstrap()
+        rel = '.agents/skills/ap-handoff/SKILL.md'
+        self.assertIn(rel, json.loads((self.project / sa.STATE).read_text()))
+        lock = json.loads((self.project / bootstrap.LOCK).read_text())
+        lock['files'][rel] = bootstrap.hashlib.sha256(b'an older generated text\n').hexdigest()
+        self.write_lock(lock)
+        self.assertNotIn(rel, [path for _, path in bootstrap.upgrade_plan(self.source, self.project)[0]])
+        text = (self.project / rel).read_text()
+        self.run_upgrade()
+        self.assertEqual((self.project / rel).read_text(), text)
 
     def test_upgrade_needs_lock(self):
         with self.assertRaisesRegex(ValueError, 'lock'):
@@ -673,22 +763,51 @@ class ExistingProjectTests(unittest.TestCase):
                           ('.claude/agents', '../.cursor/agents')):
             (self.project / rel).symlink_to(link)
 
-    def test_a_cursor_era_project_must_be_migrated_with_0_99_first(self):
+    def test_a_cursor_era_project_is_refused_everywhere_with_the_0_99_command(self):
         self.cursor_project()
-        before = snapshot(self.project)
-        for preview in (True, False):
-            with self.assertRaisesRegex(ValueError, 'Cursor-era layout.*agent-pack 0.99 first'):
-                self.run_bootstrap(preview=preview)
-        self.assertEqual(snapshot(self.project), before)
+        self.assert_refused_everywhere(r'Cursor-era layout.*agent-pack 0\.99 first \(its scripts/bootstrap\.py '
+                                       r'--target <project> --preview, then')
         (self.project / 'config').mkdir()
-        (self.project / bootstrap.LOCK).write_text('{"version": 1, "files": {}, "task_workflow": false}')
-        with self.assertRaisesRegex(ValueError, 'Cursor-era layout.*agent-pack 0.99 first'):
-            self.run_upgrade()
-        (self.project / 'config/agent-pack.json').write_text('{}')
-        with patch.object(bootstrap, 'ROOT', self.project), self.assertRaisesRegex(ValueError, 'agent-pack 0.99 first'):
-            bootstrap.bootstrap()
-        self.assertTrue((self.project / '.cursor/rules/backend/api.mdc').is_file())
-        self.assertFalse((self.project / '.agents/rules').exists())
+        lock = {'version': 1, 'pack_version': '0.99.0', 'task_workflow': False, 'files': {}, 'project_owned': {}}
+        for lock, flag in ((lock, ''), ({**lock, 'task_workflow': True}, ' --no-task-workflow')):
+            self.write_lock(lock)
+            self.assert_refused_everywhere(rf'Cursor-era layout.*0\.99 first \(its scripts/bootstrap\.py --target <project> '
+                                           rf'--upgrade{flag} --preview, then')
+
+    def test_old_command_sources_and_links_are_cursor_era_markers(self):
+        for rel, link in (('.cursor/commands/review.md', None), ('.claude/commands', '../.cursor/commands'),
+                          ('.opencode/commands', '../.cursor/commands')):
+            path = self.project / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.symlink_to(link) if link else path.write_text('Review.\n')
+            with self.subTest(rel):
+                self.assert_refused_everywhere(rf'Cursor-era layout \({rel.rsplit("/", 1)[0] if not link else rel}\)'
+                                               r'.*agent-pack 0\.99 first')
+            path.unlink()
+        (self.project / '.claude/commands').mkdir()  # a native command directory is the project's own
+        (self.project / '.opencode').mkdir(exist_ok=True)
+        (self.project / '.opencode/commands').symlink_to('../shared-commands')
+        self.assertEqual(sa.legacy_layout(self.project), [])
+
+    def test_a_cursor_rule_in_a_current_project_is_named_not_sent_to_0_99(self):
+        self.run_bootstrap()
+        (self.project / '.cursor/rules').mkdir(parents=True)
+        (self.project / '.cursor/rules/new.mdc').write_text('---\nalwaysApply: true\n---\nNew.\n')
+        for run in (lambda: sa.sync_pack(self.project, check=True), lambda: self.run_upgrade(preview=True)):
+            with self.assertRaisesRegex(ValueError, r'^Cursor files the pack does not read: \.cursor/rules/\*\.mdc '
+                                                    r'\(move each into \.agents/rules'):
+                run()
+
+    def test_self_bootstrap_refuses_a_cursor_layout_before_the_sync_lock(self):
+        self.cursor_project()
+        temp = self.project.parent / 'temp'
+        temp.mkdir()
+        with patch.object(bootstrap, 'ROOT', self.project), patch.object(sa.tempfile, 'gettempdir', return_value=str(temp)):
+            with self.assertRaisesRegex(ValueError, 'agent-pack 0.99 first'):
+                bootstrap.bootstrap()
+            with self.assertRaisesRegex(ValueError, 'agent-pack 0.99 first'):
+                sa.sync_pack(self.project, check=True)
+        self.assertEqual(list(temp.iterdir()), [])
 
     def test_failed_fresh_install_leaves_no_pack_files(self):
         target = self.project.parent / 'fresh'
