@@ -126,6 +126,7 @@ Codex, OpenCode and Antigravity follow `AGENTS.md` and the commit and CI checks 
 | `.agents/skills/` | Codex, OpenCode and Antigravity directly; Claude Code through `.claude/skills` link |
 | `config/commands/*.md` | Explicit-only skills for Claude and Antigravity (`/NAME`) and Codex (`$NAME`); `opencode.json` commands for OpenCode. `config/commands/NAME/` holds reference text a command reads on demand (for example `/ap-parallel --queue`) |
 | `config/agent-pack.json` | MCP servers (Antigravity: only those with `"antigravity": true`) and shared subagents for all four clients; project Codex/OpenCode settings under `clients` |
+| `config/subagents/*.md` | Prompts of the shipped subagents, named by `prompt_file` in `config/agent-pack.json`; pack-owned, so an upgrade updates them |
 | `docs/agent-memory/` | Shared decisions and working agreements: [index](docs/agent-memory/README.md) and [contract](docs/agent-memory/CONTRACT.md) |
 | `docs/agent-memory/sessions/` | Session handoffs written by `/ap-handoff` |
 | `llm-wiki/` | Optional source-based knowledge, created on first ingest |

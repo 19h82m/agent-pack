@@ -16,7 +16,7 @@ from sync_agents import CONFIGS, LINKS, ROOT, RULES, STATE, START, END, desired,
 from sync_backups import BACKUPS, check_parents
 
 
-PACK_TREES = ('.agents/rules', '.agents/skills', 'config/commands', 'scripts', 'templates')
+PACK_TREES = ('.agents/rules', '.agents/skills', 'config/commands', 'config/subagents', 'scripts', 'templates')
 PACK_FILES = ('.claude/settings.json', 'config/agent-pack.json', 'docs/shared-agent-context.md',
               'docs/agent-memory/README.md', 'docs/agent-memory/CONTRACT.md', '.github/workflows/agent-pack.yml',
               'config/agent-pack.version', 'docs/agent-pack-changelog.md', 'config/cross-check.json',

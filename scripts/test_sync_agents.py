@@ -496,6 +496,10 @@ class PackTests(unittest.TestCase):
                          {'reviewer', 'explorer', 'docs-sync'})
         for name, agent in shipped.items():
             self.assertRegex(agent['description'], r'^Use (to|before) .*\. Not for ', name)
+            # Pack-owned prompt files, so an upgrade delivers prompt fixes; the project-owned JSON only points there.
+            self.assertEqual(agent['prompt_file'], f'config/subagents/{name}.md', name)
+        prompts = {name: (sa.ROOT / agent['prompt_file']).read_text().strip() for name, agent in shipped.items()}
+        shutil.copytree(sa.ROOT / 'config/subagents', self.root / 'config/subagents')
         self.configure({'agents': shipped})
         sa.sync_pack(self.root)
         for name, agent in shipped.items():
@@ -503,23 +507,23 @@ class PackTests(unittest.TestCase):
             opencode = (self.root / f'.opencode/agents/{name}.md').read_text()
             antigravity = (self.root / f'.agents/agents/{name}.md').read_text()
             codex = tomllib.loads((self.root / f'.codex/agents/{name}.toml').read_text())
-            self.assertEqual(codex['developer_instructions'], agent['prompt'])
+            self.assertEqual(codex['developer_instructions'], prompts[name])
             readonly = bool(agent.get('readonly'))
             self.assertEqual('permissionMode: plan' in claude, readonly, name)
             self.assertEqual('action: edit' in opencode, readonly, name)
             self.assertEqual('inheritMcp: false' in antigravity, readonly, name)
             self.assertEqual('write_file' in antigravity, not readonly, name)
-        implementer = shipped['task-implementer']['prompt']
+        implementer = prompts['task-implementer']
         for phrase in ('STATUS: NEEDS_DECISION', 'git checkout --', 'git apply', 'Never use git stash', 'test_lock',
                        'Never push'):
             self.assertIn(phrase, implementer)
         queue = (sa.ROOT / 'config/commands/ap-parallel/queue.md').read_text()
         # The test lock: only for tests on the shared resource, always with an acquire timeout, BLOCKED instead of
         # waiting forever, on a path every worktree shares.
-        for text in (implementer, shipped['reviewer']['prompt'], shipped['test-runner']['prompt'], queue):
+        for text in (implementer, prompts['reviewer'], prompts['test-runner'], queue):
             for phrase in ('flock -w 600 -E 75', '$(git rev-parse --git-common-dir)', 'lock busy for 10 min', 'disposable'):
                 self.assertIn(phrase, text)
-        self.assertNotIn('flock /tmp/', queue + implementer + shipped['test-runner']['prompt'])
+        self.assertNotIn('flock /tmp/', queue + implementer + prompts['test-runner'])
         self.assertIn('`task-implementer` subagent', queue)
         self.assertIn('**Full brief**', queue)
 

@@ -491,6 +491,38 @@ class ExistingProjectTests(unittest.TestCase):
     def write_lock(self, lock):
         (self.project / bootstrap.LOCK).write_text(json.dumps(lock))
 
+    def test_subagent_prompts_are_pack_files_and_inline_prompts_still_sync(self):
+        self.assertIn('config/subagents', bootstrap.PACK_TREES)
+        rel, config = 'config/subagents/reviewer.md', 'config/agent-pack.json'
+        self.run_bootstrap()
+        lock = json.loads((self.project / bootstrap.LOCK).read_text())
+        self.assertIn(rel, lock['files'])
+        prompt = (self.project / rel).read_text().strip()
+        self.assertTrue((self.project / '.claude/agents/reviewer.md').read_text().endswith('\n\n' + prompt + '\n'))
+        # A prompt fix in the pack reaches the project on upgrade, though config/agent-pack.json is project-owned.
+        (self.source / rel).write_text('Fixed reviewer prompt.\n')
+        self.run_upgrade()
+        self.assertTrue((self.project / '.claude/agents/reviewer.md').read_text().endswith('\n\nFixed reviewer prompt.\n'))
+        # A project from a pack with inline prompts: its config stays as it is (REVIEW) and keeps syncing.
+        agents = json.loads((self.project / config).read_text())
+        for name, agent in agents['agents'].items():
+            agent['prompt'] = f'Old {name} prompt.'
+            del agent['prompt_file']
+        (self.project / config).write_text(json.dumps(agents, indent=2) + '\n')
+        shutil.rmtree(self.project / 'config/subagents')
+        lock = json.loads((self.project / bootstrap.LOCK).read_text())
+        lock['files'] = {path: value for path, value in lock['files'].items() if not path.startswith('config/subagents/')}
+        lock['project_owned'][config] = bootstrap.local_hash(self.project / config)
+        self.write_lock(lock)
+        plan, _ = bootstrap.upgrade_plan(self.source, self.project)
+        self.assertIn(('add', rel), plan)
+        self.assertIn(('review', config), plan)
+        self.run_upgrade()
+        self.assertIn('"prompt": "Old reviewer prompt."', (self.project / config).read_text())
+        self.assertTrue((self.project / rel).is_file())
+        self.assertTrue((self.project / '.claude/agents/reviewer.md').read_text().endswith('\n\nOld reviewer prompt.\n'))
+        self.assertEqual(sa.sync_pack(self.project, check=True), [])
+
     def test_an_upgrade_removes_the_task_workflow_only_with_consent(self):
         lock = self.with_task_workflow()
         before = snapshot(self.project)

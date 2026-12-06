@@ -9,6 +9,7 @@ Review after: 2027-01-31
 
 ## Validation
 
+- 2026-12-06: config/subagents joins PACK_TREES (user decision 2026-12-06): the shipped subagent prompts are pack-managed files named by prompt_file, so an upgrade updates them while config/agent-pack.json stays project-owned (a project with inline prompts keeps them until it accepts the REVIEW). PROJECT_OWNED is unchanged. Tested in scripts/test_bootstrap.py.
 - 2026-12-06: The upgrade rules moved from README to docs/install-and-upgrade.md, which this note now links; config/ci-checks.json added to the project-owned list below, checked against PROJECT_OWNED in scripts/bootstrap.py (11 files).
 - 2026-12-06: Added `config/ci-checks.json` to `PACK_FILES` and `PROJECT_OWNED` (template `templates/ci-checks.json`) for declared CI preflight checks (#12). Tested in scripts/test_preflight.py and scripts/test_doctor.py.
 - 2026-12-06: Added crash-safe on-disk upgrade journal (#11) at `.agents/sync-backups/upgrade-journal.json` with `--recover` restoring only unmodified post-crash files while preserving local edits. Tested in scripts/test_bootstrap.py.
