@@ -6,7 +6,7 @@ import os
 import re
 from pathlib import Path
 
-from bootstrap import LOCK, integration_gaps, load_lock, pack_version
+from bootstrap import LOCK, integration_gaps, load_lock, local_hash, pack_version
 from check_clients import readiness, too_old
 from check_memory import candidates, inspect_memory
 from sync_agents import ROOT, sync_pack
@@ -43,6 +43,10 @@ def checks(root, timeout=10):
             newer = newer_source(root, lock.get('source'), version)
             if newer:
                 results.append(('WARN', 'lock', newer))
+            for rel, upstream in sorted(lock.get('pending_reviews', {}).items()):
+                if local_hash(root / rel) != upstream:
+                    results.append(('WARN', 'lock', f"pending review: {rel} (merge pack changes, then run "
+                                                    f"python3 scripts/bootstrap.py --accept-review {rel})"))
         except (ValueError, OSError) as error:
             results.append(('FAIL', 'lock', str(error)))
     else:

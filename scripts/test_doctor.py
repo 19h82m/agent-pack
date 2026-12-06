@@ -167,6 +167,22 @@ class DoctorTests(DoctorTestCase):
         shutil.rmtree(source)
         self.assertEqual([detail for level, detail in self.levels('lock') if level == 'WARN'], [])
 
+    def test_pending_review_warns_until_merged_or_accepted(self):
+        rel = 'config/parallel.json'
+        (self.root / rel).write_text('{"max_lines": 6}\n')
+        upstream = bootstrap.hashlib.sha256(b'{"max_lines": 5}\n').hexdigest()
+        old = bootstrap.hashlib.sha256(b'{"max_lines": 6}\n').hexdigest()
+        lock = self.root / 'config/agent-pack.lock.json'
+        lock.write_text(json.dumps({'version': 1, 'pack_version': '1.2.0', 'files': {},
+                                    'project_owned': {rel: old}, 'pending_reviews': {rel: upstream}}))
+        warnings = [detail for level, detail in self.levels('lock') if level == 'WARN']
+        self.assertEqual(len(warnings), 1)
+        self.assertIn(f'pending review: {rel}', warnings[0])
+        self.assertIn(f'--accept-review {rel}', warnings[0])
+        # Once the local file matches the upstream pack copy, doctor stops warning.
+        (self.root / rel).write_text('{"max_lines": 5}\n')
+        self.assertEqual([detail for level, detail in self.levels('lock') if level == 'WARN'], [])
+
 
 if __name__ == '__main__':
     unittest.main()

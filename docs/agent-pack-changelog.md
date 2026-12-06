@@ -4,6 +4,10 @@ The pack version is in config/agent-pack.version; bootstrap records it in config
 
 ## [Unreleased]
 
+### Fixed
+
+- `scripts/bootstrap.py --upgrade` no longer forgets a pending `REVIEW` of a project-owned file: `write_lock` keeps the old `project_owned` hash and records the new pack hash under `pending_reviews` whenever the project's copy still differs from the pack's. The `REVIEW` stays visible in subsequent `--upgrade --preview` runs and as a `WARN lock: pending review: <path>` in `scripts/doctor.py` until the project's file matches the pack's copy or the user runs `python3 scripts/bootstrap.py --accept-review <path>` (inside the project or from the pack with `--target`). Tests: 2 new (`test_bootstrap.py`, `test_doctor.py`).
+
 ## [0.98.0] - 2026-12-06
 
 ### Added

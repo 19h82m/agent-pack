@@ -536,17 +536,31 @@ def pack_version(source):
     return path.read_text().strip() if path.is_file() else None
 
 
-def write_lock(source, target, kept=None):
+def write_lock(source, target, kept=None, owned_base=None):
     """Record the pack commit, the hash of every pack file installed unchanged and, for an older pack that reads this
-    lock, that the removed task workflow is not installed."""
+    lock, that the removed task workflow is not installed.
+
+    When owned_base is given (an upgrade), a project-owned file whose pack copy changed keeps its old base and is
+    recorded in pending_reviews until the project matches the pack copy or accepts it with --accept-review."""
     files = {rel: pack_hash(source, rel) for rel in pack_paths(source)
              if rel not in PROJECT_OWNED and local_hash(pack_destination(target, rel)) == pack_hash(source, rel)}
     files.update(kept or {})
+    owned, pending = {}, {}
+    for rel in PROJECT_OWNED:
+        upstream = pack_hash(source, rel)
+        old = None if owned_base is None else owned_base.get(rel)
+        if old is not None and upstream != old and local_hash(pack_destination(target, rel)) != upstream:
+            owned[rel] = old
+            pending[rel] = upstream
+        else:
+            owned[rel] = upstream
     result = subprocess.run(['git', '-C', str(source), 'rev-parse', 'HEAD'], capture_output=True, text=True)
     lock = {'version': 1, 'source': str(source), 'pack_version': pack_version(source),
             'commit': result.stdout.strip() if result.returncode == 0 else None,
             'task_workflow': False, 'files': dict(sorted(files.items())),
-            'project_owned': {rel: pack_hash(source, rel) for rel in PROJECT_OWNED}}
+            'project_owned': owned}
+    if pending:
+        lock['pending_reviews'] = dict(sorted(pending.items()))
     pack_destination(target, LOCK).write_text(json.dumps(lock, indent=2) + '\n')
 
 
@@ -582,14 +596,15 @@ def load_lock(target):
         raise ValueError(f"{LOCK}: pack_version must be a string")
     if not isinstance(lock.setdefault('task_workflow', True), bool):
         raise ValueError(f"{LOCK}: task_workflow must be true or false")
-    files, owned = lock.get('files'), lock.get('project_owned', {})
-    if not isinstance(files, dict) or not isinstance(owned, dict):
-        raise ValueError(f"{LOCK}: files and project_owned must map pack paths to hashes")
+    files, owned, pending = lock.get('files'), lock.get('project_owned', {}), lock.get('pending_reviews', {})
+    if not isinstance(files, dict) or not isinstance(owned, dict) or not isinstance(pending, dict):
+        raise ValueError(f"{LOCK}: files, project_owned and pending_reviews must map pack paths to hashes")
     files = lock['files'] = legacy_base(target, files)
     owned = lock['project_owned'] = {rel: value for rel, value in owned.items() if rel not in LEGACY_OWNED}
-    if set(owned) - set(PROJECT_OWNED):
-        raise ValueError(f"{LOCK}: files and project_owned must map pack paths to hashes")
-    for rel, value in [*files.items(), *owned.items()]:
+    pending = lock['pending_reviews'] = {rel: value for rel, value in pending.items() if rel not in LEGACY_OWNED}
+    if (set(owned) | set(pending)) - set(PROJECT_OWNED):
+        raise ValueError(f"{LOCK}: files, project_owned and pending_reviews must map pack paths to hashes")
+    for rel, value in [*files.items(), *owned.items(), *pending.items()]:
         try:
             pack_rel(rel)
         except ValueError as error:
@@ -629,7 +644,8 @@ def upgrade_plan(source, target, view=None):
             status = 'conflict'
         plan.append((status, rel))
     for rel, old in lock.get('project_owned', {}).items():
-        if pack_hash(source, rel) != old:
+        upstream = pack_hash(source, rel)
+        if upstream != old and node_hash(node(target, rel, view)) != upstream:
             plan.append(('review', rel))
     # A project-owned file new in the pack is copied when absent; one the lock knows was the project's to delete.
     for rel in PROJECT_OWNED:
@@ -669,8 +685,43 @@ def restore(saved):
             os.chmod(path, entry[2])
 
 
-def bootstrap(target=None, preview=False, upgrade=False, drop_task_workflow=False):
+def accept_reviews(root, paths, source=None):
+    """Record the current pack hash for each accepted project-owned file and clear its pending review."""
+    lock = load_lock(root)
+    pending = dict(lock.get('pending_reviews', {}))
+    owned = dict(lock.get('project_owned', {}))
+    accepted = []
+    for raw in paths:
+        rel = pack_rel(raw)
+        if rel not in PROJECT_OWNED:
+            raise ValueError(f"{rel} is not a project-owned file")
+        if source is not None:
+            new_hash = pack_hash(source, rel)
+            pending.pop(rel, None)
+        else:
+            if rel not in pending:
+                raise ValueError(f"{rel} has no pending review in {LOCK}")
+            new_hash = pending.pop(rel)
+        owned[rel] = new_hash
+        accepted.append(rel)
+    lock['project_owned'] = owned
+    if pending:
+        lock['pending_reviews'] = dict(sorted(pending.items()))
+    else:
+        lock.pop('pending_reviews', None)
+    pack_destination(root, LOCK).write_text(json.dumps(lock, indent=2) + '\n')
+    print("Accepted review: " + ", ".join(accepted))
+    return 0
+
+
+def bootstrap(target=None, preview=False, upgrade=False, drop_task_workflow=False, accept_review=None):
     """drop_task_workflow: the consent an upgrade needs to delete the removed task workflow from a project that has it."""
+    accepted = list(accept_review or [])
+    if accepted and preview and not upgrade:
+        raise ValueError("--accept-review cannot be combined with --preview")
+    if accepted and not upgrade:
+        root = ROOT if target is None else Path(target).resolve()
+        return accept_reviews(root, accepted, source=None if target is None else ROOT)
     if target is None:
         if preview or upgrade or drop_task_workflow:
             raise ValueError("--preview, --upgrade and --no-task-workflow need --target")
@@ -692,7 +743,8 @@ def bootstrap(target=None, preview=False, upgrade=False, drop_task_workflow=Fals
         return 0
     root = Path(target).resolve()
     # An upgrade must not drop the workflow silently from a project that still has it.
-    if upgrade and not drop_task_workflow and load_lock(root)['task_workflow']:
+    old_lock = load_lock(root) if upgrade else None
+    if upgrade and not drop_task_workflow and old_lock['task_workflow']:
         raise ValueError(f"{root} has, or may have (an old lock), the task workflow, which the pack no longer has; pass --no-task-workflow to remove it")
     # Catch configuration errors before anything is written (the generator also needs AGENTS.md).
     if pack_destination(root, 'config/agent-pack.json').is_file() and pack_destination(root, 'AGENTS.md').is_file():
@@ -700,10 +752,18 @@ def bootstrap(target=None, preview=False, upgrade=False, drop_task_workflow=Fals
     fresh = not upgrade and (not root.exists() or not any(root.iterdir()))
     operations, view, moves, moved_conflicts = cursor_migration(root) if root.is_dir() else ([], {}, [], [])
     plan, base = upgrade_plan(ROOT, root, view) if upgrade else (inventory(ROOT, root, view), {})
+    accepted_set = set()
+    for raw in accepted:
+        rel = pack_rel(raw)
+        if rel not in PROJECT_OWNED:
+            raise ValueError(f"{rel} is not a project-owned file")
+        accepted_set.add(rel)
+    if accepted_set:
+        plan = [(status, rel) for status, rel in plan if not (status == 'review' and rel in accepted_set)]
     plan += [('conflict', rel) for rel in moved_conflicts]
     if preview:
         if upgrade:
-            print(f"Pack version: {load_lock(root).get('pack_version') or 'unknown'} -> {pack_version(ROOT) or 'unknown'}")
+            print(f"Pack version: {old_lock.get('pack_version') or 'unknown'} -> {pack_version(ROOT) or 'unknown'}")
         print_moves(moves)
         print_inventory(plan)
         print_gaps(integration_gaps(ROOT, root, view))
@@ -734,7 +794,10 @@ def bootstrap(target=None, preview=False, upgrade=False, drop_task_workflow=Fals
         if sync_pack(root, check=True):
             raise ValueError("Pack remains out of sync")
         # The lock is written last, so it never describes a half-applied install.
-        write_lock(ROOT, root, kept)
+        owned_base = None
+        if upgrade:
+            owned_base = {rel: value for rel, value in old_lock.get('project_owned', {}).items() if rel not in accepted_set}
+        write_lock(ROOT, root, kept, owned_base)
     except Exception as error:
         # Undo the sync runs first: their rollback checks the generated files they wrote.
         problems = []
@@ -767,8 +830,10 @@ if __name__ == "__main__":
     parser.add_argument("--upgrade", action="store_true", help="update a --target installed from an older pack, using its lock file")
     parser.add_argument("--no-task-workflow", dest="drop_task_workflow", action="store_true",
                         help="with --upgrade: remove the task workflow, which the pack no longer has, from a project that has it")
+    parser.add_argument("--accept-review", action="append", metavar="PATH", default=[],
+                        help="record the current pack hash for a reviewed project-owned file and clear its pending review")
     args = parser.parse_args()
     try:
-        raise SystemExit(bootstrap(args.target, args.preview, args.upgrade, args.drop_task_workflow))
+        raise SystemExit(bootstrap(args.target, args.preview, args.upgrade, args.drop_task_workflow, args.accept_review))
     except (ValueError, OSError) as error:
         parser.exit(1, f"bootstrap: {error}\n")
