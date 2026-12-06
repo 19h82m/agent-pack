@@ -1,0 +1,62 @@
+"""local_ci: the CI steps per Python, where they stop, and what counts as not run."""
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import local_ci
+
+
+class LocalCiTests(unittest.TestCase):
+    def test_each_python_runs_the_tests_then_the_checks_of_gitlab_ci(self):
+        names = [name for name, _ in local_ci.steps(['py'])]
+        plugins = ['plugin tests'] if (Path(local_ci.__file__).parents[1] / local_ci.PLUGIN_TESTS).is_dir() else []
+        self.assertEqual(names, ['tests', *plugins, 'memory', 'sync', 'clean tree', 'no new files'])
+        self.assertEqual(local_ci.VERSIONS[0], '3.11')
+        root = Path(local_ci.__file__).parents[1]
+        path = root / '.gitlab-ci.yml'
+        if not path.is_file() or (root / 'config/agent-pack.lock.json').is_file():
+            return  # a project bootstrap copied this into (it has a lock); its own CI is not the pack's
+        ci = path.read_text()
+        for command in ('scripts/check_memory.py', 'scripts/sync_agents.py --check', 'git diff --exit-code',
+                        'git ls-files --others --exclude-standard', "unittest discover -s scripts -p 'test_*.py'",
+                        "unittest discover -s plugins/fleet-board/scripts -p 'test_*.py'"):
+            self.assertIn(command, ci)
+        self.assertIn('image: python:3.11', ci)
+
+    def test_a_python_stops_at_its_first_failing_step(self):
+        calls = []
+
+        def step(argv, cwd):
+            calls.append(argv)
+            return (len(calls) != 2, 'line\n' * 40)
+        with patch.object(local_ci.shutil, 'which', return_value='/bin/uv'), patch.object(local_ci, 'step', step):
+            label, status, detail = local_ci.job('3.11', Path('.'))
+        names = [name for name, _ in local_ci.steps(['py'])]
+        self.assertEqual((label, status), ('python 3.11', 'FAILED'))
+        self.assertTrue(detail.startswith(f'at {names[1]} (after tests):'))
+        self.assertEqual(len(detail.splitlines()), 31)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0][:5], ['/bin/uv', 'run', '--no-project', '--python', '3.11'])
+
+    def test_without_uv_a_python_is_not_run_and_that_fails_the_run(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(local_ci.shutil, 'which', return_value=None):
+            self.assertEqual(local_ci.job('3.14', Path('.'))[1], 'NOT RUN')
+            # ruff runs only where ruff.toml is: the pack has one, projects do not.
+            self.assertEqual(local_ci.lint(Path(tmp))[1], 'SKIP')
+            (Path(tmp) / 'ruff.toml').write_text('')
+            self.assertEqual(local_ci.lint(Path(tmp))[1], 'NOT RUN')
+        found = [('python 3.11', 'OK', ''), ('python 3.14', 'NOT RUN', 'no uv'), ('ruff', 'SKIP', '')]
+        with patch.object(local_ci, 'job', side_effect=found[:2]), patch.object(local_ci, 'lint', return_value=found[2]), \
+                patch.object(local_ci.subprocess, 'run'), patch('builtins.print'):
+            self.assertEqual(local_ci.main([]), 1)
+
+    def test_new_untracked_files_fail_the_clean_tree_step(self):
+        with patch.object(local_ci.subprocess, 'run') as run:
+            run.return_value.returncode, run.return_value.stdout = 0, 'stray.txt\n'
+            self.assertFalse(local_ci.step(['git', 'ls-files', '--others', '--exclude-standard'], '.')[0])
+            self.assertTrue(local_ci.step(['git', 'diff', '--exit-code'], '.')[0])
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""The pack's CI checks on this machine, before a push. From a clean checkout of HEAD (what a push sends, not the working
+tree), each Python in VERSIONS (the oldest supported and the newest stable, through uv, which fetches them) runs the
+unit tests, then the memory checker, the synchronization check and a check that the checkout stayed clean, as
+.gitlab-ci.yml does; the versions run side by side, each in its own checkout. ruff runs where the project has
+ruff.toml. GitLab CI then only runs one job, on pushes to main. Exit 0 when every step passed; a step that could not
+run (no uv) is NOT RUN and fails the run. Standard library only."""
+import argparse
+import shutil
+import subprocess
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+# The oldest supported Python and the newest stable one; raise the second when a new Python is released.
+VERSIONS = ('3.11', '3.14')
+RUFF = 'ruff@0.15.0'
+# The pack's plugin tests; a project that bootstrap copied this into has no plugins/.
+PLUGIN_TESTS = 'plugins/fleet-board/scripts'
+
+
+def step(argv, cwd):
+    """(passed, output) of one command; the untracked-files listing passes only when it lists nothing."""
+    done = subprocess.run(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    untracked = argv[1:3] == ['ls-files', '--others']
+    return done.returncode == 0 and not (untracked and done.stdout.strip()), done.stdout
+
+
+def steps(python):
+    """(name, argv) of what one Python runs, in order; the last four are .gitlab-ci.yml's .after-tests."""
+    plugins = [('plugin tests', [*python, '-B', '-m', 'unittest', 'discover', '-s', PLUGIN_TESTS, '-p', 'test_*.py'])]
+    return [('tests', [*python, '-B', '-m', 'unittest', 'discover', '-s', 'scripts', '-p', 'test_*.py']),
+            *(plugins if (ROOT / PLUGIN_TESTS).is_dir() else []),
+            ('memory', [*python, '-B', 'scripts/check_memory.py']),
+            ('sync', [*python, '-B', 'scripts/sync_agents.py', '--check']),
+            ('clean tree', ['git', 'diff', '--exit-code']),
+            ('no new files', ['git', 'ls-files', '--others', '--exclude-standard'])]
+
+
+def job(version, checkout):
+    """(label, status, detail) of one Python's steps in its checkout; it stops at the first step that fails."""
+    uv = shutil.which('uv')
+    if not uv:
+        return f'python {version}', 'NOT RUN', 'uv is not installed (https://docs.astral.sh/uv/)'
+    done = []
+    for name, argv in steps([uv, 'run', '--no-project', '--python', version, 'python']):
+        passed, output = step(argv, checkout)
+        if not passed:
+            tail = '\n'.join(output.rstrip().splitlines()[-30:])
+            return f'python {version}', 'FAILED', f"at {name} (after {', '.join(done) or 'nothing'}):\n{tail}"
+        done.append(name)
+    return f'python {version}', 'OK', ', '.join(done)
+
+
+def lint(checkout):
+    """ruff on the pack's scripts and plugins, where the project has ruff.toml (projects do not get one)."""
+    if not (checkout / 'ruff.toml').is_file():
+        return 'ruff', 'SKIP', 'no ruff.toml'
+    uv = shutil.which('uv')
+    if not uv:
+        return 'ruff', 'NOT RUN', 'uv is not installed'
+    passed, output = step([uv, 'tool', 'run', RUFF, 'check', 'scripts', 'plugins'], checkout)
+    return 'ruff', 'OK' if passed else 'FAILED', 'scripts plugins' if passed else output.rstrip()
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
+    parser.add_argument('--ref', default='HEAD', help='the commit to check (default HEAD)')
+    args = parser.parse_args(argv)
+    base = Path(tempfile.mkdtemp(prefix='agent-pack-ci-'))
+    checkouts = [base / version for version in VERSIONS]
+    try:
+        for checkout in checkouts:
+            subprocess.run(['git', '-C', str(ROOT), 'worktree', 'add', '-q', '--detach', str(checkout), args.ref],
+                           check=True)
+        with ThreadPoolExecutor(len(VERSIONS) + 1) as pool:
+            linted = pool.submit(lint, checkouts[0])
+            found = [*pool.map(job, VERSIONS, checkouts), linted.result()]
+    finally:
+        for checkout in checkouts:
+            if checkout.exists():
+                subprocess.run(['git', '-C', str(ROOT), 'worktree', 'remove', '--force', str(checkout)],
+                               capture_output=True)
+        shutil.rmtree(base, ignore_errors=True)
+    for label, status, detail in found:
+        print(f'{status:8} {label}: {detail}')
+    failed = [label for label, status, _ in found if status in ('FAILED', 'NOT RUN')]
+    print('local CI: ' + (f"failed ({', '.join(failed)})" if failed else 'passed'))
+    return 1 if failed else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

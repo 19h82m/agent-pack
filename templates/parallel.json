@@ -1,0 +1,35 @@
+{
+  "risky": {
+    "paths": [
+      "**/migrations/**",
+      "**/alembic/**",
+      "**/*.sql",
+      ".github/workflows/**",
+      ".gitlab-ci.yml",
+      "**/Dockerfile*",
+      "**/compose*.yml",
+      "**/deploy*"
+    ],
+    "keywords": ["migration", "schema", "deploy", "security", "permission", "secret", "authentication"]
+  },
+  "max_lines": 6,
+  "autostart": "clear-and-held",
+  "fill_slots": true,
+  "review_each_task": true,
+  "review_routing": true,
+  "push": "hold",
+  "pr_base": null,
+  "worktrees_dir": null,
+  "test_lock": null,
+  "line_setup": null,
+  "line_teardown": null,
+  "line_env": {},
+  "checks": [],
+  "prechecks": [],
+  "constraints": [],
+  "cross_check_command": "/ap-cross-check --ref {branch}",
+  "wait_poll_minutes": 3,
+  "max_groups_per_wave": 3,
+  "keep_days_done": 7,
+  "keep_days_stale": 30
+}

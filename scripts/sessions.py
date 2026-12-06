@@ -1,0 +1,483 @@
+#!/usr/bin/env python3
+"""List, show and search this project's native Claude Code, Codex and OpenCode sessions, and with --memory its
+memory notes and handoffs. Read-only; prints to stdout."""
+from __future__ import annotations
+import argparse
+import contextlib
+import functools
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import unicodedata
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+
+from bootstrap_claude_memory import claude_projects_dir, project_slug
+from redact import redact
+
+ROOT = Path(__file__).resolve().parents[1]
+MEMORY = "docs/agent-memory"
+# What the last load() could not read, so a search can say that its result is incomplete.
+STATUS = {"unreadable": [], "malformed": 0, "searched": {}}
+# Text that the client injects into user turns rather than the user typing it.
+INJECTED = re.compile(
+    r'^(?:# AGENTS\.md instructions for |'
+    r'<(?:environment_context|INSTRUCTIONS|system-reminder|developer_instructions|'
+    r'turn_aborted|local-command-(?:stdout|stderr|caveat)|bash-(?:stdout|stderr)|'
+    r'task-notification|teammate-message|external_codex_apps_open_page)(?=[\s>/]))')
+
+
+@dataclass
+class Session:
+    client: str
+    id: str
+    path: Path
+    title: str = ""
+    messages: list = field(default_factory=list)  # (timestamp, role, text)
+    tools: list = field(default_factory=list)  # (timestamp, tool name)
+
+    @property
+    def start(self):
+        times = [m[0] for m in self.messages] + [t[0] for t in self.tools]
+        return min(times) if times else ""
+
+
+def records(path):
+    try:
+        with path.open(encoding="utf-8") as stream:
+            for line in stream:
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    STATUS["malformed"] += 1
+                    continue
+                if isinstance(record, dict):
+                    yield record
+    except OSError as error:
+        STATUS["unreadable"].append(str(path))
+        print(f"sessions: skipped {path}: {error}", file=sys.stderr)
+
+
+def typed(text):
+    return isinstance(text, str) and text.strip() and not INJECTED.match(text.lstrip())
+
+
+def claude_text(text):
+    """Keep what the user typed or pasted; drop command output, reminders and notifications."""
+    if not isinstance(text, str):
+        return None
+    tag = lambda name: (re.search(f"<{name}>(.*?)</{name}>", text, re.S) or [None, ""])[1].strip()
+    if text.lstrip().startswith("<command-name>"):
+        return (tag("command-name") + " " + tag("command-args")).strip()
+    if text.lstrip().startswith("<bash-input>"):
+        return "! " + tag("bash-input")
+    text = re.sub(r"</?pasted_content[^>]*>", "", text)
+    return text.strip() if typed(text) else None
+
+
+def claude_question(arguments):
+    """The questions of an AskUserQuestion call with their options; message text before it may be stored only as a summary."""
+    questions = arguments.get("questions") if isinstance(arguments, dict) else None
+    blocks = []
+    for question in questions if isinstance(questions, list) else []:
+        if not isinstance(question, dict):
+            continue
+        lines = [str(question.get("question") or "")]
+        options = question.get("options")
+        for option in options if isinstance(options, list) else []:
+            if isinstance(option, dict):
+                label, description = str(option.get("label") or ""), option.get("description")
+                lines.append(f"- {label}: {description}" if description else f"- {label}")
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks).strip()
+
+
+def claude_answer(result, content):
+    """What the user answered to AskUserQuestion: the recorded answers, else the text of a declined question."""
+    answers = result.get("answers") if isinstance(result, dict) else None
+    if isinstance(answers, dict) and answers:
+        return "\n".join(f"{question} -> {answer}" for question, answer in answers.items())
+    if isinstance(content, list):
+        content = "\n".join(str(item.get("text") or "") for item in content if isinstance(item, dict))
+    return content.split("the user said:\n", 1)[-1].strip() if isinstance(content, str) else ""
+
+
+@functools.lru_cache
+def root_forms(root):
+    """The root as given and with symlinks resolved; clients record whichever path they ran in (/var vs /private/var)."""
+    return tuple(dict.fromkeys((str(root), str(root.resolve()))))
+
+
+def in_project(cwd, root):
+    return isinstance(cwd, str) and any(cwd == form or cwd.startswith(form + "/") for form in root_forms(root))
+
+
+def claude_sessions(root):
+    home = claude_projects_dir()
+    if not home.is_dir():
+        STATUS["searched"]["claude"] = "no history folder"
+    folders = sorted({p for slug in map(project_slug, map(Path, root_forms(root))) for p in home.glob(slug + "*")
+                      if p.is_dir() and (p.name == slug or p.name.startswith(slug + "-"))})
+    for path in sorted(f for folder in folders for f in folder.glob("*.jsonl")):
+        session = Session("claude", path.stem, path)
+        matched = False
+        asked = set()  # ids of AskUserQuestion calls, the only tool whose input and result are kept
+        for r in records(path):
+            if r.get("type") == "ai-title" and isinstance(r.get("aiTitle"), str):
+                session.title = r["aiTitle"]
+            if r.get("type") not in ("user", "assistant") or r.get("isMeta") or r.get("isSidechain"):
+                continue
+            matched = matched or in_project(r.get("cwd"), root)
+            time, content = r.get("timestamp", ""), (r.get("message") or {}).get("content")
+            items = [{"type": "text", "text": content}] if isinstance(content, str) else content or []
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                if item.get("type") == "text":
+                    text = claude_text(item.get("text")) if r["type"] == "user" else item.get("text")
+                    if isinstance(text, str) and text.strip():
+                        session.messages.append((time, r["type"], text.strip()))
+                elif item.get("type") == "tool_use":
+                    session.tools.append((time, str(item.get("name"))))
+                    if item.get("name") == "AskUserQuestion":
+                        asked.add(item.get("id"))
+                        if text := claude_question(item.get("input")):
+                            session.messages.append((time, "assistant", text))
+                elif item.get("type") == "tool_result" and item.get("tool_use_id") in asked:
+                    if text := claude_answer(r.get("toolUseResult"), item.get("content")):
+                        session.messages.append((time, "user", text))
+        if matched and session.messages:
+            yield session
+
+
+def codex_sessions(root, all_threads=False):
+    home = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
+    if not home.is_dir():
+        STATUS["searched"]["codex"] = "no history folder"
+    paths = [p for folder in ("sessions", "archived_sessions") for p in (home / folder).rglob("rollout-*.jsonl")]
+    for path in sorted(paths):
+        meta = next(records(path), {})
+        payload = meta.get("payload") or {}
+        if meta.get("type") != "session_meta" or not in_project(payload.get("cwd"), root):
+            continue
+        # Subagent and review threads repeat the parent's context; show them only on request.
+        if payload.get("parent_thread_id") and not all_threads:
+            continue
+        session = Session("codex", str(payload.get("id") or path.stem), path)
+        for r in records(path):
+            p, time = r.get("payload") or {}, r.get("timestamp", "")
+            if r.get("type") != "response_item":
+                continue
+            if p.get("type") == "message" and p.get("role") in ("user", "assistant"):
+                for item in p.get("content") or []:
+                    if isinstance(item, dict) and item.get("type") in ("input_text", "output_text") and typed(item.get("text")):
+                        session.messages.append((time, p["role"], item["text"].strip()))
+            elif p.get("type") in ("function_call", "custom_tool_call"):
+                session.tools.append((time, str(p.get("name"))))
+        if session.messages:
+            session.title = next((t for _, role, t in session.messages if role == "user"), "")
+            yield session
+
+
+def opencode_rows(con):
+    """(session id, title, directory, parent, role, part, created ms); an OpenCode 1.x database is an sqlite3 error."""
+    # OpenCode 2 stores one row per message; assistant parts are in data.content.
+    for sid, title, directory, parent, kind, data, created in con.execute(
+            "select s.id, s.title, s.directory, s.parent_id, m.type, m.data, m.time_created from session_v2 s"
+            " join session_message m on m.session_id = s.id order by s.time_created, m.seq"):
+        try:
+            data = json.loads(data)
+            parts = [{"type": "text", "text": data.get("text")}] if kind == "user" else data.get("content") or []
+        except (TypeError, ValueError, AttributeError):
+            continue
+        for part in parts if kind in ("user", "assistant") and isinstance(parts, list) else []:
+            yield sid, title, directory, parent, kind, part, created
+
+
+def opencode_sessions(root, all_threads=False):
+    db = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "opencode/opencode.db"
+    if not db.is_file():
+        STATUS["searched"]["opencode"] = "no database"
+        return
+    try:
+        # mode=ro: never write to the client's live database.
+        # closing(): a sqlite3 connection used in `with` is not closed by it.
+        with contextlib.closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
+            rows = list(opencode_rows(con))
+    except sqlite3.Error as error:
+        STATUS["unreadable"].append(str(db))
+        print(f"sessions: skipped {db}: {error}", file=sys.stderr)
+        return
+    found = {}
+    for sid, title, directory, parent, role, part, created in rows:
+        if not in_project(directory, root) or parent and not all_threads or not isinstance(part, dict):
+            continue
+        session = found.setdefault(sid, Session("opencode", sid, db, title or ""))
+        try:
+            time = datetime.fromtimestamp(created / 1000, UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if part.get("type") == "text" and role in ("user", "assistant") and typed(part.get("text")):
+            session.messages.append((time, role, part["text"].strip()))
+        elif part.get("type") == "tool":
+            session.tools.append((time, str(part.get("name"))))
+    yield from (s for s in found.values() if s.messages)
+
+
+def memory_documents(root):
+    """Memory notes (note:NAME, role = their Status) and handoffs (handoff:NAME) as sessions of one line per message."""
+    folder = root / MEMORY
+    paths = [("note", p) for p in sorted(folder.glob("*.md")) if p.name not in ("README.md", "CONTRACT.md")]
+    paths += [("handoff", p) for p in sorted((folder / "sessions").glob("*.md"))]
+    for kind, path in paths:
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as error:
+            STATUS["unreadable"].append(str(path))
+            print(f"sessions: skipped {path}: {error}", file=sys.stderr)
+            continue
+        head = text.split("\n## ", 1)[0]
+        found = lambda field: (re.search(rf"^{field}:[ \t]*(\S.*)$", head, re.M) or [None, ""])[1].strip()
+        if kind == "note":
+            role, stamp = found("Status") or "note", found("Updated")
+        else:
+            role, stamp = "handoff", found("Date") or path.name[:10]
+        stamp = stamp if re.fullmatch(r"\d{4}-\d{2}-\d{2}", stamp) else ""
+        title = next((line[2:] for line in text.splitlines() if line.startswith("# ")), path.stem)
+        session = Session(kind, f"{kind}:{path.stem}", path, title)
+        session.messages = [(stamp, role, line) for line in text.splitlines()]
+        yield session
+
+
+def section_items(body):
+    """Items of a handoff section: each top-level bullet or numbered line with its continuation lines and nested
+    bullets; None. is none."""
+    found = []
+    table_row = False
+    for line in body.splitlines():
+        text = line.strip()
+        bullet = re.match(r"(?:[-*]|\d+\.)\s+", text)
+        if not text:
+            continue
+        if text.startswith("|"):
+            if re.fullmatch(r"\|[\s:|-]+\|?", text):
+                if table_row and found:
+                    found.pop()  # the header row above the separator
+                continue
+            cells = [cell.strip() for cell in text.strip("|").split("|")]
+            row = " · ".join(cell for cell in cells if cell)
+            if row and not row.startswith("<"):
+                found.append(row)
+                table_row = True
+            continue
+        table_row = False
+        if bullet and found and line[:1].isspace():
+            found[-1] += " " + text[bullet.end():]
+        elif bullet or not found:
+            found.append(text[bullet.end():] if bullet else text)
+        else:
+            found[-1] += " " + text
+    return [] if found == ["None."] else found
+
+
+def added_times(folder):
+    """{file name: commit time} of the commit that added each file of folder; {} outside Git or without git."""
+    try:
+        log = subprocess.run(["git", "-C", str(folder), "log", "--diff-filter=A", "--format=%x00%ct", "--name-only",
+                              "--relative", "--", "."], capture_output=True, text=True, check=True).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return {}
+    times = {}
+    for entry in log.split("\0")[1:]:
+        stamp, *names = entry.split("\n")
+        for name in filter(None, names):
+            times[Path(name).name] = int(stamp)  # git log runs newest first; the last write is the first add
+    return times
+
+
+def handoffs(root):
+    """Dated handoffs (sessions/YYYY-MM-DD-*.md) by date, those of one date in the order Git added them (uncommitted
+    ones last, then by name), with their header fields and sections."""
+    folder = root / MEMORY / "sessions"
+    added = added_times(folder) if folder.is_dir() else {}
+    for path in sorted(folder.glob("*.md"), key=lambda p: (p.name[:10], added.get(p.name, float("inf")), p.name)):
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}-.+\.md", path.name):
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as error:
+            print(f"sessions: skipped {path}: {error}", file=sys.stderr)
+            continue
+        head, *parts = re.split(r"^## ", text, flags=re.M)
+        sections = {}
+        for name, _, body in (p.partition("\n") for p in parts):  # a section repeated by a later edit adds its items
+            sections.setdefault(name.strip(), []).extend(section_items(body))
+        found = lambda field: (re.search(rf"^{field}:[ \t]*(\S.*)$", head, re.M) or [None, ""])[1].strip()
+        branch, _, commit = found("Branch").partition(" @ ")
+        title = next((line[2:] for line in head.splitlines() if line.startswith("# ")), path.stem)
+        yield {"file": path.name, "date": found("Date") or path.name[:10], "branch": branch.strip(),
+               "commit": (commit.split() or [""])[0], "title": title, "sections": sections}
+
+
+def print_handoffs(root, topic, raw):
+    """Each dated handoff (or those whose file name, title or Goal match topic) with its open and done items."""
+    every = list(handoffs(root))
+    norm = lambda text: unicodedata.normalize("NFC", text)
+    matches = [h for h in every if not topic or any(topic.search(norm(text)) for text in
+               (h["file"], h["title"], " ".join(h["sections"].get("Goal", []))))]
+    for h in matches:
+        lines = [f"## {h['file']} · {h['date']} · {h['branch'] or '?'} @ {h['commit'][:12] or '?'}", f"Title: {h['title']}"]
+        for name in ("Goal", "Work in flight", "For the user", "Open", "Unverified", "Done", "Decisions", "Next step"):
+            items = h["sections"].get(name, [])
+            if name in ("Goal", "Next step"):
+                lines += [f"{name}: {' '.join(items)}"] if items else []
+            elif items:
+                lines += [f"{name}:"] + [f"- {item}" for item in items]
+        text = "\n".join(lines)
+        print((text if raw else redact(text)) + "\n")
+    print(f"# {len(matches)} of {len(every)} handoffs match {topic.pattern!r}." if topic else f"# {len(every)} handoffs.")
+
+
+def load(root, client, all_threads, memory=False):
+    STATUS.update(unreadable=[], malformed=0, searched={})
+    found = []
+    for name, reader in (("claude", lambda: claude_sessions(root)), ("codex", lambda: codex_sessions(root, all_threads)),
+                         ("opencode", lambda: opencode_sessions(root, all_threads))):
+        if client in ("all", name):
+            sessions = list(reader())
+            STATUS["searched"].setdefault(name, f"{len(sessions)} sessions")
+            found += sessions
+    if memory:
+        documents = list(memory_documents(root))
+        STATUS["searched"]["memory"] = f"{len(documents)} notes and handoffs"
+        found += documents
+    return sorted(found, key=lambda s: s.start)
+
+
+def resolve(sessions, wanted):
+    """The session with this full id, else the only one it prefixes; otherwise the candidates."""
+    exact = [s for s in sessions if s.id == wanted]
+    matches = exact or [s for s in sessions if s.id.startswith(wanted)]
+    return matches[0] if len(matches) == 1 else matches
+
+
+def when(stamp):
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", stamp or ""):
+        return stamp + "      "  # a document's date has no time; keep the columns aligned
+    try:
+        return datetime.fromisoformat(stamp).astimezone().strftime("%Y-%m-%d %H:%M")
+    except (AttributeError, ValueError):
+        return "?"
+
+
+def one_line(text, width):
+    text = " ".join(text.split())
+    return text if len(text) <= width else text[:width - 1] + "…"
+
+
+def show(session, tools):
+    print(f"# {session.client} {session.id}\n\n{session.path}\n")
+    if session.client in ("note", "handoff"):
+        print("\n".join(text for _, _, text in session.messages))
+        return
+    events = [(t, role, text) for t, role, text in session.messages]
+    if tools:
+        events += [(t, "tool", name) for t, name in session.tools]
+    last = None
+    for time, role, text in sorted(events, key=lambda e: e[0]):
+        if role != last:
+            print(f"## {role} · {when(time)}\n")
+            last = role
+        print(f"[{text}]\n" if role == "tool" else text + "\n")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, default=ROOT, help="project root (default: this repository)")
+    parser.add_argument("--client", choices=["all", "claude", "codex", "opencode"], default="all")
+    parser.add_argument("--all-threads", action="store_true", help="include Codex and OpenCode subagent and review threads")
+    parser.add_argument("--raw", action="store_true", help="do not mask likely secrets (masking is best-effort)")
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("list", help="one line per session")
+    show_parser = commands.add_parser("show", help="print a session as Markdown")
+    show_parser.add_argument("id", help="session id or unique prefix")
+    show_parser.add_argument("--tools", action="store_true", help="include tool call names")
+    search_parser = commands.add_parser("search", help="case-insensitive regex over user and assistant text")
+    search_parser.add_argument("pattern")
+    search_parser.add_argument("--limit", type=int, default=20, metavar="N",
+                               help="show the newest N matches (default 20; 0 shows all)")
+    handoffs_parser = commands.add_parser("handoffs", help="the open, unverified, done and decision items of each dated handoff")
+    handoffs_parser.add_argument("--topic", metavar="REGEX",
+                                 help="only handoffs whose file name, title or Goal match (case-insensitive)")
+    parser.add_argument("--memory", action="store_true",
+                        help="also list and search docs/agent-memory notes (note:NAME) and handoffs (handoff:NAME)")
+    args = parser.parse_args()
+    if args.command == "search" and args.limit < 0:
+        parser.error("--limit must be 0 or more")
+    if args.command == "handoffs":
+        try:
+            topic = args.topic and re.compile(unicodedata.normalize("NFC", args.topic), re.I)
+        except re.error as error:
+            parser.exit(2, f"sessions: invalid pattern: {error}\n")
+        print_handoffs(args.root.absolute(), topic, args.raw)
+        return 0
+    memory = args.memory or (args.command == "show" and args.id.startswith(("note:", "handoff:")))
+    sessions = load(args.root.absolute(), args.client, args.all_threads, memory)
+    if not args.raw:
+        for s in sessions:
+            s.title = redact(s.title)
+            s.messages = [(time, role, redact(text)) for time, role, text in s.messages]
+    if args.command == "list":
+        for s in sessions:
+            users = sum(role == "user" for _, role, _ in s.messages)
+            print(f"{when(s.start)}  {s.client:<8}  {s.id[:12]:<12}  {users:>3} turns  {one_line(s.title, 70)}")
+    elif args.command == "show":
+        found = resolve(sessions, args.id)
+        if isinstance(found, list):
+            choices = "".join(f"\n  {s.client:<8}  {s.id}  {one_line(s.title, 60)}" for s in found)
+            parser.exit(1, f"sessions: {len(found)} sessions match {args.id!r}{choices}\n")
+        show(found, args.tools)
+    else:
+        try:
+            # NFC only: the same letter typed or pasted in decomposed form still matches; regex syntax is unchanged.
+            pattern = re.compile(unicodedata.normalize("NFC", args.pattern), re.I)
+        except re.error as error:
+            parser.exit(2, f"sessions: invalid pattern: {error}\n")
+        hits = []
+        for s in sessions:
+            for time, role, text in s.messages:
+                text = unicodedata.normalize("NFC", text)
+                match = pattern.search(text)
+                if match:
+                    start = max(0, match.start() - 60)
+                    hits.append((time, s, role, one_line(text[start:match.end() + 60], 120)))
+        hits.sort(key=lambda hit: hit[0])
+        shown = hits[-args.limit:] if args.limit else hits
+        for time, s, role, snippet in shown:
+            print(f"{when(time)}  {s.client:<8}  {s.id if ':' in s.id else s.id[:12]:<12}  {role:<9}  {snippet}")
+        print(search_summary(hits, shown, args.limit))
+    return 0
+
+
+def search_summary(hits, shown, limit):
+    """Counts, the sources searched and what could not be read, so no match never hides a missing source."""
+    sources = len({id(s) for _, s, _, _ in hits})
+    lines = [f"# {len(hits)} matches in {sources} sessions or documents; showing {len(shown)}"
+             + (f" newest (--limit {limit})" if limit and len(hits) > len(shown) else "") + "."]
+    lines.append("# Searched: " + "; ".join(f"{name} {value}" for name, value in STATUS["searched"].items()) + ".")
+    problems = []
+    if STATUS["unreadable"]:
+        problems.append(f"{len(STATUS['unreadable'])} unreadable files or databases (see stderr)")
+    if STATUS["malformed"]:
+        problems.append(f"{STATUS['malformed']} malformed records skipped")
+    if problems:
+        lines.append("# Incomplete: " + "; ".join(problems) + ".")
+    return "\n".join(lines)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

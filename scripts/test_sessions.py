@@ -1,0 +1,401 @@
+"""Native session reading against fixture Claude Code and Codex homes."""
+import contextlib
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from sessions import claude_text, redact, section_items, typed
+
+SCRIPT = Path(__file__).with_name("sessions.py")
+
+
+def results(output):
+    """Result lines of a search, without its # summary."""
+    return [line for line in output.splitlines() if not line.startswith("# ")]
+
+
+def jsonl(path, rows):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows) + "not json\n")
+
+
+class SessionTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.project = base / "work/my.project"
+        self.project.mkdir(parents=True)
+        self.claude, self.codex = base / "claude", base / "codex"
+        cwd = str(self.project)
+        def user(text, **extra):
+            return {"type": "user", "cwd": cwd, "timestamp": "2026-10-26T10:00:01Z", "message": {"role": "user", "content": text}, **extra}
+        jsonl(self.claude / "projects" / re.sub(r"[^A-Za-z0-9]", "-", cwd) / "aaaa1111.jsonl", [
+            {"type": "ai-title", "aiTitle": "Fixture title"},
+            user("<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args></command-args>"),
+            user("<local-command-stdout>Set model</local-command-stdout>"),
+            user("<bash-input>git status</bash-input>"),
+            user("<bash-stdout>clean</bash-stdout><bash-stderr></bash-stderr>"),
+            user("<pasted_content id=\"x\">CI passed</pasted_content id=\"x\">\nPlease continue"),
+            user("Meta text", isMeta=True),
+            user("Subagent prompt", isSidechain=True),
+            user([{"type": "tool_result", "content": "secret tool output"}]),
+            {"type": "assistant", "cwd": cwd, "timestamp": "2026-10-26T10:00:02Z", "message": {"content": [
+                {"type": "thinking", "thinking": "hidden"}, {"type": "text", "text": "Fixed the TOKEN check"},
+                {"type": "text", "text": "Used api_key=abc123 and ghp_" + "a" * 36},
+                {"type": "tool_use", "name": "Bash", "input": {}}]}},
+        ])
+        meta = lambda **p: {"type": "session_meta", "timestamp": "2026-10-26T09:00:00Z", "payload": {"cwd": cwd, **p}}
+        def message(role, kind, text):
+            return {"type": "response_item", "timestamp": "2026-10-26T09:00:01Z", "payload": {"type": "message", "role": role, "content": [{"type": kind, "text": text}]}}
+        jsonl(self.codex / "sessions/2026/10/26/rollout-a.jsonl", [
+            meta(id="bbbb2222"),
+            message("developer", "input_text", "Developer instructions"),
+            message("user", "input_text", "# AGENTS.md instructions for the project"),
+            message("user", "input_text", "<environment_context>cwd</environment_context>"),
+            message("user", "input_text", "Analyze the token flow"),
+            message("assistant", "output_text", "The flow is fine"),
+            {"type": "response_item", "timestamp": "2026-10-26T09:00:02Z", "payload": {"type": "function_call", "name": "shell"}},
+        ])
+        jsonl(self.codex / "sessions/2026/10/26/rollout-b.jsonl", [meta(id="cccc3333", parent_thread_id="bbbb2222"), message("user", "input_text", "Review token handling")])
+        jsonl(self.codex / "archived_sessions/rollout-c.jsonl", [{**meta(id="dddd4444"), "payload": {"cwd": cwd + "-other", "id": "dddd4444"}}, message("user", "input_text", "Other project")])
+        self.data = base / "data"
+        (self.data / "opencode").mkdir(parents=True)
+        with contextlib.closing(sqlite3.connect(self.data / "opencode/opencode.db")) as db, db:
+            db.executescript("create table session_v2 (id, title, directory, parent_id, time_created);"
+                             "create table session_message (id, session_id, type, seq, time_created, data);")
+            db.executemany("insert into session_v2 values (?, ?, ?, ?, ?)", [
+                ("ses_eeee5555", "OpenCode title", cwd + "/src", None, 1), ("ses_ffff6666", "Child", cwd, "ses_eeee5555", 2),
+                ("ses_gggg7777", "Elsewhere", "/elsewhere", None, 3)])
+            stamp = 1792000000000  # 2026-10-14
+            db.executemany("insert into session_message values (?, ?, ?, ?, ?, ?)", [
+                ("m0", "ses_eeee5555", "system", 1, stamp, '{"text": "system prompt"}'),
+                ("m1", "ses_eeee5555", "user", 2, stamp, '{"text": "Explain the token cache"}'),
+                ("m2", "ses_eeee5555", "assistant", 3, stamp + 1, json.dumps({"content": [
+                    {"type": "reasoning", "text": "private reasoning"},
+                    {"type": "tool", "name": "read", "state": {"output": "file body"}},
+                    {"type": "text", "text": "It caches per user"}]})),
+                ("m3", "ses_ffff6666", "user", 1, stamp, '{"text": "Child token task"}'),
+                ("m4", "ses_gggg7777", "user", 1, stamp, '{"text": "Other token work"}')])
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_tool(self, *args, code=0, root=None):
+        env = {"CLAUDE_CONFIG_DIR": str(self.claude), "CODEX_HOME": str(self.codex), "XDG_DATA_HOME": str(self.data),
+               "TZ": "UTC", "PATH": "/usr/bin:/bin"}
+        result = subprocess.run([sys.executable, "-B", str(SCRIPT), "--root", str(root or self.project), *args],
+                                capture_output=True, text=True, env=env)
+        self.assertEqual(result.returncode, code, result.stderr)
+        return result.stdout
+
+    def snapshot(self):
+        return {p: p.stat().st_mtime_ns for p in Path(self.tmp.name).rglob("*")}
+
+    def test_root_given_through_a_symlink_or_resolved_finds_the_same_sessions(self):
+        # On macOS a temp path reads /var/... but resolves to /private/var/...; the root as given must still match.
+        expected = self.run_tool("list").splitlines()
+        self.assertEqual(len(expected), 3)
+        real = self.project.resolve()
+        if real == self.project:  # the recorded cwd is the physical path, so a symlinked root must resolve to it
+            link = Path(self.tmp.name) / "link"
+            link.symlink_to(real)
+            self.assertEqual(self.run_tool("list", root=link).splitlines(), expected)
+
+    def test_list_matches_project_and_skips_subagents(self):
+        before = self.snapshot()
+        lines = self.run_tool("list").splitlines()
+        self.assertEqual(len(lines), 3, lines)
+        self.assertIn("opencode  ses_eeee5555    1 turns  OpenCode title", lines[0])
+        self.assertIn("codex     bbbb2222        1 turns  Analyze the token flow", lines[1])
+        self.assertIn("claude    aaaa1111        3 turns  Fixture title", lines[2])
+        threads = self.run_tool("--all-threads", "list")
+        self.assertIn("cccc3333", threads)
+        self.assertIn("ses_ffff6666", threads)
+        self.assertNotIn("ses_gggg7777", threads)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_show_prints_claude_questions_and_answers(self):
+        cwd = str(self.project)
+        def row(kind, second, content, **extra):
+            return {"type": kind, "cwd": cwd, "timestamp": f"2026-10-26T11:00:0{second}Z", "message": {"content": content}, **extra}
+        def ask(call, second, *questions):
+            return row("assistant", second, [{"type": "tool_use", "id": call, "name": "AskUserQuestion", "input": {"questions": [
+                {"question": q, "header": "H", "options": [{"label": "queue", "description": "after the walk"}, {"label": "skip"}]}
+                for q in questions]}}])
+        def result(call, second, text, **extra):
+            return row("user", second, [{"type": "tool_result", "tool_use_id": call, "content": text}], **extra)
+        jsonl(self.claude / "projects" / re.sub(r"[^A-Za-z0-9]", "-", cwd) / "hhhh8888.jsonl", [
+            row("user", 0, "Start the walk"),
+            ask("q1", 1, "Item 4: what now?", "Which variant?"),
+            result("q1", 2, "Your questions have been answered: wrapper", toolUseResult={
+                "questions": [], "answers": {"Item 4: what now?": "queue", "Which variant?": "my own words, api_key=abc123"}}),
+            ask("q2", 3, "Item 5: what now?"),
+            result("q2", 4, "The user doesn't want to proceed. To tell you how, the user said:\nwhich decisions are these", toolUseResult="Error: text", is_error=True),
+            row("assistant", 5, [{"type": "tool_use", "id": "b1", "name": "Bash", "input": {"command": "hidden command"}}]),
+            result("b1", 6, "hidden output", toolUseResult={"answers": {"hidden question": "hidden answer"}}),
+            {"type": "assistant", "cwd": cwd, "timestamp": "2026-10-26T11:00:07Z", "message": {"content": [
+                {"type": "tool_use", "id": "q3", "name": "AskUserQuestion", "input": {"questions": "malformed"}}]}},
+            result("q3", 8, [{"type": "text", "text": "list content"}], toolUseResult={"answers": "malformed"}),
+        ])
+        text = self.run_tool("show", "hhhh")
+        for kept in ("Item 4: what now?\n- queue: after the walk\n- skip", "Which variant?", "Item 4: what now? -> queue",
+                     "Which variant? -> my own words", "which decisions are these", "list content"):
+            self.assertIn(kept, text)
+        for dropped in ("hidden", "wrapper", "abc123", "want to proceed"):
+            self.assertNotIn(dropped, text)
+        self.assertLess(text.index("- skip"), text.index("-> queue"))
+        self.assertIn("abc123", self.run_tool("--raw", "show", "hhhh"))
+        self.assertIn("1 matches", self.run_tool("search", "my own words"))
+
+    def test_show_keeps_typed_text_only(self):
+        text = self.run_tool("show", "aaaa", "--tools")
+        for kept in ("/model", "! git status", "CI passed\nPlease continue", "Fixed the TOKEN check", "[Bash]"):
+            self.assertIn(kept, text)
+        for dropped in ("Set model", "clean", "Meta text", "Subagent prompt", "secret tool output", "hidden", "pasted_content"):
+            self.assertNotIn(dropped, text)
+        codex = self.run_tool("show", "bbbb")
+        self.assertIn("Analyze the token flow", codex)
+        self.assertNotIn("AGENTS.md", codex)
+        self.assertNotIn("Developer instructions", codex)
+        opencode = self.run_tool("show", "ses_eeee", "--tools")
+        for kept in ("Explain the token cache", "[read]", "It caches per user", "## user · 2026-10-14"):
+            self.assertIn(kept, opencode)
+        self.assertNotIn("private reasoning", opencode)
+        self.assertNotIn("file body", opencode)
+        self.assertNotIn("system prompt", opencode)
+
+    def test_output_masks_likely_secrets_unless_raw(self):
+        masked = self.run_tool("show", "aaaa")
+        self.assertIn("Used api_key=[REDACTED] and [REDACTED]", masked)
+        self.assertNotIn("abc123", masked)
+        self.assertNotIn("abc123", self.run_tool("search", "api_key"))
+        self.assertIn("api_key=abc123 and ghp_" + "a" * 36, self.run_tool("--raw", "show", "aaaa"))
+
+    def test_redact_patterns(self):
+        key = "-----BEGIN RSA PRIVATE KEY-----\nMIIE\n-----END RSA PRIVATE KEY-----"
+        jwt = "eyJhbGciOiJI.eyJzdWIiOiIx.c2lnbmF0dXJl"
+        for secret in ("sk-ant-" + "x" * 30, "github_pat_" + "x" * 30, "AKIA" + "A" * 16, "xoxb-1234567890-abc", jwt,
+                       "glpat-" + "x" * 20, "hf_" + "x" * 34, "npm_" + "x" * 36, "AIza" + "x" * 35):
+            self.assertEqual(redact(f"use {secret} here"), "use [REDACTED] here")
+        self.assertEqual(redact(f"key:\n{key}\nend"), "key:\n[REDACTED PRIVATE KEY]\nend")
+        self.assertEqual(redact('password: "a b c" Token=xyz'), 'password: [REDACTED] Token=[REDACTED]')
+        plain = "Fix the token flow in task-runner; tokens: none; Bearer authentication; basic setup"
+        self.assertEqual(redact(plain), plain)
+
+    def test_redact_prefixed_names_headers_and_urls(self):
+        for text, masked in (("DB_PASSWORD=hunter2", "DB_PASSWORD=[REDACTED]"),
+                             ("export MY_API_KEY=abc123", "export MY_API_KEY=[REDACTED]"),
+                             ("AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI", "AWS_SECRET_ACCESS_KEY=[REDACTED]"),
+                             ("GITHUB_TOKEN=abc123", "GITHUB_TOKEN=[REDACTED]"),
+                             ("client_secret: abc123", "client_secret: [REDACTED]"),
+                             ('{"client-secret": "abc123", "id": 1}', '{"client-secret": [REDACTED], "id": 1}'),
+                             ("Authorization: Bearer abc.def", "Authorization: Bearer [REDACTED]"),
+                             ("Authorization: Basic dXNlcjpwYXNz", "Authorization: Basic [REDACTED]"),
+                             ("curl -H 'X: Bearer abcdefghijklmnopqrstu'", "curl -H 'X: Bearer [REDACTED]'"),
+                             ("postgres://app:s3cret@db:5432/app", "postgres://app:[REDACTED]@db:5432/app")):
+            with self.subTest(text=text):
+                self.assertEqual(redact(text), masked)
+
+    def test_search_and_errors(self):
+        hits = results(self.run_tool("search", "token"))
+        self.assertEqual([line.split()[2] for line in hits], ["opencode", "codex", "claude"])
+        self.assertEqual(len(results(self.run_tool("--client", "claude", "search", "token"))), 1)
+        self.run_tool("show", "zzzz", code=1)
+        self.run_tool("search", "(", code=2)
+
+    def test_html_xml_and_markdown_are_kept_but_injected_blocks_are_not(self):
+        for text in ('<main>Fix this layout</main>', '<xml>Inspect this</xml>',
+                     '<environment_contextual>user example</environment_contextual>',
+                     '# AGENTS.md instructions are unclear; explain them'):
+            with self.subTest(text=text):
+                self.assertTrue(typed(text))
+                self.assertEqual(claude_text(text), text)
+        for text in ('<environment_context>cwd</environment_context>',
+                     '  <system-reminder>injected</system-reminder>',
+                     '<local-command-stdout>output</local-command-stdout>',
+                     '<bash-stderr>error</bash-stderr>',
+                     '# AGENTS.md instructions for /project\n<INSTRUCTIONS>rules</INSTRUCTIONS>'):
+            with self.subTest(text=text):
+                self.assertFalse(typed(text))
+                self.assertIsNone(claude_text(text))
+
+    def test_show_preserves_pasted_html_in_each_client(self):
+        text = '<main>Fix this layout</main>'
+        claude = next((self.claude / 'projects').rglob('aaaa1111.jsonl'))
+        codex = self.codex / 'sessions/2026/10/26/rollout-a.jsonl'
+        rows = [(claude, {'type': 'user', 'cwd': str(self.project), 'timestamp': '2026-10-26T10:01:00Z',
+                         'message': {'content': text}}),
+                (codex, {'type': 'response_item', 'timestamp': '2026-10-26T10:01:00Z',
+                         'payload': {'type': 'message', 'role': 'user',
+                                     'content': [{'type': 'input_text', 'text': text}]}})]
+        for path, row in rows:
+            with path.open('a') as stream:
+                stream.write(json.dumps(row) + '\n')
+        with contextlib.closing(sqlite3.connect(self.data / 'opencode/opencode.db')) as db, db:
+            db.execute('insert into session_message values (?, ?, ?, ?, ?, ?)',
+                       ('html', 'ses_eeee5555', 'user', 4, 1792000000001, json.dumps({'text': text})))
+        for sid in ('aaaa', 'bbbb', 'ses_eeee'):
+            with self.subTest(session=sid):
+                self.assertIn(text, self.run_tool('show', sid))
+
+
+    def test_opencode_1_database_is_reported_as_unreadable(self):
+        with contextlib.closing(sqlite3.connect(self.data / "opencode/opencode.db")) as db, db:
+            db.executescript("drop table session_v2; drop table session_message;"
+                             "create table session (id, title, directory, parent_id, time_created);")
+        self.assertIn("# Incomplete: 1 unreadable files or databases", self.run_tool("search", "token"))
+
+    def test_search_limit_keeps_the_newest_and_the_summary_counts_and_names_sources(self):
+        output = self.run_tool("search", "token", "--limit", "2")
+        self.assertEqual([line.split()[2] for line in results(output)], ["codex", "claude"])
+        self.assertIn("# 3 matches in 3 sessions or documents; showing 2 newest (--limit 2).", output)
+        self.assertIn("# Searched: claude 1 sessions; codex 1 sessions; opencode 1 sessions.", output)
+        self.assertIn("malformed records skipped", output)
+        self.assertEqual(len(results(self.run_tool("search", "token", "--limit", "0"))), 3)
+        self.run_tool("search", "token", "--limit", "-1", code=2)
+
+    def test_missing_and_unreadable_sources_are_not_an_empty_result(self):
+        (self.data / "opencode/opencode.db").unlink()
+        output = self.run_tool("search", "nothing-matches-this")
+        self.assertIn("# 0 matches", output)
+        self.assertIn("opencode no database", output)
+        (self.data / "opencode/opencode.db").write_text("not a database")
+        self.assertIn("# Incomplete: 1 unreadable files or databases", self.run_tool("search", "token"))
+        absent = str(Path(self.tmp.name) / "absent")
+        result = subprocess.run([sys.executable, "-B", str(SCRIPT), "--root", str(self.project), "search", "x"],
+                                capture_output=True, text=True,
+                                env={"CLAUDE_CONFIG_DIR": absent, "CODEX_HOME": absent, "XDG_DATA_HOME": absent,
+                                     "PATH": "/usr/bin:/bin"})
+        self.assertIn("claude no history folder; codex no history folder; opencode no database", result.stdout)
+
+    def test_memory_notes_and_handoffs_are_searched_and_shown(self):
+        memory = self.project / "docs/agent-memory"
+        (memory / "sessions").mkdir(parents=True)
+        (memory / "README.md").write_text("# Index\n\nСледваща стъпка в индекса\n")
+        (memory / "deploy.md").write_text("# Deploy\n\nStatus: candidate\nUpdated: 2026-10-20\n\n## Open\n\nПровери деплоя.\n")
+        (memory / "sessions/2026-11-01-deploy.md").write_text(
+            "# Deploy handoff\n\nDate: 2026-11-01\n\n## Next step\n\nСледваща стъпка: пусни тестовете (и\u0306).\n")
+        self.assertNotIn("note:", self.run_tool("search", "деплоя"))
+        output = self.run_tool("--memory", "search", "СЛЕДВАЩА")
+        self.assertEqual(len(results(output)), 1)
+        self.assertIn("handoff   handoff:2026-11-01-deploy  handoff", output)
+        self.assertIn("memory 2 notes and handoffs", output)
+        self.assertIn("note:deploy   candidate  Провери деплоя.", self.run_tool("--memory", "search", "деплоя"))
+        self.assertEqual(len(results(self.run_tool("--memory", "search", "\u0439"))), 1)  # NFC: й matches и + breve
+        self.assertIn("note:deploy", self.run_tool("--memory", "list"))
+        shown = self.run_tool("show", "note:deploy")
+        self.assertIn("# Deploy\n\nStatus: candidate\nUpdated: 2026-10-20\n\n## Open", shown)
+        self.assertIn("Следваща стъпка", self.run_tool("show", "handoff:2026-11"))
+
+    def test_handoffs_lists_items_and_matches_topic_by_name_title_or_goal(self):
+        folder = self.project / "docs/agent-memory/sessions"
+        folder.mkdir(parents=True)
+        (folder / "00.md").write_text("# Not a handoff\n\n## Open\n\n- deploy\n")
+        def handoff(name, title, goal, open_items="None.", done="None.", decisions="None."):
+            (folder / name).write_text(
+                f"# {title}\n\nDate: {name[:10]}\nBranch: main @ {'a' * 40} (0.1.0)\n\n## Goal\n\n{goal}\n\n"
+                f"## Done\n\n{done}\n\n## Open\n\n{open_items}\n\n## Unverified\n\nNone.\n\n"
+                f"## Decisions\n\n{decisions}\n\n## Next step\n\nRun it.\n")
+        handoff("2026-11-03-later.md", "Board", "Fix the board.", done="- Deploy fixed in abc1234.")
+        handoff("2026-11-01-deploy.md", "Rollout", "Roll out.",
+                "- Deploy check fails\n  on CI.\n- Rotate api_key=abc123")
+        handoff("2026-11-02-other.md", "Release", "Release the деплой.",
+                decisions="- Dropped: Deploy check fails on CI — user decision")
+        output = self.run_tool("handoffs")
+        self.assertEqual(re.findall(r"^## (\S+)", output, re.M),
+                         ["2026-11-01-deploy.md", "2026-11-02-other.md", "2026-11-03-later.md"])
+        self.assertIn("## 2026-11-01-deploy.md · 2026-11-01 · main @ aaaaaaaaaaaa\nTitle: Rollout\nGoal: Roll out.\n"
+                      "Open:\n- Deploy check fails on CI.\n- Rotate api_key=[REDACTED]\nNext step: Run it.", output)
+        self.assertNotIn("Unverified:", output)
+        self.assertIn("Done:\n- Deploy fixed in abc1234.", output)
+        self.assertIn("Decisions:\n- Dropped: Deploy check fails on CI — user decision\nNext step: Run it.", output)
+        self.assertIn("# 3 handoffs.", output)
+        self.assertNotIn("Fixture title", output)  # native histories are not read
+        self.assertIn("api_key=abc123", self.run_tool("--raw", "handoffs"))
+        by_topic = lambda topic: re.findall(r"^## (\S+)", self.run_tool("handoffs", "--topic", topic), re.M)
+        self.assertEqual(by_topic("DEPLOY"), ["2026-11-01-deploy.md"])  # file name; not the Done of later
+        self.assertEqual(by_topic("board"), ["2026-11-03-later.md"])  # title
+        self.assertEqual(by_topic("roll out"), ["2026-11-01-deploy.md"])  # Goal
+        self.assertEqual(by_topic("й"), ["2026-11-02-other.md"])  # NFC: и + breve matches й
+        self.assertIn("# 0 of 3 handoffs match 'nothing'.", self.run_tool("handoffs", "--topic", "nothing"))
+        self.run_tool("handoffs", "--topic", "(", code=2)
+
+    def test_handoffs_keep_repeated_sections_and_nested_bullets(self):
+        folder = self.project / "docs/agent-memory/sessions"
+        folder.mkdir(parents=True)
+        (folder / "2026-11-01-edited.md").write_text(
+            "# Edited\n\nDate: 2026-11-01\n\n## Open\n\n- First open item.\n\n## Done\n\n- Later work.\n\n"
+            "## Open\n\n- Proposed, not decided:\n  - roll out less often;\n  * split the pack.\n- Second open item.\n")
+        self.assertIn("Open:\n- First open item.\n- Proposed, not decided: roll out less often; split the pack.\n"
+                      "- Second open item.\nDone:", self.run_tool("handoffs"))
+
+    def test_handoffs_keep_system_and_data_tags_and_skip_the_data_sections(self):
+        folder = self.project / "docs/agent-memory/sessions"
+        folder.mkdir(parents=True)
+        (folder / "2026-11-02-load.md").write_text(
+            "# Load\n\nDate: 2026-11-02\n\n## Done\n\n- [system] A runbook.\n- [data] A load on staging.\n\n"
+            "## Data changes\n\n| UTC | Env | Who |\n|---|---|---|\n| 10:00 | staging | agent |\n\n"
+            "## Data state\n\n- staging: loaded, checked 10:05.\n\n"
+            "## Open\n\n- [system] Fix the loader.\n- [data] Load production.\n\n## Next step\n\nSystem: fix. Data: load.\n")
+        output = self.run_tool("handoffs")
+        self.assertIn("Open:\n- [system] Fix the loader.\n- [data] Load production.\nDone:\n"
+                      "- [system] A runbook.\n- [data] A load on staging.\nNext step: System: fix. Data: load.", output)
+        self.assertNotIn("10:00", output)  # the table of the writes is not an item
+        self.assertNotIn("checked 10:05", output)
+
+    def test_handoffs_of_one_date_follow_the_order_git_added_them(self):
+        folder = self.project / "docs/agent-memory/sessions"
+        folder.mkdir(parents=True)
+        git = lambda *args: subprocess.run(["git", "-C", str(self.project), *args], check=True, capture_output=True)
+        git("init", "-q")
+        git("config", "user.email", "test@example.invalid")
+        git("config", "user.name", "Test")
+        for name, stamp in (("2026-11-01-zeta.md", "2026-11-01T10:00:00"), ("2026-11-01-alpha.md", "2026-11-01T11:00:00"),
+                            ("2026-10-31-old.md", "2026-11-01T12:00:00")):
+            (folder / name).write_text(f"# {name}\n\nDate: {name[:10]}\n")
+            git("add", str(folder / name))
+            subprocess.run(["git", "-C", str(self.project), "commit", "-q", "-m", name], check=True, capture_output=True,
+                           env={**os.environ, "GIT_AUTHOR_DATE": stamp, "GIT_COMMITTER_DATE": stamp})
+        (folder / "2026-11-01-beta.md").write_text("# Uncommitted\n\nDate: 2026-11-01\n")
+        self.assertEqual(re.findall(r"^## (\S+)", self.run_tool("handoffs"), re.M),
+                         ["2026-10-31-old.md", "2026-11-01-zeta.md", "2026-11-01-alpha.md", "2026-11-01-beta.md"])
+
+    def test_show_prefers_an_exact_id_and_lists_ambiguous_prefixes(self):
+        folder = next((self.claude / "projects").iterdir())
+        (folder / "aaaa1111b.jsonl").write_text((folder / "aaaa1111.jsonl").read_text())
+        self.assertIn("claude aaaa1111\n", self.run_tool("show", "aaaa1111"))
+        env = {"CLAUDE_CONFIG_DIR": str(self.claude), "CODEX_HOME": str(self.codex), "XDG_DATA_HOME": str(self.data),
+               "PATH": "/usr/bin:/bin"}
+        result = subprocess.run([sys.executable, "-B", str(SCRIPT), "--root", str(self.project), "show", "aaaa"],
+                                capture_output=True, text=True, env=env)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("2 sessions match 'aaaa'", result.stderr)
+        self.assertIn("aaaa1111b", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class HandoffTableItemsTests(unittest.TestCase):
+    """Work in flight / Branches and PRs are tables: each row is one item (ap-handoff 0.95.3)."""
+
+    def test_table_rows_are_items_without_header_or_placeholder(self):
+        body = (
+            "| What | Branch | State |\n|---|---|---|\n"
+            "| G-1 fixes | feat/garb @ abc | running |\n| DP-3 | feat/dp3 | held |\n"
+        )
+        self.assertEqual(
+            section_items(body),
+            ["G-1 fixes · feat/garb @ abc · running", "DP-3 · feat/dp3 · held"],
+        )
+        self.assertEqual(section_items("| a | b |\n|---|---|\n| <one row per agent> | |\n"), [])
+
+    def test_checkbox_bullets_stay_items(self):
+        self.assertEqual(section_items("- [ ] push X\n- [ ] merge #1\n"), ["[ ] push X", "[ ] merge #1"])

@@ -1,0 +1,25 @@
+**/__pycache__/
+
+# Local per-run synchronization archives (Cursor-era archives under .cursor/)
+.agents/sync-backups/
+.cursor/agent-sync-backups/
+
+# Private working material, never published from this copy
+reports/
+research_notes/
+Plan.md
+docs/*-plan-bg.md
+docs/agent-memory/sessions/
+
+# Cross-check runs (/cross-check): only final-result.md is kept in Git
+reports/cross-check/*/*
+!reports/cross-check/*/final-result.md
+
+# Claude Code worktrees of subagents and background sessions (/ap-parallel, /batch)
+.claude/worktrees/
+
+# Local secrets
+.env
+.env.*
+!.env.example
+

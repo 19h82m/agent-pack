@@ -1,0 +1,15 @@
+{
+  "name": "fleet-board",
+  "version": "0.10.0",
+  "description": "Fleet panel: every Claude Code session, Codex and Antigravity run on this machine, what waits for you and why, branch and PR per card, collisions between worktrees, progress of /ap-parallel and /ap-one-by-one runs, and panel decisions for sessions in panel mode",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "subagentNotify": {
+      "type": "string",
+      "title": "Subagent notifications",
+      "description": "Tell the person when one of this session's subagents finishes or reports NEEDS_DECISION: off, toast (a line in the session) or push (a notification through the person's notification channel). FLEET_SUBAGENT_NOTIFY in the environment wins.",
+      "default": "off",
+      "options": ["off", "toast", "push"]
+    }
+  }
+}

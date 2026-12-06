@@ -1,0 +1,1257 @@
+# Agent pack changelog
+
+The pack version is in config/agent-pack.version; bootstrap records it in config/agent-pack.lock.json and `--upgrade --preview` shows the installed and the new version. In the pack's own repository each release commit gets the lightweight tag `vX.Y.Z`, pushed with it (a tag starts no pipeline, see .gitlab-ci.yml); releases share a tag's commit only when one commit made them both (0.47.0 and 0.48.0). Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [Unreleased]
+
+## [0.96.0] - 2026-12-04
+
+### Changed
+
+- Fleet panel (fleet-board 0.10.0): a card lists every subagent, not the last 3 finished ones, each on its own line that is never cut, with its facts under it (type, model when named, `фон`, since when and how long it runs or ran, when it ended, how many tool calls it made) and, while it runs, `сега: <step>`. An opened card groups the steps by who made them: the main conversation's, then each subagent's last 5; a subagent's tool call no longer goes into the session's own `steps`. The **Пускания** block names `/ap-parallel --queue` as `режим опашка` and says on its own row whether anything works on the run now (`работи сега: N задачи`, `спряло, чака теб`, `не работи: тихо от …`, `между задачи`), with a mark to match; the run's title gets its own row, whole and wrapped (up to 240 characters). An idle session other than this one with no activity for 2 hours shows as `○ неактивна …` (counted as `неактивни`), and **Затвори сесията** ends an interactive or headless session's process with SIGTERM after a second press, only when the pid is still that session's. Mod tests: 1 new (34), 6 updated.
+
+## [0.95.3] - 2026-12-03
+
+### Changed
+
+- `/ap-handoff` fits long parallel sessions: when to write one (context about 60 % or more, a natural boundary, before switching client or model, before a long wait), one file per topic updated at each checkpoint; plans, briefs and decision lists that live only in the scratchpad are copied into `reports/<topic>/` first; new sections *Work in flight* (background agents, cross-check and CI runs still going, and how to pick each up without this session), *Branches and PRs* (merge order, pushed, PR and base, CI, next action and who), *For the user* (only the person's actions, each with its link or command) and *Resume* (a ready-to-paste first message for the next session); the length limit is 100 lines (120 with data sections). `scripts/sessions.py handoffs` prints *Work in flight* and *For the user*, and reads table rows as items (header and placeholder rows skipped). Tests: 2 new (sessions).
+
+## [0.95.2] - 2026-12-02
+
+### Fixed
+
+- `/ap-cross-check`: two runs of one repository at once no longer fail each other. One run's `git worktree prune` (and the removal of the shared folders) could take away what the other's `git worktree add` had just made (`.git/worktrees/<run>` before its `locked` file, or `.git/worktrees` itself), and that run ended `failed` with `could not open '.git/worktrees/<run>/locked'` or `not a git repository`, sometimes leaving its worktree folder behind; `test_two_runs_at_once_keep_apart` failed now and then for this reason (5 of 320 runs under 8 parallel loops). Worktrees are now added and removed under a lock file `cross-check-worktrees.lock` in the repository's Git folder (`fcntl.flock`, held by one run or thread at a time, waited for at most 300 s), and `remove_worktree` runs no `git worktree prune`: `git worktree remove --force` already drops a listed worktree whose folder is gone. Tests: 3 new (cross-check); the test passed 100 runs in a row, with 300 more runs of it under 12 parallel loops.
+
+### Changed
+
+- `/ap-parallel` and `/ap-one-by-one` keep a registered run current: the coordinator runs `scripts/run_progress.py task` at every state change of the run's tasks (started → `running`, a review fix → `fixup`, pushed or a pull request opened → `external`, merged → `done`, waiting → `blocked`), also after the run's waves, queue or walk ended and outside `--queue` (after a cross-check, a fixup, a merge), so the Fleet panel's Пускания block does not show stale states.
+- `task-implementer` and the full task brief of `/ap-parallel --queue` (section 7.6): to wait for a process, wait on its PID or an output file; never `pgrep -f` or `pkill -f` with a pattern that also appears in the agent's own command, which matches itself and never ends.
+
+## [0.95.1] - 2026-12-01
+
+### Changed
+
+- `test_lock` (in `/ap-parallel` §7.1 and §7.6 and the `reviewer`, `test-runner` and `task-implementer` prompts) is only for tests that use the shared database, port or service, never for tests on a line's own resource (`line_env`), a self-contained or disposable resource, or no shared resource. The lock always has an acquire timeout on a path every worktree shares, such as `flock -w 600 -E 75 "$(git rev-parse --git-common-dir)/<project>-tests.lock"`; exit 75 means the lock stayed busy for 10 minutes, and the agent reports `BLOCKED` ("lock busy for 10 min") instead of waiting forever. The queue mode records such a task as `blocked` (its edits saved as `patches/<ID>-blocked.patch`), starts it once more when its line has nothing else to run, and a second BLOCKED goes to the end page as failed. The `test_lock` default stays null.
+- `config/parallel.json` (and `templates/parallel.json`): `wait_poll_minutes` 10 → 3, and the new `max_groups_per_wave` (default 3), read by the default mode only: how many groups of one wave run at once (it was a fixed 3). A project's own file is kept (REVIEW); a missing key takes the default.
+- Fleet panel (fleet-board 0.9.1): a hook in panel mode waits for the panel's decision 300 s by default (`FLEET_WAIT_SECONDS`, was 3300; at most 330), and the hooks.json timeout of `PermissionRequest` and `PreToolUse` (`AskUserQuestion|ExitPlanMode`) is 360 s (was 3600). The hook does not wait at all when no Fleet pane is open: the mod of a session that shows the pane touches `~/.claude-fleet/pane-alive` every 20 s, and a file older than 60 s (or none) lets the session ask in its own dialog at once. A hook that cannot take its session's lock within 5 s gives up (exit 0, no answer) instead of hanging on a stuck holder.
+
+### Fixed
+
+- `/ap-cross-check`: a usage limit with a far reset no longer holds a run for hours. The new `max_limit_wait_seconds` in `config/cross-check.json` (default 7200, also when the key is absent; project-owned, so an upgrade marks the file REVIEW) bounds the waits of one agent run for usage limits in all; a limit that resets later fails the run with the reset time and `resume RUN` to run after it. Tests: 1 new (cross-check), 3 new (fleet-board hook), 1 new (mod).
+
+## [0.95.0] - 2026-12-01
+
+### Added
+
+- `/ap-parallel --queue` starts what needs nothing from the user by itself. `autostart` (`clear-and-held` by default, `clear`, `off`): after every task end the next task of the line starts at once, and fixup tasks, prechecks and tasks whose wait ended start as soon as they may; `fill_slots` (default true) opens a new line in a free slot (`max_lines`, now 6 by default) for a task whose needs are met and whose write set and shared resources overlap no running line; each start is one line of output. Never started automatically: BLOCKED or EXTERNAL tasks, a push (other than `push: backup`), merge or pull request, a write on a shared environment such as staging, anything on production, a task overlapping a running line, a new scope. `autostart: off` asks as before.
+- Review findings route themselves (`review_routing`, default true): blocking and fix-before-deploy findings become the next fixup task of the line (status `fixup`), the line's low findings one fixup task at its end, findings that need a decision end-of-run questions.
+- `prechecks` (default empty): read-only checks of a few seconds, each an `agent` or a `command` with `timeout_seconds` (default 60) and a `note`, run right after a task's commit when the commit's files match its `paths` or the task's text or plan block names one of its `keywords`; GO or BLOCKED goes into the queue file and the task's note, and BLOCKED becomes a question. Never production; a shared environment only through a read-only role.
+- Waiting tasks: `waits_for: {"branch", "event": "merged"}` in the queue file starts a task when another branch or pull request is merged, through the client's event mechanism, else a background watcher (`Monitor` or a background shell loop on `gh pr view`, every `wait_poll_minutes`, default 10); the user is never asked to poll.
+- Per-line test resources, off by default: `line_setup`, `line_teardown` and `line_env` with the placeholders `{line}`, `{line_id}`, `{worktree}`, `{project}`, `{run}` give each line its own database or port; briefs pass the env to the task agent and the reviewer, `test_lock` may be null for the tests it isolates, and a line whose setup failed falls back to the shared resource under `test_lock` (the end page says so).
+- Durable run folder: the queue file, briefs, the patches of the fails-on-old-code proofs, review and precheck reports and the end page live in `~/.claude-fleet/runs/<run>/` (`FLEET_HOME` moves it), not in a scratchpad or `/tmp`. `scripts/run_progress.py path --run ID` prints and creates it; `clean [--days N] [--stale-days M]` (run at the start of each queue run with `keep_days_done`, default 7, and `keep_days_stale`, default 30) removes the folders, with their JSON and lock files, of progress runs finished or idle that long, never a run whose lock is held or that changed in the last day, never a cross-check run; `finish [--keep-days N]` prints the folder and when it will be removed; `task --note N` keeps a short note per task. The Fleet panel skips the folders. 5 new tests (13).
+- `task-implementer` saves its proof patch under the run folder the parent names and sets the parent's test environment on every test command; `reviewer` runs tests with it too.
+
+### Changed
+
+- `config/parallel.json` (and `templates/parallel.json`): `max_lines` 3 → 6 and the new keys `autostart`, `fill_slots`, `review_routing`, `line_setup`, `line_teardown`, `line_env`, `prechecks`, `wait_poll_minutes`, `keep_days_done`, `keep_days_stale`. A project's own file is kept by the upgrade (REVIEW); a key it lacks takes the command's default, and the pack test now checks a project's file only for the types of the keys it sets, not for every template key. The default mode (without `--queue`) is unchanged.
+
+## [0.94.1] - 2026-12-01
+
+### Security
+
+- Codex in `/ap-cross-check` (and in `/ap-parallel` reviews, which run it) starts no MCP server any more. Its `codex exec` loaded the servers of `~/.codex/config.toml` and the built-in `codex_apps` server although the run is read-only, and MCP servers run outside Codex's sandbox (checked with Codex 0.172.0: `cua_repl`, `node_repl` and the `codex_apps` tools were offered). It now runs with `--ignore-user-config` and `-c features.apps=false`; the login still works, but other settings of that file (model, provider, profiles) no longer apply, and the run's model and effort come from `config/cross-check.json` as before. `-c mcp_servers={}` does not help: Codex merges it into the user's servers.
+
+### Fixed
+
+- `status.json` of a cross-check run keeps the start time of its process (`pid_started`), and `resume` and `clean` count a run as live only when the process with that pid started then. After a crash or a reboot another process could hold the pid, and the run could neither be resumed nor its worktree removed. A `status.json` without the field is judged by the pid as before. The copy for the Fleet panel in `~/.claude-fleet/runs/` carries `pid_started` too (an integer, the clock ticks of field 22 of `/proc/PID/stat`); the panel does not check it yet.
+
+## [0.94.0] - 2026-12-01
+
+### Added
+
+- `scripts/run_progress.py` (stdlib only, copied into projects with the other scripts): `start`, `line`, `task`, `review`, `current` and `finish` keep one JSON file per `/ap-parallel` or `/ap-one-by-one` run in `~/.claude-fleet/runs/` (`FLEET_HOME` moves it), with a `kind` (`parallel`, `parallel-queue`, `one-by-one`) that tells it from a cross-check run. Each call takes a lock file per run and writes through a temporary file and a rename; a problem of its own is one line on stderr and exit 0, so it never stops a command; an unsubstituted `${...}` value counts as empty. 8 tests.
+- `/ap-parallel` (both modes) and `/ap-one-by-one` call it on every status change when the script exists: the run's start with its total, each line or group, each task's status (queue mode: `held` for a done task of a held line, `fixup` for a review's fix), each review's start and end with its findings, the current item of the walk, and the end. Without the script they skip the calls and work as before.
+- Fleet panel (fleet-board 0.9.0): a **Пускания** block at the top of the pane and in `/fleet text`, per run with emoji counts (📋 all, ✅ done, 🔄 running, ⏳ queued, ✋ waits for a person, ⏸️ held for cross-check, ❌ failed), reviews (🔍 now, ✅ done, ⚠️ with findings) and one row per line with its running task and time; for `/ap-one-by-one` the current item and the answers so far. The line above the prompt adds ` · parallel 17/31 🔄3 ✋2` and ` · one-by-one 5/12` while a run goes. A finished run shrinks to one line after 30 minutes and leaves after 4 hours; an unfinished one leaves 24 hours after its last change. Reviews are counted only from the commands' review calls, not from reviewer subagents, so none counts twice. Cross-check cards are unchanged. 2 new mod tests (32).
+
+## [0.93.0] - 2026-12-01
+
+### Added
+
+- Subagent `task-implementer` (not readonly): implements ONE task the parent names as one commit in the worktree and branch the parent names. It reads the task, its plan and decisions; stops with `STATUS: NEEDS_DECISION` and changes nothing (its own edits reverted with `git checkout -- <files>`) when a user decision, another person, data or production access is needed; makes the smallest change; proves that new tests fail on the old code with a patch file, `git checkout` and `git apply`, never `git stash`; takes `test_lock`, `checks` and `constraints` from `config/parallel.json` and the parent; updates docs in the same commit per the project's rules; commits with the hooks on and the parent's trailer lines; never pushes; and ends with a compact report (STATUS, SHA, files, tests and proof, checks, decisions followed, open items).
+- `/ap-parallel --queue` section 7.6 has a short brief for `task-implementer` (task, acceptance, plan and decisions, worktree, branch, held, test lock, checks, constraints, trailer lines); the full brief stays for clients and projects without that agent, and section 7.5 picks between them.
+
+### Changed
+
+- Every shipped subagent's description is a "use when / not for" line, so a client delegates to the right one.
+- reviewer: reviews the commit (`git show`) or range (`git diff A..B`) the parent names and compares it with a named task or plan; ranks findings blocking / fix before deploy / low and says "no blocking findings" when none is; checks that each new test would fail if the change were reverted or done wrongly and says when one passes for the wrong reason; lists the read-only commands it may run (tests only when the parent allows, never against a shared database unless allowed); ends with the files it read.
+- docs-sync: takes a commit or range from the parent (default: the uncommitted diff) and checks it against the project's documentation rules wherever they are (AGENTS.md, `.agents/rules`, a changelog or changes file and product-documentation drafts those rules name).
+- test-runner: its description says when to use it rather than a project's check runner (it diagnoses and proposes fixes; a check runner only reports); it puts `test_lock` from `config/parallel.json`, or the prefix the parent names, before every test command and never uses `git stash`.
+- `config/agent-pack.json` is project-owned, so an upgrade does not change a project's agents: it shows the file as REVIEW, and the project merges the new descriptions, prompts and `task-implementer` by hand, then runs `python3 scripts/sync_agents.py`. Until then `/ap-parallel --queue` uses the full brief.
+
+## [0.92.1] - 2026-12-01
+
+### Fixed
+
+- Fleet keys (fleet-board 0.8.1): `a` / `d` remember the request they asked about, not only the session. `y` / `n` show only while that same request is still open and can be decided, and `y` looks it up again by its id before sending (still a permission request, panel mode on, not decided yet), else sends nothing and says so in a toast. A request that changed between `a` and `y` (R1 `git status` → R2 `rm -rf build`) is never approved unseen, and a later `y` never overwrites a decision already sent. The question names the session and its action: `Одобри за <session>: <action>?`.
+- Fleet collisions: the decision file's `git diff -U0` runs with `--no-color --no-ext-diff --no-textconv` and `--name-status` with `--no-ext-diff`, so `color.ui=always`, `diff.external` or a textconv driver no longer hide a new decision number. A rename or copy counts its old and new path, in `git diff --name-status` and in `git status`. A worktree with no merge base with the base branch (not fetched here) shows `без база` on its git line.
+- Fleet without `/proc` (macOS): Claude Code's session records only add their state to sessions `claude agents` lists, so a crashed session's record no longer makes a ghost card, and the list is read on every poll there.
+- Fleet: a record's `idle` / `busy` no longer hides a background session's job state (`blocked`, done, failed); for a background session it applies only when the list says `busy` or `idle` too.
+- `FLEET_GIT=off` after a scan clears the git lines and collisions it left. The poll starts a due git scan without waiting for it.
+- docs/fleet-board.md: the myapp rule's `decision_pattern` is `^## D-(\\d+)` (myapp decisions are `## D-NNN` headings); each session with the plugin runs its own git scan, so the cost grows with the number of sessions.
+
+## [0.92.0] - 2026-12-01
+
+### Added
+
+- The Fleet panel reads Claude Code's own session records (`~/.claude/sessions/PID.json`, under `CLAUDE_CONFIG_DIR` when set): a session that waits for a permission prompt, an answer or a dialog shows `◐ чака ТЕБ` even without the plugin's hook (`Иска: разрешение` or `Чака в самата сесия: …`), a hook's own request still wins, and a live session the `claude agents` list lacks gets a card. Records of an unknown shape, of a process that is gone, or of a reused pid (`procStart` against `/proc/PID/stat`) are left out. The format is undocumented: without the folder the panel works as before (plugin 0.8.0).
+- Each Fleet card shows its worktree's git line, also in `/fleet text`: `⎇ branch · N некомитнати · ↑A ↓B · PR #N ✓ CI` (`няма PR`; the PR part only with `gh` and a GitHub remote, kept 3 minutes per branch), from read-only git calls every 90 s, written apart from the cards so they never wait for git (plugin 0.8.0).
+- Collision warnings between worktrees of one repository with live sessions: the same path changed in two of them since the merge base with the base branch (or uncommitted), and with a rule in `~/.claude-fleet/collisions.json` the same new decision number (`decision_file`, `decision_pattern`) or two new Alembic revisions on one `down_revision` (`alembic_versions`). `⚠ сблъсък: … и в <session> (<worktree>)` on both cards (3 lines and `+N`), `⚠ N сблъсъка` in the summary, the `Fleet:` line and `/fleet text`. Each git call is time-boxed (5 s, `gh` 10 s), a failing repository is skipped, and `FLEET_GIT=off` turns the scan off (plugin 0.8.0).
+- Keys in the Fleet pane (after ctrl+x tab): `1`–`9` pick a card that waits for you (again: open it), `o` opens the picked card, `a` / `d` ask `Одобри?` / `Откажи без указание?` for its permission request in panel mode and only `y` sends it (`n` drops it); a footer line lists them (plugin 0.8.0).
+
+### Changed
+
+- `claude agents --json` runs every 30 s instead of every 5 s while Claude Code's session records can be read; between calls its kept list stands in, without interactive sessions whose process ended. Without the records it runs on every poll as before, and a failed call still keeps the last good board (plugin 0.8.0).
+
+### Fixed
+
+- `scripts/test_bootstrap.py` required a project's `config/parallel.json` to equal `templates/parallel.json`, so it failed in every project that customised its project-owned copy (seen when myapp took 0.91.0). It now compares them only in the pack itself (no `config/agent-pack.lock.json`); in a project the copy must parse and keep the template's keys.
+
+## [0.91.0] - 2026-12-01
+
+### Added
+
+- `/ap-parallel --queue <source>` (Codex `$ap-parallel --queue <source>`): a queue mode for a long task list. Each task is classified CLEAR, RISKY (by `risky.paths` globs and `risky.keywords`), BLOCKED or EXTERNAL; CLEAR tasks run unattended in lines (one worktree and branch per line, one background subagent and one commit per task, a reviewer subagent per commit, blocking findings fixed as follow-up commits), RISKY tasks the same way on held branches that are never pushed, and questions are asked in one place at the end (a task agent returns `STATUS: NEEDS_DECISION` and changes nothing). The session keeps a queue file in its scratchpad and ends with one page: commits per line, compare links, held branches with their cross-check lines, all questions. The per-task brief template is in the command. Without `--queue` the command works as before. Shared commands stay explicit-only (`disable-model-invocation: true`) and the pack has no per-command switch, so the model only proposes the queue mode in one line and the user types the command.
+- `config/parallel.json` (project-owned; pack defaults in `templates/parallel.json`, copied when absent, also by an upgrade): `risky`, `max_lines` (3), `review_each_task` (true), `push` (`hold`; `backup` pushes the clear branch as a backup), `pr_base`, `worktrees_dir`, `test_lock` (a command prefix such as `flock /tmp/<project>-tests.lock` for every test command), `checks`, `constraints`, `cross_check_command` (`/ap-cross-check --ref {branch}`). Without the file the defaults apply.
+
+## [0.90.0] - 2026-12-01
+
+### Added
+
+- A running subagent's row on its session's Fleet card shows its current step: `● Line A: optimizer P-5   Bash: pytest …   · 18 мин`, cut to the card's width (the step gives way first), also in `/fleet text`. The session's mod takes it from the subagent loop's `tool.call` (its `agentId`), masks secrets as for any step, and writes it to `~/.claude-fleet/subagents/SESSION.json` (`lastStep`, `lastStepAt`) at most every 2.5 s per subagent; a held-back step goes out with the next write or the 5 s poll (plugin 0.7.0).
+- The `Fleet:` line above the prompt ends with `· subagents 3● 1◐`: running subagents and those waiting for a decision, over all sessions it counts (hidden cards left out); a zero part is left out, and the whole part when both are zero (plugin 0.7.0).
+- Optional notification when one of the session's subagents finishes or reports `NEEDS_DECISION`: the plugin option `subagentNotify` (`/config`: `off`, the default, `toast` or `push`), or `FLEET_SUBAGENT_NOTIFY` in the session's environment, which wins. `toast` shows a line in that session; `push` raises a notification through the person's notification channel (`$.ui.notify`) and falls back to a toast where none was sent. Only the session that spawned the subagent notifies (plugin 0.7.0).
+
+### Changed
+
+- A card's subagents are listed running first, then those waiting for a decision, then the last 3 finished ones, with `+N готови` for the rest (was: waiting first, every finished one) (plugin 0.7.0).
+
+## [0.89.0] - 2026-12-01
+
+### Added
+
+- Fleet cards show a session whose turn ended on an API error (the `StopFailure` hook): `⏸ usage limit до HH:MM` (the time when the error text gives one), `✗ logged out` or `✗ API грешка`, with a `Грешка:` line, ranked with the failed ones; a new prompt or tool call clears it (plugin 0.6.0).
+- A session's card, in every session's panel and in `/fleet text`, lists its subagents: `Subagents: N работят · M готови` and one line each (`● … · 12 мин`, `✓ … · готов преди 9 мин`, `◐ … · чака решение` for a report with `NEEDS_DECISION` or `STATUS: NEEDS_DECISION` at the start of a line). The session's mod records them from `agent.spawn` and `agent.report` in `~/.claude-fleet/subagents/SESSION.json` (the last 20, a finished one for 3 hours; only for a session with a state file, and a record left without one is removed after 30 minutes); read only, no buttons (plugin 0.6.0).
+
+### Changed
+
+- A tool call no longer starts a `python3 fleet_state.py` process (about 35 ms each, of which 19 ms interpreter start): the mod writes the step from its `tool.call` hook into the same state file, at the version it read (`ifVersion`), so a change of the hook in between is read again; a subagent's or fork's call only adds its step, leaving the main conversation's wait, request and error alone, and the hook reads a half-written file again before it gives up. The command hooks stay for the session's start, prompts, notifications, stops, permission requests, questions, plans and its end. A session in which the mod does not load (for example `--bare`, or mods turned off) gets no tool steps (plugin 0.6.0).
+- One Fleet refresh at a time: the poll skips a tick while `claude agents --json` still runs, and a refresh asked for meanwhile runs once after it, so an older read never replaces a newer one (plugin 0.6.0).
+
+### Fixed
+
+- A failed `claude agents --json` or refresh emptied the Fleet board, so the panel and the `Fleet:` line could show nobody waiting. The board now keeps the last good cards and says `остаряло от HH:MM · <error>` in the panel, the `Fleet:` line and `/fleet text` until a read succeeds (plugin 0.6.0).
+
+### Security
+
+- Text that looks like a secret (`Authorization:` values, `Bearer` and `Basic` credentials with a digit, passwords in URLs, after `curl -u user:` and attached to mysql's `-p`, `password=`, `token=`, `secret=`, `api_key=` style values and `--password`-style flags, `ghp_`, `github_pat_`, `glpat-`, `sk-`, `xox…-` and `AKIA` keys, long base64-like values with a digit after `=` but not paths) is masked as `***` before a step, prompt, request or question reaches the Fleet state files, in `fleet_state.py` and in the mod alike (plugin 0.6.0).
+
+## [0.88.4] - 2026-12-01
+
+### Added
+
+- Fleet cards get **Копирай командата** (the `cd 'FOLDER' && claude attach ID` or `claude --resume SESSION_ID` line on the clipboard) and, in the terminal, **Отвори ↗**, which opens that conversation in a new tmux window, Ghostty window on Linux or Terminal on macOS; on lost, ended and blocked cards and under `⋯` (plugin 0.5.4).
+
+### Changed
+
+- A lost card names the job folder under `CLAUDE_CONFIG_DIR` when it is set (plugin 0.5.4).
+
+### Removed
+
+- The temporary diagnostic last line of the `/fleet` text panel (`клиент: … · панел: …`) from 0.88.2 (plugin 0.5.4).
+
+## [0.88.3] - 2026-12-01
+
+### Fixed
+
+- The Fleet panel's **Скрий** did nothing, and no card showed what the session hook records (last step, waiting reason, last activity): the plugin took `HOME` and `FLEET_PANEL_AUTO` from `$.process.hookEnv()`, which carries only the `CLAUDE_*` variables, so its folder became `/.claude-fleet`, where reads found nothing and the write of `hidden.json` failed. It now reads them with `$.env.get`; the tests mock `env.get`, so they no longer hide this (plugin 0.5.3).
+
+### Changed
+
+- Fleet cards are ordered by last activity, newest first; cards waiting for the person stay on top, longest wait first. A session without a hook record counts from its start. The text panel uses the same order (plugin 0.5.3).
+
+## [0.88.2] - 2026-12-01
+
+### Fixed
+
+- `/fleet` typed through Remote Control always answered with the Fleet panel as text, even where the client placed the pane: it now opens the pane and, when it is placed, answers only `Fleet panel opened.`; the text panel stays for a client that places no pane and for `/fleet text` (plugin 0.5.2).
+- The Fleet panel opened by itself only for the `desktop` surface, so a remote client attaching under another name never got it. It now also opens for any remote client that reports a docking layout (`viewport.isFullscreen` true at `session.attach` or on its first draw of the `Fleet:` line), and still never unasked where it would be inline over the conversation (the mobile app reports false; a client that does not say is left alone). `FLEET_PANEL_AUTO=off` and the closed-by-the-person rule hold (plugin 0.5.2).
+
+### Changed
+
+- The text panel gives each request what its card gives: what was already sent, `Реши в самата сесия` (with `claude attach ID` for a background session) outside panel mode, and in panel mode `Искане ID:` with the ready `/fleet-answer ID <отговор>` or `/fleet-deny ID [указание]` (plugin 0.5.2).
+- Temporary diagnostic: the text panel's last line says who asked, the session's surfaces and whether the pane was placed, with the reason when not (`клиент: bridge (terminal, mobile) · панел: не (…)`), to learn what a Remote Control client reports; it will be removed once that is known (plugin 0.5.2).
+
+## [0.88.1] - 2026-12-01
+
+### Fixed
+
+- The Fleet panel's **Спри агента**, **Рестартирай** and **Виж лога** gave `No session matching …`: they passed `claude stop`, `respawn` and `logs` the full session id, while the CLI takes the short `id` that `claude agents --json` lists. They, and the `claude attach` texts, now use that short id (plugin 0.5.1).
+- A background session started before the machine's last boot showed as waiting for the person forever: its process is gone, but `claude agents` keeps listing it from its job record with its last state (often `blocked`). On Linux, where `/proc/stat` gives the boot time, such a session is now `✗ изгубена`, sorted last, without stop, respawn or log, and its card says to open the conversation with `claude attach ID` or remove `~/.claude/jobs/ID` by hand; elsewhere nothing changes (plugin 0.5.1).
+
+## [0.88.0] - 2026-12-01
+
+### Added
+
+- The Fleet panel opens by itself in Claude Code Desktop, beside the conversation, when the app attaches to a session or a session starts with it attached; not when it is already open, not again in a session where the person closed it (`/fleet` opens it and clears that), and not with `FLEET_PANEL_AUTO=off` (plugin 0.5.0).
+
+## [0.87.0] - 2026-12-01
+
+### Added
+
+- `/fleet` answers with the Fleet panel as text when it came through Remote Control, with `/fleet text`, or when no client places the panel: Claude Code Desktop shows a Remote Control session without its plugin panels. The text lists each session with its state and times, what it asks (command and reason, a question with its options, a plan, a blocked agent's `claude attach`) and the `/fleet-deny` or `/fleet-answer` line in panel mode; it is shown to the person and kept out of the model's requests (plugin 0.4.0).
+
+## [0.86.3] - 2026-12-01
+
+### Fixed
+
+- The Fleet panel's cards ran together in clients that do not draw borders (seen in a session under Remote Control): outside the terminal and Claude Code Desktop a coloured rule now opens each card, and the panel's last line names the client (`клиент: …`). docs/fleet-board.md says that such a client has no `Fleet:` line and opens the panel with `/fleet` (plugin 0.3.1).
+
+## [0.86.2] - 2026-12-01
+
+### Fixed
+
+- The fleet-board row of AGENTS.md, the template for new projects, named plugins/fleet-board/ and docs/fleet-board.md as if they were in the project; it now says the plugin comes from the pack and links its page in the pack's repository. Existing projects see AGENTS.md under REVIEW and can take the row by hand.
+
+## [0.86.1] - 2026-12-01
+
+### Fixed
+
+- docs/cross-check.md links the Fleet panel's page in the pack's repository: projects do not get docs/fleet-board.md, so the relative link was dead there.
+- `test_cross_check.py` deletes its stand-in Fleet folder in the temporary directory when the tests end; every run left an empty one behind.
+
+## [0.86.0] - 2026-12-01
+
+### Added
+
+- The Fleet panel can hide a card (**Скрий**; plugin 0.3.0): not one that waits for the person, and a hidden card comes back when its session asks something or is active again. **Покажи скритите** lists them. The list is `~/.claude-fleet/hidden.json`, shared by the panel in every session. The card menu's close button is now **⋯ свий**, so it is not taken for hiding.
+
+## [0.85.1] - 2026-12-01
+
+### Fixed
+
+- The fleet-board hook's tests moved from `scripts/` to `plugins/fleet-board/scripts/`, next to the script they test. In `scripts/` an upgrade copied them into projects, which do not get `plugins/`, so the project's tests failed on the missing module. CI and `local_ci.py` run them as their own step, and ruff checks `plugins/` too.
+
+## [0.85.0] - 2026-11-30
+
+### Added
+
+- The fleet-board Claude Code plugin in `plugins/fleet-board/` with its marketplace in `plugins/.claude-plugin/` (installed once per user, not copied into projects): a side panel (`/fleet`, and a `Fleet:` line above the prompt) with every Claude Code session on the machine from `claude agents --json`, and from its own hook (`scripts/fleet_state.py`) each session's project, last activity and steps and what it waits for, the command or the question, and since when; stuck and failed sessions; and the Codex and Antigravity runs of cross-check. A session switched to panel mode takes the person's decision from the panel: approve, deny with or without an instruction, skip the task, pause, answer a question (with where to record the answer) or let the agent decide; without a decision in `FLEET_WAIT_SECONDS` it asks in its own dialog. Background sessions can be stopped, restarted and their log read from the panel. Details and the limits of who may decide: docs/fleet-board.md.
+- `cross_check.py` copies a run's state to `~/.claude-fleet/runs/` on every status write, for the panel (`FLEET_HOME` moves the folder; a failure never stops the run).
+
+## [0.84.0] - 2026-11-29
+
+### Added
+
+- `/ap-cross-check` has a fallback second agent: `fallback` in `config/cross-check.json` (`codex` or `antigravity`, other than `second`; `null` in the template, so existing projects keep waiting) or `--fallback codex|antigravity|none` on `start` and `check`. When the second agent hits its usage limit and the fallback's client is ready, the fallback reruns that round at once and keeps the second role to the end of the run, `resume` included; a fallback that hits its limit too waits as before. Result files are named by the agent that wrote them, the cross rounds and the summary find the second role's previous answer whoever wrote it, and the fallback keeps the replaced agent's IDs and numbers its own with its own prefix. `status.json` keeps `fallback` and `switch` (from, to, round, why); `status` and the end-of-run tables show both agents' rows and a `fallback:` line. `check` names the fallback and whether it is ready; with the second agent's client missing and the fallback's ready, `start` uses the fallback from round 0.
+
+### Changed
+
+- `/ap-parallel` asks for a second-agent review instead of a Codex review: `cross_check.py start --rounds 0` with the configured second agent and its fallback, reading the result of whichever agent answered.
+
+### Fixed
+
+- A Codex usage limit was taken for a login error, so the run failed instead of waiting (2026-11-29): the whole `--json` stdout was searched for login errors, and a line numbered 401 in the agent's own command output matched `\b401\b`. Codex runs are now classified from its `error` and `turn.failed` events (the end of the stream without them).
+
+## [0.83.0] - 2026-11-27
+
+### Changed
+
+- `ap-handoff` tells the system from the data: after work with data in a shared environment (database, server files, external service), every item of Done, Decisions, Open and Unverified is marked `[system]` or `[data]`, `## Data changes` lists each write (time, environment, who, approval, backup, verification) and `## Data state` what a next session must check again. The section names that `ap-whats-left` reads are unchanged, and a session without such work writes the same handoff as before.
+
+## [0.82.0] - 2026-11-25
+
+### Added
+
+- Google Antigravity (the `agy` CLI from 1.5.17): sync generates .agents/agents/NAME.md and .agents/mcp_config.json, check_clients.py probes it, doctor.py reports it, and the documentation names it. An MCP server goes to .agents/mcp_config.json only with `"antigravity": true`, because agy starts every server there, trusted project or not; one whose headers refer to environment variables is left out, with a warning. Results and limits: docs/shared-agent-context.md, section Antigravity.
+- /ap-cross-check: the second agent is Codex or Antigravity, by `second` in config/cross-check.json (absent: Codex) or `--second`; `--antigravity-effort`. Antigravity starts outside the worktree with `read_file` only; docs/cross-check.md says what it cannot do. ap-parallel's Codex review asks for `--second codex`. An existing project adds the `antigravity` section from templates/cross-check.json by hand to use it. `check`, `start` and `resume` refuse an agy below 1.5.17; `status.json` keeps its versions.
+- `doctor.py` warns about an agy below 1.5.17, an OpenCode below 2.3.2 and a `.agents/hooks.json`.
+- Sync refuses `trigger` in an alwaysApply rule.
+
+### Fixed
+
+- `bootstrap.py --upgrade --preview` reports an existing file at the path of a generated MCP or agent file that the project's state does not list; before, only the apply found it and undid itself.
+- `cross_check.py start --with-changes` no longer writes a corrupt patch when the diff ends with an empty context line, and a patch that does not apply leaves no worktree.
+
+### Changed
+
+- docs/agent-memory/CONTRACT.md: adding a Checked entry drops the older ones that only record that the note still holds; decisions and facts the repository does not show stay.
+
+## [0.81.0] - 2026-11-25
+
+### Removed
+
+- The task workflow: its scripts, tests, templates, configuration, documentation, the commands task-intake, task-status and task-analyze, and `--task-workflow` of bootstrap (frozen since 2026-11-17; the last commit with it is tagged `task-workflow-last`). /ap-cross-check stays; scripts/agent_runners.py keeps only what it uses. An upgrade of a project whose lock records the workflow needs `--no-task-workflow`; it deletes the unchanged files, stops on edited ones, and leaves config/task-workflow.json, which you delete (doctor names it). If config/agent-pack.json registers scripts/task_mcp.py as an MCP server, remove that entry too, and the task workflow row of your AGENTS.md. An installed post-commit hook of the workflow does nothing without scripts/task_workflow.py; delete it too. scripts/check_clients.py `readiness` no longer reports flags.
+- ap-whats-left no longer lists open tasks.
+
+## [0.80.0] - 2026-11-25
+
+### Added
+
+- `scripts/sessions.py` show and search print the questions, options and answers of Claude Code's AskUserQuestion, masked like messages. Claude Code may store the text before a tool call only as a short summary in a thinking block, which the reader drops, so without them a walk could not be recovered after compaction.
+
+### Changed
+
+- ap-one-by-one, after a cross-check: the question stands on its own and each option says what follows from it, because the description above it may be hidden or shown as a summary; What names the system, the impact and what happens if the item waits; Work begins with the proposal and a reasoned recommendation and has one "done when"; small, waiting and likely closed items take two or three lines; options may join a variant and its timing ("A, queue"); an item with separately decidable parts is split before numbering; a queued item gets an entry (item, variant and bounds, "done when", blocker) that the snapshot, the end list and the handoff carry; a snapshot holds the text of every item and resumes with the same IDs; the handoff marks each Open item "queued" or "skipped: not now"; the end offers the queue to ap-parallel, after the handoff when dropped or closed-per-user items must be recorded.
+- ap-parallel takes only the queued items of an ap-one-by-one snapshot, end list or handoff, and keeps items that wait on something outside the run out of the waves.
+- ap-one-by-one ends with a question how to go on instead of a next step in prose: two to four options that fit the state, each with a description, exactly one recommended with its reason; it asks again after each chosen step while something is left.
+- OpenCode 2.3.2 or newer is required: sync generates the native 2.x format (opencode.json with `commands`, an ordered `permissions` list and `mcp.servers`; agents with `permissions` and the `shell` action). `clients.opencode` takes `permissions` as a list of rules and refuses the 1.x names `command` and `permission`. After an upgrade the next sync rewrites opencode.json and .opencode/agents.
+
+### Removed
+
+- OpenCode 1.x support: `scripts/sessions.py` reads only session_v2 and session_message (a 1.x database is reported as unreadable), and `scripts/check_clients.py` fails a version below 2.3.2.
+
+### Security
+
+- A readonly OpenCode subagent (reviewer, explorer, docs-sync) could write files with a redirection or `git diff --output`, and run any command with `fd -x`, without asking (OpenCode 2.3.2, tested 2026-11-25; `&&`, `;` and pipes were split and asked). `rg` and `fd` leave its allow list, since OpenCode has its own grep and glob tools, and `>` and `--output` ask.
+
+## [0.79.1] - 2026-11-24
+
+### Fixed
+
+- docs/shared-agent-context.md linked to docs/task-workflow.md three times, a file a project installed with `--no-task-workflow` does not have, so a link checker failed there (found by `make check-docs` in self-hosted-infrastructure). The references are plain paths now.
+
+## [0.79.0] - 2026-11-24
+
+### Changed
+
+- Cross-check no longer belongs to the task workflow: `scripts/cross_check.py`, `scripts/agent_runners.py` with the `task_spec.py` and `task_result.py` it imports, `templates/cross-check/*`, `templates/cross-check.json` and `config/cross-check.json` are installed with or without it, so a project installed or upgraded with `--no-task-workflow` keeps `/ap-cross-check` in rounds and ap-parallel's Codex reviews. Its reference moved from docs/task-workflow.md to the new docs/cross-check.md. No workflow code changed; the fresh-install default is unchanged. Found by the cross-check reports/cross-check/2026-11-24-0443-workflow-retire-plan.
+
+### Fixed
+
+- Always-on rules loaded twice in Claude Code when CLAUDE.md named `@AGENTS.md` inside a sentence. Claude Code imports an @path anywhere outside code blocks and spans, but sync counted only a line that was exactly `@AGENTS.md`, so it also linked the always-on rules into .claude/rules (about 5.9k characters per request in the pack). Sync now detects the import the way Claude Code reads it. The pack's CLAUDE.md, the template that bootstrap installs, puts the name in backticks, so it no longer imports AGENTS.md. Projects installed from it load the rules once after the upgrade: through AGENTS.md as they are, or through the links if their CLAUDE.md gets the same backticks. Codex and OpenCode are unchanged.
+- `bootstrap.py --upgrade` from a pack copy without the task workflow silently deleted the unchanged workflow files of a project whose lock had it and recorded `task_workflow: false`; it now refuses and names `--no-task-workflow`.
+- `doctor.py` crashed with `ModuleNotFoundError` in a project switched with `--upgrade --no-task-workflow`, because the upgrade keeps the project-owned config/task-workflow.json; it now reports that config as unused, or FAIL when it still says `enabled: true`.
+- `scripts/benchmark.py`, its templates and `test_benchmark.py`, `test_free_routing.py` and `test_support.py` were installed without the task workflow and failed on import there; they now belong to it.
+
+## [0.78.0] - 2026-11-21
+
+### Changed
+
+- Cross-check runs Claude Code at effort `medium` by default, like Codex (templates/cross-check.json; was `high`). config/cross-check.json is project-owned, so an upgrade keeps a project's effort; set `claude.effort` there by hand.
+
+## [0.77.0] - 2026-11-20
+
+### Added
+
+- Parallel sessions in one project (agent-memory rule, point 7): each session in its own worktree, the main checkout for one; numbered entries in shared files (decision numbers, migration heads) checked against the integration branch before a merge; writes to a shared environment from one session at a time, the one the person names.
+- ap-handoff fetches and reads the day's handoffs of other sessions before writing, so it does not list as open what they closed.
+
+## [0.76.0] - 2026-11-20
+
+### Changed
+
+- Cross-check writes its files in English: the agents' round results and `final-result.md` follow `language` in config/cross-check.json, and null now means English instead of the task's language. /ap-cross-check talks to the person, and shows the plan to approve, in the person's language.
+- Several cross-check runs can go at once, from one session or several: a run's folder is made with its name, so two runs started in the same minute no longer collide; status.json keeps the `pid` of the process that runs it; `resume` refuses a run whose process still lives, `clean` leaves its worktree, and `status` without RUN names the other live runs. The command always passes the run name `start` printed, and before `--with-changes` names the changed files, which may be another session's work.
+
+## [0.75.0] - 2026-11-20
+
+### Fixed
+
+- `scripts/sessions.py handoffs` kept only the last of two sections with one name (a handoff edited later, such as 2026-10-26-session-sync-phase-1-handoff.md with two Open sections), split a nested bullet into its own item, and ordered handoffs of one date by file name. It now joins repeated sections, keeps nested bullets in their parent item, and orders handoffs of one date by the commit that added them (uncommitted ones last), so ap-whats-left's "later handoff" holds.
+
+## [0.74.0] - 2026-11-20
+
+### Added
+
+- Cross-check: `max_budget_usd` in config/cross-check.json (null by default) caps each round of Claude Code with `--max-budget-usd`; a round over it fails the run with a message naming the setting, and `resume` reads the current value. `check` and /ap-cross-check warn when Claude Code's sign-in (`loginExpiresAt`, Claude Code 2.1.318) ends before a run could end.
+
+### Changed
+
+- ap-handoff asks for one task per Open bullet that can be closed on its own, with task IDs or issue keys kept in its text. The commit message rule of docs-sync-before-push says that trailers and co-author lines form one final block without an empty line: in 348e921 an empty line before `Co-Authored-By:` hid `Handoff:` from Git. From the cross-check reports/cross-check/2026-11-20-1304-handoff-item-ids, which put persistent item IDs off until these are done; a measurement of ap-whats-left on this repository's 107 handoff items then found no error that IDs would prevent, so there are none (docs/agent-memory/session-handoffs.md).
+- Cross-check gives Claude Code only Read, Glob and Grep (`--tools`) and no MCP servers (`--strict-mcp-config`); before, it saw every tool and the account's MCP connectors and was only refused the rest. Codex's `cache_write_input_tokens` (Codex 0.171) is counted as cache write in the token line, and no longer as input.
+- The example Codex model in docs/task-workflow.md and in a config error message is gpt-6.2-sol.
+- templates/task-container/Dockerfile pins Claude Code 2.1.329 (was 2.1.312), Codex 0.171.0 (was 0.154.0) and OpenCode 2.3.2 (was 2.2.0, with the digests of its release archives). The image builds and reports these versions.
+
+## [0.73.0] - 2026-11-19
+
+### Added
+
+- The check-agent-memory commit hook runs `scripts/check_memory.py --staged`: besides the memory check it reads the added lines of the staged diff and refuses a private key or a known token shape (`ghp_`, `sk-`, `AKIA`, `glpat-` and the other prefixes of scripts/redact.py, which now names them `PRIVATE_KEY` and `KNOWN_TOKEN`). The key=value shape that the memory check also refuses is left out, because it matches ordinary code (`token = marker[1]`). A line with `allow-secret` or a `<placeholder>` is skipped; committed lines are not read. Bootstrap and doctor list an existing check-agent-memory hook without `--staged` under MANUAL MERGE. Idea from the LifeOS comparison (its leak scan before publishing).
+- karpathy-guidelines (rule and skill): an unanswered question is not agreement (go on only with a reversible default and keep it open; in a handoff under Open, not Decisions), and when the same error survives two fixes, diagnose from scratch instead of a third fix in the same direction. Both from the LifeOS comparison.
+
+### Security
+
+- `scripts/agent_guard.py`, the PreToolUse guard of the task workflow's Claude Code runs, checked only the first command of a line, so `cd x && git push`, `true; git reset --hard` or `ls | git push` passed. It now checks every command of a compound line, split at `;`, `&`, `|`, `&&`, `||`, newlines and parentheses outside quotes; strings run by `bash -c` or `eval`, a `VAR=value` prefix and wrappers such as `env` stay outside it. Found by the LifeOS comparison.
+
+### Fixed
+
+- The approved note task-workflow-trust-boundary said that OpenCode only reviews; it may implement too, under permission rules that are not a sandbox (T1).
+- docs/shared-agent-context.md said that the GitHub workflow copied into projects runs on Linux and macOS; it runs on Linux only, and macOS is not used for now (T3).
+- docs/shared-agent-context.md said that `sync_agents.py --check` writes nothing; it writes nothing in the project but takes a lock file in the temp directory (T4).
+
+## [0.72.0] - 2026-11-19
+
+### Changed
+
+- ap-parallel, after a cross-check: each item gets a risk, and at the approval the session proposes which risky groups Codex reviews; the user picks them (AskUserQuestion with multiSelect in Claude Code), and the whole wave after the merge can be picked too. A picked review runs `scripts/cross_check.py start --ref <branch> --rounds 0` before the merge question without the Final step, counts only when the run ended `done`, and shows in a new `review` column of the board. The approval explains every item in plain words (what, why, files, needs, what can go wrong, checks), and every question to the user, from a worker or before a merge, stands on its own with context, the options and their consequences, and a recommendation; worker questions gain Context and Options fields. Codex stays a reviewer, not a worker.
+
+## [0.71.1] - 2026-11-19
+
+### Changed
+
+- Cross-check runs Codex on `gpt-6.2-sol` (was `gpt-6.1-sol`) in templates/cross-check.json and the pack's own config/cross-check.json; effort stays `medium`. Other projects keep their project-owned config/cross-check.json until they change it.
+
+## [0.71.0] - 2026-11-18
+
+### Added
+
+- Shared command ap-parallel, after a cross-check. It splits a numbered plan into waves of groups that share no write set, resource or dependency, and asks for one approval. In Claude Code it then runs each group in a named background subagent with `isolation: "worktree"` (at most 3 at a time), with a brief of what to do and why. Blocking questions go through SendMessage, tagged by question, group and task. The session keeps one board of status and questions, rereads each diff, reruns the checks and merges only after the user's yes; it never pushes. Preflight needs a clean tracked tree and `worktree.baseRef: "head"`. One uniform mass change is pointed to Claude Code's `/batch`. Codex and OpenCode run the groups one after another. A pilot with three workers and one question (2026-11-18) passed. It added two rules: the board takes each branch name from the worker's report, because Claude Code names worktree branches `worktree-agent-<id>`; and a worker waiting on its own background work has not ended.
+- `.gitignore` ignores `.claude/worktrees/`, where Claude Code keeps subagent and background-session worktrees with changes. Bootstrap and doctor report a project whose `.gitignore` lacks it.
+
+### Changed
+
+- ap-one-by-one, after a cross-check of the command: Claude Code asks with four options (do now, queue, skip, already closed) and takes discuss, reorder, pause and batch decisions as free text; items keep stable IDs and the progress line names them; a list lost to compaction is recovered with `sessions.py show`; Now names blocking prerequisites; a large or risky do now shows a plan and waits for a yes; a failed check leaves the item open; skip means "not now" and the end asks which skipped items to drop; already closed without a trace is recorded as closed per user; pause prints a snapshot that resumes the walk; the offered handoff records "Dropped:" and "Closed per user:" items under Decisions.
+- ap-whats-left closes an item that a later handoff's Decisions drops or records as closed per user, reads those Decisions in every later handoff (not only the topic's), and lists dropped items and the closed-per-user items still to verify.
+- `scripts/sessions.py handoffs` also prints each handoff's Decisions.
+
+### Fixed
+
+- docs/shared-agent-context.md and docs/task-workflow.md still named /whats-left after the 0.69.0 rename.
+
+## [0.70.1] - 2026-11-18
+
+### Added
+
+- scripts/check_memory.py warns when an approved note's newest Validation date is earlier than Updated: its content changed after its last validation (docs/agent-memory/CONTRACT.md). A Validation entry dated on Updated stops it. Found by the OKF cross-check.
+
+## [0.70.0] - 2026-11-18
+
+### Added
+
+- Always-on rule repository-language: code, comments, docs, commit messages, rules, skills, handoffs, memory notes and the wiki are written in English whatever language the conversation uses; quoted UI, user or source text stays as it is.
+
+## [0.69.1] - 2026-11-18
+
+### Fixed
+
+- The always-on agent-memory rule names the renamed ap-handoff command (it still said `handoff`).
+
+## [0.69.0] - 2026-11-18
+
+### Added
+
+- Shared command ap-one-by-one (Claude /ap-one-by-one, Codex $ap-one-by-one): walks through a list of open items one at a time, from an earlier answer in the session, from handoffs through ap-whats-left, a file or pasted text; for each item it explains what, the current state and the work, and asks do now, queue, skip, already closed or discuss.
+
+### Changed
+
+- The shared commands handoff, whats-left and cross-check are renamed ap-handoff, ap-whats-left and ap-cross-check, so the pack's commands stand apart from those of clients, plugins and other skills. The task-* commands keep their names (the task workflow is frozen). An upgrade deletes the old command files and sync removes their generated skills; a project's own AGENTS.md and docs keep the old names until merged by hand.
+
+## [0.68.0] - 2026-11-17
+
+### Changed
+
+- An attempt a person starts with a note or with merge request feedback (reopen) starts a new round of automatic corrections: when it fails, the task gets `implement.max_corrections` corrections again instead of being blocked at once, and `no_progress` compares only attempts of that round. That is what docs/task-workflow.md already promised; the code had counted every attempt. `answer` and `retry` still count. Each note can lead to up to `max_corrections` more paid runs; `budget` still stops them.
+
+## [0.67.2] - 2026-11-17
+
+### Fixed
+
+- scripts/test_local_ci.py no longer expects ruff.toml in the repository it runs in: only the pack has one, so it failed in every project.
+
+## [0.67.1] - 2026-11-17
+
+### Fixed
+
+- scripts/test_local_ci.py compares local_ci with .gitlab-ci.yml only in the pack itself; in a project (one with config/agent-pack.lock.json) its own .gitlab-ci.yml would have failed the test.
+- docs/task-workflow.md: a model list moves on after any error of a run, a usage limit included, as step 11 and task_jobs.MIXED_ADVANCE say (setup step 2 still said a limit never moves on, and the OpenCode section that `opencode.fallback_on_limit` does it); setup step 1 no longer repeats its parenthesis.
+
+## [0.67.0] - 2026-11-16
+
+### Added
+
+- scripts/local_ci.py runs the CI steps on this machine before a push: from a clean checkout of HEAD, with Python 3.11 and the newest stable one side by side through uv, the tests, the memory checker, `sync_agents.py --check` and a clean-checkout check, plus ruff where ruff.toml exists; NOT RUN (no uv) fails like FAILED. docs-sync-before-push runs it after the commit, before the push.
+
+### Changed
+
+- The pack's GitLab CI is one job, Python 3.11, only for a push to main or a run started from the web, instead of two Python versions and a lint job on every commit and branch; the newest Python is local_ci's. Test coverage is no longer measured in CI.
+
+## [0.66.1] - 2026-11-16
+
+### Fixed
+
+- docs/task-workflow.md: notify also names `plan_review`, and the States list has the transitions the code makes that it lacked: `queued -> failed` before a start, `implementing -> queued | failed`, `review_pending -> failed`, `failed -> changes_requested` on a retry of the checks and `review_passed -> changes_requested` on reopen. A stale comment in scripts/task_jobs.py that said a timeout does not move a model list on is gone.
+
+## [0.66.0] - 2026-11-16
+
+### Added
+
+- Optional criteria checking in the task workflow (`"verify": {"criteria": true}`, or `Criteria: checked` / `Criteria: off` in one task's spec): every acceptance criterion names the check that proves it, `[check: NAME]`, or is marked `[manual]`, and `validate` and `approve` refuse one without. A check that ran 0 tests, skipped them all, reported failures although it exited 0 or lost its JUnit report sends the task back as `changes_requested` with the reasons in the correction prompt, and `show` lists each criterion as measured, unmeasured, manual or not checked yet. Off by default; an intake cannot change the `Criteria:` line.
+
+## [0.65.0] - 2026-11-16
+
+### Added
+
+- doctor warns when the pack source that `config/agent-pack.lock.json` names exists on this machine with a newer version than the project's, names the releases since then with a Security section in the changelog, and gives the upgrade preview command. On 2026-11-16 13 of 15 projects were still on 0.58.1 or older, without the security fixes of 0.63.1 and 0.64.0, and their doctor said nothing.
+
+## [0.64.0] - 2026-11-16
+
+### Security
+
+- Sync and `--check` (so also the Claude Code hook, pre-commit, CI and doctor) refuse Codex execpolicy files in the repository (`.codex/rules/**/*.rules`). Codex loads them for everyone who opens the project, also when it is not trusted, and a rule that allows a command (the default decision) runs it outside Codex's sandbox, so an agent or a cloned repository could add one that later sessions obey. This also protects projects that use only the rules and skills, without the task workflow.
+
+### Added
+
+- doctor warns with the commands that your own `~/.codex/rules` (or `$CODEX_HOME/rules`) allow: Codex runs them outside its sandbox in your sessions. Each "always allow" in Codex adds one; delete those you no longer need.
+
+## [0.63.1] - 2026-11-16
+
+### Security
+
+- Every Codex run of the workflow (intake, implementation, review, cross-check) passes `--ignore-rules`. Codex ran a command matching an execpolicy `allow` rule outside its sandbox, and it loads such rules from `~/.codex/rules` (each "always allow" given in your own sessions) and from the repository's `.codex/rules`, which an implementer could commit for the next run or a cloned repository could carry. Checked with Codex 0.166.0: through such rules `git pull` and a write into `.git` succeeded in the `workspace-write` sandbox and `git pull` in the read-only one; with the flag they failed. doctor now fails a Codex whose `exec --help` lacks `--ignore-rules`.
+
+## [0.63.0] - 2026-11-15
+
+### Changed
+
+- Verify (and publish checks) runs the other checks after one fails, so the correction prompt carries every failing check at once instead of one per round (agent-pack-demo T-20261114-005 needed two corrections for two checks). A missing tool or a timeout still stops the rest; after an earlier failure the result stays `check_failed`, since the code is already known to fail.
+
+## [0.62.4] - 2026-11-14
+
+### Fixed
+
+- The provenance trailers (`Agent-Task`, `Agent-Attempt`, `Agent-Client`, `Agent-Model`, `Agent-Spec-SHA256`) reach an attempt's commits also when one of them has no change: the rewrite amended each commit without `--allow-empty`, so an empty commit (agent-pack-demo T-20261114-005's correction only added a `Signed-off-by` line) made the whole rewrite abort and the attempt's commits kept no trailers, silently.
+
+## [0.62.3] - 2026-11-14
+
+### Fixed
+
+- An implementation run that `auto.retry` started records `previous error (CODE)` in its `context`: its prompt already carried the error and the end of the failed run's log, but `show`, `explain` and agent-pack-server listed only the spec, so the retry looked like a fresh start. Seen in agent-pack-demo T-20261114-004 (two timeouts, then a passing attempt).
+
+## [0.62.2] - 2026-11-14
+
+### Fixed
+
+- `merged` records `unpublished: true` for a task that was merged without `publish` when the target simply contains its commit (merged as it is or rebased), as docs/task-workflow.md says; before, only a pull request found with `gh` carried it, so a task whose branch a person pushed and merged through a GitLab merge request (agent-pack-demo MR !5) looked as if nobody had skipped publish.
+
+## [0.62.1] - 2026-11-14
+
+### Fixed
+
+- `cancel` refuses a task that is already merged: in agent-pack-demo a task published and merged through MR !4 was cancelled afterwards and showed as `cancelled`, although its change was in `main`. The error names the target branch and commit.
+
+## [0.62.0] - 2026-11-14
+
+### Changed
+
+- Every read-only Codex run (intake, plan, review, cross-check) uses `--json`, so its tokens include the cached input as implementations and Claude Code count them; before, intake, plan and review runs recorded Codex's `tokens used`, which leaves the cache out, so task budgets and `explain` undercounted Codex. The final message still comes from `-o`; a plan that Codex did not write to its file is taken from its last `agent_message` instead of the raw output. Live activity of these runs now shows Codex's commands and messages instead of its progress lines.
+
+## [0.61.0] - 2026-11-14
+
+### Changed
+
+- Cross-check runs Codex with `--json` (its answer still comes from `-o`) and counts its tokens like Claude Code's: the `tokens used` line Codex prints without `--json` leaves out the cached input, so the two agents' totals were not comparable (1,148,117 against 156,973 in one run). `status` now prints `Codex tokens:` by kind (input without the cached part, cache read, output) beside Claude Code's, and Codex's steps come from its `command_execution` events. Task workflow reviews still read `tokens used`.
+
+## [0.60.0] - 2026-11-14
+
+### Added
+
+- `scripts/sessions.py handoffs [--topic REGEX]` prints every dated handoff with its branch and commit, Goal, Open, Unverified, Done and Next step; `--topic` keeps those whose file name, title or Goal match (case-insensitive, NFC). It reads only the handoff files, so neither the `search` limit of 20 nor native histories hide an older handoff.
+
+### Changed
+
+- `/whats-left` reports what is left from every handoff (or every handoff for the topic) instead of one: it no longer picks the newest or asks which to continue. Each Open and Unverified item is checked against later handoffs and the commits since the handoff; one with a trace is listed apart as "likely closed in <commit or handoff>" with the quote, and the rest as open. When a handoff's commit is not in the branch's history, the commits since its Date are read instead. User decisions 2026-11-14, after cross-check `reports/cross-check/2026-11-14-0333-whats-left-handoff-chain`.
+
+## [0.59.0] - 2026-11-13
+
+### Added
+
+- The docs-sync-before-push skill has a "Commit message" section, so a later agent learns from `git log` why the code changed: a subject with the outcome, a body scaled to the change (`Why:`, `Decision:`, `Rejected:`, `Verified:`, `Not verified:`) that never retells the diff, and `Handoff:`, `Note:` and `Refs:` trailers. The always-on docs-and-skills-sync rule points to it for every commit, not only before a push.
+
+## [0.58.1] - 2026-11-13
+
+### Fixed
+
+- `scripts/cross_check.py` imports on Python 3.11 again: two f-strings of 0.58.0 reused their outer quote inside a replacement field, which only Python 3.12 accepts. ruff.toml sets `target-version = "py311"`, so ruff reports such syntax.
+
+## [0.58.0] - 2026-11-13
+
+### Added
+
+- `/cross-check` sums up the task in two or three sentences before a run, with each agent's model and effort, the rounds and the commit, and shows a table of each agent's model, effort, time, tokens, cost and steps when the run ends. `scripts/cross_check.py status` ends with that table, the run time (each round as long as its slower agent), the time from start to end, any wait for a usage limit and Claude Code's tokens by kind (input, cache read, cache write, output); then a table of the points per round (open / new / decisions) and, when HEAD has moved since the checked commit, a `code moved` line with the commits and changed files. status.json gains `elapsed_seconds`, `waited_seconds` and the token kinds in `usage`; `check` prints the rounds and each agent's model and effort when the full mode can run.
+
+### Changed
+
+- `scripts/cross_check.py status` no longer prints the `usage total` line; the table replaces it.
+
+## [0.57.1] - 2026-11-13
+
+### Fixed
+
+- The karpathy-guidelines skill no longer links to `../../rules/karpathy-guidelines.md`. A project that keeps that rule in a subfolder (myapp: `.agents/rules/general/`) does not get the pack copy (bootstrap shadows it), so the link pointed nowhere; the skill now names the rule and says where to look.
+
+## [0.57.0] - 2026-11-13
+
+### Added
+
+- Cross-check reports what each agent used per round: run time, tokens, Claude Code's cost and steps (Claude Code's turns, the commands Codex ran), in `status.json` (`usage`), in `scripts/cross_check.py status` (a line per round and a total) and in the header of `final-result.md`. Claude Code runs there with `--output-format json`; the logs keep everything else as before.
+
+## [0.56.0] - 2026-11-12
+
+### Added
+
+- `scripts/cross_check.py start --claude-effort LEVEL --codex-effort LEVEL` (and the same in `/cross-check`) sets each agent's effort for one run; it wins over `--effort`, which still sets both, and an agent without either keeps config/cross-check.json's effort. Each level is checked against its own client before the run starts.
+
+### Changed
+
+- Cross-check runs Claude Code (`claude-opus-5-5`) at `effort: high` by default; Codex (`gpt-6.1-sol`) stays at `medium` (templates/cross-check.json). Existing projects keep their config/cross-check.json, which is project-owned.
+
+## [0.55.0] - 2026-11-12
+
+### Added
+
+- `scripts/cross_check.py start --effort LEVEL` (and `/cross-check --effort high`) sets both agents' reasoning effort for one run; a level one client does not take is refused before the run starts. `status.json` keeps the run's models and effort, so `resume` runs with the same even after the settings changed.
+- The benchmark report names the measured pack revision (`pack`: `version`, `commit`, `dirty`), and docs/task-workflow.md shows how to measure a change to prompts, rules or commands against a baseline commit with the same benchmark command.
+
+### Changed
+
+- Cross-check runs with `effort: medium` by default (templates/cross-check.json); before, `high`. Existing projects keep their config/cross-check.json, which is project-owned.
+
+## [0.54.0] - 2026-11-12
+
+### Added
+
+- `AGENT_PACK_NOTIFY_SOUND=0` keeps the notification bell without the sound (scripts/notify.py); `AGENT_PACK_NOTIFY=0` still turns both off. docs/shared-agent-context.md names Ghostty's `bell-features` that decide what the bell does: `title` for 🔔 in the tab, `attention` for the window's attention, which on COSMIC switches to the terminal; both are on by default, so keeping the focus needs an explicit `no-attention`.
+
+## [0.53.1] - 2026-11-12
+
+### Changed
+
+- The pack's scripts with a shebang are executable (mode 100755); upgrades compare content, so existing projects keep their modes. The scripts use `datetime.UTC` and pass a stamp ending in `Z` straight to `fromisoformat` (both Python 3.11+); no behaviour changes.
+- The pack's own ruff.toml fixes the rule set to ruff's former default (`select = ["E4", "E7", "E9", "F"]`): ruff 0.17 enables some 800 rules by default and reported 250 findings, none of them a bug. CI keeps ruff 0.15.0. Projects do not get ruff.toml.
+
+## [0.53.0] - 2026-11-12
+
+### Added
+
+- Claude Code notifies in the terminal when it finishes a turn (Stop) or waits for an answer (PreToolUse for AskUserQuestion and ExitPlanMode, Notification for a permission prompt or an MCP elicitation): scripts/notify.py writes BEL to the session's terminal, so Ghostty and similar terminals put 🔔 in front of the tab title, and plays a freedesktop sound with paplay or pw-play (complete.oga, message-new-instant.oga). Sessions without a terminal (claude -p from scripts) stay silent. Linux only; `AGENT_PACK_NOTIFY=0` turns it off. Existing projects get MANUAL MERGE lines for the three hooks in .claude/settings.json.
+
+## [0.52.1] - 2026-11-12
+
+### Fixed
+
+- The workflow bootstrap copies into GitHub projects (.github/workflows/agent-pack.yml) failed on a self-hosted runner: actions/setup-python unpacked the newest Python into the runner's `_work/_tool`, where it finds its `libpython` only through `LD_LIBRARY_PATH`, and the tests start Python subprocesses with a filtered environment (`env_allowlist`, `PATH`/`HOME` only), so they exited 127 (in myapp 117 failures and 25 errors). The workflow now takes Python 3.14 from uv (`astral-sh/setup-uv`, `uv python install`, put first on `PATH`), whose build finds its library relative to itself; the version is fixed instead of the newest. The pack's GitLab CI is unchanged.
+
+## [0.52.0] - 2026-11-11
+
+### Added
+
+- `/cross-check` (Codex `$cross-check`) in rounds: `scripts/cross_check.py` gives one task to Claude Code and Codex independently (round 0), then lets each check the other's previous answer for up to `rounds` rounds (default 2, `--rounds N`), stopping early when both answers of a round leave nothing open (`cross-check-status` block). Both run read-only in a detached worktree of the checked commit in `../<project>-cross-check/`, removed at the end, also after an error or an interruption; the script writes their final messages to `reports/cross-check/<YYYY-MM-DD-HHMM-name>/NN-claude-result.md` and `NN-codex-result.md`, with `task.md` and `status.json`. The session that started it writes `final-result.md` (tasks with acceptance criteria, decisions, unverified) and asks for approval, in Claude Code through plan mode. `--with-changes` applies the uncommitted changes of tracked files; `status`, `resume` (from the last finished round), `clean` and `check`. A usage limit waits for its reset; a refused model fails the run (fixed models, no fallback).
+- `config/cross-check.json` (project-owned; template `templates/cross-check.json`): rounds, folders, language, timeout, one model and effort per client (`claude-opus-5-5` and `gpt-6.1-sol`, both `high`), `extra_read_dirs`, `env_allowlist`. The script, its templates and settings belong to the task workflow's files.
+- Bootstrap and doctor name a missing `.gitignore` entry for cross-check runs (`reports/cross-check/*/*` with `!reports/cross-check/*/final-result.md`). The pack's own `.gitignore` keeps `reports/` local except those files.
+
+### Changed
+
+- `/cross-check` without `scripts/cross_check.py`, without one of the clients or with `--manual` is the old read-only check in chat, and says so in its first line.
+
+## [0.51.0] - 2026-11-10
+
+### Changed
+
+- The workflow bootstrap copies into GitHub projects (.github/workflows/agent-pack.yml) runs only for a pull request that changes pack files (.agents, .claude, .codex, .opencode, config, docs/agent-memory, scripts, templates, AGENTS.md, CLAUDE.md, .mcp.json, opencode.json, the workflow itself), or by hand, and with the newest Python only. Before, it ran the pack's whole test suite on every push and every pull request with two Pythons, three times for one change; the pack's own CI already checks every pack commit with Python 3.11 and the newest.
+- The pack's GitLab CI measures coverage in the `python-latest` job instead of a separate job that ran the tests a third time.
+- `Context` (scripts/task_core.py) has `close()` and works in `with`.
+- README: before a release, run the tests with Python 3.11 and the newest through `uv run --no-project --python`.
+
+### Fixed
+
+- `test_parallel_workers_take_free_slots` failed now and then on Python 3.13+: an sqlite3 connection another test left open was collected while the test captured stderr, and its `ResourceWarning` landed there. The tests now close every `Context` they open (`WorkflowTestCase.context()`) and their own sqlite3 connections, and `run_cli` collects garbage before it captures. A full run on 3.14 prints no ResourceWarning.
+- scripts/sessions.py closes the OpenCode database it reads (a sqlite3 `with` block commits but does not close).
+- `deployed_sha` closes the body of an HTTP error answer, which Python 3.14 reported as an unclosed temporary file.
+
+## [0.50.0] - 2026-11-10
+
+### Added
+
+- Shared command `/cross-check` (Codex `$cross-check`): checks another agent's answer, pasted or as a file, against the sources and the agent's own earlier analysis, if any. It names the checked state first (working tree, branch or commit, integration branch, deployed environment), checks the material claims itself, sorts disputed points into proven error, different assumption or state, suggestion and unverified, corrects its own analysis only on evidence, and ends with the conclusion, claim → evidence → verdict and the decisions left. Read-only by instruction: no file, Git (fetch included), database or external writes, no fixing linters, hooks or synchronizers; plan mode or a read-only Codex sandbox enforce it.
+
+## [0.49.0] - 2026-11-09
+
+### Changed
+
+- Every step is its list: each entry a client and a model, tried from the top, and **any error** of a run moves on to the next entry, a timeout and a failed run too, and for a review a reply that cannot be read. Only cancel and the budget stop a list. Before, a timeout or a failed run retried the whole job with the same list, and a list of OpenCode names moved on only with `opencode.fallback_on_limit`, which no longer matters (doctor says so; the template drops it).
+- An entry may take its client's default model: `{"client": "codex", "model": null}`. The step's `client` only names the client of plain names in older lists; doctor and the model catalog read the clients of the list.
+- Review: the list under `review` is the review; the list under `opencode` is an optional second review (on with `opencode.enabled` and `opencode` in `review.reviewers`), and either list may hold any of the three clients. An OpenCode entry in the first list no longer needs `opencode.enabled`; `opencode` in `review.reviewers` without it is refused.
+- `task_settings.read()` returns `list_steps: true`, so agent-pack-server edits each step as one list.
+
+### Fixed
+
+- `retry` of a task whose review failed queued the failed reviewer's job again even after `review.reviewers` changed: it now queues the reviewers configured now (a removed one's job stays failed) and settles the task when they have all reported.
+
+## [0.48.0] - 2026-11-09
+
+### Added
+
+- Claude Code reviews: an entry of a reviewer's model list may name `claude` (`{"client": "claude", "model": "opus", "effort": "high"}`), so each of the three clients can review. It runs with read-only tools (Read, Glob, Grep) and the prompt on stdin, and its reply is read like OpenCode's. A list still leaves out the clients that implemented the task. `review.reviewers` keeps its two places, `codex` (the list under `review`) and `opencode` (the list under `opencode`).
+
+## [0.47.0] - 2026-11-09
+
+### Added
+
+- `intake.question_language` (for example `"Bulgarian"`, off by default): the intake agent writes each Unresolved question in English and, on the same line after ` / `, in that language. Only a language name is accepted, since it goes into the prompt.
+
+## [0.46.1] - 2026-11-09
+
+### Fixed
+
+- `doctor.py` crashed with `StopIteration` on a project whose `.claude/settings.json` lacked a pack hook: it looked up the wanted command in the project's own settings. The commands now live in `HOOKS` in scripts/bootstrap.py (a test keeps them equal to the pack's settings), and doctor reports each missing hook as a WARN.
+
+## [0.46.0] - 2026-11-08
+
+### Added
+
+- Reasoning effort per step and per model entry: `{"client", "model", "effort"}` in a model list, or `<section>.effort` for the entries without their own. Claude Code gets `--effort`, Codex `-c model_reasoning_effort=…` and OpenCode `provider/model#effort`; the config check refuses an effort the client does not take, doctor fails when Claude Code lacks `--effort` while a setting uses it, and each run in `runs` records its `effort`. agent-pack-server edits it in Configuration.
+
+## [0.45.0] - 2026-11-08
+
+### Added
+
+- `plan.approve` (with `plan.enabled`): a person approves the plan before the code. The implementation job only plans (`planning`), the task waits in `plan_review` without using an attempt, and `approve-plan ID` or `revise-plan ID "notes"` (interactive terminal only; agent-pack-server's Approve plan and Request changes) start the implementation from the approved plan or plan again with the notes. `show` has the plan as `plan`; the timeline has `plan_ready`, `plan_approved` and `plan_revised`; `plan_review` notifies like `awaiting_approval`.
+
+### Fixed
+
+- `retry` after a failure before an attempt started (the budget, a profile, a moved branch, a spec changed after it was queued) left the task queued with no job: the job of that attempt now runs again.
+
+## [0.44.1] - 2026-11-08
+
+### Fixed
+
+- The memory checker's Paths change signal also counts a second validation on the same day: a commit that adds a Validation entry dated like Updated is the new baseline, so changes the note already records no longer warn.
+
+## [0.44.0] - 2026-11-08
+
+### Added
+
+- `sessions.py --memory` lists and searches memory notes (`note:NAME`, with their status) and handoffs (`handoff:NAME`) beside native sessions; `show note:NAME` and `show handoff:NAME` print the file.
+- The memory checker warns when files in a note's Paths changed after the commit that set its current Updated value (commits, deletions and uncommitted changes): check the note again.
+- `/whats-left TOPIC` continues the handoff for a topic: several matches are listed for the user to choose, none is reported as none instead of falling back to the newest; it reports the commits since the handoff without calling it out of date, gives memory warnings for related notes and, with a topic, only the open tasks whose title matches.
+- `sessions.py search --limit N` (default 20, 0 for all) shows the newest matches and ends with a summary: matches, sessions or documents, how many are shown, each source searched (or "no history folder", "no database") and, when a file or database could not be read or records were malformed, "Incomplete:".
+
+### Changed
+
+- `sessions.py search` prints at most 20 matches unless `--limit` says otherwise; it used to print all of them. Text and pattern are NFC-normalized before matching.
+- `doctor.py` gives the memory checker the repository, so it also shows the Paths warnings (a glob without files, files changed after validation).
+- `/handoff` updates an existing file only when this session wrote it; a file with the same name from another session gets a new `-2` name.
+- `sessions.py show` takes a full ID over longer IDs it prefixes and lists the sessions an ambiguous prefix matches.
+
+## [0.43.0] - 2026-11-08
+
+### Added
+
+- Memory notes can name the files they govern with an optional `Paths:` line of globs. Claude Code's new PreToolUse hook (scripts/note_context.py) names a matching candidate or approved note once per session when a tool reads or edits such a file; the generated AGENTS.md block lists these notes for Codex and OpenCode under "Memory notes for files". The checker validates the globs and, inside Git, warns about a glob that matches no file. Existing projects get a MANUAL MERGE line for the new hook in .claude/settings.json.
+- The memory checker fails on a line in docs/agent-memory/ (notes, handoffs and fenced examples) that scripts/redact.py would mask; it names the file and line, not the value, and allows `<placeholder>` values.
+
+### Changed
+
+- scripts/redact.py also masks GitLab (glpat-, gldt-, glrt-), Hugging Face, npm and Google API tokens, so sessions.py output and the task workflow mask them too.
+
+## [0.42.0] - 2026-11-04
+
+### Changed
+
+- The configuration history keeps the newest 5 changes: `task_settings` deletes older receipts at the next change, so an older change can no longer be reversed from agent-pack-server.
+
+## [0.41.0] - 2026-11-04
+
+### Added
+
+- Every step takes an ordered list of client and model: `implement`, routes and profiles, `review.model` and `opencode.model` may now name a client per entry, as `intake` and `plan` could. An implementation continues in the same worktree with the next entry, under that client's rules. A reviewer's list leaves out the clients that implemented the task; if that leaves nothing, it runs as it is and the timeline shows `review_same_client`. A review report says which client ran it.
+
+### Changed
+
+- A list moves on at a usage limit, also a list of plain names of Codex or Claude Code, which used to wait; a paid entry can be reached this way. A list of OpenCode names alone still follows `opencode.fallback_on_limit`. A job's lease now outlasts every entry of its list using its whole timeout, so recovery after a stopped worker can take longer. `implement.resume_corrections` applies only without a list. `self_review`, `doctor` and `models` read the lists.
+
+## [0.40.0] - 2026-11-04
+
+### Added
+
+- `implement.profiles`: named sets of client, model and timeout that a person chooses per task with `create --profile NAME`, kept as a `Profile:` line in the header of the spec, so it is approved with it. A profile goes before the route of the task's type; commits carry an `Agent-Profile` trailer, `show` and the MCP `show_task` give `profile`, and the parts of a split keep it. An unknown name is refused at `create`, `validate` and `approve`; a profile taken out after approval fails the task as `implement_profile`. A queued or `--execute` intake cannot add or change the line; `/task-intake` is told not to.
+- `benchmark.py --profiles FILE` compares the profiles of a workflow file.
+
+### Changed
+
+- The warning that a client reviews only its own changes also looks at the clients of routes and profiles, and `doctor` requires them to be installed.
+
+### Fixed
+
+- `auto_retry` shows in a task's timeline; it was recorded but not shown.
+
+## [0.39.4] - 2026-11-04
+
+### Fixed
+
+- A prompt with a note no longer says "change nothing when a check asks for what the spec does not": a real run with Codex stopped on that despite the note, twice. The agent stops only when the note contradicts the spec.
+- An error event of OpenCode is kept as its message, not as an object's text.
+
+## [0.39.3] - 2026-11-04
+
+### Changed
+
+- OpenCode's cost and tokens are read from its `step_finish` events, so they count in `spent` and in `budget`, where they did not before: a task with a token budget may reach it sooner. OpenCode's reviews also run with `--format json`, so they keep their steps and report their usage.
+
+## [0.39.2] - 2026-11-04
+
+### Fixed
+
+- A command that exits non-zero in an OpenCode run shows as a failed step: OpenCode reports it as "completed", with the exit code in its metadata.
+
+## [0.39.1] - 2026-11-04
+
+### Changed
+
+- `scripts/executors.py` holds what differs between Claude Code, Codex and OpenCode in one table (how each starts, who commits, how it gets its prompt, where its final message ends up); `task_core` and `task_jobs` ask it instead of comparing client names. Behaviour is unchanged. A review's command and reply stay in `run_review`, since they differ in shape.
+
+## [0.39.0] - 2026-11-04
+
+### Added
+
+- `note ID [TEXT]` (an interactive terminal only; agent-pack-server offers it): a new implementation attempt of a failed, changes_requested or blocked task with a person's note, for that attempt only. Unlike `retry` it always runs the agent, also after a failed review or failed checks. The note does not change the spec, the reviews do not get it, and a task with an open question is answered instead. `show` has the task's `notes`, each attempt in `attempts` the notes it was given, and a run's `context` says it got one.
+
+## [0.38.0] - 2026-11-04
+
+### Added
+
+- Each agent run keeps its steps in `<log>.actions.jsonl` next to its log (the tools it called with their file or command, what it said, tools that failed, how it ended; the newest 500, with likely secrets masked), and `attempts` of `show` has the newest 150 of each run as `actions`, with `actions_more` for the rest. Claude Code's `stream-json`, OpenCode's `--format json` and Codex's `--json` are read as steps; the read-only runs of Codex, which print text, keep their lines. Runs from before this version have none.
+
+### Changed
+
+- The live activity of an OpenCode run shows its steps instead of raw JSON, a tool that failed in Claude Code shows too, and colour codes are left out.
+- A Codex implementation runs with `--json` (the Codex shape checked with 0.166.0): its live activity shows commands and changed files, and its tokens come from `turn.completed`, input plus output, where cached input is part of input. The client check requires the flag.
+
+## [0.37.1] - 2026-11-04
+
+### Changed
+
+- The `task-status` and `task-analyze` commands point to `attempts` of `show` for reading one try from start to end.
+
+## [0.37.0] - 2026-11-04
+
+### Added
+
+- `show` has `attempts`: for each implementation attempt its job, the agent's result, the commit it made (by the `Agent-Attempt` trailer) with diff statistics and files, the agent runs of the attempt and of the reviews of its commit with tokens and cost, the checks and reviews of that commit, and its timeline events. `task_verify.checks_for` gives the checks of any commit.
+
+## [0.36.0] - 2026-11-03
+
+### Added
+
+- A model list of `intake` or `plan` may name a client per entry (`{"client": "codex", "model": "gpt-6.1-sol"}`); the role then falls back across clients when a model is refused, a limit is hit, or a client is missing or not logged in. `model_fallback` events have `from_client` and `to_client`. Other roles keep plain names.
+- `models --refresh` records each client's `--version` beside its list (two installs of a client can offer different models); the settings view tells agent-pack-server that entries are understood (`model_entries`) and the versions.
+
+## [0.35.1] - 2026-11-03
+
+### Added
+
+- Four more tasks in `templates/benchmarks/example` (CSV export, pagination, a refactor with unchanged tests, a path-traversal fix); each is checked to fail its acceptance commands before the work.
+
+### Fixed
+
+- A benchmark run's repository held the pack's copy of the sets, so an agent could read the acceptance commands there; `benchmark.py` now deletes `templates/benchmarks` from it.
+
+## [0.35.0] - 2026-11-03
+
+### Added
+
+- `scripts/benchmark.py` and `templates/benchmarks/example`: runs a set of tasks per configuration (client + model) and repetition, with acceptance commands outside the repository, and prints success rate, attempts, time and the cost per passed task. Paid, explicit `--paid`; `--dry-run` lists the runs.
+
+## [0.34.0] - 2026-11-03
+
+### Added
+
+- `implement.routes`: the implementing client, model and timeout by the task's type (`bugfix`, `security`, …), with a general setting for the other types. Validated by `check_config`, checked by doctor, project-owned.
+
+## [0.33.1] - 2026-11-03
+
+### Fixed
+
+- A task that passed review after failed review tries no longer keeps the error of those tries: it is cleared when the review passes, and `explain` and `status` leave a stale one out for a `review_passed` task (older tasks keep it in the database).
+
+## [0.33.0] - 2026-11-03
+
+### Added
+
+- A task that passed review and was merged by a person who never ran `publish` is now recorded as merged (a merged pull request from `task/<ID>`, else the target containing the commit), when `publish.enabled`.
+- `deploy` settings and `task_workflow.py deployed`: with `deploy.url`, the worker asks which commit runs (a plain GET of a version endpoint) and records a `deployed` event for each merged task that commit contains. `explain`, `show` and the MCP server carry it. The address is project-owned, not editable remotely.
+
+## [0.32.3] - 2026-11-03
+
+### Fixed
+
+- `test_sync_backups` picked the newest entry of `.agents/sync-backups/` by modification time, so on a fast runner the `.gitignore` beside the backup folders could be taken for the newest backup. It now considers folders only.
+
+## [0.32.2] - 2026-11-03
+
+### Fixed
+
+- CI lint (ruff 0.15.0): unused imports in `test_task_analyze.py` and `test_task_doctor.py`, and two imports on one line.
+
+## [0.32.1] - 2026-11-03
+
+### Fixed
+
+- `doctor` failed with `AttributeError` when `opencode.model` was a list (the template's default since 0.29) and the task workflow was on. agent-pack-server's configuration page showed no checks because of it.
+
+## [0.32.0] - 2026-11-03
+
+### Added
+
+- `auto` settings (all off by default, editable from agent-pack-server): `auto.intake` queues an intake for a new draft, `auto.dispatch` queues an approved task, `auto.retry` queues a task that failed with a timeout or an interruption again (`auto.max_retries`, default 2), the error and the end of the failed log in the next attempt's prompt. Approval and publishing stay a person's. `explain` names the worker as next while such a step is due.
+
+## [0.31.1] - 2026-11-03
+
+### Fixed
+
+- The review prompt carries the review JSON Schema. It only said "matching the schema", so a model that had to guess the fields (`pass` for `result`, findings without `severity`) failed the review as `review_invalid_output`.
+
+## [0.31.0] - 2026-11-03
+
+### Added
+
+- `task_workflow.py analyze ID`: a read-only analysis of a task of any repository (also with `"enabled": false`): criteria, every attempt's result, review logs, verification, the task branch's commits and files, and gaps. `analyze --open` lists the open tasks of every repository.
+- Shared commands `/task-analyze` and `/whats-left` (the newest handoff's open items, uncommitted changes and open tasks).
+
+## [0.30.1] - 2026-11-03
+
+### Changed
+
+- CI: the GitHub workflow runs on Linux only. macOS runs again when the repository variable `AGENT_PACK_CI_OS` is set to `["ubuntu-latest","macos-latest"]`; no file change is needed.
+
+## [0.30.0] - 2026-11-03
+
+### Added
+
+- Task workflow: the settings view for agent-pack-server carries the last refreshed model list and the client each model setting belongs to, so its form can offer them.
+
+## [0.29.1] - 2026-11-03
+
+### Fixed
+
+- Task workflow: stage timings no longer fail without `/proc` (macOS): the process scope falls back to the host name. A docs file ended with a blank line, which pre-commit's end-of-file fixer rewrote.
+
+## [0.29.0] - 2026-11-03
+
+### Changed
+
+- Task workflow: `templates/task-workflow.json` (what a new project copies) now chooses OpenCode for intake, plan, implement and review, the free models `glm-5.3-flash-free`, `deepseek-v4.1-flash-free` and `mimo-v2.6-flash-free` first and `minimax-coding-plan/MiniMax-M3.1-Flash` last, with `opencode.fallback_on_limit` on. A project that omits a setting keeps the earlier defaults, and an upgrade never overwrites `config/task-workflow.json`.
+
+### Added
+
+- Task workflow: `implement.client` can be `opencode`: permission rules in its environment (shell only as `implement.allowed_tools` lists it, no push, merge, history or branch changes, no skipped hooks, nothing outside the worktree), and the workflow commits. Doctor warns without `bwrap` or the container.
+- Task workflow: `task_workflow.py models` lists the models OpenCode, Codex and Claude Code offer, marks those the settings use, refreshes on request with what changed, and `--probe` tries an OpenCode model.
+
+## [0.28.0] - 2026-11-03
+
+### Added
+
+- Task workflow: OpenCode can run intake and plan through its read-only explorer; `opencode.fallback_on_limit` lets an ordered model list move on at a usage limit, with a per-model cooldown, a log per attempt and budget and cancel checks before each switch. Off by default; `docs/task-workflow.md` lists the tested free-model order.
+- Task workflow: worker-mediated project settings edits (`task_settings.py`) and stage durations (`task_timing.py`).
+
+## [0.27.0] - 2026-11-02
+
+### Fixed
+
+- Task workflow: an intake run again on a spec a person edited dropped their answers (Confirmed counted only what the conversation said). The prompt now keeps them, a Confirmed item the new spec still loses is added back word for word (`intake_kept`), and the replaced spec stays as `task.before-<time>-<n>.md`.
+
+## [0.26.1] - 2026-11-01
+
+### Fixed
+
+- Task workflow: the merge check fetches with the person's own environment, as publish pushes, so an SSH agent's key reaches the remote; with the agents' filtered environment it was refused and merged tasks never showed as merged.
+
+## [0.26.0] - 2026-11-01
+
+### Added
+
+- Task workflow: a section's `model` can be a list tried in order; a model the client refuses moves the run to the next one (`model_fallback` event), a usage limit does not.
+
+## [0.25.0] - 2026-11-01
+
+### Added
+
+- Task workflow: `scripts/task_check_changes.py`, a publish check that refuses changes adding a file over a size limit or a line shaped like a credential (gitleaks too when installed), naming the file and line but never the value.
+
+## [0.24.0] - 2026-11-01
+
+### Added
+
+- Task workflow: `publish` on a GitHub remote opens a pull request with the person's `gh` login, or reuses the branch's open one; `publish.repo` and `publish.host: "github"` for remotes that do not name it. A GitHub pull request that `gh` reports merged counts as merged, squash merges included.
+
+## [0.23.0] - 2026-11-01
+
+### Added
+
+- Canary: `--split` checks that the intake client still splits a request with two independent parts.
+
+### Changed
+
+- Task workflow: Codex implementations always run with `sandbox_workspace_write.network_access=false`, so a user's Codex settings cannot give the implementer network; its sandbox is documented as its guard (commits, hooksPath changes and pushes fail there).
+
+## [0.22.0] - 2026-11-01
+
+### Added
+
+- Task workflow: the implementation prompt gets the approved memory notes that match the spec (`implement.memory_notes`, default 3), named in the run's context.
+- Canary: `--compare MODEL...` runs once per Claude Code model and compares outcome, attempts, tokens, cost and time.
+
+## [0.21.0] - 2026-11-01
+
+### Added
+
+- Task workflow: `scripts/task_mcp.py`, a read-only MCP server with `list_tasks`, `show_task` and `read_spec`; not registered by default (see docs/task-workflow.md).
+
+## [0.20.0] - 2026-11-01
+
+### Added
+
+- Task workflow: `split ID` lets the intake client split a draft's request into 2 to 8 drafts, a part that needs the one before built on it; the task stays for the person to cancel.
+- Task workflow: `recurring` entries make a draft once per period of `every_days`, never while the last one waits for a person.
+
+## [0.19.0] - 2026-11-01
+
+### Added
+
+- Task workflow: `implement.resume_corrections` (off by default, Claude Code only) continues the attempt before's session in a fork for a correction, with only the correction in the prompt; never across a new approval or model, and afresh when the session is gone. `canary.py --resume` and `--correction` compare it with a fresh correction; measured more expensive with haiku, so it stays off.
+
+## [0.18.0] - 2026-11-01
+
+### Added
+
+- Task workflow: `show` has `findings`, the latest reviewed commit's findings merged across reviewers (one per problem, with the reviewers that found it), marked `again` when the attempt before had them and with that attempt's blockers now gone as `fixed`; correction prompts get the merged blockers once.
+- Task workflow: a check's test results (counts and failed tests) from its `junit` report or from unittest's or pytest's output, and the files its `artifacts` patterns match, kept beside its result; `show` has them as `checks`, and the correction prompt lists the failed tests.
+
+## [0.17.1] - 2026-11-01
+
+### Fixed
+
+- Task workflow: `publish` no longer refuses a reviewed task because the required checks changed after its review; it runs them again on the reviewed commit and pushes only if they pass.
+
+## [0.17.0] - 2026-11-01
+
+### Added
+
+- Task workflow: `reopen ID --feedback FILE` sends a published, unmerged task back with its merge request's feedback (`review_passed` → `changes_requested`); the next attempt's prompt carries it and publish updates the same branch.
+- Task workflow: `create --source URL` keeps where a task came from, one task per source; `show` has `source` and `feedback`.
+
+## [0.16.0] - 2026-11-01
+
+### Added
+
+- Task workflow: `verify.publish_checks` run before `publish` pushes, on the exact reviewed commit; a failure pushes nothing.
+- Task workflow: `create --type` (feature, bugfix, refactor, docs, migration, security) adds that kind's guidance to the spec; a security task's reviews focus on security.
+- Task workflow: an attempt on a task branch someone changed fails as `implement_branch_moved` before an agent starts; `explain` names base drift for a task that has not started.
+- Task workflow: Claude Code implementation runs get `scripts/agent_guard.py` as a PreToolUse hook (through `--settings`), which refuses pushes, merges, branch moves, history rewrites and commits that skip the project's Git hooks, even where the allowlist lets the prefix through.
+
+## [0.15.0] - 2026-11-01
+
+### Added
+
+- Task workflow: a running agent's activity (Claude Code's steps through `--output-format stream-json`, Codex's and OpenCode's progress) is written to `<log>.live` while it runs and shown by `show` as `activity`; each run in `runs` has its own tokens and cost.
+
+## [0.14.0] - 2026-11-01
+
+### Added
+
+- Task workflow: an implementation ends with a structured result (outcome completed, blocked or needs_human; criteria with evidence; limitations; a question with options); `needs_human` blocks the task with the question, and `answer ID` (a person's) records the answer for the approved spec and queues another attempt. Answers reach the implementer and the reviewers as binding decisions.
+- Task workflow: each run records the context it was given; `show` adds the latest result, the open question, the rulings, a checkpoint and a timeline of the task's events.
+
+## [0.13.0] - 2026-11-01
+
+### Added
+
+- Task workflow: a run that stops at a client's usage or rate limit queues its job again for the reset the client reports (or 30 minutes), without counting a try or a correction, at most five times per job; `explain` says until when.
+- Task workflow: `implement.stop_without_progress` (default on) blocks a task as `no_progress` when a correction fails exactly as the attempt before it, instead of spending the remaining corrections.
+- Task workflow: an intake spec that does not validate gets one more run with the errors in its prompt; a review retried after invalid output is told why it could not be read.
+- doctor reads each client's login status and help without a model call and fails for a configured client that is not logged in or lacks a flag the workflow passes; `check_clients.readiness` gives the same to other tools.
+- Task workflow: an implementation's commits carry provenance trailers (`Agent-Task`, `Agent-Attempt`, `Agent-Client`, `Agent-Model`, `Agent-Spec-SHA256`), added without hooks before the checks run.
+- `scripts/canary.py --intake` lets Codex write the spec from the transcript first and fails when it errs or leaves a draft; `--opencode` (with `--opencode-model`) adds OpenCode as a second reviewer under the same isolation. The canary's JSON line lists the runs with their client versions.
+
+## [0.12.0] - 2026-11-01
+
+### Added
+
+- Task workflow: every agent run (intake too, and a failed or cancelled one) records its role, client, model and the client's `--version` as a `runner` event; `show` and `task_core.record` list them as `runs`, so agent-pack-server can show which client version did each step. Plan, implementation and review recorded the client and model before, without the version.
+
+## [0.11.1] - 2026-10-31
+
+### Fixed
+
+- The pack's task workflow tests failed in a project that had configured the workflow (enabled, its own checks or models), because they read the project's `config/task-workflow.json`. They, and the canary, now start from the new pack-managed `templates/task-workflow.json`, the pack's defaults, which an upgrade keeps current.
+
+## [0.11.0] - 2026-10-31
+
+### Added
+
+- bootstrap `--no-task-workflow` installs the pack without the opt-in task workflow; the lock remembers the choice, and an upgrade with `--task-workflow` or `--no-task-workflow` adds it or removes its unchanged files. doctor and the pack's tests run without its modules.
+
+### Changed
+
+- Task workflow: `scripts/task_spec.py` (spec sections, checks, digest) and `scripts/task_publish.py` (publish, merge tracking) split out of `scripts/task_core.py`, which re-exports them; behavior is unchanged.
+
+## [0.10.0] - 2026-10-31
+
+### Added
+
+- Task workflow: `"isolation": "bwrap"` (the default) runs every agent and check under bubblewrap with the task state hidden except the run's worktree and its own output folder, so neither an agent nor its tests can change a task or forge a review or check result. Reviewer, intake and plan outputs go through that folder. doctor checks that bubblewrap runs; the container image includes it. `"isolation": "none"` turns it off.
+- `scripts/canary.py --paid`: one paid task workflow run with the real Claude Code and Codex in a throwaway repository, to notice a client release that changes its flags or output; docs/task-workflow.md shows a monthly systemd user timer for it.
+
+## [0.9.0] - 2026-10-31
+
+### Added
+
+- Task workflow: `intake ID --queue` queues the intake as a job for a worker, one at a time per task; `explain` names a queued, running or failed one. agent-pack-server uses it, and `set_spec` for a person's edit of a spec not approved yet. The task database moves to schema 4 (backup `tasks.db.v3.bak`).
+
+### Changed
+
+- GitLab CI starts no pipeline for a tag: a release tag points at a main commit whose pipeline already ran, and the self-hosted runner does not take tag jobs.
+
+### Fixed
+
+- Task workflow: `intake ID` without a flag runs the intake, and now also refuses outside the container when the container is required.
+
+## [0.8.0] - 2026-10-31
+
+### Added
+
+- Task workflow: `budget.cost_usd` and `budget.tokens` (default no limit) stop a task's further agent runs once its reported usage reaches them; the run under way finishes.
+- Task workflow: each agent run records what its client reports it used (Claude Code: cost and tokens; Codex: tokens) as a `usage` event; `explain` and `show` sum them per task.
+- Task workflow: `merged` fetches the targets of published tasks and records which are merged (as they are or rebased; not squashed), without an API token. `explain` says so, a task built on a merged one publishes into its target, and `explain` counts the target's commits a waiting task does not build on.
+
+## [0.7.0] - 2026-10-31
+
+### Added
+
+- doctor names leftover task worktrees (with or without uncommitted changes), running jobs whose process is gone and stale process records; it removes nothing.
+- Task workflow: `notify.command` runs a command of yours (ntfy, Telegram, mail) when a task starts to wait for a person: approval, clarification, requested changes, failure, a block, or a passed review ready to publish.
+- ruff lints the pack's scripts (ruff.toml, default rules, no formatter) in GitLab CI, which also reports test coverage without a threshold; projects do not get either.
+- doctor lists the candidate notes in docs/agent-memory/, which wait for a checked source or the user's decision.
+- Task workflow: doctor warns, and `explain` notes for a task in review, when the implementing client is also the only reviewer (for example `codex` implementing with only `codex` reviewing).
+
+## [0.6.0] - 2026-10-30
+
+### Added
+
+- Task workflow: `verify.required` (default false); when true, an empty `verify.checks` is a configuration error that doctor reports and every command refuses.
+
+### Changed
+
+- Docs: docs/task-workflow.md describes `publish.host` (`"gitlab"` opens a merge request on a GitLab remote whose URL does not say "gitlab").
+
+### Fixed
+
+- Task workflow: a commit verified with no checks configured is recorded as `none` instead of `passed`; `explain` says "no checks configured". It still passes review as before; results already written as `passed` stay valid.
+- Task workflow: a status change and the job that moves the task on (queued and its implementation, review_pending and its reviews, a finished job and the task it settles or fails) are written in one transaction, so an interrupted run no longer leaves a task waiting for a job that does not exist. `explain` and doctor name such a task from an older version, and `retry` starts it again.
+
+## [0.5.0] - 2026-10-30
+
+### Added
+
+- Task workflow: `publish ID` pushes the reviewed commit of a task as `task/<ID>` and, on GitLab, opens a merge request through git push options (off by default; a person decides in a terminal or through agent-pack-server).
+- Task workflow: `explain ID` says who acts next on a task (person, worker, running agent or nobody), what is missing and the next command; the `task-status` command uses it.
+- Task workflow: an optional plan step (`plan.enabled`, client `claude` or `codex`, read-only) writes a plan before the first implementation of an approved spec; the implementation and the task review get it, corrections reuse it.
+- Task workflow: `create --after T-…` builds a task on another one: it waits and starts from that task's final commit once it passes review. The task database moves to schema 3 (backup `tasks.db.v2.bak`).
+- Task workflow: `dispatch ID --queue` queues an implementation for a worker instead of running it in the calling process.
+- Task workflow: `worker.parallel` (default 1) lets that many workers run jobs of different tasks at once; a review that finishes while a parallel worker settles the task stays done.
+
+### Changed
+
+- Task workflow: `scripts/task_core.py` holds the workflow's operations, which return data instead of printing; `scripts/task_workflow.py` is the command line over them, with the same commands, output and exit codes. `approve` in the core takes the digest of the spec the person saw and refuses a spec changed since.
+
+## [0.4.2] - 2026-10-30
+
+### Changed
+
+- Task workflow: `scripts/task_jobs.py` (agent runs, logs, worktrees) and `scripts/task_verify.py` (verify gate) split out of `scripts/task_workflow.py`; behavior is unchanged.
+
+### Fixed
+
+- OpenCode reviews run with `--standalone`, so they no longer fail when OpenCode's shared background service of another version holds its port.
+- OpenCode reviews accept a review object after prose in the same output; the schema and commit checks are unchanged.
+- doctor warns when OpenCode reviews are on without `opencode.model`: `opencode run` ignores the model picked in the TUI.
+
+## [0.4.1] - 2026-10-30
+
+### Changed
+
+- Task workflow: the Claude Code implementation prompt lists the allowed shell commands and says to run them one per call; a real correction stopped committing after one denied chained command.
+- Task workflow: an implementation that ends without a commit leaves the task `blocked` (exit 4, a person reads the agent's reason) instead of `failed`. A correction prompt tells the agent to change nothing and explain when a check requires behavior outside the approved spec.
+- Task workflow: an error for a model the account does not offer (such as `model_not_found`) is not retried, like a login error.
+
+### Fixed
+
+- Task container: sets its own `TMPDIR`, so Claude Code no longer refuses to start for a repository under `/tmp/claude-<uid>`, whose mount parent Docker creates as root.
+
+## [0.4.0] - 2026-10-29
+
+### Added
+
+- `scripts/task_container.py` and `templates/task-container/Dockerfile`: run the task workflow's agents and checks in Docker with only the repository, its task state and a login volume mounted; `container.required` makes agent commands refuse to run on the host. `AGENT_PACK_STATE_DIR` points the workflow at the host's state folder.
+
+### Changed
+
+- Task workflow: `cancel` stops the running agent or check of the task (SIGTERM, then SIGKILL after 10 s) instead of letting it run until its timeout; it signals only a process whose recorded start time still matches. A review stopped or failing after a cancel is never queued again.
+
+## [0.3.1] - 2026-10-29
+
+### Fixed
+
+- Task workflow: cancel no longer removes the worktree of a running implementation; the run ends, its result is discarded and it cleans up.
+- Task workflow: an implementation whose worker stopped no longer leaves the task in `implementing` forever; the next worker fails it with `implement_interrupted`, keeps its uncommitted work and never reruns it on its own.
+- Saved leftover patches include the content of new files (binary patch), not only their names.
+
+## [0.3.0] - 2026-10-29
+
+### Added
+
+- Task workflow verify gate: `verify.checks` (argument lists, no shell) run on a clean worktree of each task commit before any review; a failing check sends the task back for a correction with its output.
+- Task workflow client routing: `intake.client` (`codex`, `claude`) and `implement.client` (`claude`, `codex`; the workflow commits for Codex) choose the runner; unsupported clients stop before any process starts.
+- `wait`, `dispatch --execute --wait` and `--json`; `dispatch`, `review` and `wait` exit with the outcome (3 failed, 4 needs a person, 5 cancelled, 6 not finished).
+
+### Changed
+
+- Task database schema 2 (review jobs keyed by their input); the first command migrates it and keeps `tasks.db.v1.bak`. Tasks approved under 0.2.0 need a new approval.
+- A spec edited after a failed, rejected or blocked run can be validated and approved again.
+
+### Fixed
+
+- Task reviews read the approved spec copy, not the editable task.md, and a report for another spec or for the bare commit no longer settles a task.
+- Task reviews cover every change since the task base, not only the last commit, and list earlier blocking findings after a correction.
+- `dispatch --execute` and `review --execute` no longer exit 0 after a failed run.
+
+## [0.2.0] - 2026-10-29
+
+### Added
+
+- Opt-in task workflow (`docs/task-workflow.md`): spec intake by Codex, approval by a person, implementation by Claude Code in a worktree, idempotent Codex review of the exact commit with JSON and Markdown reports, bounded corrections, OpenCode security profile off by default, queue-only post-commit hook; shared commands `task-intake` and `task-status`.
+- A `model` per client in `config/task-workflow.json` (null keeps the client default), for accounts whose default model `codex exec` refuses.
+- `config/agent-pack.version` and this changelog; the lock records `pack_version`.
+- `scripts/doctor.py`: read-only health report (sync, memory, integration gaps, lock version, client versions).
+- `scripts/redact.py`: masking shared by sessions.py, now also for prefixed names (DB_PASSWORD, MY_API_KEY, client_secret), Authorization/Bearer values and passwords in URLs.
+
+### Changed
+
+- sessions.py matches the project root as given and with symlinks resolved; it used to resolve it only, which missed sessions recorded under a symlinked path (seen on macOS).
+- CI: read-only permissions, actions pinned to commit SHAs, macOS added to the matrix.
+- MANUAL MERGE and doctor match the pre-commit exclude patterns against every pack Python file instead of looking for one script name.
+- Upgrade adds a project-owned file that the pack introduced after the project's lock was written (config/task-workflow.json).
+
+### Fixed
+
+- test_bootstrap builds its pack from the files in the project's lock and a neutral pre-commit config, so project scripts (myapp backfill-*.py) no longer fail the tests inside a project.
+- A successful intake clears the error of an earlier failed one.
+
+## [0.1.0] - 2026-10-29
+
+First versioned state of the pack, for Claude Code, Codex and OpenCode:
+
+- Rules once in `.agents/rules/`, linked into `.claude/rules/` and embedded or indexed in AGENTS.md; skills in `.agents/skills/`; shared commands, subagents and MCP servers from `config/`.
+- `scripts/bootstrap.py`: install, preview, three-way upgrade with a lock, migration from the Cursor-era layout, rollback on failure.
+- `scripts/sync_agents.py`: generation, `--check`, `--preview`, backups and `--rollback`.
+- Shared memory in `docs/agent-memory/` with `scripts/check_memory.py`; handoffs; `scripts/sessions.py` for native session histories.

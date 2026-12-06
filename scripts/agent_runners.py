@@ -1,0 +1,410 @@
+"""Run Claude Code, Codex and Antigravity for /ap-cross-check (scripts/cross_check.py): argument lists only (never a shell), a filtered
+environment, a timeout that kills the whole process group, and private logs with likely secrets masked."""
+import codecs
+import contextlib
+import json
+import os
+import re
+import selectors
+import shlex
+import shutil
+import signal
+import subprocess
+import threading
+import time
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from redact import redact
+from sync_backups import atomic_bytes
+
+AUTH = re.compile(r'(?i)not logged in|please (?:run )?\S*\s*login|log in to|unauthori[sz]ed|authentication (?:failed|required)'
+                  r'|invalid api key|\b401\b')
+# A model the account or provider does not offer, such as Codex's default model with a ChatGPT account.
+MODEL = re.compile(r'(?i)model_not_found|invalid model selection|model is not supported|(?:unknown|unsupported|invalid) model')
+# The length of one step's text, and the colour codes to leave out.
+ACTION_TEXT = 300
+ANSI = re.compile(r'\x1b\[[0-9;]*m')
+# The reasoning effort each client takes: Claude Code's and agy's --effort and Codex's model_reasoning_effort.
+EFFORTS = {'claude': ('low', 'medium', 'high', 'xhigh', 'max'), 'codex': ('minimal', 'low', 'medium', 'high', 'xhigh'),
+           'antigravity': ('low', 'medium', 'high', 'xhigh', 'max')}
+# A usage or rate limit of the account: the run can work after the limit resets, so the run waits for that instead of
+# failing. Only the end of the output is searched, where a client reports why it stopped (for Codex its error events),
+# so an agent's own text about rate limiting does not count.
+LIMIT = re.compile(r'(?i)usage limit|hit your (?:usage )?limit|limit reached|usage_limit_reached|rate_limit_error'
+                   r'|rate limit (?:reached|exceeded)|429 too many requests|insufficient_quota|quota exceeded'
+                   r'|exhausted your quota')
+# How long a run waits when a client reports a limit without saying when it resets.
+LIMIT_WAIT = 1800
+UNITS = {'d': 86400, 'h': 3600, 'm': 60, 's': 1}
+
+
+def effort_error(name, model, effort):
+    """Why a run of that client and model cannot take that effort, or None."""
+    if effort is None:
+        return None
+    if not isinstance(effort, str):
+        return 'an effort is a name such as "high", or null for the client\'s default'
+    return None if effort in EFFORTS.get(name, ()) else f'{name} takes {", ".join(EFFORTS.get(name, ()))}'
+
+
+def json_event(line):
+    """A line of a client's JSON output as an object, {} for any other line."""
+    try:
+        event = json.loads(line)
+    except ValueError:
+        return {}
+    return event if isinstance(event, dict) else {}
+
+
+def limit_reset(text, now=None):
+    """Seconds until the limit a client reported resets, or None when its message does not say. Reads the forms Claude
+    Code and Codex print: an epoch after "|", resets_in_seconds or resets_at, "try again in 2 hours 13 minutes" and
+    "resets 3pm (Europe/Sofia)" or "try again at 3:07 PM" (the next such time, in the named zone or the local one)."""
+    now = now or datetime.now(UTC)
+    found = re.search(r'\|(\d{10})\b|"?resets?_at"?\s*[:=]\s*(\d{10})', text)
+    if found:
+        return max(0, int(found.group(1) or found.group(2)) - int(now.timestamp()))
+    found = re.search(r'"?resets?_in_seconds"?\s*[:=]\s*(\d+)', text)
+    if found:
+        return int(found.group(1))
+    found = re.search(r'(?i)(?:try again|resets?) in ((?:[\s,]*(?:and\s+)?\d+\s*(?:days?|d|hours?|hrs?|h|minutes?|mins?|m'
+                      r'|seconds?|secs?|s)\b)+)', text)
+    if found:
+        return sum(int(n) * UNITS[unit[0].lower()]
+                   for n, unit in re.findall(r'(\d+)\s*([a-zA-Z]+)', found.group(1)))
+    found = re.search(r'(?i)(?:resets?|try again)(?: at)? (\d{1,2})(?::(\d{2}))?\s*([ap]\.?m\.?)?(?:\s*\(([\w/+-]+)\))?',
+                      text)
+    if found and (found.group(2) or found.group(3)):
+        hour, minute = int(found.group(1)) % 12 if found.group(3) else int(found.group(1)), int(found.group(2) or 0)
+        hour += 12 if (found.group(3) or '').lower().startswith('p') else 0
+        try:
+            from zoneinfo import ZoneInfo
+            zone = ZoneInfo(found.group(4)) if found.group(4) else None
+        except (ImportError, ValueError, KeyError):
+            zone = None
+        local = now.astimezone(zone) if zone else now.astimezone()
+        if hour > 23 or minute > 59:
+            return None
+        reset = local.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        if reset <= local:
+            reset += timedelta(days=1)
+        return int((reset - local).total_seconds())
+    return None
+
+
+@dataclass
+class Result:
+    argv: list
+    code: int | None
+    error: str | None  # None, missing_cli, auth, model, limit, timeout or nonzero
+    stdout: str
+    stderr: str
+    # With error "limit": seconds until the limit resets, when the client said.
+    reset: int | None = None
+
+    def summary(self):
+        if self.error == 'missing_cli':
+            return f'{self.argv[0]} is not installed or not on PATH'
+        if self.error == 'timeout':
+            return f'{self.argv[0]} timed out'
+        if self.error == 'limit':
+            when = (f'; it resets in about {self.reset // 3600} h {self.reset % 3600 // 60} min'
+                    if self.reset is not None else '; it did not say when it resets')
+            return f'{self.argv[0]} hit a usage or rate limit{when}'
+        if self.argv[0] == 'agy' and (why := antigravity_result(self.stdout).get('error')):
+            return f'agy exited {self.code}: {str(why)[:300]}'
+        tail = (self.stderr.strip() or self.stdout.strip()).splitlines()[-1:] or ['no output']
+        # The last line of a client's JSON output says it as a step.
+        return f"{self.argv[0]} exited {self.code}: {(activity(self.argv[0], 'stdout', tail[0]) or tail[0])[:300]}"
+
+
+def claude_result(stdout):
+    """Claude Code's result object: its whole JSON output, or with stream-json the last line of type "result"."""
+    try:
+        data = json.loads(stdout)
+        return data if isinstance(data, dict) else None
+    except ValueError:
+        pass
+    for line in reversed(stdout.splitlines()):
+        try:
+            data = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(data, dict) and data.get('type') == 'result':
+            return data
+    return None
+
+
+def antigravity_result(stdout):
+    """The result object of agy's stream-json output, {} without one."""
+    for line in reversed(stdout.splitlines()):
+        event = json_event(line)
+        if event.get('event') == 'result' and isinstance(event.get('result'), dict):
+            return event['result']
+    return {}
+
+
+def action_time(value):
+    """When an event happened; Claude Code gives an ISO time."""
+    return f'{value[:19]}Z' if isinstance(value, str) and value else None
+
+
+def short_text(value):
+    return ' '.join(str(value).split())[:ACTION_TEXT]
+
+
+def tool_target(given):
+    """The file, command or pattern a tool call works on."""
+    return short_text(given.get('file_path') or given.get('command') or given.get('pattern') or given.get('path') or '')
+
+
+def claude_actions(event):
+    """The steps in one line of Claude Code's stream-json: the tools it calls, what it says, a tool that failed, the end."""
+    if event.get('type') == 'result':
+        return [{'kind': 'finished', 'text': short_text(event.get('subtype') or '')}]
+    found = []
+    content = (event.get('message') or {}).get('content') if event.get('type') in ('assistant', 'user') else None
+    for item in content if isinstance(content, list) else []:
+        if not isinstance(item, dict):
+            continue
+        if item.get('type') == 'tool_use':
+            found.append({'kind': 'tool', 'tool': str(item.get('name')), 'target': tool_target(item.get('input') or {})})
+        elif item.get('type') == 'text' and str(item.get('text', '')).strip():
+            found.append({'kind': 'says', 'text': short_text(item['text'])})
+        elif item.get('type') == 'tool_result' and item.get('is_error'):
+            found.append({'kind': 'failed', 'text': short_text(item.get('content') or '')})
+    return found
+
+
+def codex_actions(event):
+    """The steps in one line of Codex's --json: a command when it starts and if it fails, the files it changed, what it
+    says, the end of its turn or an error."""
+    kind, item = event.get('type'), event.get('item') if isinstance(event.get('item'), dict) else {}
+    if kind == 'turn.completed':
+        return [{'kind': 'finished', 'text': 'completed'}]
+    if kind in ('turn.failed', 'error'):
+        error = event.get('error') if isinstance(event.get('error'), dict) else {}
+        return [{'kind': 'failed', 'text': short_text(event.get('message') or error.get('message') or '')}]
+    if kind == 'item.started' and item.get('type') == 'command_execution':
+        return [{'kind': 'tool', 'tool': 'shell', 'target': short_text(item.get('command') or '')}]
+    if kind != 'item.completed':
+        return []
+    if item.get('type') == 'agent_message':
+        return [{'kind': 'says', 'text': short_text(item.get('text') or '')}]
+    if item.get('type') == 'command_execution' and item.get('status') == 'failed':
+        return [{'kind': 'failed', 'text': short_text(f"exit {item.get('exit_code')}: {item.get('aggregated_output') or ''}")}]
+    if item.get('type') == 'file_change':
+        return [{'kind': 'tool', 'tool': str(change.get('kind')), 'target': short_text(change.get('path') or '')}
+                for change in item.get('changes') or [] if isinstance(change, dict)]
+    return []
+
+
+def actions(client, line):
+    """One line of an agent's output as its steps: {"kind": "tool" (with "tool", "target"), "says", "failed", "finished"
+    or "line" (with "text")}, each with "at" where the client gives a time. Lines that are not a client's JSON events,
+    such as the progress of Codex's read-only runs, are "line" as they are."""
+    line = ANSI.sub('', line).strip()
+    if not line:
+        return []
+    parse = {'claude': claude_actions, 'codex': codex_actions}.get(client)
+    if parse is None:
+        return [{'kind': 'line', 'text': line[:ACTION_TEXT]}]
+    try:
+        event = json.loads(line)
+    except ValueError:
+        return [{'kind': 'line', 'text': line[:ACTION_TEXT]}]
+    if not isinstance(event, dict):
+        return []
+    at = action_time(event.get('timestamp'))
+    return [{**found, 'at': at} if at else found for found in parse(event)]
+
+
+def codex_errors(stdout):
+    """The messages of the "error" and "turn.failed" events of Codex's --json output, in order."""
+    found = []
+    for event in map(json_event, stdout.splitlines()):
+        if event.get('type') in ('turn.failed', 'error'):
+            error = event.get('error') if isinstance(event.get('error'), dict) else {}
+            message = event.get('message') or error.get('message')
+            if message:
+                found.append(str(message))
+    return found
+
+
+def action_text(action):
+    if action['kind'] == 'tool':
+        return f"{action['tool']}: {action['target']}".rstrip(': ')
+    label = {'says': 'says: ', 'failed': 'failed: ', 'finished': 'finished: '}.get(action['kind'], '')
+    return f"{label}{action['text']}".strip()
+
+
+def activity(client, stream, line):
+    """One line of a running agent's output as a person reads it, or None for noise."""
+    return '; '.join(action_text(action) for action in actions(client, line)) or None
+
+
+def usage(result):
+    """What a run used, where its client says so: Claude's JSON result gives the cost in USD and the tokens; Codex gives
+    tokens, in "turn.completed" with --json and otherwise as "tokens used" and a count on stderr. None when it says nothing."""
+    if result.argv[0] == 'claude':
+        data = claude_result(result.stdout)
+        if not isinstance(data, dict) or not isinstance(data.get('usage'), dict):
+            return None
+        tokens = sum(data['usage'].get(key) or 0 for key in ('input_tokens', 'output_tokens', 'cache_read_input_tokens',
+                                                            'cache_creation_input_tokens'))
+        return {'cost_usd': data.get('total_cost_usd'), 'tokens': tokens}
+    if result.argv[0] == 'agy':
+        counts = antigravity_result(result.stdout).get('usage')
+        # total_tokens leaves out what was read from the cache (seen in a real run).
+        return {'cost_usd': None, 'tokens': (counts.get('total_tokens') or 0) + (counts.get('cache_read_tokens') or 0)
+                } if isinstance(counts, dict) else None
+    if result.argv[0] == 'codex':
+        turns = [event.get('usage') or {} for event in map(json_event, result.stdout.splitlines())
+                 if event.get('type') == 'turn.completed']
+        if turns:
+            return {'cost_usd': None, 'tokens': sum((t.get('input_tokens') or 0) + (t.get('output_tokens') or 0) for t in turns)}
+        found = re.findall(r'^tokens used\s*\n\s*([\d,]+)\s*$', result.stderr, re.M)
+        return {'cost_usd': None, 'tokens': int(found[-1].replace(',', ''))} if found else None
+    return None
+
+
+def environment(allowlist):
+    """Only the listed variables; tokens, cloud credentials and database URLs stay out unless listed."""
+    return {name: os.environ[name] for name in allowlist if name in os.environ}
+
+
+def stream(process, stdin_text, timeout):
+    """communicate() with a timeout that kills the process group. Returns (stdout, stderr, timed out)."""
+    if stdin_text is not None:
+        def feed():
+            with contextlib.suppress(BrokenPipeError, OSError):
+                process.stdin.write(stdin_text.encode())
+                process.stdin.close()
+        threading.Thread(target=feed, daemon=True).start()
+    selector = selectors.DefaultSelector()
+    names = {process.stdout.fileno(): 'stdout', process.stderr.fileno(): 'stderr'}
+    for pipe in (process.stdout, process.stderr):
+        selector.register(pipe, selectors.EVENT_READ)
+    decoders = {name: codecs.getincrementaldecoder('utf-8')(errors='replace') for name in names.values()}
+    chunks = {'stdout': [], 'stderr': []}
+    deadline, timed_out = time.monotonic() + timeout, False
+    while selector.get_map():
+        left = deadline - time.monotonic()
+        if left <= 0 and not timed_out:
+            os.killpg(process.pid, signal.SIGKILL)
+            timed_out, deadline = True, time.monotonic() + 10
+            continue
+        if left <= 0:
+            break
+        for key, _ in selector.select(min(left, 1)):
+            data = os.read(key.fd, 65536)
+            name = names[key.fd]
+            if not data:
+                selector.unregister(key.fileobj)
+                continue
+            chunks[name].append(decoders[name].decode(data))
+    process.wait()
+    selector.close()
+    for pipe in (process.stdout, process.stderr):
+        pipe.close()
+    return ''.join(chunks['stdout']), ''.join(chunks['stderr']), timed_out
+
+
+def run(argv, *, cwd, env_allowlist, timeout, log_path, stdin_text=None, on_start=None):
+    """Run argv to completion; on_start(pid) gets the process ID, which is also its process group."""
+    env = environment(env_allowlist)
+    executable = shutil.which(argv[0], path=env.get('PATH'))
+    if executable is None:
+        result = Result(list(argv), None, 'missing_cli', '', '')
+    else:
+        command = [executable, *argv[1:]]
+        process = subprocess.Popen(command, cwd=cwd, env=env, start_new_session=True,
+                                   stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if on_start:
+            on_start(process.pid)
+        out, err, timed_out = stream(process, stdin_text, timeout)
+        said, failed = out, process.returncode != 0
+        if argv[0] == 'agy':
+            # agy exits 0 after an error it reports in its result; the rest of its stream is the agent's work.
+            answer = antigravity_result(out)
+            said, failed = str(answer.get('error') or ''), failed or answer.get('status') != 'SUCCESS'
+        elif argv[0] == 'codex':
+            # Codex's --json stream carries the agent's own work too (command output such as a line numbered 401),
+            # so only its error events say why it stopped; without one, the end of the stream.
+            said = '\n'.join(codex_errors(out)) or out[-2000:]
+        tail = (said[-2000:] + '\n' + err[-2000:])
+        error = ('timeout' if timed_out else None if not failed
+                 else 'auth' if AUTH.search(err + '\n' + said)
+                 else 'model' if MODEL.search(err + '\n' + said)
+                 else 'limit' if LIMIT.search(tail) else 'nonzero')
+        result = Result(list(argv), process.returncode, error, out, err,
+                        limit_reset(tail) if error == 'limit' else None)
+    log = (f'$ {shlex.join(result.argv)}\ncwd: {cwd}\n'
+           f'exit: {result.code}  error: {result.error}\n'
+           f'--- stdout ---\n{redact(result.stdout)}\n--- stderr ---\n{redact(result.stderr)}\n')
+    atomic_bytes(Path(log_path), log.encode(), 0o600)
+    return result
+
+
+def claude_intake(model=None, effort=None, output='text'):
+    """Headless Claude Code that may only read the repository; its final message is on
+    stdout. output 'json': that message is the "result" of one JSON object, which also gives the usage and the turns."""
+    return ['claude', '-p', '--permission-mode', 'dontAsk', '--output-format', output,
+            *(['--model', model] if model else []), *(['--effort', effort] if effort else []),
+            '--allowedTools', 'Read', 'Glob', 'Grep']
+
+
+# The agent an Antigravity run uses. Its only tool for files is read_file: no shell, no writing, no web, no MCP calls, no
+# delegation. Its file is written into the folder agy starts in.
+ANTIGRAVITY_AGENT = 'cross-check-reader'
+ANTIGRAVITY_AGENT_FILE = f"""---
+name: {ANTIGRAVITY_AGENT}
+description: Reads the files of one folder and answers
+mainAgent: true
+subagent: false
+inheritMcp: false
+tools: [read_file]
+---
+
+You read files and answer. You never change anything.
+"""
+# Refused also when a tool for it were there. agy runs the hooks and starts the MCP servers of the folder it starts in,
+# trusted or not and despite these rules, so it must never start in the checked worktree.
+ANTIGRAVITY_DENY = ('write_file(*)', 'command(*)', 'mcp(*)', 'read_url(*)', 'execute_url(*)', 'unsandboxed(*)')
+
+
+def antigravity_exec(worktree, model=None, effort=None):
+    """Antigravity's CLI as a reader of worktree, to be started in an empty folder that holds only ANTIGRAVITY_AGENT_FILE;
+    the prompt comes on stdin as antigravity_message(). Reads outside worktree are refused: request-review cannot ask
+    without a person, and the mode is not auto, which would allow them."""
+    settings = {'agentMode': 'accept-edits', 'toolPermission': 'request-review',
+                'permissions': {'allow': [f'read_file({worktree})'], 'deny': list(ANTIGRAVITY_DENY)}}
+    return ['agy', '--agent', ANTIGRAVITY_AGENT, '--print=', '--input-format', 'stream-json', '--output-format', 'stream-json',
+            '--settings', json.dumps(settings), *(['--model', model] if model else []),
+            *(['--effort', effort] if effort else [])]
+
+
+def antigravity_message(text):
+    return json.dumps({'event': 'user', 'message': {'role': 'user', 'content': text}}) + '\n'
+
+
+def codex_effort(effort):
+    """Codex's reasoning effort as a configuration override; none for its default."""
+    return ['-c', f'model_reasoning_effort={effort}'] if effort else []
+
+
+def codex_exec(cwd, output, schema=None, model=None, effort=None):
+    """Codex in its read-only sandbox; the final message is written to output, the prompt comes on stdin. --ignore-rules
+    keeps execpolicy .rules files out: an "allow" rule, the user's in ~/.codex/rules or one the repository carries in
+    .codex/rules, runs its command outside the sandbox. MCP servers also run outside the sandbox, so none may start:
+    --ignore-user-config leaves out those of ~/.codex/config.toml (and the rest of that file; the login stays) and
+    features.apps=false the built-in codex_apps server. `-c mcp_servers={}` does not do it: Codex 0.172 merges an empty
+    table into the user's. --json prints each step and the usage by kind, cached input included (the "tokens used" line
+    without it leaves the cache out)."""
+    argv = ['codex', 'exec', '-C', str(cwd), '-s', 'read-only', '--ignore-rules', '--ignore-user-config',
+            '-c', 'features.apps=false', '--ephemeral', '--color', 'never', '--json', '-o', str(output)]
+    return (argv + (['-m', model] if model else []) + codex_effort(effort)
+            + (['--output-schema', str(schema)] if schema else []) + ['-'])

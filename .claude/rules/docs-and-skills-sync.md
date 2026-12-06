@@ -1,0 +1,1 @@
+../../.agents/rules/docs-and-skills-sync.md

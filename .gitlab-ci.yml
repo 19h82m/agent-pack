@@ -1,0 +1,33 @@
+# The pack's own checks on GitLab: one job, Python 3.11 (the oldest supported), on pushes to main only, or started by
+# hand from the web. Before a push, scripts/local_ci.py runs the same steps here with Python 3.11 and the newest
+# stable one from a clean checkout, so the homelab runner does not repeat them for every commit and branch (user
+# decision, 2026-11-16). .github/workflows/agent-pack.yml stays in the pack for the projects bootstrap copies it into:
+# there it runs only on pull requests that change pack files, with Python 3.14 from uv. The job has no tags, so the
+# 19h82m group runner in the homelab takes it (it runs untagged jobs only). Linux only: that runner is linux/arm64, and
+# GitLab has no free macOS runner. A tag starts no pipeline: its main commit already ran one.
+workflow:
+  rules:
+    - if: $CI_COMMIT_TAG
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_PIPELINE_SOURCE == "web"
+    - when: never
+
+# The checks after the tests: memory notes, and synchronization from a fresh checkout.
+.after-tests:
+  script:
+    - python3 -B scripts/check_memory.py
+    - python3 -B scripts/sync_agents.py --check
+    - git diff --exit-code
+    - test -z "$(git ls-files --others --exclude-standard)"
+
+# Lint (ruff.toml; the version pinned so a new ruff release does not fail an unchanged commit), the tests and the
+# checks after them. ruff's pip install happens outside the checkout, which must stay clean for the sync check.
+python-3.11:
+  image: python:3.11
+  script:
+    - pip install --quiet --root-user-action=ignore ruff==0.15.0
+    - ruff check scripts plugins
+    - python3 -B -m unittest discover -s scripts -p 'test_*.py'
+    - python3 -B -m unittest discover -s plugins/fleet-board/scripts -p 'test_*.py'
+    - !reference [.after-tests, script]

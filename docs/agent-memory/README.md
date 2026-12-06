@@ -1,0 +1,24 @@
+# Agent memory (shared by Claude Code, Codex, OpenCode and Antigravity)
+
+Short notes that all four tools read, so work can continue across sessions and tools. One file per topic, in git.
+
+Claude Code's private auto-memory (`~/.claude/projects/.../memory/`) only points here. That pointer is per user and is not in this repository. See [shared agent context](../shared-agent-context.md).
+
+Skim this index at session start and open only the notes that match the task. Only `approved` notes are established context; `candidate` is unverified and `deprecated` is historical. Before writing a note, read [CONTRACT.md](CONTRACT.md) and run `python3 -B scripts/check_memory.py`.
+
+## Index
+
+Add `docs/agent-memory/<topic>.md` and a row here.
+
+| Note | Topic | Status | Updated |
+|------|-------|--------|---------|
+| [Codex import from Claude](codex-claude-import.md) | Codex Desktop's import writes .codex/hooks.json; keep it off | approved | 2026-10-30 |
+| [Cursor removal](cursor-removal.md) | Pack without Cursor: one rule copy, Claude links, @AGENTS.md, migration | approved | 2026-11-24 |
+| [Native history boundary](native-history-boundary.md) | Native client histories are read-only; no Cursor reader (Cursor dropped) | approved | 2026-11-25 |
+| [OpenCode 2 compatibility](opencode-2-compatibility.md) | Pack generates the native 2.x format (2.3.2+), no 1.x; sessions, probe and external_directory | approved | 2026-11-25 |
+| [Pack file ownership](pack-file-ownership.md) | Pack-managed vs project-owned files; lock as upgrade base | approved | 2026-12-01 |
+| [Session handoffs](session-handoffs.md) | Handoffs in Git, written by the explicit ap-handoff command | approved | 2026-11-27 |
+
+## Session handoffs
+
+`sessions/YYYY-MM-DD-<topic>.md` files are dated handoffs written by the shared `ap-handoff` command (`/ap-handoff`; Codex: `$ap-handoff`), so the next session in any client or model can continue the work. They are not notes: no status and no checker. When continuing earlier work, read the newest matching handoff and compare its commit and checks with the current checkout; without one, `python3 -B scripts/sessions.py` lists, shows and searches this project's native Claude Code, Codex and OpenCode sessions (never copy its output into Git).

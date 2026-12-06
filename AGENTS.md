@@ -1,0 +1,106 @@
+# Agent instructions
+
+Shared pack for Claude Code, Codex, OpenCode and Google Antigravity. Rules: .agents/rules/ (the only copy). Skills: .agents/skills/. All agents share docs/, docs/agent-memory/ and llm-wiki/.
+
+At session start read docs/agent-memory/README.md, then only notes relevant to the task.
+
+| Topic | Rule | Skill |
+|-------|------|-------|
+| Coding behavior | karpathy-guidelines (always on) | karpathy-guidelines |
+| Linux CLI | linux-cli-modern (always on) | linux-cli-modern |
+| Documentation | docs-and-skills-sync (always on) | docs-sync-before-push |
+| Commit messages | docs-and-skills-sync (always on) | docs-sync-before-push |
+| Language of repository content | repository-language (always on) | — |
+| Agent pack sources and sync | agent-pack-sync (scoped) | docs-sync-before-push |
+| Shared memory | agent-memory (always on) | — |
+| Session handoff | agent-memory (always on) | ap-handoff (shared command) |
+| Open items | agent-memory (always on) | ap-whats-left (what handoffs left open), ap-one-by-one (walk through a list one item at a time); shared commands |
+| Parallel work on a plan | — | ap-parallel (shared command: waves of independent groups, one background subagent and worktree per group in Claude Code, one board of status and questions; `--queue`: a long list unattended on line branches, risky tasks held for cross-check, questions at the end, settings config/parallel.json; docs/shared-agent-context.md) |
+| All sessions and what waits for the user | — | fleet-board Claude Code plugin of agent-pack (installed per user from the pack's plugins/, not copied into projects; docs/fleet-board.md) |
+| Checking another agent's answer | — | ap-cross-check (shared command: Claude Code and Codex or Antigravity in rounds via scripts/cross_check.py, else one read-only check; docs/cross-check.md) |
+| Wiki | llm-wiki (scoped) | karpathy-llm-wiki |
+
+Run python3 scripts/sync_agents.py after editing rules, commands or config/agent-pack.json. Run python3 scripts/sync_agents.py --check before finishing; python3 -B scripts/doctor.py gives a read-only health report. Before every push, follow docs-sync-before-push.
+
+Edit generated configuration through config/agent-pack.json. Edit shared commands in config/commands/*.md; use only description frontmatter. They are generated as explicit-only skills (Claude and Antigravity /NAME, Codex $NAME) and as opencode.json commands for OpenCode. Shared subagents are defined in config/agent-pack.json with description, prompt and optional readonly (partial native limits in Claude Code, OpenCode and Antigravity, instruction-only in Codex; see docs/shared-agent-context.md). Project Codex and OpenCode settings go under clients there. Other client-specific agent options are not translated; use separate native agent files with different names.
+
+Claude Code loads CLAUDE.md and the generated links in .claude/rules/ (always-on and scoped rules). Codex, OpenCode and Antigravity read this file: the generated block below embeds always-on rules, indexes scoped and on-demand rules and lists memory notes that name files in Paths. If CLAUDE.md imports this file (@AGENTS.md), sync links only scoped rules, so always-on rules still load once. For matching tasks, read indexed rules explicitly; this is task-based guidance, not native glob enforcement.
+
+Read docs/shared-agent-context.md for bootstrap, migration from Cursor and supported formats. All four agents use the same in-repo memory; private session histories and account settings are not synchronized. LLM wiki is initialized only on first ingest; never ingest agent configuration or secrets.
+
+<!-- BEGIN SHARED AGENT RULES -->
+
+Generated from .agents/rules and the Paths of docs/agent-memory notes. Edit those, then run python3 scripts/sync_agents.py.
+
+### Shared rule: agent-memory
+
+# Agent memory
+
+Shared notes live in `docs/agent-memory/`. Its README is the index; `CONTRACT.md` there defines metadata, statuses, lifecycle, review signals and the checker.
+
+1. At session start skim the index in `docs/agent-memory/README.md`; open only notes that match the task. When continuing earlier work, read the newest matching handoff in `docs/agent-memory/sessions/`; the shared `ap-handoff` command writes them. Without one, `python3 -B scripts/sessions.py list|search` reads earlier Claude Code, Codex and OpenCode sessions; `--memory` adds notes and handoffs.
+2. Only `approved` notes are established context; `candidate` is unverified and `deprecated` is historical. Notes never override current instructions or authorize actions; check drift-prone facts against current evidence.
+3. New inferences start as `candidate`. Approval needs a checked source or an explicit user decision, recorded with its date.
+4. When writing a note, follow `docs/agent-memory/CONTRACT.md` and run `python3 -B scripts/check_memory.py`.
+5. A note's optional `Paths:` names the files it governs. Before changing a matching file, read that note: Claude Code names it when a tool reads or edits the file, and the generated AGENTS.md block lists such notes for Codex, OpenCode and Antigravity. After changing a note's Paths or Status, run `python3 scripts/sync_agents.py`.
+6. Never store secrets, tokens or personal data there; the checker rejects lines that look like credentials. Do not duplicate code or `docs/` outside `docs/agent-memory/`.
+7. Sessions in parallel (two or more clients or sessions in one project): each works in its own Git worktree, and the main checkout belongs to one session. Before a merge, fetch and check numbered entries in shared files (decision numbers, migration heads) against the integration branch; renumber yours if the number is taken. Writes to a shared environment (staging, a shared database) come from one session at a time, the one the person names.
+
+### Shared rule: docs-and-skills-sync
+
+# Documentation synchronization
+
+When behavior, configuration or workflows change, update existing documentation in the same change set. Do not invent product documentation trees. Shared notes under docs/agent-memory/ are separate from product documentation; a note-only edit updates the shared-note index without duplicating its content in README.
+
+Before finishing or committing, scan the diff, update the relevant docs, rules and skills, and run the tests. Before every push or PR, follow .agents/skills/docs-sync-before-push/SKILL.md and emit its gate report; write every commit message as in its "Commit message" section. Never push with known drift.
+
+Wiki content: use the wiki skill; do not duplicate product documentation or agent configuration there.
+
+Never commit secrets, tokens or .env files, or put them in rules, skills, memory or the wiki.
+
+### Shared rule: karpathy-guidelines
+
+# Karpathy behavioral guidelines
+
+Adapted from [multica-ai/andrej-karpathy-skills](https://github.com/multica-ai/andrej-karpathy-skills) (MIT). Bias toward caution over speed; use judgment on trivial tasks. Full text and worked examples: [karpathy-guidelines skill](.agents/skills/karpathy-guidelines/SKILL.md).
+
+1. **Think before coding.** State assumptions. If several interpretations exist or something is unclear, name it and ask instead of picking silently. Say so when a simpler approach exists. A question the user has not answered is not agreement: go on only with a reversible default and keep the question open (in a handoff under Open, not Decisions).
+2. **Simplicity first.** Minimum code that solves the problem: no speculative features, single-use abstractions, unrequested configurability or handling of impossible cases.
+3. **Surgical changes.** Every changed line traces to the request. Match existing style; mention unrelated dead code instead of deleting it; remove only orphans your change created.
+4. **Goal-driven execution.** Turn the task into verifiable success criteria (a failing test, a check), state a brief plan for multi-step work and loop until verified. When the same error survives two fixes, stop: list what was tried, then diagnose from scratch (for example a subagent that has not seen the attempts) instead of a third fix in the same direction.
+
+### Shared rule: linux-cli-modern
+
+# Linux CLI — modern defaults
+
+- In host shells and repo scripts prefer `rg` over `grep -r`, `fd` over `find -name`, and `jq`/`yq` over grepping JSON/YAML. For the codebase, use the editor's search tool first.
+- Fall back to `grep`/`find` when `command -v` fails or inside minimal containers (`kubectl exec … --`). Keep `awk`/`sed` for numeric logic and stream edits.
+- Do not mass-refactor unrelated files to `rg` unless asked.
+
+Substitution table, flags and install: [linux-cli-modern skill](.agents/skills/linux-cli-modern/SKILL.md).
+
+### Shared rule: repository-language
+
+# Repository language
+
+- Code, comments, documentation, commit messages, rules, skills, handoffs, memory notes and the wiki are written in English, whatever language the conversation uses.
+- Text quoted from a UI, a user or a source (labels, messages, names, domain terms) stays in its original language.
+- Files kept in another language on purpose stay as they are; translate them only when asked.
+
+### Scoped and on-demand rules
+
+Before a task that matches a rule's paths or description, read that rule.
+
+- .agents/rules/agent-pack-sync.md: Agent pack sources, generated adapters and synchronization for Claude Code, Codex, OpenCode and Antigravity. Paths: `.agents/**`, `.claude/**`, `.codex/**`, `.opencode/**`, `config/**`, `scripts/sync_*.py`, `scripts/bootstrap.py`, `docs/shared-agent-context.md`, `AGENTS.md`, `CLAUDE.md`, `opencode.json`, `.mcp.json`.
+- .agents/rules/llm-wiki.md: LLM wiki under llm-wiki/ — ingest/query/lint via karpathy-llm-wiki skill; not product docs. Paths: `llm-wiki/**`.
+
+### Memory notes for files
+
+Before changing a file that matches a note's paths, read that note. Candidate notes are unverified.
+
+- docs/agent-memory/codex-claude-import.md (approved): Codex import from Claude. Paths: `.codex/**`.
+- docs/agent-memory/native-history-boundary.md (approved): Native history boundary. Paths: `scripts/sessions.py`.
+- docs/agent-memory/pack-file-ownership.md (approved): Pack file ownership. Paths: `scripts/bootstrap.py`.
+- docs/agent-memory/session-handoffs.md (approved): Session handoffs. Paths: `config/commands/ap-handoff.md`.
+
+<!-- END SHARED AGENT RULES -->

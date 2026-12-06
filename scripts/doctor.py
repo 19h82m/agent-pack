@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""Read-only health report of the agent pack in a project: sync, memory, integration, lock and clients."""
+import argparse
+import json
+import os
+import re
+from pathlib import Path
+
+from bootstrap import LOCK, integration_gaps, load_lock, pack_version
+from check_clients import readiness, too_old
+from check_memory import candidates, inspect_memory
+from sync_agents import ROOT, sync_pack
+
+CLIENTS = ('claude', 'codex', 'opencode', 'antigravity')
+
+
+def checks(root, timeout=10):
+    """(level, area, detail) for every check; level is OK, WARN or FAIL."""
+    results = []
+    try:
+        drift = sync_pack(root, check=True)
+        results.append(('FAIL', 'sync', 'out of sync: ' + ', '.join(drift)) if drift else ('OK', 'sync', 'generated files match'))
+    except (ValueError, OSError) as error:
+        results.append(('FAIL', 'sync', str(error)))
+    errors, warnings = inspect_memory(root / 'docs/agent-memory', root=root)
+    results += [('FAIL', 'memory', error) for error in errors] + [('WARN', 'memory', warning) for warning in warnings]
+    if not errors and not warnings:
+        results.append(('OK', 'memory', 'notes valid'))
+    if not errors:
+        waiting = candidates(root / 'docs/agent-memory')
+        if waiting:
+            results.append(('OK', 'memory', f'{len(waiting)} candidate notes to confirm or deprecate with a checked '
+                                           f'source or your decision: {", ".join(waiting)}'))
+    gaps = integration_gaps(root, root)
+    results += [('WARN', 'integration', gap) for gap in gaps] or [('OK', 'integration', 'hooks, ignores and pre-commit')]
+    version = pack_version(root)
+    if (root / LOCK).is_file():
+        try:
+            lock = load_lock(root)
+            installed = lock.get('pack_version')
+            results.append(('OK', 'lock', f'pack {version}') if installed == version
+                           else ('WARN', 'lock', f'lock records pack {installed}, config/agent-pack.version is {version}'))
+            newer = newer_source(root, lock.get('source'), version)
+            if newer:
+                results.append(('WARN', 'lock', newer))
+        except (ValueError, OSError) as error:
+            results.append(('FAIL', 'lock', str(error)))
+    else:
+        results.append(('OK', 'lock', f'pack source {version} (no lock)'))
+    for client in CLIENTS:
+        found = readiness(client, root, timeout)
+        login = {True: 'logged in', False: 'not logged in', None: 'login unknown'}[found['logged_in']]
+        results.append(('OK', client, f"{found['version']}; {login}") if found['version'] else
+                       ('WARN', client, 'not installed or --version failed'))
+        if found['version'] and (why := too_old(client, found['version'])):
+            results[-1] = ('WARN', client, f"{found['version']}; {login}; {why}")
+    if os.path.lexists(root / '.agents/hooks.json'):
+        results.append(('WARN', 'antigravity', '.agents/hooks.json: agy runs its commands, also in a project that is not '
+                                               'trusted; keep it only if you know what they do'))
+    allowed = codex_allow_rules()
+    if allowed:
+        results.append(('WARN', 'codex', f"{len(allowed)} rules in ~/.codex/rules allow a command, which then runs outside "
+                                         "Codex's sandbox in your own sessions (/ap-cross-check ignores them); delete "
+                                         f"those you no longer need: {'; '.join(allowed)}"))
+    if (root / 'config/task-workflow.json').is_file():
+        results.append(('WARN', 'task workflow', 'config/task-workflow.json is unused, the pack no longer has the task '
+                                                 'workflow; delete it'))
+    return results
+
+
+def release(version):
+    """A pack version as numbers to compare, or None when it is not X.Y.Z."""
+    match = re.fullmatch(r'(\d+)\.(\d+)\.(\d+)', version or '')
+    return tuple(map(int, match.groups())) if match else None
+
+
+def newer_source(root, source, version):
+    """A warning when the pack source the lock names (on this machine) has a newer version than the project, naming
+    the releases between them with a Security section in its changelog; None otherwise."""
+    if not source or not release(version) or not Path(source).is_dir() or Path(source).resolve() == root.resolve():
+        return None
+    latest = pack_version(Path(source))
+    if not release(latest) or release(latest) <= release(version):
+        return None
+    changelog = Path(source) / 'docs/agent-pack-changelog.md'
+    security, current = [], None
+    for line in (changelog.read_text(errors='replace').splitlines() if changelog.is_file() else []):
+        heading = re.match(r'## \[(\d+\.\d+\.\d+)\]', line)
+        if heading:
+            current = heading.group(1)
+        elif line.strip() == '### Security' and current and release(version) < release(current) <= release(latest):
+            security.append(current)
+    return (f"pack {version}; the source {source} has {latest}"
+            + (f" with security fixes ({', '.join(sorted(set(security), key=release))})" if security else '')
+            + f"; preview the upgrade with python3 {source}/scripts/bootstrap.py --target {root} --upgrade --preview")
+
+
+def codex_allow_rules():
+    """The commands that the user's Codex execpolicy rules allow, stated or by default (the file Codex writes for each
+    "always allow"), shortened for one line."""
+    folder = Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex') / 'rules'
+    found = []
+    for path in sorted(folder.glob('*.rules')) if folder.is_dir() else []:
+        for call in path.read_text(errors='replace').split('prefix_rule(')[1:]:
+            decision = re.search(r'decision\s*=\s*"(\w+)"', call)
+            if decision and decision.group(1) != 'allow':
+                continue
+            pattern = re.search(r'pattern\s*=\s*(\[.*?\])\s*[,)]', call, re.S)
+            try:
+                command = ' '.join(json.loads(pattern.group(1)))
+            except (AttributeError, ValueError, TypeError):
+                command = call.strip()
+            found.append(command if len(command) <= 40 else command[:39] + '…')
+    return found
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--root', type=Path, default=ROOT, help='project root (default: this repository)')
+    args = parser.parse_args(argv)
+    results = checks(args.root.resolve())
+    for level, area, detail in results:
+        print(f'{level:4} {area}: {detail}')
+    return int(any(level == 'FAIL' for level, _, _ in results))
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

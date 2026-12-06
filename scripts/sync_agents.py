@@ -1,0 +1,640 @@
+#!/usr/bin/env python3
+"""Synchronize Claude Code, Codex, OpenCode and Antigravity from one set of sources. Requires Python 3.11+."""
+from __future__ import annotations
+import argparse
+import contextlib
+import difflib
+import fcntl
+import hashlib
+import json
+import os
+import posixpath
+import re
+import sys
+import tempfile
+import tomllib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.dont_write_bytecode = True
+from sync_backups import BACKUPS, apply_with_backup, prune, rollback as restore_backup  # noqa: E402 (after dont_write_bytecode)
+from check_memory import scoped_notes  # noqa: E402
+
+START = "<!-- BEGIN SHARED AGENT RULES -->"
+END = "<!-- END SHARED AGENT RULES -->"
+STATE = ".agents/agent-pack-state.json"
+RULES = ".agents/rules"
+MEMORY = "docs/agent-memory"
+LINKS = {".claude/skills": "../.agents/skills"}
+# Shared commands used to live in .cursor/commands behind these links; they are now skills.
+OLD_LINKS = {".claude/commands": "../.cursor/commands", ".opencode/commands": "../.cursor/commands"}
+# Shell commands a readonly OpenCode agent may run without asking ("X *" also matches a bare X); the last matching
+# rule wins. No rg or fd (fd -x and rg --pre run commands; OpenCode has its own grep and glob tools), and
+# READONLY_SHELL_ASK asks again for a redirection and for git's --output, also abbreviated, which write files.
+READONLY_SHELL = ("git status *", "git diff *", "git log *", "git show *", "python3 scripts/sync_agents.py --check *")
+READONLY_SHELL_ASK = ("*>*", "*--ou*")
+# The tool names that agy 1.5.17 gives a custom agent. An agent without a tools list gets neither a shell nor writing,
+# and without run_command it can neither search nor list, so a readonly agent keeps it and only loses the writing tools.
+ANTIGRAVITY_TOOLS = ("read_file", "edit_file", "write_file", "run_command", "manage_task", "search_web")
+ANTIGRAVITY_READONLY = ("read_file", "run_command", "manage_task")
+# The generated files with one fixed name; the others match MANAGED.
+CONFIGS = (".mcp.json", ".codex/config.toml", "opencode.json", ".agents/mcp_config.json")
+MANAGED = re.compile(r"(?:\.claude/agents/[a-z][a-z0-9-]*\.md|\.opencode/agents/[a-z][a-z0-9-]*\.md|\.codex/agents/[a-z][a-z0-9-]*\.toml"
+                     r"|\.agents/agents/[a-z][a-z0-9-]*\.md|\.agents/skills/[a-z0-9-]+/(?:SKILL\.md|agents/openai\.yaml))")
+# Cursor-era sources; bootstrap moves them, sync refuses to run beside them.
+LEGACY = (".cursor/skills", ".cursor/agent-pack-state.json")
+
+
+def digest(text):
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def json_text(value):
+    return json.dumps(value, indent=2, ensure_ascii=False) + "\n"
+
+
+def toml_value(value):
+    # Keep non-BMP characters literal; TOML also requires DEL to be escaped.
+    return json.dumps(value, ensure_ascii=False).replace('\x7f', r'\u007f')
+
+
+def mcp_configs(servers):
+    claude, opencode, antigravity, codex = {}, {}, {}, []
+    for name, server in sorted(servers.items()):
+        if not re.fullmatch(r"[a-zA-Z0-9_-]+", name):
+            raise ValueError(f"Invalid MCP name: {name}")
+        if not isinstance(server, dict):
+            raise ValueError(f"{name}: MCP entry must be an object")
+        if set(server) - {"command", "args", "url", "env", "headers", "antigravity"}:
+            raise ValueError(f"{name}: unsupported MCP fields")
+        if not isinstance(server.get("antigravity", False), bool):
+            raise ValueError(f"{name}: antigravity must be true or false")
+        local = "command" in server
+        if local == ("url" in server):
+            raise ValueError(f"{name}: specify command or url, exclusively")
+        if (local and "headers" in server) or (not local and ("env" in server or "args" in server)):
+            raise ValueError(f"{name}: headers are remote-only; env/args are local-only")
+        def convert(value, target):
+            if isinstance(value, dict) and set(value) == {"env"}:
+                key = value["env"]
+                if not isinstance(key, str) or not re.fullmatch(r"[A-Z_][A-Z0-9_]*", key):
+                    raise ValueError(f"{name}: invalid environment variable")
+                return {"claude": "$" + "{" + key + "}", "opencode": "{env:" + key + "}"}[target]
+            if not isinstance(value, str) or "$" + "{" in value or "{env:" in value:
+                raise ValueError(f"{name}: use strings or structural env references")
+            return value
+        key = "command" if local else "url"
+        if not isinstance(server[key], str) or not server[key]:
+            raise ValueError(f"{name}: {key} must be a nonempty string")
+        args = server.get("args", [])
+        if not isinstance(args, list) or not all(isinstance(x, str) for x in args):
+            raise ValueError(f"{name}: args must be a string array")
+        section = [f"[mcp_servers.{toml_value(name)}]"]
+        if local:
+            claude[name] = {"command": server[key], "args": args}
+            opencode[name] = {"type": "local", "command": [server[key], *args]}
+            antigravity[name] = {"command": server[key], "args": args}
+            section += ["command = " + toml_value(server[key]), "args = " + toml_value(args)]
+        else:
+            claude[name] = {"type": "http", "url": server[key]}
+            opencode[name] = {"type": "remote", "url": server[key]}
+            antigravity[name] = {"serverUrl": server[key]}
+            section += ["url = " + toml_value(server[key])]
+        field = "env" if local else "headers"
+        values = server.get(field, {})
+        if not isinstance(values, dict):
+            raise ValueError(f"{name}: {field} must be an object")
+        if values:
+            claude[name][field] = {k: convert(v, "claude") for k, v in values.items()}
+            opencode[name]["environment" if local else "headers"] = {k: convert(v, "opencode") for k, v in values.items()}
+            literals, refs = {}, {}
+            for k, value in values.items():
+                if isinstance(value, dict):
+                    if local and value["env"] != k:
+                        raise ValueError(f"{name}: Codex stdio env references must retain the variable name")
+                    refs[k] = value["env"]
+                else:
+                    literals[k] = value
+            # Antigravity expands no variables: a stdio server inherits a referenced one, a remote one cannot get it.
+            if refs and not local:
+                del antigravity[name]
+            elif literals:
+                antigravity[name][field] = literals
+            if local and refs:
+                section += ["env_vars = " + toml_value(list(refs.values()))]
+            for table, mapping in [("env" if local else "http_headers", literals), ("env_http_headers", refs if not local else {})]:
+                if mapping:
+                    section += [f"[mcp_servers.{toml_value(name)}.{table}]"]
+                    section += [toml_value(k) + " = " + toml_value(v) for k, v in mapping.items()]
+        # agy starts every server of its file, also in a project that is not trusted and also one with "disabled": true.
+        if not server.get("antigravity"):
+            antigravity.pop(name, None)
+        codex += section + [""]
+    return claude, opencode, antigravity, "\n".join(codex)
+
+
+def antigravity_skipped(servers):
+    """The MCP servers chosen for Antigravity that it cannot use: their headers refer to environment variables, which it
+    does not expand."""
+    return sorted(name for name, server in servers.items()
+                  if server.get("antigravity") and any(isinstance(value, dict) for value in server.get("headers", {}).values()))
+
+
+def rule(action, resource, effect):
+    """One OpenCode permission rule."""
+    return {"action": action, "resource": resource, "effect": effect}
+
+
+def merge(managed, extra, path):
+    """Add client settings to a generated object; values the pack manages cannot be replaced."""
+    result = dict(managed)
+    for key, value in extra.items():
+        if key in result and isinstance(result[key], dict) and isinstance(value, dict):
+            result[key] = merge(result[key], value, f"{path}.{key}")
+        elif key in result:
+            raise ValueError(f"{path}.{key} is managed by the pack")
+        else:
+            result[key] = value
+    return result
+
+
+def toml_table(data, prefix=""):
+    """Codex settings as TOML: keys first, then nested tables."""
+    def key(name):
+        return name if re.fullmatch(r"[A-Za-z0-9_-]+", name) else toml_value(name)
+    def scalar(value):
+        if isinstance(value, list):
+            return all(scalar(item) for item in value)
+        return isinstance(value, (str, bool, int, float))
+    lines, tables = [], []
+    for name, value in data.items():
+        if isinstance(value, dict):
+            tables.append((name, value))
+        elif scalar(value):
+            lines.append(key(name) + " = " + toml_value(value))
+        else:
+            raise ValueError(f"clients.codex.{prefix}{name}: use strings, numbers, booleans, arrays of them or objects")
+    for name, value in tables:
+        # A table holding only subtables needs no header of its own.
+        if not value or any(not isinstance(v, dict) for v in value.values()):
+            lines += ["", f"[{prefix}{key(name)}]"]
+        lines += toml_table(value, f"{prefix}{key(name)}.")
+    return lines
+
+
+def frontmatter_list(front, key):
+    """Items of a YAML list (block, flow or a single scalar) under key; None when absent."""
+    lines = front.splitlines()
+    for index, line in enumerate(lines):
+        if not line.startswith(f"{key}:"):
+            continue
+        rest = line.split(":", 1)[1].split(" #", 1)[0].strip()
+        if rest.startswith("[") and rest.endswith("]"):
+            # Commas inside {a,b} belong to the glob.
+            return [item.strip().strip('"').strip("'") for item in re.split(r",(?![^{]*\})", rest[1:-1]) if item.strip()]
+        if rest:
+            return [rest.strip('"').strip("'")]
+        items = []
+        for item in lines[index + 1:]:
+            match = re.match(r"\s*- (.*)", item)
+            if not match:
+                break
+            items.append(match.group(1).split(" #", 1)[0].strip().strip('"').strip("'"))
+        return items
+    return None
+
+
+def load_rules(root):
+    """Every rule under .agents/rules as (relative name, kind, paths, description, body)."""
+    rules = []
+    for path in sorted((root / RULES).rglob("*.md")):
+        rel = path.relative_to(root).as_posix()
+        match = re.match(r"^---\n(.*?)\n---\n(.*)$", path.read_text(), re.S)
+        if not match:
+            raise ValueError(f"Missing frontmatter: {rel}")
+        front, body = match.groups()
+        if frontmatter_list(front, "globs") is not None:
+            raise ValueError(f"{rel}: globs is Cursor-only; use paths")
+        paths = frontmatter_list(front, "paths") or []
+        always = bool(re.search(r"^alwaysApply:\s*true\s*$", front, re.M))
+        if always and paths:
+            raise ValueError(f"{rel}: an alwaysApply rule cannot have paths; Claude Code would scope it")
+        if always and re.search(r"^trigger:", front, re.M):
+            raise ValueError(f"{rel}: an alwaysApply rule cannot have trigger; Antigravity already reads it in AGENTS.md")
+        found = re.search(r"^description:[ \t]*(.*)$", front, re.M)
+        description = found.group(1).strip().strip('"').strip("'") if found else ""
+        def rebase(link):
+            target = link.group(1)
+            if ":" in target or target.startswith(("/", "#")):
+                return link.group(0)
+            return "](" + posixpath.normpath(posixpath.dirname(rel) + "/" + target) + ")"
+        body = re.sub(r"\]\(([^)]+)\)", rebase, body)
+        kind = "always" if always else "scoped" if paths else "on-demand"
+        rules.append((rel, kind, paths, description, body))
+    return rules
+
+
+AGENTS_IMPORT = re.compile(r"(?:^|\s)@(?:\./)?AGENTS\.md(?=\s|$)")
+
+
+def claude_imports_agents(root):
+    """True when CLAUDE.md imports AGENTS.md, so Claude Code already reads the generated block.
+
+    Claude Code imports an @path anywhere in the text, also inside a sentence, but not in code blocks or spans."""
+    path = root / "CLAUDE.md"
+    if not path.is_file():
+        return False
+    fenced = False
+    for line in path.read_text().splitlines():
+        if line.lstrip().startswith(("```", "~~~")):
+            fenced = not fenced
+        elif not fenced and AGENTS_IMPORT.search(re.sub(r"`[^`]*`", " ", line)):
+            return True
+    return False
+
+
+def rule_links(root):
+    """Links under .claude/rules for the rules Claude Code loads natively; on-demand rules get none.
+
+    Always-on rules are skipped when CLAUDE.md imports AGENTS.md, which already embeds them."""
+    skip = {"on-demand"} | ({"always"} if claude_imports_agents(root) else set())
+    links = {}
+    for rel, kind, _, _, _ in load_rules(root):
+        if kind not in skip:
+            link = ".claude/rules/" + rel[len(RULES) + 1:]
+            links[link] = posixpath.relpath(rel, posixpath.dirname(link))
+    return links
+
+
+def desired(root):
+    config = json.loads((root / "config/agent-pack.json").read_text())
+    if not isinstance(config, dict):
+        raise ValueError("Agent-pack configuration must be an object")
+    if not all(isinstance(config.get(key, {}), dict) for key in ("mcpServers", "agents", "clients")):
+        raise ValueError("mcpServers, agents and clients must be objects")
+    if set(config) - {"mcpServers", "agents", "clients"}:
+        raise ValueError("Unknown agent-pack configuration keys")
+    clients = config.get("clients", {})
+    if set(clients) - {"codex", "opencode"} or not all(isinstance(v, dict) for v in clients.values()):
+        raise ValueError("clients supports codex and opencode objects only")
+    if "mcp_servers" in clients.get("codex", {}):
+        raise ValueError("clients.codex.mcp_servers is managed by the pack; use mcpServers")
+    claude, opencode, antigravity, codex = mcp_configs(config.get("mcpServers", {}))
+    native = "\n".join(toml_table(clients.get("codex", {})))
+    files = {".mcp.json": json_text({"mcpServers": claude}),
+             ".agents/mcp_config.json": json_text({"mcpServers": antigravity}),
+             ".codex/config.toml": "# Generated by scripts/sync_agents.py; edit config/agent-pack.json.\n"
+                                   + (native.strip("\n") + "\n\n" if native.strip() else "") + codex}
+    for name, agent in config.get("agents", {}).items():
+        if not re.fullmatch(r"[a-z][a-z0-9-]*", name):
+            raise ValueError(f"Invalid agent name: {name}")
+        if not isinstance(agent, dict):
+            raise ValueError(f"{name}: agent entry must be an object")
+        text = {k: v for k, v in agent.items() if k != "readonly"}
+        if set(text) != {"description", "prompt"} or not all(isinstance(v, str) and v.strip() for v in text.values()):
+            raise ValueError(f"{name}: agent needs exactly description and prompt, plus optional readonly")
+        if not isinstance(agent.get("readonly", False), bool):
+            raise ValueError(f"{name}: readonly must be true or false")
+        description, prompt = agent["description"], agent["prompt"]
+        # Codex agent files cannot set a sandbox (subagents inherit the parent's), so it stays prompt-only.
+        native = "permissionMode: plan\ndisallowedTools: Write, Edit, NotebookEdit\n" if agent.get("readonly") else ""
+        md = "---\nname: " + name + "\ndescription: " + json.dumps(description) + "\n" + native + "---\n\n" + prompt + "\n"
+        files[f".claude/agents/{name}.md"] = md
+        mode = "mode: subagent\n"
+        if agent.get("readonly"):
+            rules = [rule("edit", "*", "deny"), rule("shell", "*", "ask"),
+                     *(rule("shell", command, "allow") for command in READONLY_SHELL),
+                     *(rule("shell", command, "ask") for command in READONLY_SHELL_ASK)]
+            mode += "permissions:\n" + "".join(
+                f"  - action: {r['action']}\n    resource: {json.dumps(r['resource'])}\n    effect: {r['effect']}\n" for r in rules)
+        files[f".opencode/agents/{name}.md"] = ("---\nname: " + name + "\ndescription: " + json.dumps(description)
+                                                + "\n" + mode + "---\n\n" + prompt + "\n")
+        tools = ANTIGRAVITY_READONLY if agent.get("readonly") else ANTIGRAVITY_TOOLS
+        native = "inheritMcp: false\n" if agent.get("readonly") else ""
+        files[f".agents/agents/{name}.md"] = ("---\nname: " + name + "\ndescription: " + json.dumps(description)
+                                              + "\nmainAgent: false\nsubagent: true\n" + native
+                                              + "tools: [" + ", ".join(tools) + "]\n---\n\n" + prompt + "\n")
+        files[f".codex/agents/{name}.toml"] = "\n".join(["name = " + toml_value(name),
+            "description = " + toml_value(description), "developer_instructions = " + toml_value(prompt), ""])
+    legacy = sorted(path.name for path in (root / ".cursor/commands").glob("*.md"))
+    if legacy:
+        raise ValueError("Shared commands moved to config/commands/; move " + ", ".join(legacy) + " from .cursor/commands/")
+    commands = {}
+    for path in sorted((root / "config/commands").glob("*.md")):
+        name = path.stem
+        if not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", name):
+            raise ValueError(f"Invalid command name: {path.name}")
+        body = path.read_text()
+        description = "Shared command: " + path.stem
+        if body.startswith("---\n"):
+            match = re.match(r"^---\n(.*?)\n---\n(.*)$", body, re.S)
+            if not match:
+                raise ValueError(f"Malformed command frontmatter: {path}")
+            front, body = match.groups()
+            for line in front.splitlines():
+                if not line.startswith("description:"):
+                    raise ValueError(f"{path}: portable command frontmatter supports only description")
+                description = line.partition(":")[2].strip().strip('"').strip("'")
+        # One explicit-only skill for Claude, Codex and Antigravity; OpenCode gets a native command instead.
+        files[f".agents/skills/{name}/SKILL.md"] = (
+            "---\nname: " + name + "\ndescription: " + json.dumps(description) + "\ndisable-model-invocation: true\n---\n\n"
+            + "Use the user's task input as command arguments; interpret $ARGUMENTS as that input.\n\n" + body.strip() + "\n")
+        files[f".agents/skills/{name}/agents/openai.yaml"] = "policy:\n  allow_implicit_invocation: false\n"
+        commands[name] = {"description": description, "template": body.strip()}
+    oc = {"$schema": "https://opencode.ai/config.json", "mcp": {"servers": opencode}}
+    if commands:
+        oc["commands"] = commands
+    settings = dict(clients.get("opencode", {}))
+    for name in ("$schema", "mcp", "commands"):
+        if name in settings:
+            raise ValueError(f"clients.opencode.{name} is managed by the pack")
+    # OpenCode 2 still translates the 1.x names, which would bypass the checks above and the rule order below.
+    for v1, name in (("command", "commands"), ("permission", "permissions")):
+        if v1 in settings:
+            raise ValueError(f"clients.opencode.{v1} is an OpenCode 1.x name; OpenCode 2 uses {name}")
+    own = settings.pop("permissions", [])
+    if not isinstance(own, list) or not all(isinstance(r, dict) and set(r) == {"action", "resource", "effect"}
+                                            and all(isinstance(v, str) for v in r.values()) for r in own):
+        raise ValueError("clients.opencode.permissions must be a list of {action, resource, effect} rules")
+    # The last matching rule wins: OpenCode allows paths outside the project by default, so the pack asks first and the
+    # project's rules may change that; its denied command skills come last, so they cannot be allowed again.
+    oc["permissions"] = [rule("external_directory", "*", "ask"), *own, *(rule("skill", name, "deny") for name in commands)]
+    files["opencode.json"] = json_text(merge(oc, settings, "clients.opencode"))
+    sections = [START, "", "Generated from .agents/rules and the Paths of docs/agent-memory notes. Edit those, "
+                           "then run python3 scripts/sync_agents.py.", ""]
+    index = []
+    for rel, kind, paths, description, body in load_rules(root):
+        if kind == "always":
+            sections += [f"### Shared rule: {rel[len(RULES) + 1:-3]}", "", body.strip(), ""]
+        else:
+            scope = "Paths: " + ", ".join(f"`{item}`" for item in paths) if paths else "On demand"
+            index.append(f"- {rel}: {(description.rstrip('.') + '. ') if description else ''}{scope}.")
+    if index:
+        sections += ["### Scoped and on-demand rules", "",
+                     "Before a task that matches a rule's paths or description, read that rule.", "", *index, ""]
+    notes = [f"- {MEMORY}/{name} ({status}): {title}. Paths: " + ", ".join(f"`{glob}`" for glob in globs) + "."
+             for name, title, status, globs in scoped_notes(root / MEMORY)]
+    if notes:
+        sections += ["### Memory notes for files", "",
+                     "Before changing a file that matches a note's paths, read that note. Candidate notes are unverified.",
+                     "", *notes, ""]
+    sections += [END]
+    agents = (root / "AGENTS.md").read_text()
+    block = "\n".join(sections)
+    if START in agents or END in agents:
+        if agents.count(START) != 1 or agents.count(END) != 1 or agents.index(START) > agents.index(END):
+            raise ValueError("Malformed generated rules block in AGENTS.md")
+        agents = agents[:agents.index(START)] + block + agents[agents.index(END)+len(END):]
+    else:
+        agents = agents.rstrip() + "\n\n" + block + "\n"
+    files["AGENTS.md"] = agents
+    return files
+
+
+@contextlib.contextmanager
+def pack_lock(root):
+    lock = Path(tempfile.gettempdir()) / ("agent-pack-" + digest(str(Path(root).resolve())) + ".lock")
+    with lock.open("a") as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+        yield
+
+
+def prune_backups(root, keep_last, older_than_days, apply=False):
+    with pack_lock(root):
+        return prune(Path(root).resolve(), keep_last, older_than_days, apply)
+
+
+def legacy_layout(root):
+    """Cursor-era paths that bootstrap still has to migrate."""
+    found = [rel for rel in LEGACY if (root / rel).exists() or (root / rel).is_symlink()]
+    found += [rel for rel, old in ((".agents/skills", "../.cursor/skills"), (".claude/agents", "../.cursor/agents"))
+              if (root / rel).is_symlink() and str((root / rel).readlink()) == old]
+    return found + [".cursor/rules"] * any((root / ".cursor/rules").rglob("*.mdc"))
+
+
+def sync_pack(root, *, check=False, migrate=False, preview=False, rollback=None, backups=None):
+    """Synchronize, check, preview or roll back; a changing run appends its backup ID to backups."""
+    root = Path(root).resolve()
+    with pack_lock(root):
+        if rollback is not None:
+            if check or migrate or preview:
+                raise ValueError("Rollback cannot be combined with synchronization options")
+            return restore_backup(root, rollback)
+        return _sync_pack(root, check=check, migrate=migrate, preview=preview, backups=backups)
+
+
+def _sync_pack(root, *, check, migrate, preview=False, backups=None):
+    legacy = legacy_layout(root)
+    if legacy:
+        raise ValueError("Cursor-era layout (" + ", ".join(legacy) + "); migrate it with the pack's "
+                         "scripts/bootstrap.py --target <project> --preview, then without --preview")
+    files = desired(root)
+    links = rule_links(root)
+    if not check:
+        for name in antigravity_skipped(json.loads((root / "config/agent-pack.json").read_text()).get("mcpServers", {})):
+            print(f"warning: MCP server {name} is left out of .agents/mcp_config.json: its headers refer to environment "
+                  "variables, which Antigravity does not expand", file=sys.stderr)
+    for rel, text in files.items():
+        if rel.endswith('.toml'):
+            try:
+                tomllib.loads(text)
+            except tomllib.TOMLDecodeError as error:
+                raise ValueError(f'Invalid generated TOML in {rel}: {error}') from error
+    state_path = root / STATE
+    previous = json.loads(state_path.read_text()) if state_path.exists() else {}
+    for rel in previous:
+        if rel not in CONFIGS and not MANAGED.fullmatch(rel):
+            raise ValueError(f"Invalid managed output path: {rel}")
+    for rel, text in files.items():
+        path = root / rel
+        current = path.read_text() if path.exists() else None
+        if current != text and current is not None and rel != "AGENTS.md":
+            if rel in previous and digest(current) != previous[rel]:
+                raise ValueError(f"Edited generated file: {rel}; move changes to config/agent-pack.json")
+            if rel not in previous:
+                raise ValueError(f"Unmanaged file would be overwritten: {rel}; preserve/migrate it first")
+    stale = set(previous) - set(files)
+    for rel in stale:
+        path = root / rel
+        if path.exists() and digest(path.read_text()) != previous[rel]:
+            raise ValueError(f"Edited generated file would be deleted: {rel}")
+    for rel, target in LINKS.items():
+        path = root / rel
+        if path.is_symlink() and str(path.readlink()) == target:
+            continue
+        if path.exists() or path.is_symlink():
+            if not migrate and not check:
+                raise ValueError(f"Expected link {rel} -> {target}; use --migrate to back up and replace existing content")
+    # A link under .claude/rules that points into .agents/rules is generated; anything else there is the project's.
+    generated = root / ".claude/rules"
+    stale_links = []
+    for path in sorted(generated.rglob("*")) if generated.is_dir() and not generated.is_symlink() else []:
+        rel = path.relative_to(root).as_posix()
+        ours = path.is_symlink() and Path(os.path.normpath(path.parent / path.readlink())).is_relative_to(root / RULES)
+        if rel in links and not ours and (path.exists() or path.is_symlink()):
+            raise ValueError(f"Unmanaged file would be overwritten: {rel}; keep rules only in {RULES}")
+        if ours and rel not in links:
+            stale_links.append(rel)
+    old_links = [rel for rel, target in OLD_LINKS.items()
+                 if (root / rel).is_symlink() and str((root / rel).readlink()) == target]
+    manifest = {rel: digest(text) for rel, text in files.items() if rel != "AGENTS.md"}
+    # Codex runs a command that an execpolicy rule allows (the default decision) outside its sandbox, for everyone who
+    # opens the repository and in a run that reads a rule an agent committed earlier; such rules belong in ~/.codex.
+    codex_rules = sorted(path.relative_to(root).as_posix() for path in (root / ".codex/rules").rglob("*.rules"))
+    if codex_rules:
+        raise ValueError(f"Codex execpolicy rules in the repository: {', '.join(codex_rules)}; a rule that allows a command "
+                         "(the default) runs it outside Codex's sandbox for everyone who opens this repository, so "
+                         "keep such rules in ~/.codex/rules and delete these files")
+    legacy_hook = root / ".codex/hooks.json"
+    if legacy_hook.exists() and "CLAUDE_PROJECT_DIR" in legacy_hook.read_text():
+        if not check and not migrate:
+            raise ValueError(
+                "Legacy Claude hook in .codex/hooks.json (written by older packs, or by Codex importing Claude "
+                "settings: turn that off with external-agent-import-sync-enabled = false in ~/.codex/config.toml); "
+                "remove it with scripts/sync_agents.py --migrate or scripts/bootstrap.py")
+    targets = {root / rel: text for rel, text in files.items()}
+    targets.update({root / rel: None for rel in stale})
+    targets[root / STATE] = json_text(manifest)
+    targets.update({root / rel: ("symlink", target) for rel, target in {**LINKS, **links}.items()})
+    targets.update({root / rel: None for rel in stale_links})
+    targets.update({root / rel: None for rel in old_links})
+    if (migrate or check) and legacy_hook.exists() and "CLAUDE_PROJECT_DIR" in legacy_hook.read_text():
+        targets[legacy_hook] = None
+    planned = preview_changes(root, targets)
+    if preview:
+        return planned
+    changes = [rel for _, rel, _, _ in planned]
+    if check:
+        return changes
+    if not planned:
+        return changes
+    # Unchanged outputs need no write access; inspect only destinations in the plan.
+    for _, rel, _, _ in planned:
+        parent = (root / rel).parent
+        while not parent.exists():
+            parent = parent.parent
+        if parent.is_file():
+            parent = parent.parent
+        if os.statvfs(parent).f_flag & os.ST_RDONLY:
+            raise OSError(f"Read-only destination {rel}; run bootstrap outside the restricted agent sandbox")
+    backup_id = apply_with_backup(root, targets)
+    if backup_id:
+        print(f'Sync backup: {BACKUPS}/{backup_id}', file=sys.stderr)
+        if backups is not None:
+            backups.append(backup_id)
+    for rel in [*stale, *stale_links]:
+        # Do not leave an empty generated skill or rule directory behind.
+        for parent in (root / rel).parents:
+            if parent in (root / ".agents/skills", root / ".claude/rules", root) or not parent.is_dir() or any(parent.iterdir()):
+                break
+            parent.rmdir()
+
+    return changes
+
+
+def preview_changes(root, targets):
+    """Return reviewable operations, including link/type and internal state changes."""
+    changes = []
+    for path, target in sorted(targets.items()):
+        if path.is_symlink():
+            before = ('symlink', str(path.readlink()))
+        elif path.is_dir():
+            before = ('directory', 'existing directory (preserved in migration backup)')
+        elif path.exists():
+            before = ('file', path.read_text())
+        else:
+            before = None
+        after = target if isinstance(target, tuple) else (('file', target) if target is not None else None)
+        if before != after:
+            operation = 'create' if before is None else ('delete' if after is None else 'update')
+            changes.append((operation, str(path.relative_to(root)), before, after))
+    return changes
+
+
+def print_preview(changes):
+    if not changes:
+        print('No changes.')
+        return
+    for operation in ('create', 'update', 'delete'):
+        paths = [rel for action, rel, _, _ in changes if action == operation]
+        if paths:
+            print(f'{operation.upper()} ({len(paths)}):')
+            for rel in paths:
+                print(f'  {rel}')
+    for _, rel, before, after in changes:
+        def lines(value):
+            if value is None:
+                return []
+            kind, text = value
+            return (text if kind == 'file' else f'[{kind}] {text}\n').splitlines(keepends=True)
+        old = '/dev/null' if before is None else 'a/' + rel
+        new = '/dev/null' if after is None else 'b/' + rel
+        for line in difflib.unified_diff(lines(before), lines(after), fromfile=old, tofile=new):
+            sys.stdout.write(line)
+            if not line.endswith('\n'):
+                sys.stdout.write('\n\\ No newline at end of file\n')
+
+
+def hook_output(client, error):
+    """Hooks never block the editor; Claude Code can still show the failure to the agent."""
+    if error is None or client == "plain":
+        return {}
+    message = (f"Agent pack sync failed: {error}. AGENTS.md, .claude/rules and the client configurations stay "
+               "out of date until this is resolved; python3 -B scripts/sync_agents.py --preview shows the plan.")
+    return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": message}}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true")
+    parser.add_argument("--preview", action="store_true", help="show planned operations and diffs without changing project files")
+    parser.add_argument("--hook", nargs="?", const="plain", choices=["plain", "claude"],
+                        help="editor hook mode: never fail; claude also reports errors to the agent")
+    parser.add_argument("--fail-on-change", action="store_true")
+    parser.add_argument("--migrate", action="store_true")
+    parser.add_argument("--rollback", metavar="ID", help="restore a sync backup if destinations have not been edited")
+    parser.add_argument("--prune-backups", action="store_true",
+                        help="list backups beyond --keep that are older than --older-than days; --yes deletes them")
+    parser.add_argument("--keep", type=int, default=20, metavar="N")
+    parser.add_argument("--older-than", type=int, default=30, metavar="DAYS")
+    parser.add_argument("--yes", action="store_true")
+    args = parser.parse_args()
+    if args.prune_backups:
+        if args.check or args.preview or args.hook or args.fail_on_change or args.migrate or args.rollback:
+            parser.error("--prune-backups cannot be combined with synchronization options")
+        try:
+            for run_id in prune_backups(ROOT, args.keep, args.older_than, apply=args.yes):
+                print(("deleted: " if args.yes else "would delete: ") + run_id)
+        except (ValueError, OSError) as error:
+            print(f"agent sync: {error}", file=sys.stderr)
+            return 1
+        return 0
+    if args.yes:
+        parser.error("--yes only applies to --prune-backups")
+    if args.preview and (args.check or args.hook or args.fail_on_change):
+        parser.error("--preview cannot be combined with --check, --hook or --fail-on-change")
+    if args.rollback and (args.check or args.preview or args.hook or args.fail_on_change or args.migrate):
+        parser.error("--rollback cannot be combined with synchronization options")
+    hook_error = None
+    try:
+        if args.hook:
+            sys.stdin.read()
+        changes = sync_pack(ROOT, check=args.check, migrate=args.migrate, preview=args.preview, rollback=args.rollback)
+        if args.preview:
+            print_preview(changes)
+            return 0
+        if not args.hook:
+            for path in changes:
+                print(("restored: " if args.rollback else "out of sync: " if args.check else "synced: ") + path)
+        return int(bool(changes) and (args.check or args.fail_on_change))
+    except (ValueError, OSError, TypeError) as error:
+        print(f"agent sync: {error}", file=sys.stderr)
+        hook_error = str(error)
+        return 0 if args.hook else 1
+    finally:
+        if args.hook:
+            print(json.dumps(hook_output(args.hook, hook_error)))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

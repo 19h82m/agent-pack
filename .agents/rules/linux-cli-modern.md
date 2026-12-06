@@ -1,0 +1,12 @@
+---
+description: Prefer fast modern CLI tools (rg, fd, jq) over grep/find in agent shells and scripts
+alwaysApply: true
+---
+
+# Linux CLI — modern defaults
+
+- In host shells and repo scripts prefer `rg` over `grep -r`, `fd` over `find -name`, and `jq`/`yq` over grepping JSON/YAML. For the codebase, use the editor's search tool first.
+- Fall back to `grep`/`find` when `command -v` fails or inside minimal containers (`kubectl exec … --`). Keep `awk`/`sed` for numeric logic and stream edits.
+- Do not mass-refactor unrelated files to `rg` unless asked.
+
+Substitution table, flags and install: [linux-cli-modern skill](../skills/linux-cli-modern/SKILL.md).

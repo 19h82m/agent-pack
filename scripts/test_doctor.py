@@ -1,0 +1,170 @@
+"""doctor.py reports sync, memory, lock and client problems without writing."""
+import contextlib
+import io
+import json
+from pathlib import Path
+import shutil
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import bootstrap
+import doctor
+import sync_agents as sa
+
+
+class DoctorTestCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        for rel in ['.agents/rules', 'config/commands', 'docs/agent-memory']:
+            (self.root / rel).mkdir(parents=True)
+        shutil.copy2(sa.ROOT / 'docs/agent-memory/CONTRACT.md', self.root / 'docs/agent-memory/CONTRACT.md')
+        (self.root / 'docs/agent-memory/README.md').write_bytes(bootstrap.pack_content(sa.ROOT, 'docs/agent-memory/README.md'))
+        (self.root / 'config/agent-pack.json').write_text('{}')
+        (self.root / 'config/agent-pack.version').write_text('1.2.0\n')
+        (self.root / 'AGENTS.md').write_text('# Project\n')
+        (self.root / '.agents/rules/demo.md').write_text('---\nalwaysApply: true\n---\nDemo.\n')
+        sa.sync_pack(self.root)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def levels(self, area):
+        with patch.object(shutil, 'which', return_value=None):
+            return [(level, detail) for level, name, detail in doctor.checks(self.root) if name == area]
+
+
+
+class DoctorTests(DoctorTestCase):
+    def test_clean_project_passes_and_missing_clients_warn(self):
+        with patch.object(shutil, 'which', return_value=None), contextlib.redirect_stdout(io.StringIO()) as out:
+            code = doctor.main(['--root', str(self.root)])
+        self.assertEqual(code, 0, out.getvalue())
+        self.assertIn('OK   sync: generated files match', out.getvalue())
+        self.assertIn('WARN codex: not installed', out.getvalue())
+        self.assertIn('WARN antigravity: not installed', out.getvalue())
+
+    def test_an_installed_antigravity_has_an_unknown_login(self):
+        found = {'installed': True, 'version': '1.5.17', 'logged_in': None}
+        with patch.object(doctor, 'readiness', return_value=found):
+            self.assertIn(('OK', 'antigravity', '1.5.17; login unknown'), doctor.checks(self.root))
+
+    def test_versions_below_the_minimum_warn(self):
+        def level(client, version):
+            found = {'installed': True, 'version': version, 'logged_in': True}
+            with patch.object(doctor, 'readiness', return_value=found):
+                return [(level, detail) for level, name, detail in doctor.checks(self.root) if name == client]
+        self.assertEqual(level('antigravity', '1.5.16'), [('WARN', '1.5.16; logged in; agy 1.5.17 or newer is needed')])
+        self.assertEqual(level('opencode', 'opencode v2.3.1'),
+                         [('WARN', 'opencode v2.3.1; logged in; OpenCode 2.3.2 or newer is needed')])
+        for client, version in (('antigravity', '1.6.0'), ('opencode', 'opencode v2.10.0'), ('claude', '0.0.1'), ('codex', '0.0.1')):
+            self.assertEqual(level(client, version)[0][0], 'OK', client)
+
+    def test_antigravity_hooks_in_the_project_warn(self):
+        self.assertEqual([detail for _, detail in self.levels('antigravity')], ['not installed or --version failed'])
+        (self.root / '.agents/hooks.json').symlink_to('missing.json')
+        self.assertIn('.agents/hooks.json: agy runs its commands', self.levels('antigravity')[1][1])
+
+    def test_candidate_notes_are_listed_for_review(self):
+        self.assertFalse([detail for _, detail in self.levels('memory') if 'candidate' in detail])
+        memory = self.root / 'docs/agent-memory'
+        (memory / 'deploy.md').write_text('# Deploy\n\nStatus: candidate\nCreated: 2026-10-20\nUpdated: 2026-10-20\n'
+                                          'Source: a guess\n\n## Validation\n\n- 2026-10-20: not checked yet.\n')
+        with (memory / 'README.md').open('a') as index:
+            index.write('\n## Index\n\n| Note | Topic | Status | Updated |\n|---|---|---|---|\n'
+                        '| [Deploy](deploy.md) | Deploy | candidate | 2026-10-20 |\n')
+        self.assertIn(('OK', '1 candidate notes to confirm or deprecate with a checked source or your decision: deploy.md'),
+                      self.levels('memory'))
+
+    def test_drift_and_legacy_codex_hook_fail(self):
+        (self.root / 'AGENTS.md').write_text('# Project\n')
+        self.assertEqual(self.levels('sync')[0][0], 'FAIL')
+        sa.sync_pack(self.root)
+        (self.root / '.codex').mkdir(exist_ok=True)
+        (self.root / '.codex/hooks.json').write_text('{"command": "${CLAUDE_PROJECT_DIR}/x"}')
+        level, detail = self.levels('sync')[0]
+        self.assertEqual(level, 'FAIL')
+        self.assertIn('.codex/hooks.json', detail)
+
+    def test_codex_rules_in_the_repository_fail_and_the_users_allow_rules_warn(self):
+        rules = self.root / '.codex/rules'
+        rules.mkdir(parents=True)
+        (rules / 'project.rules').write_text('prefix_rule(pattern=["curl"])\n')
+        level, detail = self.levels('sync')[0]
+        self.assertEqual(level, 'FAIL')
+        self.assertIn('.codex/rules/project.rules', detail)
+        with self.assertRaisesRegex(ValueError, 'outside Codex.s sandbox'):
+            sa.sync_pack(self.root)
+        (rules / 'project.rules').unlink()
+        self.assertEqual(self.levels('sync')[0][0], 'OK')
+        home = self.root / 'codex-home'
+        (home / 'rules').mkdir(parents=True)
+        with patch.dict(doctor.os.environ, {'CODEX_HOME': str(home)}):
+            self.assertFalse([detail for level, detail in self.levels('codex') if level == 'WARN' and 'rules' in detail])
+            (home / 'rules/default.rules').write_text(
+                'prefix_rule(pattern=["git", "status"], decision="forbidden")\n'
+                'prefix_rule(pattern=["curl", "-L"], decision="allow")\n'
+                'prefix_rule(\n  pattern = ["wget"],\n)\n'
+                'prefix_rule(pattern=["rm", "-rf"], decision="prompt")\n'
+                f'prefix_rule(pattern=["python3", "-c", "{"x" * 60}"], decision="allow")\n')
+            [warning] = [detail for level, detail in self.levels('codex') if level == 'WARN' and 'rules' in detail]
+        self.assertIn('3 rules in ~/.codex/rules allow a command', warning)
+        self.assertIn('curl -L; wget; python3 -c xxx', warning)
+        self.assertNotIn('git status', warning)
+        self.assertNotIn('rm -rf', warning)
+
+    def test_missing_claude_hooks_warn_instead_of_crashing(self):
+        # A project's own settings are both source and target here, so the wanted command must not come from them.
+        (self.root / '.claude').mkdir(exist_ok=True)
+        (self.root / '.claude/settings.json').write_text('{"hooks": {"PostToolUse": [{"hooks": [{"command": "make lint"}]}]}}')
+        gaps = [detail for level, detail in self.levels('integration') if level == 'WARN']
+        self.assertEqual(gaps, [
+            '.claude/settings.json: add a PostToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/sync_agents.py" --hook claude',
+            '.claude/settings.json: add a SessionStart hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/bootstrap_claude_memory.py" --hook',
+            '.claude/settings.json: add a PreToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/note_context.py" --hook',
+            '.claude/settings.json: add a PreToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/notify.py" --hook',
+            '.claude/settings.json: add a Notification hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/notify.py" --hook',
+            '.claude/settings.json: add a Stop hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/notify.py" --hook'])
+
+    def test_a_left_task_workflow_config_warns(self):
+        self.assertEqual(self.levels('task workflow'), [])
+        (self.root / 'config/task-workflow.json').write_text('{"enabled": true}')
+        [(level, detail)] = self.levels('task workflow')
+        self.assertEqual(level, 'WARN')
+        self.assertIn('delete it', detail)
+
+    def test_lock_version_mismatch_warns_and_bad_lock_fails(self):
+        lock = self.root / 'config/agent-pack.lock.json'
+        lock.write_text(json.dumps({'version': 1, 'pack_version': '1.1.0', 'files': {}, 'project_owned': {}}))
+        self.assertEqual(self.levels('lock'), [('WARN', 'lock records pack 1.1.0, config/agent-pack.version is 1.2.0')])
+        lock.write_text(json.dumps({'version': 2, 'files': {}}))
+        self.assertEqual(self.levels('lock')[0][0], 'FAIL')
+
+    def test_a_newer_pack_source_warns_and_names_its_security_releases(self):
+        source = Path(self.tmp.name) / 'pack-source'
+        (source / 'config').mkdir(parents=True)
+        (source / 'docs').mkdir()
+        (source / 'docs/agent-pack-changelog.md').write_text(
+            '# Changelog\n\n## [Unreleased]\n\n### Security\n\n- not released\n\n'
+            '## [1.10.0] - 2026-11-16\n\n### Security\n\n- a\n\n## [1.3.0] - 2026-11-15\n\n### Added\n\n- b\n\n'
+            '## [1.2.1] - 2026-11-14\n\n### Security\n\n- c\n\n## [1.2.0] - 2026-11-13\n\n### Security\n\n- d\n')
+        lock = self.root / 'config/agent-pack.lock.json'
+        def warnings(latest):
+            (source / 'config/agent-pack.version').write_text(latest + '\n')
+            lock.write_text(json.dumps({'version': 1, 'pack_version': '1.2.0', 'source': str(source), 'files': {},
+                                        'project_owned': {}}))
+            return [detail for level, detail in self.levels('lock') if level == 'WARN']
+        # 1.10.0 is newer than 1.3.0 by number, not by text; the installed 1.2.0's own fix is not named again.
+        self.assertEqual(warnings('1.10.0'), [
+            f'pack 1.2.0; the source {source} has 1.10.0 with security fixes (1.2.1, 1.10.0); preview the upgrade with '
+            f'python3 {source}/scripts/bootstrap.py --target {self.root} --upgrade --preview'])
+        self.assertIn(f'the source {source} has 1.3.0 with security fixes (1.2.1);', warnings('1.3.0')[0])
+        self.assertEqual(warnings('1.2.0'), [])
+        # The lock still names the source, but it is gone (another machine): nothing to compare with.
+        shutil.rmtree(source)
+        self.assertEqual([detail for level, detail in self.levels('lock') if level == 'WARN'], [])
+
+
+if __name__ == '__main__':
+    unittest.main()

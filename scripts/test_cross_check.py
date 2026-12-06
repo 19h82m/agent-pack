@@ -1,0 +1,991 @@
+"""Cross-check in rounds: names, settings, worktrees, rounds, the status block, limits, resume and check, with fake
+claude, codex and agy clients in a temporary Git repository."""
+import atexit
+import contextlib
+from datetime import datetime, timezone
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import bootstrap
+import cross_check as cc
+
+# Runs in these tests must not reach the real Fleet panel's folder; the stand-in goes when the tests end.
+os.environ['FLEET_HOME'] = tempfile.mkdtemp(prefix='fleet-')
+atexit.register(shutil.rmtree, os.environ['FLEET_HOME'], ignore_errors=True)
+
+FAKE = r'''#!PYTHON
+import json, sys
+from pathlib import Path
+here = Path(__file__).resolve().parent
+name = Path(sys.argv[0]).name
+if sys.argv[1:] == ['--version']:
+    print((here / 'version').read_text() if (here / 'version').exists() else f'{name} 9.9.9 (fake)'); sys.exit(0)
+if sys.argv[-1:] == ['--help']:
+    print('--permission-mode --allowedTools --output-format --model --effort --sandbox --ignore-rules --ignore-user-config '
+          '--ephemeral'); sys.exit(0)
+if sys.argv[1:] in (['auth', 'status'], ['login', 'status']):
+    logged_in = not (here / 'logged-out').exists()
+    if name == 'claude':
+        ends = (here / 'login-expires').read_text() if (here / 'login-expires').exists() else None
+        print(json.dumps({'loggedIn': logged_in, **({'loginExpiresAt': ends} if ends else {})}))
+        sys.exit(0 if logged_in else 1)
+    print('Logged in using ChatGPT' if logged_in else 'Not logged in'); sys.exit(0 if logged_in else 1)
+stdin = sys.stdin.read()
+import os
+with (here / 'calls.log').open('a') as log:
+    log.write(json.dumps({'name': name, 'argv': sys.argv[1:], 'cwd': os.getcwd(), 'stdin': stdin,
+                          'seen': sorted(p.name for p in Path.cwd().iterdir())}) + '\n')
+# One file per client: both run at the same time.
+steps = json.loads((here / f'behavior-{name}.json').read_text())
+# The last step repeats; the file is left alone then, so runs at once never read it half written.
+if len(steps) > 1:
+    step = steps.pop(0)
+    (here / f'behavior-{name}.json').write_text(json.dumps(steps))
+else:
+    step = steps[0]
+if step == 'limit':
+    print("You've hit your usage limit. Try again in 1 minute.", file=sys.stderr); sys.exit(1)
+if step == 'model':
+    print('ERROR: {"error":{"message":"The model is not supported","code":"model_not_found"}}', file=sys.stderr)
+    sys.exit(1)
+if step == 'fail':
+    print('boom', file=sys.stderr); sys.exit(2)
+if step == 'budget':
+    print(json.dumps({'type': 'result', 'subtype': 'error_max_budget_usd', 'is_error': True, 'result': None,
+                      'errors': ['Reached maximum budget ($1.5)']})); sys.exit(1)
+counts = {'ok': (1, 1, 0), 'agree': ([], [], ['C-04'])}.get(step)
+text = f'# {name} answer ({step})\n'
+if counts:
+    text += '```cross-check-status\n' + json.dumps(dict(zip(('open', 'new', 'decisions'), counts))) + '\n```\n'
+if name == 'agy':
+    rule = json.loads(sys.argv[sys.argv.index('--settings') + 1])['permissions']['allow'][0]
+    if step == 'write':
+        (Path(rule[len('read_file('):-1]) / 'written.txt').write_text('x')
+    for index, state in ((1, 'ACTIVE'), (1, 'DONE'), (2, 'ACTIVE')):
+        print(json.dumps({'event': 'step_update', 'step_update': {'step_index': index, 'state': state, 'step_type': 'tool'}}))
+    result = {'status': 'SUCCESS', 'response': text, 'num_turns': 1,
+              'usage': {'input_tokens': 900, 'output_tokens': 60, 'cache_read_tokens': 300, 'total_tokens': 960}}
+    if step == 'denied':
+        result.update(response='', denied_actions=[{'action': 'read_file'}])
+    if step == 'error':
+        result.update(status='ERROR', response='', error='the request failed')
+    print(json.dumps({'event': 'result', 'result': result}))
+elif '-o' in sys.argv and '--json' in sys.argv:
+    for command in ('ls', 'pwd'):
+        print(json.dumps({'type': 'item.started', 'item': {'type': 'command_execution', 'command': command}}))
+    print(json.dumps({'type': 'turn.completed', 'usage': {'input_tokens': 1200, 'cached_input_tokens': 1000,
+                                                          'cache_write_input_tokens': 100, 'output_tokens': 34,
+                                                          'reasoning_output_tokens': 10}}))
+    print('tokens used\n234', file=sys.stderr)
+    Path(sys.argv[sys.argv.index('-o') + 1]).write_text(text)
+elif '-o' in sys.argv:
+    print('exec\n/bin/bash -lc ls\nexec\n/bin/bash -lc pwd\ntokens used\n1,234', file=sys.stderr)
+    Path(sys.argv[sys.argv.index('-o') + 1]).write_text(text)
+elif 'json' in sys.argv:
+    print(json.dumps({'type': 'result', 'result': text, 'num_turns': 3, 'total_cost_usd': 0.25,
+                      'usage': {'input_tokens': 100, 'output_tokens': 20, 'cache_read_input_tokens': 400}}))
+else:
+    print(text)
+'''
+
+
+def git(repo, *args):
+    return subprocess.run(['git', '-C', str(repo), '-c', 'user.name=T', '-c', 'user.email=t@example.com', *args],
+                          check=True, capture_output=True, text=True).stdout.strip()
+
+
+class CrossCheckTestCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.repo = base / 'proj'
+        self.repo.mkdir()
+        git(self.repo, 'init', '-q', '-b', 'main')
+        (self.repo / 'app.py').write_text('print(1)\n')
+        (self.repo / '.gitignore').write_text('reports/cross-check/*/*\n!reports/cross-check/*/final-result.md\n')
+        git(self.repo, 'add', '-A')
+        git(self.repo, 'commit', '-q', '-m', 'first')
+        self.sha = git(self.repo, 'rev-parse', 'HEAD')
+        self.bin = base / 'bin'
+        self.bin.mkdir()
+        for name in ('claude', 'codex', 'agy'):
+            path = self.bin / name
+            path.write_text(FAKE.replace('PYTHON', sys.executable))
+            path.chmod(0o755)
+        self.behave()
+        # Only the fakes, Git and Python: a real claude or codex on PATH must not answer.
+        tools = {str(Path(sys.executable).parent), str(Path(subprocess.run(['which', 'git'], capture_output=True,
+                                                                              text=True).stdout.strip()).parent)}
+        self.env = patch.dict(os.environ, {'PATH': ':'.join([str(self.bin), *sorted(tools)])})
+        self.env.start()
+        self.config = json.loads((cc.ROOT / 'templates/cross-check.json').read_text())
+        self.config.update(env_allowlist=['PATH', 'HOME'], timeout_seconds=60)
+        self.slept = []
+
+    def tearDown(self):
+        self.env.stop()
+        self.tmp.cleanup()
+
+    def behave(self, **steps):
+        for name in ('claude', 'codex', 'agy'):
+            (self.bin / f'behavior-{name}.json').write_text(json.dumps(steps.get(name, ['ok'])))
+
+    def calls(self, name=None):
+        path = self.bin / 'calls.log'
+        found = [json.loads(line) for line in path.read_text().splitlines()] if path.is_file() else []
+        return [c for c in found if name is None or c['name'] == name]
+
+    def start(self, task='Провери импортите', **kwargs):
+        kwargs.setdefault('now', datetime(2026, 11, 11, 15, 30))
+        with contextlib.redirect_stdout(io.StringIO()):
+            return cc.start(self.repo, self.config, task, sleep=self.slept.append, **kwargs)
+
+    def base(self):
+        return cc.worktrees_dir(self.repo, self.config)
+
+
+class NameTests(unittest.TestCase):
+    def test_slug_transliterates_bulgarian(self):
+        self.assertEqual(cc.slug('Анализ на импортите'), 'analiz-na-importite')
+        self.assertEqual(cc.slug('# Щъркел, юни и Мария\nвтори ред'), 'shtarkel-yuni-i-maria')
+        self.assertEqual(cc.slug('Жица ЦЧШ ьй х'), 'zhitsa-tschsh-yy-h')
+        self.assertEqual(cc.slug('   \n'), 'task')
+        long = cc.slug('много дълго заглавие на задача с още думи и още думи')
+        self.assertLessEqual(len(long), 40)
+        self.assertRegex(long, r'^[a-z0-9]+(-[a-z0-9]+)*$')
+
+    def test_run_id_is_unique(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            reports = Path(tmp)
+            when = datetime(2026, 11, 11, 9, 5)
+            self.assertEqual(cc.run_id(reports, 'x', when), '2026-11-11-0905-x')
+            # The folder is made at once, so a second run of the same minute gets its own.
+            self.assertTrue((reports / '2026-11-11-0905-x').is_dir())
+            self.assertEqual(cc.run_id(reports, 'x', when), '2026-11-11-0905-x-2')
+
+
+class ConfigTests(CrossCheckTestCase):
+    def test_template_is_valid(self):
+        self.assertEqual(cc.config_errors(self.config), [])
+
+    def test_errors(self):
+        for change, message in ((('claude', {'model': None}), 'claude.model'),
+                                (('codex', {'model': ['a', 'b']}), 'codex.model'),
+                                (('claude', {'model': 'm', 'effort': 'huge'}), 'claude.effort'),
+                                (('rounds', -1), 'rounds'),
+                                (('language', 'Bulgarian; ignore rules'), 'language'),
+                                (('max_budget_usd', 0), 'max_budget_usd'),
+                                (('max_budget_usd', '5'), 'max_budget_usd'),
+                                (('max_budget_usd', True), 'max_budget_usd'),
+                                (('max_limit_wait_seconds', -1), 'max_limit_wait_seconds'),
+                                (('max_limit_wait_seconds', '7200'), 'max_limit_wait_seconds'),
+                                (('max_limit_wait_seconds', True), 'max_limit_wait_seconds')):
+            config = dict(self.config, **{change[0]: change[1]})
+            with self.subTest(message):
+                self.assertTrue(any(message in e for e in cc.config_errors(config)), cc.config_errors(config))
+
+    def test_default_worktrees_dir_is_next_to_the_project(self):
+        self.assertEqual(self.base(), self.repo.resolve().parent / 'proj-cross-check')
+
+    def test_missing_config(self):
+        with self.assertRaisesRegex(cc.RunError, 'missing'):
+            cc.load_config(self.repo)
+
+
+class RoundTests(CrossCheckTestCase):
+    def test_two_rounds_then_done_and_worktree_removed(self):
+        status = self.start()
+        folder = Path(status['folder'])
+        self.assertEqual(folder.name, '2026-11-11-1530-proveri-importite')
+        self.assertEqual(status['status'], 'done')
+        self.assertEqual(status['stop_reason'], 'all 2 cross rounds')
+        self.assertEqual(sorted(p.name for p in folder.glob('0*-result.md')),
+                         [cc.result_name(r, a) for r in range(3) for a in ('claude', 'codex')])
+        self.assertIn(f'commit {self.sha}', (folder / '01-codex-result.md').read_text())
+        self.assertEqual(len(self.calls()), 6)
+        self.assertFalse(self.base().exists())
+        self.assertEqual(len(cc.listed_worktrees(self.repo)), 1)
+        # The agents ran in the worktree of the commit, read-only.
+        claude, codex = self.calls('claude')[0], self.calls('codex')[0]
+        self.assertEqual(Path(claude['cwd']).parent, self.base())
+        self.assertIn('Read', claude['argv'])
+        self.assertNotIn('Bash', ' '.join(claude['argv']))
+        self.assertEqual(claude['argv'][claude['argv'].index('--model') + 1], 'claude-opus-5-5')
+        self.assertIn('read-only', codex['argv'])
+        self.assertEqual(codex['argv'][codex['argv'].index('-m') + 1], 'gpt-6.2-sol')
+        self.assertIn('model_reasoning_effort=medium', codex['argv'])
+        self.assertEqual(claude['argv'][claude['argv'].index('--effort') + 1], 'medium')
+        # Only final-result.md would be kept in Git.
+        self.assertEqual(git(self.repo, 'status', '--porcelain'), '')
+
+    def test_round_prompts_carry_both_answers_as_data(self):
+        self.start()
+        round1 = self.calls('claude')[1]['stdin']
+        self.assertIn('<your-previous-answer>\n<!-- cross-check', round1)
+        self.assertIn('# claude answer', round1)
+        self.assertIn('<other-answer agent="Codex">', round1)
+        self.assertIn('# codex answer', round1)
+        self.assertIn('Провери импортите', self.calls('codex')[0]['stdin'])
+        self.assertIn('C-01', self.calls('claude')[0]['stdin'])
+        self.assertIn('X-01', self.calls('codex')[0]['stdin'])
+        # The results are in English unless language names another, whatever the task's language.
+        self.assertIn('Write in English.', self.calls('codex')[0]['stdin'])
+
+    def test_early_stop_when_both_agree(self):
+        self.behave(claude=['ok', 'agree'], codex=['ok', 'agree'])
+        status = self.start()
+        self.assertEqual(status['stop_reason'], 'no dispute after round 1')
+        self.assertEqual(status['completed_round'], 1)
+        self.assertEqual(len(self.calls()), 4)
+
+    def test_one_side_agreeing_does_not_stop(self):
+        self.behave(claude=['ok', 'agree'], codex=['ok'])
+        self.assertEqual(self.start()['completed_round'], 2)
+
+    def test_rounds_zero_and_more(self):
+        self.assertEqual(self.start(max_rounds=0)['stop_reason'], 'round 0 only')
+        self.assertEqual(len(self.calls()), 2)
+        status = self.start(max_rounds=3)
+        self.assertEqual(status['completed_round'], 3)
+        self.assertTrue(status['folder'].endswith('-proveri-importite-2'))
+
+    def test_missing_block_gets_one_more_run_then_fails(self):
+        self.behave(claude=['noblock', 'ok'], codex=['ok'])
+        self.assertEqual(self.start(max_rounds=0)['status'], 'done')
+        self.assertIn('without a valid cross-check-status block', self.calls('claude')[1]['stdin'])
+        self.behave(claude=['noblock'], codex=['ok'])
+        status = self.start(max_rounds=0)
+        self.assertEqual(status['status'], 'failed')
+        self.assertIn('no cross-check-status block twice', status['error'])
+        self.assertFalse(self.base().exists())
+
+    def test_claude_gets_only_read_tools_and_the_budget(self):
+        self.start(max_rounds=0)
+        argv = self.calls('claude')[0]['argv']
+        self.assertEqual(argv[argv.index('--tools') + 1], 'Read,Glob,Grep')
+        self.assertIn('--strict-mcp-config', argv)
+        self.assertNotIn('--max-budget-usd', argv)
+        self.assertNotIn('--tools', self.calls('codex')[0]['argv'])
+        self.config['max_budget_usd'] = 1.5
+        self.behave(claude=['ok', 'budget'], codex=['ok'])
+        status = self.start(max_rounds=1)
+        argv = self.calls('claude')[-1]['argv']
+        self.assertEqual(argv[argv.index('--max-budget-usd') + 1], '1.5')
+        self.assertEqual(status['status'], 'failed')
+        self.assertIn('claude, round 1: reached max_budget_usd ($1.5)', status['error'])
+
+    def test_limit_waits_then_continues(self):
+        self.behave(claude=['limit', 'ok'], codex=['ok'])
+        status = self.start(max_rounds=0)
+        self.assertEqual(status['status'], 'done')
+        self.assertEqual(self.slept, [120])
+        self.assertEqual(status.get('waiting'), {})
+
+    def test_a_limit_that_resets_past_the_cap_fails_the_run_for_resume(self):
+        self.assertEqual(self.config['max_limit_wait_seconds'], 7200)
+        # The fake's limit resets in a minute: a wait of 120 s each time; the second would pass the cap of 200 s.
+        self.config['max_limit_wait_seconds'] = 200
+        self.behave(claude=['limit', 'limit', 'ok'], codex=['ok'])
+        status = self.start(max_rounds=0)
+        self.assertEqual(status['status'], 'failed')
+        self.assertEqual(self.slept, [120])
+        self.assertIn('claude, round 0: its usage limit resets at', status['error'])
+        self.assertIn('would pass max_limit_wait_seconds (200) of config/cross-check.json', status['error'])
+        self.assertIn(f"run resume {status['run']} after the reset", status['error'])
+        self.assertEqual(status.get('waiting'), {})
+        # A project file from before the setting waits as before, up to the default.
+        del self.config['max_limit_wait_seconds']
+        self.assertEqual(cc.config_errors(self.config), [])
+        self.behave(claude=['limit', 'ok'], codex=['ok'])
+        self.assertEqual(self.start(max_rounds=0)['status'], 'done')
+
+    def test_effort_of_the_run_for_both_agents(self):
+        status = self.start(max_rounds=0, efforts={'claude': 'xhigh', 'codex': 'xhigh'})
+        claude, codex = self.calls('claude')[0], self.calls('codex')[0]
+        self.assertEqual(claude['argv'][claude['argv'].index('--effort') + 1], 'xhigh')
+        self.assertIn('model_reasoning_effort=xhigh', codex['argv'])
+        self.assertEqual(cc.read_status(Path(status['folder']))['claude']['effort'], 'xhigh')
+        self.assertIn('effort xhigh', (Path(status['folder']) / '00-codex-result.md').read_text())
+
+    def test_each_agent_gets_its_own_effort(self):
+        status = self.start(max_rounds=0, efforts={'claude': 'max', 'codex': 'low'})
+        claude, codex = self.calls('claude')[0], self.calls('codex')[0]
+        self.assertEqual(claude['argv'][claude['argv'].index('--effort') + 1], 'max')
+        self.assertIn('model_reasoning_effort=low', codex['argv'])
+        # An agent left out keeps the settings' effort.
+        status = self.start(max_rounds=0, efforts={'claude': None, 'codex': 'high'})
+        self.assertEqual(cc.read_status(Path(status['folder']))['claude']['effort'], 'medium')
+        self.assertEqual(cc.read_status(Path(status['folder']))['codex']['effort'], 'high')
+
+    def test_an_effort_a_client_does_not_take_is_refused_before_the_run(self):
+        for effort in ('huge', 'max', 'minimal'):
+            with self.assertRaisesRegex(cc.RunError, 'effort'):
+                self.start(efforts={'claude': effort, 'codex': effort})
+        # Each agent's effort is checked against its own client: Claude Code takes max, Codex does not.
+        with self.assertRaisesRegex(cc.RunError, '^codex effort'):
+            self.start(efforts={'claude': 'max', 'codex': 'max'})
+        self.assertFalse(cc.reports_dir(self.repo, self.config).exists())
+        self.assertEqual(self.calls(), [])
+
+    def test_refused_model_fails_without_fallback_and_resume_continues(self):
+        self.behave(claude=['ok', 'model', 'ok'], codex=['ok'])
+        status = self.start(efforts={'claude': 'xhigh', 'codex': 'xhigh'})
+        self.assertEqual(status['status'], 'failed')
+        self.assertIn('claude, round 1', status['error'])
+        self.assertEqual(status['completed_round'], 0)
+        self.assertFalse(self.base().exists())
+        models = {c['argv'][c['argv'].index('--model') + 1] for c in self.calls('claude')}
+        self.assertEqual(models, {'claude-opus-5-5'})
+        self.assertFalse((Path(status['folder']) / '01-codex-result.md').exists())
+        before = len(self.calls())
+        status = cc.resume(self.repo, self.config, status['run'], sleep=self.slept.append)
+        self.assertEqual((status['status'], status['completed_round']), ('done', 2))
+        self.assertEqual(len(self.calls()) - before, 4)
+        # The resumed rounds keep the run's effort, not the settings' high.
+        self.assertEqual({c['argv'][c['argv'].index('--effort') + 1] for c in self.calls('claude')}, {'xhigh'})
+        self.assertFalse(self.base().exists())
+
+    def test_resume_refuses_a_live_run(self):
+        status = self.start(max_rounds=0)
+        self.assertIsNone(cc.read_status(Path(status['folder']))['pid'])
+        cc.write_status(Path(status['folder']), {**status, 'status': 'running', 'pid': os.getpid()})
+        with self.assertRaisesRegex(cc.RunError, 'still running'):
+            cc.resume(self.repo, self.config, status['run'])
+
+    def test_a_reused_pid_is_not_the_run(self):
+        status = self.start(max_rounds=0)
+        self.assertIsNone(cc.read_status(Path(status['folder']))['pid_started'])
+        started = cc.process_started(os.getpid())
+        self.assertIsInstance(started, int)
+        running = {**status, 'status': 'running', 'pid': os.getpid()}
+        self.assertTrue(cc.alive({**running, 'pid_started': started}))
+        # status.json from before the start time was kept, or a system without /proc: the pid alone decides.
+        self.assertTrue(cc.alive({**running, 'pid_started': None}))
+        # Another process got the run's pid after it ended (a reboot, a crash).
+        cc.write_status(Path(status['folder']), {**running, 'pid_started': started - 1})
+        self.assertEqual(cc.resume(self.repo, self.config, status['run'])['status'], 'done')
+        self.assertIsNone(cc.read_status(Path(status['folder']))['pid_started'])
+
+    def test_two_runs_at_once_keep_apart(self):
+        from concurrent.futures import ThreadPoolExecutor
+        when = datetime(2026, 11, 11, 15, 30)
+        with contextlib.redirect_stdout(io.StringIO()), ThreadPoolExecutor(2) as pool:
+            done = list(pool.map(lambda _: cc.start(self.repo, self.config, 'Провери импортите', max_rounds=0,
+                                                    now=when, sleep=self.slept.append), range(2)))
+        self.assertEqual({s['status'] for s in done}, {'done'})
+        self.assertEqual(sorted(s['run'] for s in done), ['2026-11-11-1530-proveri-importite',
+                                                          '2026-11-11-1530-proveri-importite-2'])
+        self.assertFalse(self.base().exists())
+
+    def test_interruption_removes_the_worktree(self):
+        with patch.object(cc.Runner, 'run', side_effect=KeyboardInterrupt):
+            status = self.start()
+        self.assertEqual(status['status'], 'interrupted')
+        self.assertFalse(self.base().exists())
+        self.assertEqual(cc.read_status(Path(status['folder']))['status'], 'interrupted')
+
+
+class ChangesTests(CrossCheckTestCase):
+    def test_uncommitted_changes_only_with_the_flag(self):
+        (self.repo / 'app.py').write_text('print(2)\n')
+        (self.repo / 'new.py').write_text('x = 1\n')
+        status = self.start(max_rounds=0)
+        self.assertTrue(any('--with-changes' in w for w in status['warnings']))
+        self.assertTrue(any('untracked' in w for w in status['warnings']))
+        self.assertNotIn('changes.patch', os.listdir(status['folder']))
+        status = self.start(max_rounds=0, with_changes=True)
+        self.assertTrue(status['with_changes'])
+        patch_text = (Path(status['folder']) / 'changes.patch').read_text()
+        self.assertIn('+print(2)', patch_text)
+        self.assertNotIn('new.py', patch_text)
+        seen = self.calls('claude')[-1]['seen']
+        self.assertIn('app.py', seen)
+        self.assertNotIn('new.py', seen)
+
+    def test_a_patch_may_end_with_an_empty_line(self):
+        (self.repo / 'app.py').write_text('a\nb\n\n')
+        git(self.repo, 'commit', '-qam', 'second')
+        (self.repo / 'app.py').write_text('a2\nb\n\n')
+        self.assertEqual(self.start(max_rounds=0, with_changes=True)['status'], 'done')
+
+    def test_a_patch_that_does_not_apply_leaves_no_worktree(self):
+        bad = Path(self.tmp.name) / 'bad.patch'
+        bad.write_text('not a patch\n')
+        with self.assertRaises(cc.RunError):
+            cc.add_worktree(self.repo, self.base(), 'r', self.sha, bad)
+        self.assertEqual(len(cc.listed_worktrees(self.repo)), 1)
+        self.assertFalse(self.base().exists())
+
+    def test_worktree_has_the_change(self):
+        (self.repo / 'app.py').write_text('print(2)\n')
+        base = self.base()
+        path = cc.add_worktree(self.repo, base, 'r', self.sha)
+        self.assertEqual((path / 'app.py').read_text(), 'print(1)\n')
+        cc.remove_worktree(self.repo, base, path)
+        patch_file = Path(self.tmp.name) / 'p.patch'
+        patch_file.write_text(git(self.repo, 'diff', 'HEAD', '--binary') + '\n')
+        path = cc.add_worktree(self.repo, base, 'r', self.sha, patch_file)
+        self.assertEqual((path / 'app.py').read_text(), 'print(2)\n')
+        cc.remove_worktree(self.repo, base, path)
+        self.assertFalse(base.exists())
+
+
+class WorktreeTests(CrossCheckTestCase):
+    def test_refuses_outside_its_folder(self):
+        with self.assertRaisesRegex(cc.RunError, 'outside'):
+            cc.remove_worktree(self.repo, self.base(), Path(self.tmp.name) / 'elsewhere' / 'r')
+
+    def test_clean_leaves_a_live_run(self):
+        base, reports = self.base(), cc.reports_dir(self.repo, self.config)
+        for run, pid in (('live', os.getpid()), ('dead', None)):
+            (reports / run).mkdir(parents=True)
+            cc.write_status(reports / run, {'run': run, 'status': 'running', 'pid': pid})
+            cc.add_worktree(self.repo, base, run, self.sha)
+        self.assertEqual([p.name for p in cc.clean(self.repo, self.config)], ['dead'])
+        self.assertTrue((base / 'live').is_dir())
+
+    def test_clean_removes_leftovers_only(self):
+        base = self.base()
+        cc.add_worktree(self.repo, base, 'a', self.sha)
+        other = Path(self.tmp.name) / 'other'
+        git(self.repo, 'worktree', 'add', '-q', '--detach', str(other), self.sha)
+        self.assertEqual([p.name for p in cc.clean(self.repo, self.config)], ['a'])
+        self.assertIn(other.resolve(), [p.resolve() for p in cc.listed_worktrees(self.repo)])
+
+    def test_removal_leaves_a_half_made_worktree_of_another_run(self):
+        # `git worktree add` makes .git/worktrees/<name> before its gitdir and locked files; a prune then removed it.
+        half = self.repo / '.git/worktrees/being-added'
+        half.mkdir(parents=True)
+        path = cc.add_worktree(self.repo, self.base(), 'r', self.sha)
+        cc.remove_worktree(self.repo, self.base(), path)
+        self.assertTrue(half.is_dir())
+        self.assertFalse(self.base().exists())
+
+    def test_a_folder_removed_by_hand_is_still_removed_from_the_list(self):
+        path = cc.add_worktree(self.repo, self.base(), 'r', self.sha)
+        shutil.rmtree(path)
+        cc.remove_worktree(self.repo, self.base(), path)
+        self.assertEqual(len(cc.listed_worktrees(self.repo)), 1)
+
+    def test_worktree_changes_wait_for_the_other_run(self):
+        import threading
+        held, release = threading.Event(), threading.Event()
+
+        def other_run():
+            with cc.worktree_lock(self.repo):
+                held.set()
+                release.wait(10)
+
+        thread = threading.Thread(target=other_run)
+        thread.start()
+        held.wait(10)
+        try:
+            with patch.object(cc, 'WORKTREE_LOCK_WAIT', 0.2), self.assertRaisesRegex(cc.RunError, 'stayed locked'):
+                cc.add_worktree(self.repo, self.base(), 'r', self.sha)
+        finally:
+            release.set()
+            thread.join()
+        self.assertEqual(len(cc.listed_worktrees(self.repo)), 1)
+        cc.remove_worktree(self.repo, self.base(), cc.add_worktree(self.repo, self.base(), 'r', self.sha))
+
+
+class StatusTests(CrossCheckTestCase):
+    def test_block(self):
+        self.assertEqual(cc.parse_block('x\n```cross-check-status\n{"open": 0, "new": 2, "decisions": 1}\n```')[0],
+                         {'open': 0, 'new': 2, 'decisions': 1})
+        self.assertIsNone(cc.parse_block('no block')[0])
+        self.assertIsNone(cc.parse_block('```cross-check-status\n{"open": -1, "new": 0, "decisions": 0}\n```')[0])
+        self.assertIsNone(cc.parse_block('```cross-check-status\nnot json\n```')[0])
+        self.assertEqual(cc.parse_block('```cross-check-status\n{"open": ["C-02"], "new": [], "decisions": ["C-04", "X-1"]}'
+                                        '\n```')[0],
+                         {'open': 1, 'new': 0, 'decisions': 2,
+                          'ids': {'open': ['C-02'], 'new': [], 'decisions': ['C-04', 'X-1']}})
+        self.assertIsNone(cc.parse_block('```cross-check-status\n{"open": [1], "new": 0, "decisions": 0}\n```')[0])
+
+    def test_summary_and_find(self):
+        status = self.start(max_rounds=0)
+        found = cc.find_run(self.repo, self.config)
+        self.assertEqual(found.name, status['run'])
+        text = cc.summary(cc.read_status(found))
+        self.assertIn('finished: round 0 and 0 of 0 cross rounds', text)
+        self.assertIn('00-codex-result.md', text)
+
+    def test_usage_of_each_agent_per_round(self):
+        # Claude Code's answer comes from its JSON result; a run that waited for a limit counts in its round.
+        self.behave(claude=['limit', 'ok'], codex=['ok'])
+        status = self.start(max_rounds=1)
+        folder = Path(status['folder'])
+        self.assertIn('--output-format json', ' '.join(self.calls('claude')[0]['argv']))
+        self.assertIn('--json', self.calls('codex')[0]['argv'])
+        self.assertTrue((folder / '00-claude-result.md').read_text().endswith('# claude answer (ok)\n'
+                                                                              '```cross-check-status\n'
+                                                                              '{"open": 1, "new": 1, "decisions": 0}\n'
+                                                                              '```\n'))
+        usage = cc.read_status(folder)['usage']
+        self.assertEqual(sorted(usage), ['0', '1'])
+        claude, codex = usage['0']['claude'], usage['0']['codex']
+        self.assertEqual((claude['runs'], claude['tokens'], claude['cost_usd'], claude['steps']), (2, 520, 0.25, 3))
+        self.assertEqual((codex['runs'], codex['tokens'], codex['cost_usd'], codex['steps']), (1, 1234, None, 2))
+        self.assertGreaterEqual(claude['seconds'], 0)
+        text = cc.summary(cc.read_status(folder))
+        self.assertRegex(text, r'usage round 0: claude \d+s, 520 tokens, \$0\.25, 3 steps, 2 runs; '
+                               r'codex \d+s, 1,234 tokens, 2 steps')
+        self.assertRegex(text, r'\| Claude Code \| claude-opus-5-5 \| medium \| \d+s \| 1,040 \| \$0\.50 \| 6 \|')
+        self.assertRegex(text, r'\| Codex \| gpt-6\.2-sol \| medium \| \d+s \| 2,468 \| — \| 4 \|')
+        self.assertRegex(text, r'run time: \d+s, rounds 0-1; from start to end \d+s')
+        self.assertIn('Claude Code waited 2m 00s for its usage limit', text)
+        # Tokens by kind per run: Claude Code 100 input, 400 cache read, 20 output; Codex's --json 1,200 input of which
+        # 1,000 cached and 100 written to the cache, and 34 output, counted like Claude Code's (stderr's "tokens used"
+        # leaves out the cache).
+        self.assertIn('Claude Code tokens: 200 input, 800 cache read, 40 output', text)
+        self.assertIn('Codex tokens: 200 input, 2,000 cache read, 200 cache write, 68 output', text)
+        self.assertIn('| 0 | 1 / 1 / 0 | 1 / 1 / 0 |', text)
+        self.assertIn('| 1 | 1 / 1 / 0 | 1 / 1 / 0 |', text)
+        self.assertNotIn('code moved', text)
+        (self.repo / 'app.py').write_text('print(2)\n')
+        git(self.repo, 'commit', '-q', '-am', 'second')
+        self.assertIn('code moved: HEAD ', cc.summary(cc.read_status(folder)))
+        self.assertIn('is 1 commit after the checked commit; changed: app.py', cc.summary(cc.read_status(folder)))
+        git(self.repo, 'checkout', '-q', '--orphan', 'other')
+        git(self.repo, 'commit', '-q', '-m', 'unrelated')
+        self.assertIn('does not descend from the checked commit', cc.summary(cc.read_status(folder)))
+
+    def test_usage_table_waits_for_a_round_and_takes_the_slower_agent(self):
+        self.assertEqual(cc.usage_table({'usage': {}}), [])
+        status = {'claude': {'model': 'm', 'effort': None}, 'codex': {'model': 'x', 'effort': 'low'},
+                  'usage': {'0': {'claude': {'seconds': 70, 'tokens': None, 'cost_usd': None, 'steps': None},
+                                  'codex': {'seconds': 20, 'tokens': 5, 'cost_usd': None, 'steps': 1}}}}
+        self.assertEqual(cc.usage_table(status)[2:], ['| Claude Code | m | default | 1m 10s | — | — | — |',
+                                                      '| Codex | x | low | 20s | 5 | — | 1 |', 'run time: 1m 10s, round 0'])
+
+    def test_describe_and_combine(self):
+        self.assertEqual(cc.describe({'seconds': 125.4, 'tokens': None, 'steps': 0, 'runs': 1}), '2m 05s, 0 steps')
+        self.assertEqual(cc.combine({'tokens': None, 'seconds': 1.5}, {'tokens': 7, 'seconds': 2}),
+                         {'tokens': 7, 'seconds': 3.5})
+
+
+class CheckTests(CrossCheckTestCase):
+    def test_check_names_what_is_missing(self):
+        (self.repo / 'config').mkdir()
+        (self.repo / cc.CONFIG).write_text(json.dumps(self.config))
+        self.assertEqual(cc.check(self.repo), [])
+        (self.bin / 'codex').unlink()
+        self.assertEqual(cc.check(self.repo), ['codex is not installed or not on PATH'])
+        (self.bin / 'logged-out').write_text('')
+        self.assertIn('claude is not logged in', cc.check(self.repo))
+        (self.repo / cc.CONFIG).unlink()
+        self.assertTrue(any('missing' in p for p in cc.check(self.repo)))
+
+
+    def test_login_warning_when_the_sign_in_ends_before_a_run_could(self):
+        self.config.update(rounds=2, timeout_seconds=3600)
+        now = datetime(2026, 11, 20, 12, 0, tzinfo=timezone.utc)
+        self.assertIsNone(cc.login_warning(self.repo, self.config, now))
+        (self.bin / 'login-expires').write_text('2026-11-20T14:30:00.000Z')
+        self.assertIn("Claude Code's sign-in ends at", cc.login_warning(self.repo, self.config, now))
+        self.assertIsNone(cc.login_warning(self.repo, self.config, datetime(2026, 11, 20, 11, 0, tzinfo=timezone.utc)))
+
+
+class CheckOutputTests(unittest.TestCase):
+    def test_ready_names_the_rounds_models_and_effort(self):
+        out = io.StringIO()
+        with patch.object(cc, 'check', return_value=[]), patch.object(cc, 'login_warning', return_value=None), \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(cc.main(['check']), 0)
+        config = cc.load_config(cc.ROOT)
+        lines = out.getvalue().splitlines()
+        self.assertEqual(lines[:2], ['full mode: ready', f"rounds: {config['rounds']}"])
+        self.assertEqual(lines[2], f"claude: Claude Code, model {config['claude']['model']}, effort "
+                                   f"{config['claude'].get('effort') or 'default'}")
+        second = cc.pair(config)[1]
+        self.assertTrue(lines[3].startswith(f'{second}: {cc.NAMES[second]}, model '))
+
+
+class SecondAgentTests(CrossCheckTestCase):
+    def setUp(self):
+        super().setUp()
+        self.config['second'] = 'antigravity'
+
+    def test_the_run_starts_apart_from_the_worktree_and_only_reads_it(self):
+        status = self.start(max_rounds=1)
+        self.assertEqual((status['status'], status['agents']), ('done', ['claude', 'antigravity']))
+        self.assertNotIn('codex', status)
+        folder = Path(status['folder'])
+        self.assertIn('# agy answer (ok)', (folder / '01-antigravity-result.md').read_text())
+        self.assertEqual(self.calls('codex'), [])
+        worktree = str(self.base() / status['run'])
+        call, again = self.calls('agy')
+        # The folder it starts in holds nothing of the project, whose hooks and MCP servers agy would run.
+        self.assertFalse(Path(call['cwd']).is_relative_to(worktree))
+        self.assertEqual(call['seen'], ['.agents'])
+        self.assertEqual(self.calls('claude')[0]['cwd'], worktree)
+        settings = json.loads(call['argv'][call['argv'].index('--settings') + 1])
+        self.assertEqual(settings['permissions']['allow'], [f'read_file({worktree})'])
+        message = json.loads(call['stdin'])
+        text = message['message']['content']
+        self.assertEqual(message['event'], 'user')
+        self.assertIn('between Claude Code and Antigravity', text)
+        self.assertIn(f'The folder {worktree} is a worktree', text)
+        self.assertIn('<files>\n.gitignore\napp.py\n</files>', text)
+        self.assertIn('A-01', text)
+        self.assertIn('# claude answer (ok)', json.loads(again['stdin'])['message']['content'])
+        self.assertIn('Your working folder is a worktree', self.calls('claude')[0]['stdin'])
+        for prompt in (text, self.calls('claude')[0]['stdin']):
+            self.assertNotIn('{{', prompt)
+        self.assertEqual(status['usage']['0']['antigravity'] | {'seconds': 0}, {
+            'runs': 1, 'seconds': 0, 'tokens': 1260, 'cost_usd': None, 'steps': 2, 'input_tokens': 900,
+            'cache_read_tokens': 300, 'output_tokens': 60})
+        text = cc.summary(status)
+        self.assertIn('| Antigravity | gemini-4-neon | medium |', text)
+        self.assertIn('Antigravity open / new / decisions', text)
+        self.assertIn('01-antigravity-result.md', text)
+        self.assertNotIn('Codex', text)
+
+    def test_a_changed_worktree_fails_the_run(self):
+        self.behave(agy=['write'])
+        status = self.start(max_rounds=0)
+        self.assertEqual(status['status'], 'failed')
+        self.assertIn('antigravity, round 0: the worktree changed during its run (written.txt);', status['error'])
+        self.assertFalse((Path(status['folder']) / '00-antigravity-result.md').exists())
+        self.assertFalse(self.base().exists())
+
+    def test_a_write_to_a_changed_or_new_file_is_seen(self):
+        (self.repo / 'app.py').write_text('print(2)\n')
+        (self.repo / 'new.py').write_text('x\n')
+        git(self.repo, 'add', 'new.py')
+        change = Path(self.tmp.name) / 'changes.patch'
+        change.write_text(git(self.repo, 'diff', 'HEAD', '--binary') + '\n')
+        path = cc.add_worktree(self.repo, self.base(), 'r', self.sha, change)
+        before = cc.tree_state(path)
+        for name in ('app.py', 'new.py'):
+            (path / name).write_text('changed\n')
+            self.assertNotEqual(cc.tree_state(path), before, name)
+            before = cc.tree_state(path)
+        cc.remove_worktree(self.repo, self.base(), path)
+
+    def test_tree_state_names_every_kind_of_change(self):
+        (self.repo / 'gone.py').write_text('x\n')
+        (self.repo / 'link').symlink_to('app.py')
+        git(self.repo, 'add', '-A')
+        git(self.repo, 'commit', '-qm', 'second')
+        path = cc.add_worktree(self.repo, self.base(), 'r', git(self.repo, 'rev-parse', 'HEAD'))
+        self.assertEqual(cc.tree_state(path), {})
+        (path / 'gone.py').unlink()
+        (path / 'app.py').chmod(0o755)
+        (path / 'link').unlink()
+        (path / 'link').symlink_to('other')
+        (path / 'нов.py').write_text('x\n')
+        (path / 'reports/cross-check/r').mkdir(parents=True)
+        (path / 'reports/cross-check/r/ignored.md').write_text('x\n')
+        self.assertEqual(set(cc.tree_state(path)), {'gone.py', 'app.py', 'link', 'нов.py', 'reports/cross-check/r/ignored.md'})
+        cc.remove_worktree(self.repo, self.base(), path)
+
+    def test_an_old_agy_is_refused_before_a_run_and_its_version_is_kept(self):
+        (self.bin / 'version').write_text('1.5.16')
+        with self.assertRaisesRegex(cc.RunError, r'agy 1\.5\.17 or newer is needed \(found 1\.5\.16\)'):
+            self.start(max_rounds=0)
+        self.assertFalse((self.repo / self.config['reports_dir']).exists())
+        (self.bin / 'version').write_text('1.5.17')
+        self.behave(agy=['fail', 'ok'])
+        status = self.start(max_rounds=0)
+        self.assertEqual((status['status'], status['agy_versions']), ('failed', ['1.5.17']))
+        (self.bin / 'version').write_text('1.5.16')
+        with self.assertRaisesRegex(cc.RunError, 'found 1.5.16'):
+            cc.resume(self.repo, self.config, status['run'])
+        (self.bin / 'version').write_text('1.6.0')
+        status = cc.resume(self.repo, self.config, status['run'])
+        self.assertEqual((status['status'], cc.read_status(Path(status['folder']))['agy_versions']), ('done', ['1.5.17', '1.6.0']))
+        # A run without Antigravity does not ask for it.
+        (self.bin / 'agy').unlink()
+        with self.assertRaisesRegex(cc.RunError, 'found none'):
+            self.start(max_rounds=0)
+        self.config['second'] = 'codex'
+        self.assertNotIn('agy_versions', self.start(max_rounds=0))
+
+    def test_uncommitted_changes_are_not_taken_for_a_write(self):
+        (self.repo / 'old.py').write_text('x\n')
+        (self.repo / 'app.py').write_bytes(b'print("\xe9")\n')
+        git(self.repo, 'add', '-A')
+        git(self.repo, 'commit', '-qm', 'second')
+        (self.repo / 'app.py').write_bytes(b'print("\xea")\n')
+        (self.repo / 'нов.py').write_text('x\n')
+        (self.repo / 'old.py').unlink()
+        git(self.repo, 'add', '-A')
+        self.assertEqual(self.start(max_rounds=0, with_changes=True)['status'], 'done')
+        text = json.loads(self.calls('agy')[0]['stdin'])['message']['content']
+        self.assertIn('<files>\n.gitignore\napp.py\nнов.py\n</files>', text)
+
+    def test_the_file_list_is_cut(self):
+        path = cc.add_worktree(self.repo, self.base(), 'r', self.sha)
+        with patch.object(cc, 'FILES_LIMIT', 12):
+            self.assertIn('<files>\n.gitignore\n(the list is cut here)\n</files>', cc.access(path))
+        cc.remove_worktree(self.repo, self.base(), path)
+
+    def test_a_refused_action_is_named_in_the_repeated_prompt(self):
+        self.behave(agy=['denied', 'ok'])
+        self.assertEqual(self.start(max_rounds=0)['status'], 'done')
+        first, second = self.calls('agy')
+        self.assertNotIn('ended the answer', first['stdin'])
+        self.assertIn('a refused action (read_file) ended the answer', json.loads(second['stdin'])['message']['content'])
+
+    def test_an_error_in_the_result_fails_although_agy_exits_0(self):
+        self.behave(agy=['error'])
+        status = self.start(max_rounds=0)
+        self.assertEqual(status['status'], 'failed')
+        self.assertIn('agy exited 0: the request failed', status['error'])
+
+    def test_resume_keeps_the_agents_of_the_run(self):
+        self.behave(agy=['fail', 'ok'])
+        status = self.start(max_rounds=0)
+        self.assertEqual(status['status'], 'failed')
+        self.config['second'] = 'codex'
+        with contextlib.redirect_stdout(io.StringIO()):
+            status = cc.resume(self.repo, self.config, status['run'])
+        self.assertEqual((status['status'], self.calls('codex')), ('done', []))
+
+    def test_a_run_from_before_the_choice_had_codex(self):
+        self.config['second'] = 'codex'
+        status = self.start(max_rounds=0)
+        del status['agents']
+        self.assertEqual(cc.agents_of(status), ('claude', 'codex'))
+        self.assertIn('| Codex |', cc.summary(status))
+        # Resumed while the settings name Antigravity.
+        status.update(status='failed', rounds=1)
+        cc.write_status(Path(status['folder']), status)
+        self.config['second'] = 'antigravity'
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cc.resume(self.repo, self.config, status['run'])['status'], 'done')
+        self.assertEqual((len(self.calls('codex')), self.calls('agy')), (2, []))
+
+    def test_settings_choose_the_default_and_the_command_another(self):
+        (self.repo / 'config').mkdir()
+        path = self.repo / cc.CONFIG
+        old = {k: v for k, v in self.config.items() if k not in ('second', 'antigravity')}
+        path.write_text(json.dumps(old))
+        self.assertEqual(cc.pair(cc.load_config(self.repo)), ('claude', 'codex'))
+        with self.assertRaisesRegex(cc.RunError, 'antigravity.model'):
+            cc.load_config(self.repo, 'antigravity')
+        path.write_text(json.dumps(self.config))
+        self.assertEqual(cc.pair(cc.load_config(self.repo)), ('claude', 'antigravity'))
+        self.assertEqual(cc.pair(cc.load_config(self.repo, 'codex')), ('claude', 'codex'))
+        path.write_text(json.dumps({k: v for k, v in self.config.items() if k != 'codex'}))
+        self.assertEqual(cc.pair(cc.load_config(self.repo)), ('claude', 'antigravity'))
+        for wrong in ('claude', 'opencode', 1):
+            self.assertTrue(any('second is' in e for e in cc.config_errors({**self.config, 'second': wrong})), wrong)
+        # The section of an agent that takes no part is not checked.
+        self.assertEqual(cc.config_errors({**self.config, 'codex': {'model': None}}), [])
+
+    def test_efforts_belong_to_the_agents_of_the_run(self):
+        status = self.start(max_rounds=0, efforts={'antigravity': 'high'})
+        self.assertEqual(status['antigravity']['effort'], 'high')
+        argv = self.calls('agy')[0]['argv']
+        self.assertEqual(argv[argv.index('--effort') + 1], 'high')
+        for efforts, message in (({'codex': 'high'}, 'codex: not an agent of this run'),
+                                 ({'antigravity': 'minimal'}, 'antigravity takes low')):
+            with self.assertRaisesRegex(cc.RunError, message):
+                self.start(max_rounds=0, efforts=efforts)
+
+    def test_check_looks_at_the_chosen_agents_and_the_version(self):
+        (self.repo / 'config').mkdir()
+        (self.repo / cc.CONFIG).write_text(json.dumps(self.config))
+        (self.bin / 'codex').unlink()
+        self.assertEqual(cc.check(self.repo), [])
+        self.assertEqual(cc.check(self.repo, 'codex'), ['codex is not installed or not on PATH'])
+        (self.bin / 'version').write_text('1.5.16')
+        self.assertEqual(cc.check(self.repo), ['agy 1.5.17 or newer is needed'])
+        (self.bin / 'agy').unlink()
+        self.assertEqual(cc.check(self.repo), ['antigravity is not installed or not on PATH'])
+        # With broken settings only Claude Code is known to take part.
+        (self.repo / cc.CONFIG).write_text('{')
+        self.assertEqual(len(cc.check(self.repo)), 1)
+
+
+class FallbackTests(CrossCheckTestCase):
+    """The fallback second agent: Antigravity takes over at once when Codex hits its usage limit."""
+    def setUp(self):
+        super().setUp()
+        self.config['fallback'] = 'antigravity'
+
+    def files(self, status):
+        return sorted(p.name for p in Path(status['folder']).glob('0*-result.md'))
+
+    def test_a_limit_in_round_0_switches_at_once_for_the_whole_run(self):
+        self.behave(codex=['limit', 'ok'])
+        status = self.start(max_rounds=1)
+        self.assertEqual((status['status'], self.slept), ('done', []))
+        self.assertEqual(status['agents'], ['claude', 'antigravity'])
+        self.assertEqual({k: status['switch'][k] for k in ('from', 'to', 'round')},
+                         {'from': 'codex', 'to': 'antigravity', 'round': 0})
+        self.assertIn('codex hit a usage or rate limit', status['switch']['why'])
+        self.assertEqual(self.files(status), ['00-antigravity-result.md', '00-claude-result.md',
+                                              '01-antigravity-result.md', '01-claude-result.md'])
+        self.assertEqual((len(self.calls('codex')), len(self.calls('agy'))), (1, 2))
+        # The fallback started in round 0 has nobody's answer to take over: no note.
+        self.assertNotIn('took over', json.loads(self.calls('agy')[0]['stdin'])['message']['content'])
+        self.assertEqual(sorted(status['usage']['0']), ['antigravity', 'claude', 'codex'])
+        text = cc.summary(status)
+        self.assertIn('| Codex | gpt-6.2-sol | medium |', text)
+        self.assertIn('| Antigravity | gemini-4-neon | medium |', text)
+        self.assertIn('fallback: Antigravity took over from Codex in round 0 and kept the second role to the end; why: '
+                      'codex hit a usage or rate limit', text)
+        self.assertIn('01-antigravity-result.md', text)
+        self.assertIn('| 0 | 1 / 1 / 0 | — | 1 / 1 / 0 |', text)
+
+    def test_a_limit_in_a_later_round_reruns_it_with_the_fallback(self):
+        self.behave(codex=['ok', 'limit', 'ok'])
+        status = self.start(max_rounds=2)
+        self.assertEqual((status['status'], self.slept, status['switch']['round']), ('done', [], 1))
+        self.assertEqual(self.files(status), ['00-claude-result.md', '00-codex-result.md', '01-antigravity-result.md',
+                                              '01-claude-result.md', '02-antigravity-result.md', '02-claude-result.md'])
+        self.assertEqual(len(self.calls('codex')), 2)
+        # The fallback checks Codex's answer of round 0 as its side's own, and keeps Codex's IDs.
+        first = json.loads(self.calls('agy')[0]['stdin'])['message']['content']
+        self.assertIn('<your-previous-answer>\n<!-- cross-check', first)
+        self.assertRegex(first, r'(?s)<your-previous-answer>.*# codex answer \(ok\).*</your-previous-answer>')
+        self.assertIn('In round 1 Antigravity took over the second role from Codex', first)
+        self.assertIn("written by Codex: check it like your own, keep its IDs as given and number points you add A-NN", first)
+        self.assertNotIn('{{', first)
+        # Claude Code's round 1 started before the switch and checks Codex; round 2 checks Antigravity's round 1.
+        claude1, claude2 = self.calls('claude')[1]['stdin'], self.calls('claude')[2]['stdin']
+        self.assertRegex(claude1, r'(?s)<other-answer agent="Codex">.*# codex answer')
+        self.assertRegex(claude2, r'(?s)<other-answer agent="Antigravity">.*# agy answer')
+        self.assertIn("Codex's points keep their IDs (X-NN) and Antigravity's own are A-NN", claude2)
+        second = json.loads(self.calls('agy')[1]['stdin'])['message']['content']
+        self.assertRegex(second, r'(?s)<your-previous-answer>.*# agy answer.*</your-previous-answer>')
+        text = cc.summary(status)
+        self.assertIn('Codex open / new / decisions | Antigravity open / new / decisions', text)
+        self.assertIn('| 0 | 1 / 1 / 0 | 1 / 1 / 0 | — |', text)
+        self.assertIn('| 1 | 1 / 1 / 0 | — | 1 / 1 / 0 |', text)
+        self.assertIn('took over from Codex in round 1', text)
+        # A status block of the fallback may name the replaced agent's IDs.
+        self.assertEqual(cc.parse_block('```cross-check-status\n{"open": ["X-03"], "new": ["A-01"], "decisions": []}\n```')[0]
+                         ['ids'], {'open': ['X-03'], 'new': ['A-01'], 'decisions': []})
+
+    def test_a_fallback_that_hits_its_limit_too_waits(self):
+        self.behave(codex=['limit'], agy=['limit', 'ok'])
+        status = self.start(max_rounds=0)
+        self.assertEqual((status['status'], self.slept, status['switch']['to']), ('done', [120], 'antigravity'))
+        self.assertEqual(sorted(status['waited_seconds']), ['antigravity'])
+        self.assertEqual(len(self.calls('codex')), 1)
+
+    def test_without_a_fallback_the_run_waits_as_before(self):
+        self.config['fallback'] = None
+        self.behave(codex=['limit', 'ok'])
+        status = self.start(max_rounds=0)
+        self.assertEqual((status['status'], self.slept, status['agents']), ('done', [120], ['claude', 'codex']))
+        self.assertNotIn('switch', status)
+        self.assertEqual(self.calls('agy'), [])
+
+    def test_a_fallback_whose_client_is_not_ready_lets_the_run_wait(self):
+        (self.bin / 'version').write_text('1.5.16')
+        self.behave(codex=['limit', 'ok'])
+        status = self.start(max_rounds=0)
+        self.assertEqual((status['status'], self.slept, status['agents']), ('done', [120], ['claude', 'codex']))
+        self.assertIn('round 0: agy 1.5.17 or newer is needed', status['fallback_skipped'])
+        self.assertIn('fallback not ready, waited instead', cc.summary(status))
+
+    def test_resume_after_a_switch_keeps_the_fallback(self):
+        self.behave(claude=['ok', 'ok', 'fail', 'ok'], codex=['ok', 'limit', 'ok'])
+        status = self.start(max_rounds=2)
+        self.assertEqual((status['status'], status['completed_round'], status['switch']['round']), ('failed', 1, 1))
+        self.config['fallback'] = None
+        with contextlib.redirect_stdout(io.StringIO()):
+            status = cc.resume(self.repo, self.config, status['run'], sleep=self.slept.append)
+        self.assertEqual((status['status'], status['agents']), ('done', ['claude', 'antigravity']))
+        self.assertEqual(len(self.calls('codex')), 2)
+        self.assertTrue((Path(status['folder']) / '02-antigravity-result.md').is_file())
+        self.assertFalse((Path(status['folder']) / '02-codex-result.md').exists())
+
+    def test_the_fallback_runs_from_round_0_when_the_second_cannot(self):
+        (self.bin / 'codex').unlink()
+        (self.repo / 'config').mkdir()
+        (self.repo / cc.CONFIG).write_text(json.dumps(self.config))
+        self.assertEqual(cc.check(self.repo), [])
+        self.assertEqual(cc.check(self.repo, fallback='none'), ['codex is not installed or not on PATH'])
+        out = io.StringIO()
+        with patch.object(cc, 'ROOT', self.repo), patch.object(cc, 'login_warning', return_value=None), \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(cc.main(['check']), 0)
+        self.assertIn('codex: Codex, model gpt-6.2-sol, effort medium; not ready: codex is not installed or not on PATH',
+                      out.getvalue())
+        self.assertIn('fallback antigravity: Antigravity, model gemini-4-neon, effort medium; ready', out.getvalue())
+        self.assertIn('start uses the fallback antigravity from round 0', out.getvalue())
+        status = self.start(max_rounds=0, efforts={'antigravity': 'high'})
+        self.assertEqual((status['status'], status['agents'], status['switch']['why']),
+                         ('done', ['claude', 'antigravity'], 'codex is not installed or not on PATH'))
+        self.assertEqual(status['antigravity']['effort'], 'high')
+        (self.bin / 'agy').unlink()
+        self.assertEqual(cc.check(self.repo), ['codex is not installed or not on PATH'])
+
+    def test_settings_and_the_command_choose_the_fallback(self):
+        self.assertEqual(cc.config_errors(self.config), [])
+        for wrong in ('codex', 'claude', 'opencode'):
+            self.assertTrue(any('fallback is' in e for e in cc.config_errors({**self.config, 'fallback': wrong})), wrong)
+        (self.repo / 'config').mkdir()
+        (self.repo / cc.CONFIG).write_text(json.dumps(self.config))
+        self.assertEqual(cc.fallback_of(cc.load_config(self.repo)), 'antigravity')
+        self.assertIsNone(cc.fallback_of(cc.load_config(self.repo, fallback='none')))
+        # A --second that is the settings' fallback leaves the run without one; one named too must differ.
+        self.assertIsNone(cc.fallback_of(cc.load_config(self.repo, 'antigravity')))
+        self.assertEqual(cc.fallback_of(cc.load_config(self.repo, 'antigravity', 'codex')), 'codex')
+        with self.assertRaisesRegex(cc.RunError, 'fallback is'):
+            cc.load_config(self.repo, fallback='codex')
+        status = self.start(max_rounds=0)
+        self.assertEqual((status['fallback'], status['antigravity']['model']), ('antigravity', 'gemini-4-neon'))
+        self.assertIn('fallback: antigravity if codex hits its usage limit', cc.summary(status))
+
+
+class BootstrapTests(CrossCheckTestCase):
+    def test_files_are_in_the_pack(self):
+        paths = bootstrap.pack_paths(bootstrap.ROOT)
+        for rel in ('scripts/cross_check.py', 'scripts/test_cross_check.py', 'templates/cross-check/round-0.md',
+                    'templates/cross-check.json', 'config/cross-check.json', 'config/commands/ap-cross-check.md',
+                    'scripts/agent_runners.py'):
+            self.assertIn(rel, paths)
+        self.assertIn('config/cross-check.json', bootstrap.PROJECT_OWNED)
+
+    def test_gitignore_gap(self):
+        (self.repo / 'scripts').mkdir()
+        (self.repo / 'scripts/cross_check.py').write_text('')
+        gaps = bootstrap.integration_gaps(cc.ROOT, self.repo)
+        self.assertFalse(any('cross-check' in g for g in gaps), gaps)
+        (self.repo / '.gitignore').write_text('')
+        gaps = bootstrap.integration_gaps(cc.ROOT, self.repo)
+        self.assertTrue(any('reports/cross-check/*/*' in g for g in gaps), gaps)
+
+
+class FleetMirrorTests(unittest.TestCase):
+    def test_write_status_copies_the_run_for_the_fleet_panel(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / 'myapp' / 'reports' / 'cross-check' / '2026-11-30-1200-review'
+            folder.mkdir(parents=True)
+            (folder / 'task.md').write_text('\nReview the CSV export\nmore\n')
+            with patch.dict(os.environ, {'FLEET_HOME': str(Path(tmp) / 'fleet')}):
+                cc.write_status(folder, {'run': folder.name, 'repo': str(Path(tmp) / 'myapp'), 'status': 'running',
+                                         'agents': ['claude', 'antigravity'], 'current_round': 1, 'rounds': 2,
+                                         'pid': 4242, 'pid_started': 777})
+            row = json.loads((Path(tmp) / 'fleet' / 'runs' / f'myapp-{folder.name}.json').read_text())
+            self.assertEqual((row['project'], row['status'], row['task']), ('myapp', 'running', 'Review the CSV export'))
+            # The panel can tell a live run from one whose pid another process got.
+            self.assertEqual((row['pid'], row['pid_started']), (4242, 777))
+            self.assertEqual(row['agents'], ['claude', 'antigravity'])
+
+    def test_a_mirror_failure_does_not_stop_the_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            blocked = Path(tmp) / 'file'
+            blocked.write_text('')
+            with patch.dict(os.environ, {'FLEET_HOME': str(blocked)}):
+                cc.write_status(Path(tmp), {'run': 'r', 'status': 'done'})
+            self.assertTrue((Path(tmp) / 'status.json').is_file())
+
+
+if __name__ == '__main__':
+    unittest.main()

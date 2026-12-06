@@ -1,0 +1,32 @@
+# Session handoffs
+
+Status: approved
+Created: 2026-10-26
+Updated: 2026-11-27
+Source: User decision 2026-10-26 in the Claude Code session that added the handoff command (commit e5ab26a); see sessions/2026-10-26-session-sync-phase-1-handoff.md
+Paths: `config/commands/ap-handoff.md`
+
+## Validation
+
+- 2026-11-27: ap-handoff marks items `[system]` / `[data]` and adds `Data changes` and `Data state` when a session worked with data in a shared environment (user decision 2026-11-27, first used in myapp). The section names stay, and a new test shows that `sessions.py handoffs` keeps the tags and skips the two data sections; the decisions above still hold.
+- 2026-11-25: Checked the change to config/commands/ap-handoff.md: only the client label names Antigravity (user decision 2026-11-25: Git handoffs, no native reader for it). The decisions hold; the pack has four clients, and Antigravity runs the command as /ap-handoff.
+- 2026-11-20: ap-handoff now fetches and reads the day's handoffs of other sessions before writing (user decision 2026-11-20 on parallel sessions, agent-memory rule point 7); the decisions above still hold.
+- 2026-11-20: ap-handoff asks for one task per Open bullet that can be closed on its own (after the cross-check 2026-11-20-1304-handoff-item-ids); the decisions still hold. Persistent item IDs were proposed and put off by that cross-check: handoffs have been edited after their commit (c51175c), so an ID from an item's position is not stable.
+- 2026-11-18: The command was renamed to ap-handoff (user decision 2026-11-18: an `ap-` prefix for the pack's shared commands except the frozen task-* ones); its text is unchanged and the decisions still hold.
+- 2026-10-26: User chose handoffs in Git and an explicit command over local-only storage and hooks, and approved this note.
+
+## What exists
+
+The shared `ap-handoff` command ([config/commands/ap-handoff.md](../../config/commands/ap-handoff.md)) writes `sessions/YYYY-MM-DD-<topic>.md`; format and reading order are in the [index](README.md#session-handoffs).
+
+## Decisions (why)
+
+- Handoffs live in Git under `sessions/` — they must move with the project across machines, clients and models; native histories cannot be resumed in another client.
+- Written only when the user runs the command — the same behavior in all clients; Codex and OpenCode have no equivalent session-end hook, and automatic summaries would need an extra LLM call.
+- Code and data are told apart by a tag on each item, not by new subsections: `sessions.py` reads Done, Decisions, Open and Unverified by their names, and a subheading inside them would join the item before it. A session's data writes and the state of each environment go in two sections of their own — user decision 2026-11-27.
+- No persistent IDs for handoff items — user decision 2026-11-20, after a measurement the same day: ap-whats-left ran on all 107 Open and Unverified items of this repository's 17 handoffs (two Claude Code runs on claude-opus-5-5, one Codex run on gpt-6.2-sol) against statuses set by hand from commits and later handoffs. Claude Code made no wrong call (one borderline partial item; the two runs differed on 2 items), about $1.40 and 5 minutes a run; Codex left 3 items open while quoting the commits that closed them and closed 1 without a trace. No error was one an item ID would have prevented; the real problems were items that report done work, handoffs extended after their commit and bundled items. Measure again before reopening this, for example in a project with many bundled handoffs such as myapp.
+- Shared commands are generated as explicit-only skills plus an OpenCode command — no project skill folder is read by Codex alone, so a command and a generated skill would be listed twice.
+
+## Working agreement
+
+Suggested memory notes in a handoff stay suggestions until the user approves them.

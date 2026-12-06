@@ -1,0 +1,356 @@
+"""The fleet-board hook keeps one state file per session and, in panel mode only, waits for the panel's decision."""
+import io
+import json
+import os
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import fleet_state  # noqa: E402
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp())
+        env = patch.dict(os.environ, {'FLEET_HOME': str(self.home), 'FLEET_WAIT_SECONDS': '2'})
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop('FLEET_APPROVALS', None)
+
+    def run_hook(self, **event):
+        event.setdefault('session_id', 's1')
+        event.setdefault('cwd', '/work/myapp')
+        out = io.StringIO()
+        with patch('sys.stdin', io.StringIO(json.dumps(event))), redirect_stdout(out):
+            self.assertEqual(fleet_state.main(['--hook']), 0)
+        return json.loads(out.getvalue()) if out.getvalue().strip() else None
+
+    def state(self, session='s1'):
+        return json.loads((self.home / 'sessions' / f'{session}.json').read_text())
+
+    def decide(self, **decision):
+        """Write the panel's decision for the request the session waits on, once it appears."""
+        def later():
+            for _ in range(100):
+                try:
+                    request = self.state()['request']
+                except (OSError, ValueError, KeyError):
+                    request = None
+                if request and request.get('id'):
+                    path = self.home / 'decisions' / f'{request["id"]}.json'
+                    path.write_text(json.dumps({'id': request['id'], 'by': 'fleet-board', **decision}))
+                    return
+                time.sleep(0.02)
+        thread = threading.Thread(target=later)
+        thread.start()
+        return thread
+
+
+class StateTests(Base):
+    def test_a_session_goes_from_start_to_work_to_a_finished_turn(self):
+        self.run_hook(hook_event_name='SessionStart')
+        self.assertEqual(self.state()['status'], 'idle')
+        self.assertEqual(self.state()['project'], 'myapp')
+        self.run_hook(hook_event_name='UserPromptSubmit', prompt='fix the import')
+        self.run_hook(hook_event_name='PostToolUse', tool_name='Bash', tool_input={'command': 'pytest -q'})
+        state = self.state()
+        self.assertEqual(state['status'], 'working')
+        self.assertEqual(state['last_step'], 'Bash: pytest -q')
+        self.assertEqual(state['steps'], ['prompt: fix the import', 'Bash: pytest -q'])
+        self.run_hook(hook_event_name='Stop')
+        state = self.state()
+        self.assertEqual((state['status'], state['waiting_for'], state['reason']), ('idle', 'user', 'turn_done'))
+        self.assertTrue(state['waiting_since'])
+
+    def test_a_permission_request_outside_panel_mode_is_recorded_and_not_answered(self):
+        answer = self.run_hook(hook_event_name='PermissionRequest', tool_name='Bash',
+                               tool_input={'command': 'uv add python-dateutil', 'description': 'date parsing'})
+        self.assertIsNone(answer)
+        state = self.state()
+        self.assertEqual((state['status'], state['reason']), ('waiting', 'approval'))
+        self.assertEqual(state['request']['action'], 'Bash: uv add python-dateutil')
+        self.assertEqual(state['request']['why'], 'date parsing')
+        self.assertFalse(state['panel_mode'])
+
+    def test_a_question_keeps_its_text_and_options(self):
+        self.run_hook(hook_event_name='PreToolUse', tool_name='AskUserQuestion', tool_input={'questions': [
+            {'question': 'Keep the old WAV header?', 'options': [{'label': 'yes'}, {'label': 'no'}]}]})
+        request = self.state()['request']
+        self.assertEqual(request['kind'], 'question')
+        self.assertEqual(request['questions'], [{'question': 'Keep the old WAV header?', 'options': ['yes', 'no']}])
+
+    def test_the_next_tool_result_clears_the_wait(self):
+        self.run_hook(hook_event_name='PermissionRequest', tool_name='Bash', tool_input={'command': 'ls'})
+        self.run_hook(hook_event_name='PostToolUse', tool_name='Bash', tool_input={'command': 'ls'})
+        self.assertIsNone(self.state()['request'])
+        self.assertEqual(self.state()['status'], 'working')
+
+    def test_session_end_removes_the_state(self):
+        self.run_hook(hook_event_name='SessionStart')
+        self.run_hook(hook_event_name='SessionEnd')
+        self.assertFalse((self.home / 'sessions' / 's1.json').exists())
+
+    def test_a_state_file_read_half_written_is_read_again(self):
+        (self.home / 'sessions').mkdir(parents=True)
+        path = self.home / 'sessions' / 's1.json'
+        path.write_text('{"started_at": "2026-12-01T08:00:00+02:00", "steps": ["Bash: ls"], "status"')
+
+        def finish():
+            time.sleep(0.03)
+            path.write_text(json.dumps({'started_at': '2026-12-01T08:00:00+02:00', 'steps': ['Bash: ls'], 'status': 'working'}))
+        thread = threading.Thread(target=finish)
+        thread.start()
+        self.run_hook(hook_event_name='UserPromptSubmit', prompt='go on')
+        thread.join()
+        state = self.state()
+        self.assertEqual(state['started_at'], '2026-12-01T08:00:00+02:00')
+        self.assertEqual(state['steps'], ['Bash: ls', 'prompt: go on'])
+
+    def test_worktrees_belong_to_their_project(self):
+        self.assertEqual(fleet_state.project('/work/myapp/.claude/worktrees/agent-1/backend'), 'myapp')
+        self.assertEqual(fleet_state.project('/proj/worktrees/otherapp/otherapp-w1'), 'otherapp')
+
+    def test_a_broken_state_file_never_stops_the_session(self):
+        (self.home / 'sessions').mkdir(parents=True)
+        (self.home / 'sessions' / 's1.json').write_text('{broken')
+        self.run_hook(hook_event_name='UserPromptSubmit', prompt='go')
+        self.assertEqual(self.state()['status'], 'working')
+
+    def test_session_end_removes_the_subagents_record(self):
+        self.run_hook(hook_event_name='SessionStart')
+        (self.home / 'subagents').mkdir()
+        (self.home / 'subagents' / 's1.json').write_text('{}')
+        self.run_hook(hook_event_name='SessionEnd')
+        self.assertFalse((self.home / 'subagents' / 's1.json').exists())
+
+
+class SecretTests(Base):
+    def test_secrets_are_masked_in_steps_and_requests(self):
+        cases = {
+            'curl -H "Authorization: Bearer abcdef1234567890xyz" https://x': 'Bearer ***',
+            'psql postgresql://u@h/db?password=hunter2&x=1': 'password=***&x=1',
+            'export GITHUB_TOKEN=ghp_0123456789abcdefghij0123456789': 'GITHUB_TOKEN=***',
+            'gh auth login --with-token ghp_0123456789abcdefghij0123456789': '--with-token ***',
+            'mytool --api-key s3cr3tvalue run': '--api-key *** run',
+            'echo github_pat_11ABCDEFG0123456789_abcdefghijklmnop': 'echo ***',
+            'git push https://oauth2:glpat-abcdefghij0123456789@gitlab.com/x': 'oauth2:***@gitlab',
+            'ANTHROPIC_API_KEY=sk-ant-api03-abcdefghijklmnopqrstuv run': 'ANTHROPIC_API_KEY=*** run',
+            'curl -d token=xoxb-1234567890-abcdefghij slack': 'token=***',
+            'aws s3 ls # AKIAABCDEFGHIJKLMNOP': '# ***',
+            'curl "https://x/?sig=QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVowMTIzNDU2Nzg5"': 'sig=***',
+            'echo \'{"password": "hunter2"}\'': '"password": "***"',
+        }
+        for command, expected in cases.items():
+            with self.subTest(command=command):
+                self.run_hook(hook_event_name='PermissionRequest', tool_name='Bash', tool_input={'command': command})
+                state = self.state()
+                self.assertIn(expected, state['request']['action'])
+                for secret in ('abcdef1234567890xyz', 'hunter2', 'ghp_0123', 's3cr3t', 'github_pat_11', 'glpat-',
+                               'sk-ant', 'xoxb-', 'AKIAABC', 'QUJDREVG'):
+                    self.assertNotIn(secret, json.dumps(state))
+
+    def test_ordinary_text_is_kept(self):
+        self.run_hook(hook_event_name='PermissionRequest', tool_name='Bash',
+                      tool_input={'command': 'uv run pytest -q --max_tokens=4096 app/tests', 'description': 'run tests'})
+        request = self.state()['request']
+        self.assertEqual(request['action'], 'Bash: uv run pytest -q --max_tokens=4096 app/tests')
+        self.assertEqual(request['why'], 'run tests')
+
+    def test_passwords_in_urls_curl_and_mysql_are_masked(self):
+        cases = {
+            'psql postgresql://app:S3cretPass@db.local/app': 'psql postgresql://app:***@db.local/app',
+            'curl -u admin:hunter2 https://x': 'curl -u admin:*** https://x',
+            'curl --user=admin:hunter2 https://x': 'curl --user=admin:*** https://x',
+            'mysql -h db -u root -psecretpw app': 'mysql -h db -u root -p*** app',
+        }
+        for command, expected in cases.items():
+            with self.subTest(command=command):
+                self.assertEqual(fleet_state.redact(command), expected)
+
+    def test_ordinary_words_and_paths_are_kept(self):
+        for command in (
+            'Basic validation for the import form',
+            'add basic validation everywhere',
+            'the Bearer of the session',
+            'PYTHONPATH=/work/agent-pack/plugins/fleet-board/scripts/long python3 x.py',
+            'hf run --tokenizer=fast model',
+            'tokenizer=fast',
+            'mysql -h db -u root -p app',
+            'git push -u origin main',
+            'pytest -p no:cacheprovider -q',
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(fleet_state.redact(command), command)
+
+    def test_a_header_with_basic_auth_is_masked(self):
+        self.assertEqual(fleet_state.redact('curl -H "Authorization: Basic dXNlcjpwYXNz" x'),
+                         'curl -H "Authorization: Basic ***" x')
+
+    def test_prompt_and_question_text_are_masked(self):
+        self.run_hook(hook_event_name='UserPromptSubmit', prompt='use password=hunter2 for the db')
+        self.assertEqual(self.state()['last_step'], 'prompt: use password=*** for the db')
+        self.run_hook(hook_event_name='PreToolUse', tool_name='AskUserQuestion', tool_input={'questions': [
+            {'question': 'Keep token=abc123def?', 'options': ['yes']}]})
+        self.assertEqual(self.state()['request']['questions'][0]['question'], 'Keep token=***')
+
+
+class FailureTests(Base):
+    def test_a_usage_limit_with_its_reset_time(self):
+        self.run_hook(hook_event_name='StopFailure', error='rate_limit',
+                      last_assistant_message="You've hit your limit · resets 3pm (Europe/Sofia)")
+        state = self.state()
+        self.assertEqual(state['status'], 'error')
+        self.assertEqual(state['failure']['kind'], 'limit')
+        self.assertEqual(state['failure']['until'], '15:00')
+        self.assertIn('resets 3pm', state['failure']['text'])
+
+    def test_logged_out_and_other_api_errors(self):
+        self.run_hook(hook_event_name='StopFailure', error='authentication_failed', error_details='401')
+        self.assertEqual(self.state()['failure']['kind'], 'auth')
+        self.run_hook(hook_event_name='StopFailure', error='server_error',
+                      last_assistant_message='API Error: 500', error_details='Internal server error')
+        failure = self.state()['failure']
+        self.assertEqual((failure['kind'], failure['error'], failure['until']), ('api', 'server_error', ''))
+        self.assertEqual(failure['text'], 'API Error: 500 Internal server error')
+
+    def test_the_failure_stays_until_the_session_works_again(self):
+        self.run_hook(hook_event_name='StopFailure', error='rate_limit', error_details='429 Too Many Requests')
+        self.run_hook(hook_event_name='Notification', notification_type='idle_prompt')
+        self.assertEqual(self.state()['status'], 'error')
+        self.assertEqual(self.state()['failure']['until'], '')
+        self.run_hook(hook_event_name='UserPromptSubmit', prompt='go on')
+        self.assertEqual(self.state()['status'], 'working')
+        self.assertIsNone(self.state()['failure'])
+
+    def test_a_reset_date_is_not_read_as_an_hour(self):
+        found = fleet_state.failure({'error': 'rate_limit', 'last_assistant_message': 'Weekly limit, resets 2026-12-02 09:00'})
+        self.assertEqual((found['kind'], found['until']), ('limit', ''))
+        self.assertEqual(fleet_state.failure({'error': 'billing_error', 'error_details': 'card declined'})['kind'], 'api')
+
+    def test_reset_times_in_24_hour_form(self):
+        found = fleet_state.failure({'error': 'rate_limit', 'last_assistant_message': 'Limit reached, resets at 9:30'})
+        self.assertEqual(found['until'], '09:30')
+        found = fleet_state.failure({'error': 'unknown', 'error_details': 'Usage limit reached · resets 12am'})
+        self.assertEqual((found['kind'], found['until']), ('limit', '00:00'))
+
+
+class LockTests(Base):
+    def test_a_stuck_lock_holder_never_hangs_the_hook(self):
+        import fcntl
+        folder = self.home / 'sessions'
+        folder.mkdir(parents=True)
+        holder = open(folder / 's1.lock', 'w')
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        try:
+            with patch.object(fleet_state, 'LOCK_WAIT', 0.3, create=True):
+                thread = threading.Thread(target=self.run_hook, kwargs={'hook_event_name': 'Stop'}, daemon=True)
+                begun = time.monotonic()
+                thread.start()
+                thread.join(3)
+                self.assertFalse(thread.is_alive(), 'the hook waits for the lock forever')
+                self.assertLess(time.monotonic() - begun, 2)
+        finally:
+            fcntl.flock(holder, fcntl.LOCK_UN)
+            holder.close()
+        self.assertFalse((folder / 's1.json').exists())
+        # Once the lock is free the hook works as before.
+        self.run_hook(hook_event_name='Stop')
+        self.assertEqual(self.state()['status'], 'idle')
+
+
+class PanelTests(Base):
+    def setUp(self):
+        super().setUp()
+        (self.home / 'panel').mkdir(parents=True)
+        (self.home / 'panel' / 's1').write_text('on')
+        # A Fleet pane is open somewhere: its mod touched the heartbeat just now.
+        (self.home / 'pane-alive').write_text('1')
+
+    def test_without_an_open_pane_the_session_asks_at_once(self):
+        os.environ['FLEET_WAIT_SECONDS'] = '2'
+        for age in (None, fleet_state.PANE_FRESH + 30):
+            with self.subTest(age=age):
+                beat = self.home / 'pane-alive'
+                if age is None:
+                    beat.unlink(missing_ok=True)
+                else:
+                    beat.write_text('1')
+                    os.utime(beat, (time.time() - age, time.time() - age))
+                begun = time.monotonic()
+                answer = self.run_hook(hook_event_name='PermissionRequest', tool_name='Bash', tool_input={'command': 'x'})
+                self.assertLess(time.monotonic() - begun, 1)
+                self.assertIsNone(answer)
+                state = self.state()
+                self.assertEqual(state['status'], 'waiting')
+                self.assertEqual(state['panel_timeout'], state['request']['id'])
+
+    def test_the_wait_is_bounded_by_the_hook_timeout(self):
+        self.assertEqual((fleet_state.DEFAULT_WAIT, fleet_state.MAX_WAIT), (300, 330))
+        hooks = json.loads((Path(fleet_state.__file__).parents[1] / 'hooks/hooks.json').read_text())['hooks']
+        for name in ('PermissionRequest', 'PreToolUse'):
+            timeout = hooks[name][0]['hooks'][0]['timeout']
+            self.assertGreaterEqual(timeout, fleet_state.MAX_WAIT + fleet_state.LOCK_WAIT * 2 + 10, name)
+            self.assertLessEqual(timeout, 600, name)
+        os.environ['FLEET_WAIT_SECONDS'] = '99999'
+        seen = []
+        with patch.object(fleet_state, 'decision', lambda _id, deadline: seen.append(deadline - time.monotonic())):
+            self.run_hook(hook_event_name='PermissionRequest', tool_name='Bash', tool_input={'command': 'x'})
+        self.assertLessEqual(seen[0], fleet_state.MAX_WAIT)
+
+    def test_approve_allows_the_call(self):
+        thread = self.decide(kind='approve')
+        answer = self.run_hook(hook_event_name='PermissionRequest', tool_name='Bash', tool_input={'command': 'ls'})
+        thread.join()
+        self.assertEqual(answer['hookSpecificOutput']['decision'], {'behavior': 'allow'})
+        self.assertEqual(self.state()['status'], 'working')
+
+    def test_deny_with_an_instruction_passes_it_on(self):
+        thread = self.decide(kind='deny', text='use the stdlib')
+        answer = self.run_hook(hook_event_name='PermissionRequest', tool_name='Bash', tool_input={'command': 'x'})
+        thread.join()
+        self.assertEqual(answer['hookSpecificOutput']['decision'], {'behavior': 'deny', 'message': 'use the stdlib'})
+
+    def test_pause_interrupts(self):
+        thread = self.decide(kind='pause')
+        answer = self.run_hook(hook_event_name='PermissionRequest', tool_name='Bash', tool_input={'command': 'x'})
+        thread.join()
+        self.assertTrue(answer['hookSpecificOutput']['decision']['interrupt'])
+
+    def test_an_answer_reaches_the_model_with_its_category(self):
+        thread = self.decide(kind='answer', text='no', category='rule')
+        answer = self.run_hook(hook_event_name='PreToolUse', tool_name='AskUserQuestion',
+                               tool_input={'questions': [{'question': 'Keep it?', 'options': []}]})
+        thread.join()
+        reason = answer['hookSpecificOutput']['permissionDecisionReason']
+        self.assertIn('answered your question in the Fleet panel: no', reason)
+        self.assertIn('lasting working rule', reason)
+
+    def test_without_a_decision_the_session_asks_as_usual(self):
+        os.environ['FLEET_WAIT_SECONDS'] = '0.2'
+        answer = self.run_hook(hook_event_name='PermissionRequest', tool_name='Bash', tool_input={'command': 'x'})
+        self.assertIsNone(answer)
+        self.assertEqual(self.state()['status'], 'waiting')
+
+    def test_the_switch_set_to_off_ends_panel_mode(self):
+        (self.home / 'panel' / 's1').write_text('off')
+        answer = self.run_hook(hook_event_name='PermissionRequest', tool_name='Bash', tool_input={'command': 'x'})
+        self.assertIsNone(answer)
+        self.assertFalse(self.state()['panel_mode'])
+
+    def test_a_decision_not_written_by_the_panel_is_ignored(self):
+        os.environ['FLEET_WAIT_SECONDS'] = '0.5'
+        thread = self.decide(kind='approve', by='someone')
+        answer = self.run_hook(hook_event_name='PermissionRequest', tool_name='Bash', tool_input={'command': 'x'})
+        thread.join()
+        self.assertIsNone(answer)
+
+
+if __name__ == '__main__':
+    unittest.main()

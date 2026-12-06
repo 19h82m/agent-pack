@@ -1,0 +1,1 @@
+../../.agents/rules/linux-cli-modern.md

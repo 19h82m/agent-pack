@@ -1,0 +1,15 @@
+repos:
+  - repo: local
+    hooks:
+      - id: sync-agent-pack
+        name: sync Claude Code / Codex / OpenCode / Antigravity
+        entry: python3 scripts/sync_agents.py --fail-on-change
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: check-agent-memory
+        name: validate shared agent memory and refuse staged credentials
+        entry: python3 scripts/check_memory.py --staged
+        language: system
+        pass_filenames: false
+        always_run: true

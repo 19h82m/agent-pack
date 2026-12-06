@@ -1,0 +1,54 @@
+name: Agent pack
+# The pack files a project holds, checked when a pull request changes them, with Python 3.14 from uv. The pack's own CI
+# checks every pack commit with Python 3.11 and the newest one; the optional commit hook checks synchronization and
+# memory notes on every commit. uv's Python finds its libpython relative to itself; actions/setup-python's build needs
+# LD_LIBRARY_PATH outside /opt/hostedtoolcache (a self-hosted runner's _work/_tool), and the tests start Python
+# subprocesses with a filtered environment that drops it, so they exit 127.
+on:
+  pull_request:
+    paths:
+      - '.agents/**'
+      - '.claude/**'
+      - '.codex/**'
+      - '.opencode/**'
+      - '.github/workflows/agent-pack.yml'
+      - 'config/**'
+      - 'docs/agent-memory/**'
+      - 'scripts/**'
+      - 'templates/**'
+      - 'AGENTS.md'
+      - 'CLAUDE.md'
+      - '.mcp.json'
+      - 'opencode.json'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        # Linux only until the repository variable AGENT_PACK_CI_OS says otherwise, for example
+        # ["ubuntu-latest","macos-latest"] (Windows lacks fcntl and plain symlinks).
+        os: ${{ fromJSON(vars.AGENT_PACK_CI_OS || '["ubuntu-latest"]') }}
+        python-version: ['3.14']
+    steps:
+      # Actions are pinned to commit SHAs; the comment names the tag.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
+      - name: Python ${{ matrix.python-version }} from uv as python3
+        run: |
+          uv python install ${{ matrix.python-version }}
+          dirname "$(uv python find --no-project ${{ matrix.python-version }})" >> "$GITHUB_PATH"
+      - run: python3 --version
+      - run: python3 -B -m unittest discover -s scripts -p 'test_*.py'
+      - run: python3 -B scripts/check_memory.py
+      - name: Verify synchronization from a fresh checkout
+        run: |
+          python3 -B scripts/sync_agents.py --check
+          git diff --exit-code
+          test -z "$(git ls-files --others --exclude-standard)"

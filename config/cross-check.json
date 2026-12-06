@@ -1,0 +1,41 @@
+{
+  "rounds": 2,
+  "reports_dir": "reports/cross-check",
+  "worktrees_dir": null,
+  "language": null,
+  "timeout_seconds": 3600,
+  "max_limit_wait_seconds": 7200,
+  "max_budget_usd": null,
+  "claude": {
+    "model": "claude-opus-5-5",
+    "effort": "medium"
+  },
+  "second": "codex",
+  "fallback": null,
+  "codex": {
+    "model": "gpt-6.2-sol",
+    "effort": "medium"
+  },
+  "antigravity": {
+    "model": "gemini-4-neon",
+    "effort": "medium"
+  },
+  "extra_read_dirs": [],
+  "env_allowlist": [
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "LANG",
+    "LC_ALL",
+    "TERM",
+    "TMPDIR",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
+    "XDG_CACHE_HOME",
+    "CODEX_HOME",
+    "CLAUDE_CONFIG_DIR",
+    "SSL_CERT_FILE"
+  ]
+}
