@@ -56,10 +56,7 @@ class SingleSourceTests(unittest.TestCase):
                     self.assertIn(vec['must_contain'], out_fleet, f"fleet_state.py: {vec['name']}")
 
     def test_pyproject_version_matches_pack_version(self):
-        pyproject = ROOT / 'pyproject.toml'
-        if not pyproject.is_file():
-            self.skipTest('pyproject.toml exists only in the pack repository')
-        version = tomllib.loads(pyproject.read_text(encoding='utf-8'))['project']['version']
+        version = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))['project']['version']
         self.assertEqual(version, (ROOT / 'config/agent-pack.version').read_text(encoding='utf-8').strip())
 
     def test_bootstrap_hooks_match_claude_settings_json(self):

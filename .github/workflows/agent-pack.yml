@@ -1,9 +1,9 @@
 name: Agent pack
 # The pack files a project holds, checked when a pull request changes them, with Python 3.14 from uv. The pack's own CI
 # checks every pack commit with Python 3.11 and the newest one; the optional commit hook checks synchronization and
-# memory notes on every commit. uv's Python finds its libpython relative to itself; actions/setup-python's build needs
-# LD_LIBRARY_PATH outside /opt/hostedtoolcache (a self-hosted runner's _work/_tool), and the tests start Python
-# subprocesses with a filtered environment that drops it, so they exit 127.
+# memory notes on every commit. The pack's unit tests stay in the pack. uv's Python finds its libpython relative to
+# itself; actions/setup-python's build needs LD_LIBRARY_PATH outside /opt/hostedtoolcache (a self-hosted runner's
+# _work/_tool), which Python subprocesses started with a filtered environment lose, so they exit 127.
 on:
   pull_request:
     paths:
@@ -45,7 +45,8 @@ jobs:
           uv python install ${{ matrix.python-version }}
           dirname "$(uv python find --no-project ${{ matrix.python-version }})" >> "$GITHUB_PATH"
       - run: python3 --version
-      - run: python3 -B -m unittest discover -s scripts -p 'test_*.py'
+      # The pack's tests stay in the pack (its own CI runs them); doctor fails on broken sync, memory or lock.
+      - run: python3 -B scripts/doctor.py
       - run: python3 -B scripts/check_memory.py
       - name: Verify synchronization from a fresh checkout
         run: |

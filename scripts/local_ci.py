@@ -44,7 +44,10 @@ def steps(python, checkout=ROOT):
     plugins = [('plugin tests', [*python, '-B', '-m', 'unittest', 'discover', '-s', PLUGIN_TESTS, '-p', 'test_*.py'])]
     public = [('guard tests', [*python, '-B', '-m', 'unittest', 'discover', '-s', PUBLIC_CHECK, '-p', 'test_*.py']),
               ('public check', [*python, '-B', f'{PUBLIC_CHECK}/check_public.py'])]
-    return [('tests', [*python, '-B', '-m', 'unittest', 'discover', '-s', 'scripts', '-p', 'test_*.py']),
+    # A project has no pack tests (bootstrap.PACK_ONLY); its workflow agent-pack.yml runs doctor.py instead.
+    tests = (('tests', [*python, '-B', '-m', 'unittest', 'discover', '-s', 'scripts', '-p', 'test_*.py'])
+             if any((checkout / 'scripts').glob('test_*.py')) else ('doctor', [*python, '-B', 'scripts/doctor.py']))
+    return [tests,
             *(plugins if (checkout / PLUGIN_TESTS).is_dir() else []),
             *(public if (checkout / PUBLIC_CHECK / 'check_public.py').is_file() else []),
             ('memory', [*python, '-B', 'scripts/check_memory.py']),

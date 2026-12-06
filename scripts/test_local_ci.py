@@ -60,6 +60,14 @@ class LocalCiTests(unittest.TestCase):
                 patch.object(local_ci.subprocess, 'run'), patch('builtins.print'):
             self.assertEqual(local_ci.main([]), 1)
 
+    def test_a_project_without_the_pack_tests_runs_doctor_instead(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            checkout = Path(tmp)
+            (checkout / 'scripts').mkdir()
+            self.assertEqual(local_ci.steps(['py'], checkout)[0], ('doctor', ['py', '-B', 'scripts/doctor.py']))
+            (checkout / 'scripts/test_x.py').write_text('')
+            self.assertEqual(local_ci.steps(['py'], checkout)[0][0], 'tests')
+
     def test_plugin_and_public_steps_follow_the_checked_commit_not_the_working_tree(self):
         with tempfile.TemporaryDirectory() as tmp:
             checkout = Path(tmp)

@@ -17,6 +17,9 @@ from sync_backups import BACKUPS, check_parents
 
 
 PACK_TREES = ('.agents/rules', '.agents/skills', 'config/commands', 'config/subagents', 'scripts', 'templates')
+# The pack's own tests and their fixtures stay in the pack: its CI runs them, a project runs doctor.py instead. An
+# upgrade deletes the unchanged copies older packs installed.
+PACK_ONLY = ('scripts/test_*', 'scripts/fixtures/*')
 PACK_FILES = ('.claude/settings.json', 'config/agent-pack.json', 'docs/shared-agent-context.md',
               'docs/agent-memory/README.md', 'docs/agent-memory/CONTRACT.md', '.github/workflows/agent-pack.yml',
               'config/agent-pack.version', 'docs/agent-pack-changelog.md', 'config/cross-check.json',
@@ -70,6 +73,8 @@ def pack_paths(source):
                 continue
             if rel.parts[:2] == ('.agents', 'skills') and rel.parts[2] in commands:
                 continue  # sync generates these from config/commands
+            if any(fnmatch.fnmatch(str(rel), pattern) for pattern in PACK_ONLY):
+                continue
             if path.is_symlink() or path.is_file():
                 paths.append(str(rel))
     return paths + list(PACK_FILES)
@@ -909,7 +914,12 @@ def bootstrap(target=None, preview=False, upgrade=False, drop_task_workflow=Fals
             if status in ('new', 'add', 'update'):
                 install(ROOT, root, rel)
             elif status == 'delete':
-                pack_destination(root, rel).unlink()
+                path = pack_destination(root, rel)
+                path.unlink()
+                # Drop the folders the deletion emptied (scripts/fixtures/...); restore() recreates them on rollback.
+                while path.parent != root and not any(path.parent.iterdir()):
+                    path = path.parent
+                    path.rmdir()
             elif status == 'kept':
                 kept[rel] = base[rel]
         # A new project gets its own README; an existing one keeps its own.

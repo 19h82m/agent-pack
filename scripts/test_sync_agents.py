@@ -486,10 +486,7 @@ class PackTests(unittest.TestCase):
 
 
     def test_shipped_subagents_reach_every_client_with_their_readonly_limits(self):
-        """The pack's own config/agent-pack.json; in a project (bootstrap left config/agent-pack.lock.json) the file is
-        project-owned, so only the pack itself is checked."""
-        if (sa.ROOT / 'config/agent-pack.lock.json').is_file():
-            self.skipTest('config/agent-pack.json is project-owned here')
+        """The pack's own config/agent-pack.json."""
         shipped = json.loads((sa.ROOT / 'config/agent-pack.json').read_text())['agents']
         self.assertEqual(set(shipped), {'reviewer', 'explorer', 'docs-sync', 'test-runner', 'task-implementer'})
         self.assertEqual({name for name, agent in shipped.items() if agent.get('readonly')},
