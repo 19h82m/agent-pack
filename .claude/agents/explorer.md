@@ -1,8 +1,8 @@
 ---
 name: explorer
 description: "Use to find where or how something works in the codebase without pulling the files into the parent's context; read-only, returns conclusions with file:line. Not for reviewing or changing code."
-model: claude-opus-5-5
-effort: medium
+model: "claude-opus-5-5"
+effort: "medium"
 permissionMode: plan
 disallowedTools: Write, Edit, NotebookEdit
 ---

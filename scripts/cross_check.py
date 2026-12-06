@@ -45,6 +45,7 @@ import time
 from pathlib import Path
 
 import agent_runners as ar
+from redact import redact
 from sync_backups import atomic_bytes
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -750,10 +751,22 @@ def command(repo, config, agent, worktree, output, prompt_file=None, session=Non
                          keep=keep)
 
 
-def launch(repo, config, agent, worktree, text, log, on_start=None, session=None, keep=False):
+def free_order(models, state):
+    """The free models an OpenCode run tries, in order: without a state all of them; with a round's state (free_state of
+    launch) those that did not refuse their model earlier in the round, from the one whose limit the round waited for."""
+    left = [model for model in models if model not in (state or {}).get('refused', ())]
+    start = left.index(state['next']) if state and state.get('next') in left else 0
+    return left[start:] + left[:start]
+
+
+def launch(repo, config, agent, worktree, text, log, on_start=None, session=None, keep=False, free_state=None,
+           stopped=None):
     """One read-only run of agent on worktree with the prompt text: (result, answer, usage, files the run changed). An
     agent of APART starts in a new empty folder, never in the worktree; the worktree's files are compared before and
-    after its run, since it is not sandboxed."""
+    after its run, since it is not sandboxed. OpenCode with auto-free tries the free models (free_order(), free_state
+    kept by the caller across one round's runs), continuing the session an earlier model of the run started; when
+    every one failed and some hit a limit, the result is the limit that resets first. stopped(): checked before each
+    start; RunError when it says so."""
     before = tree_state(worktree) if agent in APART else None
     scratch = Path(tempfile.mkdtemp(prefix='cross-check-'))
     output = scratch / 'final.md'
@@ -771,27 +784,48 @@ def launch(repo, config, agent, worktree, text, log, on_start=None, session=None
             prompt_file.write_text(text)
             (scratch / 'config').mkdir()
             extra = ar.opencode_env(worktree, scratch / 'config')
-        # OpenCode's auto-free: the free models in their order, the next one after a refused model or a limit. A run
-        # that continues a session continues it with the next model too.
+        # OpenCode's auto-free: the free models in their order, the next one after a refused model or a limit.
         free = agent == 'opencode' and config[agent]['model'] == ar.AUTO_FREE
-        models, skipped, used = ar.opencode_models(config['env_allowlist']) if free else [None], [], None
-        if not models:
-            result = ar.Result(['opencode', 'models'], None, 'model', '', NO_FREE_MODEL, skipped=skipped)
-            atomic_bytes(Path(log), f'$ opencode models\n{NO_FREE_MODEL}\n'.encode(), 0o600)
-            used = run_usage(result, 0)
+        models, result, skipped, used, limited = [None], None, [], None, []
+        if free:
+            listed, result = ar.opencode_models(config['env_allowlist'])
+            models = free_order(listed, free_state)
+            if result is None and not models:
+                result = ar.Result(['opencode', 'models'], None, 'model', '', NO_FREE_MODEL if not listed else
+                                   'no free model left: each one refused its model in this round')
+            if result is not None:
+                result.skipped, result.log = skipped, str(log)
+                atomic_bytes(Path(log), (f'$ opencode models --standalone\nexit: {result.code}  error: {result.error}\n'
+                                         f'--- stdout ---\n{redact(result.stdout)}\n--- stderr ---\n'
+                                         f'{redact(result.stderr)}\n').encode(), 0o600)
+                used = run_usage(result, 0)
         for index, model in enumerate(models):
+            if stopped and stopped():
+                raise RunError(f'{agent}: stopped')
             argv = command(repo, config, agent, worktree, output, prompt_file, session, keep, model)
             begun = time.monotonic()
             result = ar.run(argv, cwd=cwd, env_allowlist=config['env_allowlist'], timeout=config['timeout_seconds'],
                             log_path=Path(log).with_name(f'{Path(log).stem}-free{index}.log') if index else log,
                             stdin_text=stdin, on_start=on_start, env_extra=extra)
             used = combine(used, run_usage(result, time.monotonic() - begun))
-            if free:
+            if not free or TRIGGER_OF.get(result.error) not in ('limit', 'model'):
                 result.model, result.skipped = model, skipped
-                if TRIGGER_OF.get(result.error) in ('limit', 'model'):
-                    skipped.append({'model': model, 'why': result.summary()})
-                    continue
-            break
+                break
+            result.model, result.skipped = model, skipped
+            skipped.append({'model': model, 'why': result.summary()})
+            if result.error == 'limit':
+                limited.append(result)
+            elif free_state is not None:
+                free_state.setdefault('refused', []).append(model)
+            if keep and not session:
+                # The next free model continues the session this one started, so the round keeps one session.
+                session = ar.session_id('opencode', result.stdout)
+        else:
+            if limited:
+                # Every free model failed: the run waits for the earliest reset of a limited one and starts there.
+                result = min(limited, key=lambda found: ar.LIMIT_WAIT if found.reset is None else found.reset)
+                if free_state is not None:
+                    free_state['next'] = result.model
         answer = (output.read_text() if agent == 'codex' and output.is_file() else
                   str(ar.antigravity_result(result.stdout).get('response') or '') if agent == 'antigravity' else
                   ar.opencode_text(result.stdout) if agent == 'opencode' else claude_answer(result.stdout))
@@ -929,6 +963,8 @@ class Runner:
         waits = retried = limit_waited = restarts = 0
         retried_why = ''
         used = {}
+        # OpenCode's auto-free within this round: the free models that refused theirs, the one a limit wait is for.
+        free_state = {}
         logs = self.folder / 'logs'
         while True:
             if self.stopping:
@@ -936,8 +972,10 @@ class Runner:
             attempt = waits + retried + restarts
             log = logs / f"{round_no:02d}-{agent}{f'-{attempt}' if attempt else ''}.log"
             result, answer, spent, changed = launch(self.repo, self.config, agent, worktree, text, log, self.started,
-                                                    session, keep)
-            if result.model or result.skipped:
+                                                    session, keep, free_state, lambda: self.stopping)
+            # The log of the attempt that gave this result (a later free model's own log).
+            log = Path(result.log or log)
+            if agent == 'opencode' and self.config['opencode']['model'] == ar.AUTO_FREE:
                 self.free_model(round_no, result)
             found = ar.session_id(result.argv[0], result.stdout) if keep else None
             spent, totals = self.own_usage(agent, spent, baseline, not result.error and not changed)
@@ -951,7 +989,7 @@ class Runner:
             trigger = TRIGGER_OF.get(result.error)
             if trigger and not self.stopping and (fallback := self.take_over(agent, round_no, result, trigger)):
                 # At once, without waiting: the same round again with the fallback, which keeps the role from now on.
-                agent = fallback
+                agent, free_state = fallback, {}
                 session = self.session_of(agent, round_no, worktree)
                 baseline = self.baseline(agent, session)
                 text = prompt(self.folder, self.status, self.config, agent, round_no, worktree, resumed=bool(session))
@@ -1483,6 +1521,7 @@ def review(repo, config, brief, output, ref=None, with_changes=False, now=None):
             log = logs / f'{entry}.log'
             result, answer, used, changed = launch(repo, config, entry, worktree, fill(
                 (TEMPLATES / 'review.md').read_text(), values), log)
+            log = Path(result.log or log)
             if changed:
                 raise RunError(f'{entry}: the worktree changed during its run ({changed_text(changed)}); its answer is '
                                f'not used (log {log})')
@@ -1590,8 +1629,9 @@ def main(argv=None):
                       + (f", at most ${config['max_budget_usd']} per round"
                          if agent == 'claude' and config.get('max_budget_usd') is not None else '') + ready)
                 if agent == 'opencode' and config[agent]['model'] == ar.AUTO_FREE:
-                    free = ar.opencode_models(config['env_allowlist'])
-                    print(f"  free models, in this order: {', '.join(free)}" if free else f'  {NO_FREE_MODEL}')
+                    free, failed = ar.opencode_models(config['env_allowlist'])
+                    print(f'  free models: could not list them: {failed.summary()}' if failed else
+                          f"  free models, in this order: {', '.join(free)}" if free else f'  {NO_FREE_MODEL}')
             spare = next((name for name in fallbacks if not client_problems(repo, name)), None)
             if fallbacks and client_problems(repo, second) and 'not_ready' in triggers_of(config) and spare:
                 print(f'start uses the fallback {spare} from round 0')

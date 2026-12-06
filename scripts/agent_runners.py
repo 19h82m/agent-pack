@@ -123,12 +123,16 @@ class Result:
     # OpenCode with auto-free: the free model of the last attempt, and each one skipped before it with why.
     model: str | None = None
     skipped: list = field(default_factory=list)
+    # The log of this attempt (run() sets it).
+    log: str | None = None
 
     def summary(self):
         if self.error == 'missing_cli':
             return f'{self.argv[0]} is not installed or not on PATH'
         if self.argv[1:] == ['models']:
-            return f'opencode: {self.stderr.strip()}'
+            said = (self.stderr.strip() or self.stdout.strip()).splitlines()[-1:] or ['no output']
+            return (f'opencode models: {said[0][:300]}' if self.error != 'nonzero'
+                    else f'opencode models exited {self.code}: {said[0][:300]}')
         if self.error == 'timeout':
             return f'{self.argv[0]} timed out'
         if self.error == 'limit':
@@ -442,6 +446,7 @@ def run(argv, *, cwd, env_allowlist, timeout, log_path, stdin_text=None, on_star
         out, err, timed_out = stream(process, stdin_text, timeout)
         error, reset = classify(argv[0], process.returncode, out, err, timed_out)
         result = Result(list(argv), process.returncode, error, out, err, reset)
+    result.log = str(log_path)
     log = (f'$ {shlex.join(result.argv)}\ncwd: {cwd}\n'
            f'exit: {result.code}  error: {result.error}\n'
            f'--- stdout ---\n{redact(result.stdout)}\n--- stderr ---\n{redact(result.stderr)}\n')
@@ -603,19 +608,25 @@ def free_models(listing):
 
 def opencode_models(env_allowlist, timeout=60):
     """The free models OpenCode offers here (free_models() of `opencode models`, run as isolated as a reader, in an
-    empty folder; it calls no model), [] when it lists none or cannot list them."""
+    empty folder; it calls no model) and None, or [] and a Result (argv opencode models) saying why it could not list
+    them: missing_cli, timeout or nonzero. ([], None): it listed no free model."""
     scratch = Path(tempfile.mkdtemp(prefix='cross-check-models-'))
+    argv = ['opencode', 'models']
     try:
         (scratch / 'config').mkdir()
         env = {**environment(env_allowlist), **opencode_env(scratch, scratch / 'config')}
         executable = shutil.which('opencode', path=env.get('PATH'))
         if executable is None:
-            return []
+            return [], Result(argv, None, 'missing_cli', '', '')
         done = subprocess.run([executable, 'models', '--standalone'], cwd=scratch, env=env, stdin=subprocess.DEVNULL,
                               capture_output=True, text=True, errors='replace', timeout=timeout)
-        return free_models(done.stdout) if done.returncode == 0 else []
-    except (OSError, subprocess.TimeoutExpired):
-        return []
+        if done.returncode:
+            return [], Result(argv, done.returncode, 'nonzero', done.stdout, done.stderr)
+        return free_models(done.stdout), None
+    except subprocess.TimeoutExpired:
+        return [], Result(argv, None, 'timeout', '', f'opencode models did not answer in {timeout} s')
+    except OSError as error:
+        return [], Result(argv, None, 'nonzero', '', str(error))
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 

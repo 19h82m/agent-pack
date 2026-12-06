@@ -45,7 +45,9 @@ UNSUPPORTED_MODELS = {
                    "--effort where the pack starts agy",
     "opencode": "OpenCode subagents use the session's model; cross-check's OpenCode model is clients.opencode of "
                 "config/agents.json"}
-MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@-]*")
+# A model id: letters, digits and . _ : / @ -, not ending in : and not a YAML word for true, false or null (it is
+# written quoted anyway).
+MODEL_ID = re.compile(r"(?i)(?!(?:true|false|yes|no|on|off|y|n|null)\Z)[a-z0-9][a-z0-9._:/@-]*(?<!:)")
 # The generated files with one fixed name; the others match MANAGED.
 CONFIGS = (".mcp.json", ".codex/config.toml", "opencode.json", ".agents/mcp_config.json")
 MANAGED = re.compile(r"(?:\.claude/agents/[a-z][a-z0-9-]*\.md|\.opencode/agents/[a-z][a-z0-9-]*\.md|\.codex/agents/[a-z][a-z0-9-]*\.toml"
@@ -341,7 +343,7 @@ def desired(root):
             prompt = agent["prompt"]
         # Codex agent files cannot set a sandbox (subagents inherit the parent's), so it stays prompt-only.
         native = "permissionMode: plan\ndisallowedTools: Write, Edit, NotebookEdit\n" if agent.get("readonly") else ""
-        chosen = "".join(f"{key}: {value}\n" for key, value in models.get("claude", {}).items())
+        chosen = "".join(f"{key}: {json.dumps(value)}\n" for key, value in models.get("claude", {}).items())
         md = ("---\nname: " + name + "\ndescription: " + json.dumps(description) + "\n" + chosen + native + "---\n\n"
               + prompt + "\n")
         files[f".claude/agents/{name}.md"] = md

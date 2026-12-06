@@ -52,12 +52,15 @@ synchronize private chats or session histories, credentials, account settings or
   config/subagents/. readonly: true adds the native limits each client offers; they differ, so it is intent plus partial
   enforcement, not one guarantee (see the table). models maps claude and codex to {"model", optional "effort"}, each
   written only into that client's file: Claude Code frontmatter model and effort, Codex model and
-  model_reasoning_effort. The pack ships claude-opus-5-5 and gpt-6.2-sol, both at medium (user decision 2026-12-06).
+  model_reasoning_effort, written as quoted strings; sync refuses an id that YAML would read as true, false or null,
+  or that ends in ":". The pack ships claude-opus-5-5 and gpt-6.2-sol, both at medium (user decision 2026-12-06).
   Sync refuses other clients: OpenCode subagents keep the session's model; agy 1.5.25 agent files have no effort field,
   and an agent file naming a model, even gemini-4-neon, did not load (probed 2026-12-07: "unknown agent", no model
-  turn), so agy's model and effort come from clients.antigravity of config/agents.json, passed as --model and --effort
-  where the pack starts agy. Other permissions are not inferred. For native capabilities add a separately named native
-  agent; unmanaged files are left alone and name collisions are rejected.
+  turn, before any sign-in check), so agy's model and effort come from clients.antigravity of config/agents.json,
+  passed as --model and --effort where the pack starts agy. A probe of agy from a shell with SSH_* variables fails
+  with an auth error, because agy's sign-in there uses file token storage; cross_check's env_allowlist leaves SSH_*
+  out, so the pack's own agy runs are not affected. Other permissions are not inferred. For native capabilities add a
+  separately named native agent; unmanaged files are left alone and name collisions are rejected.
 
   | Client | readonly generates | What can still change files |
   |--------|--------------------|-----------------------------|

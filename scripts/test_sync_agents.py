@@ -251,7 +251,7 @@ class PackTests(unittest.TestCase):
                                               'models': {'codex': {'model': 'gpt-x-2'}}}}})
         sa.sync_pack(self.root)
         claude = (self.root / '.claude/agents/reviewer.md').read_text()
-        self.assertIn('\ndescription: "Review"\nmodel: claude-x-1\neffort: high\n---\n', claude)
+        self.assertIn('\ndescription: "Review"\nmodel: "claude-x-1"\neffort: "high"\n---\n', claude)
         codex = tomllib.loads((self.root / '.codex/agents/reviewer.toml').read_text())
         self.assertEqual((codex['model'], codex['model_reasoning_effort']), ('gpt-x-2', 'minimal'))
         self.assertEqual(set(tomllib.loads((self.root / '.codex/agents/runner.toml').read_text())),
@@ -267,6 +267,22 @@ class PackTests(unittest.TestCase):
                 self.assertEqual(model in text, model == own, f'{path}: {model}')
             self.assertEqual('model' in text.replace('model-invocation', ''), own is not None, path)
 
+    def test_subagent_model_frontmatter_parses_as_strings(self):
+        """model and effort are quoted, so an id such as 1.5 or one with a colon stays the string it is."""
+        for model in ('1.5', 'claude-x:latest', 'provider/m@2026'):
+            with self.subTest(model=model):
+                self.configure({'agents': {'reviewer': {'description': 'Review', 'prompt': 'Find.', 'models': {
+                    'claude': {'model': model, 'effort': 'medium'}}}}})
+                sa.sync_pack(self.root)
+                front = (self.root / '.claude/agents/reviewer.md').read_text().split('---\n')[1]
+                fields = dict(line.split(': ', 1) for line in front.splitlines())
+                self.assertEqual((json.loads(fields['model']), json.loads(fields['effort'])), (model, 'medium'))
+                try:
+                    import yaml
+                except ImportError:
+                    continue
+                self.assertEqual(yaml.safe_load(front)['model'], model)
+
     def test_subagent_models_are_checked_strictly(self):
         for models, message in (({'antigravity': {'model': 'gemini-4-neon'}}, 'agy 1.5.25 agent files have no effort'),
                                 ({'opencode': {'model': 'opencode/big-pickle'}}, "OpenCode subagents use the session"),
@@ -274,6 +290,10 @@ class PackTests(unittest.TestCase):
                                 ({'claude': {'model': 'x', 'temperature': 1}}, 'effort optional'),
                                 ({'claude': {'effort': 'medium'}}, 'effort optional'),
                                 ({'claude': {'model': 'x\ny: z'}}, 'one model id'),
+                                ({'claude': {'model': 'true'}}, 'one model id'),
+                                ({'claude': {'model': 'Null'}}, 'one model id'),
+                                ({'codex': {'model': 'no'}}, 'one model id'),
+                                ({'claude': {'model': 'custom:'}}, 'one model id'),
                                 ({'claude': {'model': 'x', 'effort': 'minimal'}}, 'effort is one of low'),
                                 ({'codex': {'model': 'x', 'effort': 'max'}}, 'effort is one of minimal'),
                                 ('claude-x', 'models maps')):
@@ -536,7 +556,7 @@ class PackTests(unittest.TestCase):
             self.assertEqual('inheritMcp: false' in antigravity, readonly, name)
             self.assertEqual('write_file' in antigravity, not readonly, name)
             # Explicit defaults (user decision 2026-12-06), each only in its own client's file.
-            self.assertIn('\nmodel: claude-opus-5-5\neffort: medium\n', claude)
+            self.assertIn('\nmodel: "claude-opus-5-5"\neffort: "medium"\n', claude)
             self.assertEqual((codex['model'], codex['model_reasoning_effort']), ('gpt-6.2-sol', 'medium'))
             self.assertNotIn('model:', opencode + antigravity)
         implementer = prompts['task-implementer']

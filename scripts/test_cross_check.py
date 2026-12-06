@@ -43,7 +43,9 @@ if sys.argv[1:] in (['auth', 'status'], ['login', 'status']):
         sys.exit(0 if logged_in else 1)
     print('Logged in using ChatGPT' if logged_in else 'Not logged in'); sys.exit(0 if logged_in else 1)
 if name == 'opencode' and sys.argv[1:2] == ['models']:
-    # As `opencode models` lists them; the file models replaces the list.
+    # As `opencode models` lists them; the file models replaces the list, models-broken makes it fail.
+    if (here / 'models-broken').exists():
+        print('database is locked', file=sys.stderr); sys.exit(1)
     print((here / 'models').read_text() if (here / 'models').exists() else
           'ollama/qwen3.5:2b\nopencode/a-free\nopencode/paid\nopencode/b-free', end='\n'); sys.exit(0)
 # The session a run continues (each client's flag), and whether this client lost its sessions.
@@ -82,6 +84,13 @@ else:
     step = steps[0]
 if step == 'limit':
     print("You've hit your usage limit. Try again in 1 minute.", file=sys.stderr); sys.exit(1)
+if step.startswith('limit-'):
+    # A limit that resets in that many seconds.
+    print(f"You've hit your usage limit. Try again in {step[6:]} seconds.", file=sys.stderr); sys.exit(1)
+if step == 'free-limit':
+    # As OpenCode 2.3.2 reports the free limit: an error event of the session it started.
+    print(json.dumps({'type': 'error', 'sessionID': session, 'error': {'type': 'provider.free-limit',
+                      'message': 'Free usage limit reached.', 'status': 429}})); sys.exit(1)
 if step == 'model':
     print('ERROR: {"error":{"message":"The model is not supported","code":"model_not_found"}}', file=sys.stderr)
     sys.exit(1)
@@ -875,7 +884,7 @@ class CheckOutputTests(unittest.TestCase):
     def test_ready_names_the_rounds_models_and_effort(self):
         out = io.StringIO()
         with patch.object(cc, 'check', return_value=[]), patch.object(cc, 'login_warning', return_value=None), \
-                patch.object(cc.ar, 'opencode_models', return_value=[]), contextlib.redirect_stdout(out):
+                patch.object(cc.ar, 'opencode_models', return_value=([], None)), contextlib.redirect_stdout(out):
             self.assertEqual(cc.main(['check']), 0)
         config = cc.load_config(cc.ROOT)
         lines = out.getvalue().splitlines()
@@ -1561,8 +1570,9 @@ class FreeModelTests(CrossCheckTestCase):
     def test_when_every_free_model_fails_the_agent_fallback_takes_over(self):
         self.behave(opencode=['limit', 'model'])
         status = self.start(max_rounds=0)
+        # The limited model stands for the run: a limit is a trigger as well, and the earliest reset is waited for.
         self.assertEqual((status['status'], status['agents'][1], status['switch'][0]['on']),
-                         ('done', 'antigravity', 'model'))
+                         ('done', 'antigravity', 'limit'))
         self.assertEqual(self.models(), ['opencode/a-free', 'opencode/b-free'])
         entry = status['free_models'][0]
         self.assertEqual((entry['model'], [s['model'] for s in entry['skipped']]),
@@ -1574,6 +1584,88 @@ class FreeModelTests(CrossCheckTestCase):
         status = self.start(max_rounds=0)
         self.assertEqual((status['status'], status['agents'][1], self.calls('opencode')), ('done', 'antigravity', []))
         self.assertIn(cc.NO_FREE_MODEL, status['switch'][0]['why'])
+        self.assertEqual(status['free_models'], [{'round': 0, 'model': None, 'skipped': []}])
+        self.assertIn(cc.NO_FREE_MODEL, (Path(status['folder']) / 'logs' / '00-opencode.log').read_text())
+
+    def test_a_list_that_cannot_be_read_is_no_refused_model(self):
+        # Another error than a trigger: the run fails, naming the real cause, and no model is started.
+        (self.bin / 'models-broken').write_text('')
+        status = self.start(max_rounds=0)
+        self.assertEqual((status['status'], self.calls('opencode')), ('failed', []))
+        self.assertIn('opencode models exited 1: database is locked', status['error'])
+        self.assertIn('database is locked', (Path(status['folder']) / 'logs' / '00-opencode.log').read_text())
+        # A timeout of the list is the timeout trigger.
+        timeout = cc.ar.Result(['opencode', 'models'], None, 'timeout', '', 'opencode models did not answer in 60 s')
+        with patch.object(cc.ar, 'opencode_models', return_value=([], timeout)):
+            status = self.start(max_rounds=0)
+        self.assertEqual((status['status'], status['switch'][0]['on']), ('done', 'timeout'))
+        # No opencode at all: not_ready.
+        (self.bin / 'models-broken').unlink()
+        self.assertEqual(cc.ar.opencode_models(['PATH'])[1], None)
+        (self.bin / 'opencode').unlink()
+        found, why = cc.ar.opencode_models(['PATH'])
+        self.assertEqual((found, why.error), ([], 'missing_cli'))
+
+    def test_the_listing_reports_a_timeout(self):
+        (self.bin / 'models').write_text('opencode/a-free\n')
+        self.assertEqual(cc.ar.opencode_models(['PATH']), (['opencode/a-free'], None))
+        slow = self.bin / 'opencode'
+        slow.write_text(f'#!{sys.executable}\nimport time\ntime.sleep(5)\n')
+        found, why = cc.ar.opencode_models(['PATH'], timeout=1)
+        self.assertEqual((found, why.error), ([], 'timeout'))
+        self.assertIn('did not answer', why.summary())
+
+    def test_the_next_free_model_continues_the_session_the_first_started(self):
+        self.behave(opencode=['free-limit', 'ok'])
+        status = self.start(max_rounds=0)
+        self.assertEqual(status['status'], 'done')
+        first, second = self.calls('opencode')
+        self.assertNotIn('--session', first['argv'])
+        started = second['argv'][second['argv'].index('--session') + 1]
+        self.assertTrue(started.startswith('opencode-'))
+        # The saved session is the one the answer came from, which holds the first model's attempt too.
+        self.assertEqual(status['sessions']['opencode'], started)
+
+    def test_when_every_free_model_is_limited_the_earliest_reset_is_waited_for(self):
+        self.config.update(fallbacks=[], max_limit_wait_seconds=120)
+        for steps, order in ((['limit-5', 'limit-300', 'ok'], ['a', 'b', 'a']),
+                             (['limit-300', 'limit-5', 'ok'], ['a', 'b', 'b'])):
+            with self.subTest(steps=steps):
+                (self.bin / 'calls.log').unlink(missing_ok=True)
+                self.slept.clear()
+                self.behave(opencode=steps)
+                status = self.start(max_rounds=0)
+                self.assertEqual((status['status'], self.slept), ('done', [65]), status.get('error'))
+                # After the wait the list starts again from the model whose limit reset first.
+                self.assertEqual(self.models(), [f'opencode/{name}-free' for name in order])
+                self.assertEqual([entry['model'] for entry in status['free_models']],
+                                 [None, f'opencode/{order[-1]}-free'])
+
+    def test_a_refused_model_is_skipped_after_a_limit_wait(self):
+        self.config.update(fallbacks=[])
+        self.behave(opencode=['limit-30', 'model', 'ok'])
+        status = self.start(max_rounds=0)
+        self.assertEqual((status['status'], self.slept), ('done', [90]))
+        self.assertEqual(self.models(), ['opencode/a-free', 'opencode/b-free', 'opencode/a-free'])
+
+    def test_a_failure_names_the_log_of_its_own_attempt(self):
+        self.config.update(fallbacks=[])
+        self.behave(opencode=['model', 'fail'])
+        status = self.start(max_rounds=0)
+        self.assertEqual(status['status'], 'failed')
+        self.assertIn('00-opencode-free1.log', status['error'])
+
+    def test_a_stop_starts_no_further_model(self):
+        log = Path(self.tmp.name) / 'launch.log'
+        with self.assertRaisesRegex(cc.RunError, 'opencode: stopped'):
+            cc.launch(self.repo, self.config, 'opencode', self.repo, 'Check', log, stopped=lambda: True)
+        self.assertEqual(self.calls('opencode'), [])
+        self.behave(opencode=['limit', 'ok'])
+        asked = []
+        with self.assertRaisesRegex(cc.RunError, 'opencode: stopped'):
+            cc.launch(self.repo, self.config, 'opencode', self.repo, 'Check', log,
+                      stopped=lambda: asked.append(1) or len(asked) > 1)
+        self.assertEqual(self.models(), ['opencode/a-free'])
 
     def test_a_named_model_runs_once_as_before(self):
         self.config.update(opencode={'model': 'opencode/paid', 'effort': None}, fallbacks=[])
