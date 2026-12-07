@@ -546,6 +546,20 @@ def write_journal(root, data):
     os.replace(tmp, path)
 
 
+class JournaledRuns:
+    """The sync backup IDs of one bootstrap run. append() records each in the journal before sync writes anything,
+    so --recover rolls back a sync that was killed between its first write and its end."""
+
+    def __init__(self, root, journal, runs):
+        self.root, self.journal, self.runs = root, journal, runs
+
+    def append(self, run_id):
+        self.runs.append(run_id)
+        if self.journal is not None:
+            self.journal['sync_runs'] = list(self.runs)
+            write_journal(self.root, self.journal)
+
+
 def build_journal(source, root, plan, fresh, mode):
     """Capture pre-change file snapshots and expected post-change hashes before any write."""
     entries = {}
@@ -725,10 +739,9 @@ def bootstrap(target=None, preview=False, upgrade=False, accept_review=None, rec
         if journal is not None:
             journal['stage'] = 'syncing'
             write_journal(root, journal)
-        sync_pack(root, migrate=True, backups=runs)
+        sync_pack(root, migrate=True, backups=JournaledRuns(root, journal, runs))
         if journal is not None:
             journal['stage'] = 'writing-lock'
-            journal['sync_runs'] = list(runs)
             write_journal(root, journal)
         if sync_pack(root, check=True):
             raise ValueError("Pack remains out of sync")

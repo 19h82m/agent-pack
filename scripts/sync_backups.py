@@ -127,8 +127,9 @@ def backup_base(root):
     return base
 
 
-def apply_with_backup(root, targets):
-    """Back up every changed destination before the first project mutation."""
+def apply_with_backup(root, targets, started=None):
+    """Back up every changed destination before the first project mutation; started(run_id), when given, runs once
+    the archive is saved and before the first write, so a caller can record the ID where a killed run is found."""
     entries, work = [], []
     for path, target in sorted(targets.items()):
         relative = str(path.relative_to(root))
@@ -164,6 +165,8 @@ def apply_with_backup(root, targets):
     for entry in entries:
         if fingerprint(safe_path(root, entry['path'])) != entry['before']:
             raise ValueError(f'File changed during backup: {entry["path"]}; backup {run_id}')
+    if started is not None:
+        started(run_id)
     try:
         for entry, (path, target) in zip(entries, work, strict=True):
             if fingerprint(safe_path(root, entry['path'])) != entry['before']:
