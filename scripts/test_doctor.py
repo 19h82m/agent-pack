@@ -185,6 +185,9 @@ class DoctorTests(DoctorTestCase):
         # Once the local file matches the upstream pack copy, doctor stops warning.
         (self.root / rel).write_text('{"max_lines": 5}\n')
         self.assertEqual([detail for level, detail in self.levels('lock') if level == 'WARN'], [])
+        # A file the project does not have (#46: derived from another, or deleted) has nothing to merge.
+        (self.root / rel).unlink()
+        self.assertEqual([detail for level, detail in self.levels('lock') if level == 'WARN'], [])
 
 
     def test_an_invalid_tracker_config_warns(self):

@@ -47,7 +47,7 @@ def checks(root, timeout=10):
             if newer:
                 results.append(('WARN', 'lock', newer))
             for rel, upstream in sorted(lock.get('pending_reviews', {}).items()):
-                if local_hash(root / rel) != upstream:
+                if local_hash(root / rel) not in (None, upstream):  # an absent file has nothing to merge
                     results.append(('WARN', 'lock', f"pending review: {rel} (merge pack changes, then run "
                                                     f"python3 scripts/bootstrap.py --accept-review {rel})"))
         except (ValueError, OSError) as error:
