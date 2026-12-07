@@ -422,6 +422,8 @@ const fromSession = (
         : null,
     hasHooks: state !== undefined,
     panelMode: state?.panel_mode === true,
+    // fleet_state.py's settle() records the request whose wait ended without a decision.
+    panelTimedOut: Boolean(request?.id) && text(state?.panel_timeout) === request?.id,
     failure: status === 'failed' ? failure : null,
     subagents,
     pid: pidOf(record?.pid) ?? pidOf(agent.pid),
@@ -482,6 +484,7 @@ const fromRun = (run: Raw, now: number, processAlive = true): Worker | null => {
     request: null,
     hasHooks: false,
     panelMode: false,
+    panelTimedOut: false,
     failure: null,
     subagents: [],
     pid,
@@ -1776,6 +1779,19 @@ async function findRequest($: EngineInterface, id: string) {
   return state.workers.find(one => one.request?.id === id)
 }
 
+// Why no hook waits for a decision on a worker's request ('' when one may): the session is not in panel mode, the
+// hook's wait timed out, or a decision was already sent. The keys and the slash commands check this before decide().
+async function notWaited($: EngineInterface, worker: Worker) {
+  const id = worker.request?.id ?? ''
+  if (!worker.panelMode) return `${worker.name} is not in panel mode: decide in the session. Nothing was written.`
+  if (worker.panelTimedOut) {
+    return `The panel's wait for request ${id} timed out: ${worker.name} asks in its own dialog. Nothing was written.`
+  }
+  if ((await read($, sent))[id]) return `A decision for request ${id} was already written; nothing new was written.`
+
+  return ''
+}
+
 // The panel's control files, which the hook takes as the person's decision. Text that only names the folder (a
 // commit message, a doc) is not a write; a file tool's path, or a shell command that names a control file after a
 // word that can write one, is. A best effort: a command that builds the path elsewhere is not caught.
@@ -1956,10 +1972,12 @@ export const register: Register = (on, options) => {
     if (!worker || worker.request?.kind !== 'question' || !reply.trim()) {
       return shown('Usage: /fleet-answer <request id> <answer>, for an open question of a session in panel mode.')
     }
+    const why = await notWaited($, worker)
+    if (why) return shown(why)
     const category = (await read($, categories))[id] ?? 'task'
     await decide($, worker, { kind: 'answer', text: reply.trim(), category })
 
-    return shown(`Answer sent to ${worker.name}.`)
+    return shown(`Answer for ${worker.name} written; its hook takes it while it waits.`)
   })
 
   on('command.run', { command: 'fleet-deny' }, async ($, e) => {
@@ -1969,10 +1987,16 @@ export const register: Register = (on, options) => {
     if (!worker || worker.request?.kind !== 'approval') {
       return shown('Usage: /fleet-deny <request id> [instruction], for an open request of a session in panel mode.')
     }
+    const why = await notWaited($, worker)
+    if (why) return shown(why)
     const reason = rest.trim()
     await decide($, worker, { kind: 'deny', text: reason || undefined })
 
-    return shown(reason ? `${worker.name}: denied with instruction.` : `${worker.name}: denied; it looks for another way.`)
+    return shown(
+      reason
+        ? `${worker.name}: denial with instruction written; its hook takes it while it waits.`
+        : `${worker.name}: denial written; its hook takes it while it waits, and the session looks for another way.`,
+    )
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
@@ -2014,12 +2038,11 @@ export const register: Register = (on, options) => {
       await update($, confirming, () => null)
     }
     // `y` sends for the request that was shown when `a` / `d` was pressed, never for one that replaced it since:
-    // the request is looked up again by its id, still an approval, in panel mode and not yet decided.
+    // the request is looked up again by its id, still an approval, and a hook still waits on it (notWaited).
     const confirm = async (requestId: string, kind: 'approve' | 'deny') => {
       await update($, confirming, () => null)
       const worker = await findRequest($, requestId)
-      const isDecided = Boolean((await read($, sent))[requestId])
-      if (!worker || worker.request?.kind !== 'approval' || !worker.panelMode || isDecided) {
+      if (!worker || worker.request?.kind !== 'approval' || (await notWaited($, worker))) {
         $.ui.toast(S().toastRequestChanged)
         return
       }

@@ -164,7 +164,7 @@ test('the panel shows real sessions and runs and sends decisions for sessions in
     origin: { kind: 'composer' },
     presentation,
   })
-  expect(result.text).toBe('app-40: denied with instruction.')
+  expect(result.text).toBe('app-40: denial with instruction written; its hook takes it while it waits.')
   expect(JSON.parse(files[`${HOME}/decisions/req-approve.json`] ?? '{}')).toMatchObject({ kind: 'deny', text: 'use the stdlib' })
   expect(files[`${HOME}/history.jsonl`]?.split('\n').filter(Boolean).length).toBe(2)
 
@@ -1466,6 +1466,27 @@ test('keys: a y that lands for a request decided or replaced meanwhile sends not
   expect(toasts.at(-1)).toBe('Искането се смени или вече е решено: нищо не е изпратено.')
   expect(files[`${HOME}/decisions/req-approve.json`]).toBe(denied)
   await ui.unmount()
+})
+
+test('/fleet-deny and /fleet-answer write nothing for a request no hook waits on, and say why', async ($, on) => {
+  const { files, refreshBoard } = await keysWorld($, on)
+  const run = (command: string, args: string) => $.command.run({ command, args, origin: { kind: 'composer' }, presentation })
+
+  // Panel mode off: the session decides in its own dialog.
+  files[`${HOME}/sessions/bbbb2222-app.json`] = JSON.stringify({ ...(SESSIONS['bbbb2222-app.json'] as object), panel_mode: false })
+  // The hook's wait for the question timed out (fleet_state.py's settle()), while the card still shows it.
+  files[`${HOME}/sessions/dddd4444-q.json`] = JSON.stringify({ ...(SESSIONS['dddd4444-q.json'] as object), panel_timeout: 'req-q' })
+  await refreshBoard()
+
+  const denied = await run('fleet-deny', 'req-approve use the lock file')
+  expect(denied.text).toBe('app-40 is not in panel mode: decide in the session. Nothing was written.')
+  const answered = await run('fleet-answer', 'req-q yes')
+  expect(answered.text).toBe(
+    "The panel's wait for request req-q timed out: otherapp-tests asks in its own dialog. Nothing was written.",
+  )
+  expect(files[`${HOME}/decisions/req-approve.json`]).toBeUndefined()
+  expect(files[`${HOME}/decisions/req-q.json`]).toBeUndefined()
+  expect(files[`${HOME}/history.jsonl`]).toBeUndefined()
 })
 
 test('without /proc (macOS) a record adds its state to a listed session but never a card of its own', async ($, on) => {

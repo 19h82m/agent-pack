@@ -69,6 +69,8 @@ export type Worker = {
   // The session runs the plugin's hooks, so it can take decisions from the panel.
   hasHooks: boolean
   panelMode: boolean
+  // The hook's wait for the current request ended without a decision: the session asks in its own dialog.
+  panelTimedOut: boolean
   failure: Failure | null
   subagents: Subagent[]
   // The session's process and its start time (field 22 of /proc/PID/stat) where Claude Code's record or
