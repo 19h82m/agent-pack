@@ -6,7 +6,7 @@ Write a handoff for the current session. Optional focus or topic from the user: 
 
 When to write one (also unasked, and say so in one line): the context is at about 50 % or more (in Claude Code the pack's `scripts/context_watch.py` hook says when: at 50 % and again at 75 % of `AGENT_PACK_CONTEXT_WINDOW`); a natural boundary was reached (a batch merged, plans approved, a release); before switching client or model; before a long wait on CI, cross-checks or the user. During one session keep ONE handoff file per topic and day and update it at each such checkpoint instead of writing a new one (step 3: never another session's file). A new session that starts from the handoff costs far fewer tokens per step than a long one; background agents, though, report only to the session that started them, so either wait for them or list them under *Work in flight* with how to pick up their result.
 
-1. Collect facts from this session and the repository: `git rev-parse HEAD` (full commit), `git status --short` (clean or dirty), `git log --oneline` for commits made in this session, the files you changed, and every check you actually ran with its result. If earlier turns were compacted out of your context, recover them with `python3 -B scripts/sessions.py show ID` (Claude Code, Codex and OpenCode). Do not guess what you did not observe. Then run `git fetch` and `python3 -B scripts/sessions.py handoffs`, and read today's handoffs written by other sessions: do not list as open what they closed, and repeat their open items only where this session touched them.
+1. Collect facts from this session and the repository: `git rev-parse HEAD` (full commit), `git status --short` (clean or dirty), `git log --oneline` for commits made in this session, the files you changed, and every check you actually ran with its result. If earlier turns were compacted out of your context, recover them with `python3 -B scripts/sessions.py show ID` (Claude Code, Codex and OpenCode). Do not guess what you did not observe. Then run `git fetch` and `python3 -B scripts/sessions.py handoffs`, and read today's handoffs written by other sessions: do not list as open what they closed, and repeat their open items only where this session touched them. Run `python3 -B scripts/sessions.py issues` too: an open item that already has an issue is written with its number (step 7), and an issue this session closed or created goes under Done.
 2. Durable sources first: a plan, brief, task file, queue file, screenshot or decisions list the next session needs and that lives only in the session scratchpad or `/tmp` is copied into the durable run folder (`python3 -B scripts/run_progress.py save --run ID --name <file> --from <src>`, under `~/.claude-fleet/runs/<run>/`) or into `reports/<topic>/` (untracked is fine) and linked from the handoff; never leave a handoff pointing only at `/tmp` or an ephemeral scratchpad.
 3. Write `docs/agent-memory/sessions/YYYY-MM-DD-<topic>.md` (today's date, short kebab-case topic). Update an existing file only if this session wrote it and you can see that in this conversation (or in `scripts/sessions.py show ID` for this session). Any other file with that name belongs to another session, even with the same topic: never overwrite it; add `-2`, `-3` to the new name instead.
 4. Use exactly this structure; write `None.` for empty sections:
@@ -38,6 +38,7 @@ Working tree: <clean | dirty: N changed or untracked files>
 ## For the user
 
 - [ ] <only actions the user takes: push command, PR or compare link with the base, merge when green, files to copy, decisions to give — each with its link or command>
+- [ ] <Proposed issue (step 7): title — the Open or Unverified item it carries, labels; or None.>
 
 ## Done
 
@@ -53,7 +54,7 @@ Working tree: <clean | dirty: N changed or untracked files>
 
 ## Open
 
-- <one unfinished task, failing check or unanswered question per bullet, which can be closed on its own; keep task IDs or issue keys in its text>
+- <one unfinished task, failing check or unanswered question per bullet, which can be closed on its own; keep task IDs or issue keys in its text; an item kept in an issue ends with `-> #N`>
 
 ## Unverified
 
@@ -80,5 +81,10 @@ Working tree: <clean | dirty: N changed or untracked files>
    - never put client records or people's names into the handoff: counts and ids only.
    A session without such work uses the structure unchanged.
 6. Keep it under about 100 lines (about 120 with the data sections); the tables replace prose. Empty *Work in flight*, *Branches and PRs* or *For the user* are `None.`. Never list a check you did not run, and put an assumption under Unverified instead of Done. Link files and commits instead of pasting code, logs or transcript excerpts. Never include secrets, tokens, credentials or personal data.
-7. Do not create or change docs/agent-memory/ notes yourself; list them under Suggested memory notes for the user to approve.
-8. Show the user the file path, the *For the user* list and the Next step. Do not commit unless the user asks.
+7. Issues. A handoff holds the session's state and the items for the next one or two sessions; an item that will outlive them (backlog, a plan, a bug, an Unverified claim already carried by two handoffs) belongs in the project's issue tracker, so that it survives without the handoff (in a repository that ignores its handoffs, the issue is its only durable copy). Read `config/tracker.json` (defaults `kind` auto, `create` ask):
+   - `create` ask: list each such item under *For the user* as a Proposed issue (title, the item, labels such as P0-P3 or bug when the tracker uses them). Create it only after the user says yes, with `gh issue create` or `glab issue create` (body: the item, why it is open, its handoff file name and date, and the facts the next person needs; no transcript excerpts). Then keep the item in Open with `-> #N` and add "created #N" under Done. `create` never, `sessions.py issues` reporting `none` or `Incomplete`, or no yes: keep the item in Open as it is.
+   - Never put into an issue what must stay private: personal settings, other or private projects, people, machines, private evaluations, and anything the user kept out of Git. In a public repository (`gh repo view --json visibility`, `glab repo view`), check the draft title and body first: `python3 -B ci/check_public.py <draft file>` when the project has it, else read it for names, private paths and tokens; a private item stays in the handoff only.
+   - Never close or edit an issue without the user's yes; an issue closed with the user's yes goes under Done as "closed #N" with the reason.
+   - Nothing is deleted from the handoff: the item stays in Open with `-> #N`, so its history remains.
+8. Do not create or change docs/agent-memory/ notes yourself; list them under Suggested memory notes for the user to approve.
+9. Show the user the file path, the *For the user* list (with any Proposed issues) and the Next step. Do not commit unless the user asks.

@@ -1,6 +1,6 @@
 ---
 name: ap-whats-left
-description: "Report what is left to do: the open items of every handoff (or those for a topic) with traces of what later commits closed, and uncommitted changes"
+description: "Report what is left to do: the open items of every handoff (or those for a topic) and the open issues of the project's tracker, with traces of what later commits, handoffs and closed issues closed, and uncommitted changes"
 disable-model-invocation: true
 ---
 
@@ -13,12 +13,15 @@ Report what is left. Optional topic: $ARGUMENTS
    - in a later handoff: its Done names it, or its Open carries it on (then report the item once, with the newest handoff that has it);
    - in a later handoff's Decisions: "Dropped: <item>" (the user dropped it) or "Closed per user: <item>" (closed on the user's word, not checked). These are written by `ap-one-by-one` under any topic, so with a topic also run `python3 -B scripts/sessions.py handoffs` once without `--topic` and read the Decisions of every later handoff;
    - in the commits since the handoff's commit: run `git log --format='%h %ad %s%n%b' --date=short <oldest handoff commit>..HEAD` once and read the subjects and bodies (`Why:`, `Verified:`, `Not verified:` and `Handoff:` lines help). If a handoff's commit is not in this branch's history (`git merge-base --is-ancestor <commit> HEAD` fails, or the commit is unknown), say so and read the commits since its date instead (`git log --since='<Date> 00:00' --format='%h %ad %s%n%b' --date=short`; without the time git takes the current time of day on that date), as well as the later handoffs.
-   Call an item "likely closed in <commit or handoff>" only with a short quote of that trace; an item without a clear trace stays open. Do not decide more than the trace shows.
-3. Run `git status --short` and name uncommitted changes.
-4. Run `python3 -B scripts/check_memory.py` and give its warnings for notes that concern the open items or the topic (for example "files in Paths changed after the note was last validated": the note needs checking again, it is not known to be wrong).
-5. Answer with:
-   - **Open:** the items without a trace, each with its handoff and date, in the order to do them;
-   - **Likely closed:** each item with the commit or handoff and the quote, for the user to confirm;
+   - in the tracker: an item that names an issue (`#N`, or `-> #N` when a handoff moved it there) follows that issue. Run `python3 -B scripts/sessions.py issues` and `python3 -B scripts/sessions.py issues --closed-since <oldest handoff Date>` once each (step 3); an issue in the closed list is a trace ("closed #N <date>"), an issue still open keeps the item open, reported once under that issue.
+   Call an item "likely closed in <commit, handoff or issue>" only with a short quote of that trace; an item without a clear trace stays open. Do not decide more than the trace shows.
+3. Issues: the two `sessions.py issues` runs of step 2 (without a topic, run them anyway). Their last `#` line names the tracker; when it says `none` or `Incomplete`, say so in one line and go on with the handoffs alone: a missing tracker is not an empty backlog. With a topic, keep the issues whose title matches it. Do not create, edit or close issues here.
+4. Run `git status --short` and name uncommitted changes.
+5. Run `python3 -B scripts/check_memory.py` and give its warnings for notes that concern the open items or the topic (for example "files in Paths changed after the note was last validated": the note needs checking again, it is not known to be wrong).
+6. Answer with:
+   - **Open:** the items without a trace, each with its handoff and date (and its issue when it names one), in the order to do them;
+   - **Issues (backlog):** the open issues no handoff item names, one line each with number, title and labels, highest priority label (P0 first) first; give the count when there are more than 15 and list the first 15;
+   - **Likely closed:** each item with the commit, handoff or closed issue and the quote, for the user to confirm;
    - **Dropped:** each item with the handoff that dropped it, in one line;
    - **Closed per user, to verify:** each item with its handoff and date; when a commit or a later handoff now shows it done, quote that trace and call it verified;
    - the Next step of the newest handoff (of each one, when several share the newest date), uncommitted changes and memory warnings.
