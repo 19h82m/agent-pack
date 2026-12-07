@@ -18,6 +18,8 @@ uvx --from git+https://github.com/19h82m/agent-pack agent-pack upgrade /absolute
 uvx --from git+https://github.com/19h82m/agent-pack agent-pack doctor --root /absolute/path/to/project
 ```
 
+Other commands: `accept-review PATH... [--target DIR]`, `check-memory` (the project in the current folder), `sync`, `preflight`, `worktrees`; `doctor --json` prints the results for scripts. An unknown or misspelt option stops with exit code 2 before anything is written; `agent-pack <command> --help` lists the options.
+
 Or clone the pack once on your machine:
 
 ```bash
