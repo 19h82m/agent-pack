@@ -25,12 +25,11 @@ when no fallback is left, a usage limit waits for the reset and any other error 
 review runs the brief on stdin as one read-only answer of the first ready agent of a step (queue.task-review by default),
 falling back along its chain; a `subagent:NAME` entry ends the chain with exit 3, for the session to run that subagent.
 
-resume RUN continues from the last finished round, status [RUN] shows where a run is, clean removes leftover worktrees
-and check says whether the full mode can run here (exit 0) or why not."""
+resume RUN continues from the last finished round, status [RUN] shows where a run is, pending lists this project's runs
+that ended without final-result.md, clean removes leftover worktrees and check says whether the full mode can run here
+(exit 0) or why not."""
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 import contextlib
-from datetime import datetime, timedelta, timezone
 import fcntl
 import json
 import os
@@ -42,6 +41,8 @@ import sys
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import agent_runners as ar
@@ -585,11 +586,12 @@ def process_started(pid):
 def alive(status):
     """Whether a process still runs this run (its pid in status.json, on this machine, started when status.json says)."""
     pid = status.get('pid')
-    if status.get('status') not in ('starting', 'running') or not isinstance(pid, int):
+    # A damaged status.json may hold a bool, 0 or a negative pid (a process group to kill(2)) or one past the C int.
+    if status.get('status') not in ('starting', 'running') or type(pid) is not int or pid <= 0:
         return False
     try:
         os.kill(pid, 0)
-    except ProcessLookupError:
+    except (ProcessLookupError, OverflowError):
         return False
     except PermissionError:
         pass
@@ -1388,6 +1390,44 @@ def find_run(repo, config, run=None):
     return found[-1]
 
 
+def pending(repo, config):
+    """The statuses of this project's runs that ended without final-result.md, oldest first: a run whose process still
+    lives is not over yet; one whose process died while it ran (still 'running' or 'starting' in status.json) is.
+    A status.json that cannot be read stands as {'run': FOLDER, 'unreadable': REASON}, so it hides no other run."""
+    reports = reports_dir(repo, config)
+    folders = sorted(path.parent for path in reports.glob('*/status.json')) if reports.is_dir() else []
+    found = []
+    for folder in folders:
+        if (folder / 'final-result.md').is_file():
+            continue
+        try:
+            status = read_status(folder)
+        except (OSError, ValueError, RecursionError) as error:  # RecursionError: JSON nested too deep to decode
+            found.append({'run': folder.name, 'unreadable': str(error) or type(error).__name__})
+            continue
+        if not isinstance(status, dict) or not all(isinstance(status.get(key), str) for key in ('run', 'status')):
+            found.append({'run': folder.name, 'unreadable': 'not an object with "run" and "status"'})
+        elif not alive(status):
+            found.append(status)
+    return found
+
+
+def pending_line(status):
+    """One line for a run of pending(): line breaks in an error or a JSON string become spaces, and a lone surrogate
+    from the JSON is escaped, as strict UTF-8 cannot print it."""
+    return ' '.join(pending_text(status).splitlines()).encode('utf-8', 'backslashreplace').decode()
+
+
+def pending_text(status):
+    if 'unreadable' in status:
+        return f"{status['run']}: status.json unreadable ({status['unreadable']})"
+    last = status.get('completed_round')
+    last = last if type(last) is int and last >= 0 else 'none'
+    state = status['status'] + (' (its process ended)' if status['status'] in ('starting', 'running') else '')
+    return (f"{status['run']}: started {status.get('created') or 'unknown'}, last finished round {last} of "
+            f"{status.get('rounds') if type(status.get('rounds')) is int else 'unknown'}, {state}")
+
+
 def resume(repo, config, run, sleep=time.sleep):
     folder = find_run(repo, config, run)
     status = read_status(folder)
@@ -1582,7 +1622,7 @@ def login_warning(repo, config, now=None):
     except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError, AttributeError):
         return None
     longest = timedelta(seconds=(config['rounds'] + 1) * config['timeout_seconds'])
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     if ends - now >= longest:
         return None
     return (f"warning: Claude Code's sign-in ends at {ends.astimezone().isoformat(timespec='minutes')}, before a run "
@@ -1606,6 +1646,7 @@ def main(argv=None):
     again.add_argument('run')
     show = sub.add_parser('status', help='where a run is (the newest without RUN)')
     show.add_argument('run', nargs='?')
+    sub.add_parser('pending', help="list this project's runs that ended without final-result.md")
     sub.add_parser('clean', help='remove leftover worktrees of this project')
     ready = sub.add_parser('check', help='exit 0 when the full mode can run here')
     ready.add_argument('--review', action='store_true',
@@ -1673,7 +1714,7 @@ def main(argv=None):
             if (warning := login_warning(repo, config)):
                 print(warning)
             return 0
-        # resume, status and clean take the agents of each run from its status.json, not from the current step.
+        # resume, status, pending and clean take the agents of each run from its status.json, not from the current step.
         config = load_config(repo, getattr(args, 'second', None), getattr(args, 'fallback', None),
                              getattr(args, 'step', None), settings_only=args.command != 'start')
         if args.command == 'start':
@@ -1693,6 +1734,10 @@ def main(argv=None):
                           and alive(read_status(folder))]
                 if others:
                     print('also running: ' + ', '.join(others) + ' (status RUN shows one)')
+        elif args.command == 'pending':
+            found = pending(repo, config)
+            print('\n'.join(map(pending_line, found)) or 'no finished run without final-result.md')
+            return 0
         else:
             removed = clean(repo, config)
             print('\n'.join(f'removed {p}' for p in removed) or 'no leftover worktrees')

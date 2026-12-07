@@ -3,17 +3,17 @@ one-shot review, with fake claude, codex, agy and opencode clients in a temporar
 import argparse
 import atexit
 import contextlib
-from datetime import datetime, timezone
 import io
 import json
 import os
 import re
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import UTC, datetime
+from pathlib import Path
 from unittest.mock import patch
 
 import bootstrap
@@ -446,6 +446,17 @@ class RoundTests(CrossCheckTestCase):
         self.assertEqual(cc.resume(self.repo, self.config, status['run'])['status'], 'done')
         self.assertIsNone(cc.read_status(Path(status['folder']))['pid_started'])
 
+    def test_a_pid_that_names_no_single_process_is_not_alive(self):
+        # 0 and negative pids name process groups, True is an int to Python, 2**31 overflows kill(2)'s pid_t.
+        for pid in (0, -1, True, 2 ** 31, 2 ** 64):
+            self.assertFalse(cc.alive({'status': 'running', 'pid': pid}), pid)
+        reports = cc.reports_dir(self.repo, self.config)
+        for run, pid in (('2026-12-01-1000-huge', 2 ** 31), ('2026-12-02-1000-zero', 0)):
+            (reports / run).mkdir(parents=True)
+            cc.write_status(reports / run, {'run': run, 'status': 'starting', 'pid': pid})
+        self.assertEqual([s['run'] for s in cc.pending(self.repo, self.config)],
+                         ['2026-12-01-1000-huge', '2026-12-02-1000-zero'])
+
     def test_two_runs_at_once_keep_apart(self):
         from concurrent.futures import ThreadPoolExecutor
         when = datetime(2026, 11, 11, 15, 30)
@@ -811,6 +822,87 @@ class StatusTests(CrossCheckTestCase):
         self.assertIn('finished: round 0 and 0 of 0 cross rounds', text)
         self.assertIn('00-codex-result.md', text)
 
+    def test_pending_lists_ended_runs_without_a_final_result(self):
+        reports = cc.reports_dir(self.repo, self.config)
+        runs = {'2026-12-01-1000-done': ('done', None, 2), '2026-12-02-1000-final': ('done', None, 2),
+                '2026-12-03-1000-live': ('running', os.getpid(), 0), '2026-12-04-1000-gone': ('running', None, -1),
+                '2026-12-05-1000-failed': ('failed', None, 0),
+                # A pid above any pid_max (Linux at most 2**22, macOS 99999) names no process.
+                '2026-12-06-1000-died': ('starting', 2 ** 31 - 1, -1)}
+        for run, (state, pid, last) in runs.items():
+            (reports / run).mkdir(parents=True)
+            cc.write_status(reports / run, {'run': run, 'status': state, 'pid': pid, 'completed_round': last,
+                                            'rounds': 2, 'created': '2026-12-01T10:00:00'})
+        (reports / '2026-12-02-1000-final' / 'final-result.md').write_text('# Final\n')
+        before = {p: p.read_bytes() for p in reports.rglob('*') if p.is_file()}
+        self.assertEqual([s['run'] for s in cc.pending(self.repo, self.config)],
+                         ['2026-12-01-1000-done', '2026-12-04-1000-gone', '2026-12-05-1000-failed',
+                          '2026-12-06-1000-died'])
+        out = io.StringIO()
+        with patch.object(cc, 'ROOT', self.repo), patch.object(cc, 'load_config', lambda *a, **k: self.config), \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(cc.main(['pending']), 0)
+        self.assertEqual(out.getvalue().splitlines(), [
+            '2026-12-01-1000-done: started 2026-12-01T10:00:00, last finished round 2 of 2, done',
+            '2026-12-04-1000-gone: started 2026-12-01T10:00:00, last finished round none of 2, running (its process '
+            'ended)',
+            '2026-12-05-1000-failed: started 2026-12-01T10:00:00, last finished round 0 of 2, failed',
+            '2026-12-06-1000-died: started 2026-12-01T10:00:00, last finished round none of 2, starting (its process '
+            'ended)'])
+        self.assertEqual(sorted(p.name for p in reports.iterdir()), sorted(runs))
+        self.assertEqual({p: p.read_bytes() for p in reports.rglob('*') if p.is_file()}, before)
+
+    def test_pending_reports_a_damaged_status_and_lists_the_other_runs(self):
+        reports = cc.reports_dir(self.repo, self.config)
+        damaged = {'2026-12-01-1000-broken': '{"run": ', '2026-12-02-1000-list': '[]', '2026-12-03-1000-empty': '{}'}
+        for run, text in damaged.items():
+            (reports / run).mkdir(parents=True)
+            (reports / run / 'status.json').write_text(text)
+        (reports / '2026-12-04-1000-folder' / 'status.json').mkdir(parents=True)
+        (reports / '2026-12-05-1000-bare').mkdir()
+        cc.write_status(reports / '2026-12-05-1000-bare', {'run': '2026-12-05-1000-bare', 'status': 'failed'})
+        out = io.StringIO()
+        with patch.object(cc, 'ROOT', self.repo), patch.object(cc, 'load_config', lambda *a, **k: self.config), \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(cc.main(['pending']), 0)
+        lines = out.getvalue().splitlines()
+        self.assertEqual([line.split(':')[0] for line in lines], [*damaged, '2026-12-04-1000-folder',
+                                                                  '2026-12-05-1000-bare'])
+        self.assertTrue(all('status.json unreadable (' in line for line in lines[:4]), lines)
+        self.assertEqual(lines[4], '2026-12-05-1000-bare: started unknown, last finished round none of unknown, failed')
+
+    def test_pending_survives_crafted_json(self):
+        reports = cc.reports_dir(self.repo, self.config)
+        crafted = {'2026-12-01-1000-deep': '[' * 100000 + ']' * 100000,
+                   '2026-12-02-1000-surrogate': '{"run": "a\\ud800b", "status": "failed"}'}
+        for run, text in crafted.items():
+            (reports / run).mkdir(parents=True)
+            (reports / run / 'status.json').write_text(text)
+        cc.write_status(reports / '2026-12-03-1000-ok', {'run': '2026-12-03-1000-ok', 'status': 'failed'})
+        out = io.BytesIO()
+        stdout = io.TextIOWrapper(out, encoding='utf-8', errors='strict')
+        with patch.object(cc, 'ROOT', self.repo), patch.object(cc, 'load_config', lambda *a, **k: self.config), \
+                patch.object(sys, 'stdout', stdout):
+            self.assertEqual(cc.main(['pending']), 0)
+            stdout.flush()
+        lines = out.getvalue().decode().splitlines()
+        self.assertEqual(len(lines), 3, lines)
+        self.assertTrue(lines[0].startswith('2026-12-01-1000-deep: status.json unreadable ('), lines[0])
+        self.assertTrue(lines[1].startswith('a\\ud800b: started unknown'), lines[1])
+        self.assertTrue(lines[2].startswith('2026-12-03-1000-ok: '), lines[2])
+
+    def test_pending_prints_one_plain_line_per_run(self):
+        self.assertEqual(cc.pending_line({'run': 'r', 'status': 'failed', 'completed_round': False, 'rounds': True}),
+                         'r: started unknown, last finished round none of unknown, failed')
+        self.assertEqual(cc.pending_line({'run': 'r', 'unreadable': 'first\nsecond'}),
+                         'r: status.json unreadable (first second)')
+        self.assertEqual(cc.pending_line({'run': 'r', 'status': 'done', 'created': 'a\r\nb', 'completed_round': 1,
+                                          'rounds': 2}),
+                         'r: started a b, last finished round 1 of 2, done')
+
+    def test_pending_without_runs(self):
+        self.assertEqual(cc.pending(self.repo, self.config), [])
+
     def test_usage_of_each_agent_per_round(self):
         # Claude Code's answer comes from its JSON result; a run that waited for a limit counts in its round.
         self.behave(claude=['limit', 'ok'], codex=['ok'])
@@ -880,11 +972,11 @@ class CheckTests(CrossCheckTestCase):
 
     def test_login_warning_when_the_sign_in_ends_before_a_run_could(self):
         self.config.update(rounds=2, timeout_seconds=3600)
-        now = datetime(2026, 11, 20, 12, 0, tzinfo=timezone.utc)
+        now = datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
         self.assertIsNone(cc.login_warning(self.repo, self.config, now))
         (self.bin / 'login-expires').write_text('2026-11-20T14:30:00.000Z')
         self.assertIn("Claude Code's sign-in ends at", cc.login_warning(self.repo, self.config, now))
-        self.assertIsNone(cc.login_warning(self.repo, self.config, datetime(2026, 11, 20, 11, 0, tzinfo=timezone.utc)))
+        self.assertIsNone(cc.login_warning(self.repo, self.config, datetime(2026, 11, 20, 11, 0, tzinfo=UTC)))
 
 
 class CheckOutputTests(unittest.TestCase):

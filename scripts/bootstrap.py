@@ -12,10 +12,21 @@ import shutil
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
-from sync_agents import (CONFIGS, LINKS, LOCK, ROOT, RULES, STATE, desired, lock_state, refuse_legacy_layout, sync_pack,
-                         upgrade_first)
-from sync_backups import BACKUPS, check_parents
 
+from sync_agents import (
+    CONFIGS,
+    LINKS,
+    LOCK,
+    ROOT,
+    RULES,
+    STATE,
+    desired,
+    lock_state,
+    refuse_legacy_layout,
+    sync_pack,
+    upgrade_first,
+)
+from sync_backups import BACKUPS, check_parents
 
 PACK_TREES = ('.agents/rules', '.agents/skills', 'config/commands', 'config/subagents', 'scripts', 'templates')
 # The pack's own tests and their fixtures stay in the pack: its CI runs them, a project runs doctor.py instead. An

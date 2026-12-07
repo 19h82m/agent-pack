@@ -3,10 +3,10 @@ import contextlib
 import io
 import json
 import subprocess
-from pathlib import Path
-import tempfile
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import check_clients as cc

@@ -1,15 +1,15 @@
 """Round-trip recovery, failure recovery, edit guards, and archive isolation."""
 import contextlib
-from datetime import UTC, datetime
 import io
 import json
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 import uuid
+from datetime import UTC, datetime
+from pathlib import Path
+from unittest.mock import patch
 
 import sync_agents as sa
 import sync_backups as sb

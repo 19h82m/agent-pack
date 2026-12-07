@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Validate shared Markdown memory without modifying files."""
 import argparse
-from datetime import date
-from pathlib import Path
 import re
 import subprocess
 import sys
+from datetime import date
+from pathlib import Path
 
 from redact import KNOWN_TOKEN, PRIVATE_KEY, redact
 

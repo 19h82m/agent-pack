@@ -1,11 +1,11 @@
 """Preview must match apply, preserve input files, and retain conflict checks."""
 import contextlib
 import io
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 import sync_agents as sa
 

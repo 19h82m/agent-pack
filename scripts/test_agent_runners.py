@@ -1,13 +1,13 @@
 """What /ap-cross-check runs of scripts/agent_runners.py, with fake claude, codex and opencode executables."""
-from datetime import UTC, datetime
 import json
 import os
-from pathlib import Path
 import stat
 import sys
 import tempfile
 import time
 import unittest
+from datetime import UTC, datetime
+from pathlib import Path
 from unittest.mock import patch
 
 import agent_runners as ar

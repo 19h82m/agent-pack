@@ -5,13 +5,13 @@ import contextlib
 import io
 import json
 import os
-from pathlib import Path
 import re
 import selectors
 import shutil
 import subprocess
 import tempfile
 import time
+from pathlib import Path
 
 from clients import CLIENTS as CLIENT_TABLE
 from sync_agents import sync_pack

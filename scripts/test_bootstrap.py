@@ -2,11 +2,11 @@
 import contextlib
 import io
 import json
-from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import bootstrap
@@ -742,9 +742,9 @@ class ExistingProjectTests(unittest.TestCase):
         rule = '.agents/rules/karpathy-guidelines.md'
         (self.source / rule).write_text((self.source / rule).read_text() + 'Upstream line.\n')
         before = self.files()
+        real = bootstrap.sync_pack
         for failure in ('write_lock', 'check'):
             with self.subTest(failure=failure):
-                real = bootstrap.sync_pack
                 def check_fails(root, **options):
                     if options.get('check'):
                         return ['AGENTS.md']
@@ -810,8 +810,8 @@ class ExistingProjectTests(unittest.TestCase):
         self.assert_refused_everywhere(r'Cursor-era layout.*agent-pack 0\.99 first \(its scripts/bootstrap\.py '
                                        r'--target <project> --preview, then')
         (self.project / 'config').mkdir()
-        lock = {'version': 1, 'pack_version': '0.99.0', 'task_workflow': False, 'files': {}, 'project_owned': {}}
-        for lock, flag in ((lock, ''), ({**lock, 'task_workflow': True}, ' --no-task-workflow')):
+        base = {'version': 1, 'pack_version': '0.99.0', 'task_workflow': False, 'files': {}, 'project_owned': {}}
+        for lock, flag in ((base, ''), ({**base, 'task_workflow': True}, ' --no-task-workflow')):
             self.write_lock(lock)
             self.assert_refused_everywhere(rf'Cursor-era layout.*0\.99 first \(its scripts/bootstrap\.py --target <project> '
                                            rf'--upgrade{flag} --preview, then')
@@ -927,7 +927,7 @@ class ParallelSettingsTests(unittest.TestCase):
         self.assertIn('--queue', command)
         settings = command[command.index('### 7.1 Settings'):command.index('### 7.2')]
         self.assertIn('a missing file or key takes the default', settings)
-        for key, default in template.items():
+        for key in template:
             if key != 'risky':
                 self.assertRegex(settings, rf'`{key}`[^\n]*\(default', f'{key} states its default')
         for field in ('paths', 'keywords', 'agent', 'command', 'timeout_seconds', 'note'):

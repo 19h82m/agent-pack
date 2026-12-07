@@ -79,7 +79,7 @@ def findings(rel, text, words):
                     if is_test(rel) and ('allow-secret' in line or FAKE.search(match.group(0))):
                         continue
                     out.append(f'{rel}:{number}: token-shaped value')
-        for word, word_re in zip(words, word_res):
+        for word, word_re in zip(words, word_res, strict=True):
             if word_re.search(line):
                 out.append(f'{rel}:{number}: private word "{word}"')
     return out
@@ -87,7 +87,7 @@ def findings(rel, text, words):
 
 def name_findings(rel, words):
     return [f'{rel}: private word "{word}" in the file name'
-            for word, word_re in zip(words, word_patterns(words)) if word_re.search(rel)]
+            for word, word_re in zip(words, word_patterns(words), strict=True) if word_re.search(rel)]
 
 
 def tracked():

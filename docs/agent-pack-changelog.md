@@ -4,13 +4,19 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+### Added
+
+- `cross_check.py pending` (`/ap-cross-check --pending`, #20): lists, read-only, this project's cross-check runs that ended without `final-result.md` (run name, start time, last finished round, state), so they are not forgotten; a run whose process still lives is left out, and a run folder whose `status.json` cannot be read is named on its own line instead of hiding the other runs.
+
 ### Changed
 
 - Shared commands load less text per run (#40): parts used only in one case moved, word for word, to reference files the command reads when that case applies. `/ap-cross-check` manual mode to `ap-cross-check/manual.md` (8.7 KB to 6.5 KB per run); `/ap-parallel` normal and high review steps to `ap-parallel/review.md` and the queue state paragraph to `ap-parallel/queue.md` (15.6 KB to 13.6 KB); `/ap-handoff` step 5, data in a shared environment, to `ap-handoff/data.md` (8.7 KB to 7.8 KB). No rule changed; bootstrap copies the new files with `config/commands/`.
+- ruff checks bugbear (B), pyupgrade (UP) and import order (I) too (#20): ruff.toml selects them for `scripts`, `plugins` and `ci`, with `line-length = 120` (only where the import sorter wraps) and `combine-as-imports`. The 37 findings are fixed: imports sorted, `datetime.UTC`, `capture_output=True`, `zip(..., strict=True)` where both sides have one item per entry by construction, and the loop variables used in five closures (six B023 findings, `name` twice in `convert`) bound explicitly, except in `test_bootstrap.py`'s `check_fails`, where `real = bootstrap.sync_pack` moved out of the loop; none was a bug, as each lambda or nested function runs within its own iteration.
 - `/ap-handoff`: the *Resume* section is a first message the next session can act on alone (project and goal, files and sections to read, worktree and first state commands, steps up to the user's next decision, defaults for open questions, what not to start, the language), and the command ends by showing it to the user as one block to copy, not only the file path and the Next step.
 
 ### Fixed
 
+- Cross-check `status`, `resume` and `pending` no longer stop on a damaged `pid` in a run's `status.json`: a pid past the C int raised `OverflowError` and aborted the command, and `0`, a negative pid or `true` probed a process group or the current process, so a dead run could count as live. Such a pid now names no live process.
 - Upgrade no longer asks to review a project-owned file the project does not have (#46): a project whose config/cross-check.json sets the agents, without config/agents.json, or one that deleted a project-owned file, got a REVIEW and a doctor.py warning with nothing to merge. A lock that already records such a pending review loses it on the next upgrade; `--accept-review` is no longer needed for it.
 - Upgrade note missing since 0.99.0: the Claude Code marketplace moved from `plugins/.claude-plugin/` to the repository root (`.claude-plugin/marketplace.json`, #18). A marketplace added from a local `plugins/` folder no longer loads (`claude plugin list`: fleet-board "failed to load"); re-add it from the root: `claude plugin marketplace remove agent-pack`, `claude plugin marketplace add <pack checkout>` (or `19h82m/agent-pack`), `claude plugin install fleet-board@agent-pack`, then set its options again with `/plugin configure fleet-board@agent-pack` (removing a marketplace uninstalls its plugins and their options) and `/reload-plugins` (#41).
 

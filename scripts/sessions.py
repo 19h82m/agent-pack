@@ -2,6 +2,7 @@
 """List, show and search this project's native Claude Code, Codex and OpenCode sessions, and with --memory its
 memory notes and handoffs. Read-only; prints to stdout."""
 from __future__ import annotations
+
 import argparse
 import contextlib
 import functools
@@ -241,7 +242,7 @@ def memory_documents(root):
             print(f"sessions: skipped {path}: {error}", file=sys.stderr)
             continue
         head = text.split("\n## ", 1)[0]
-        found = lambda field: (re.search(rf"^{field}:[ \t]*(\S.*)$", head, re.M) or [None, ""])[1].strip()
+        found = lambda field, head=head: (re.search(rf"^{field}:[ \t]*(\S.*)$", head, re.M) or [None, ""])[1].strip()
         if kind == "note":
             role, stamp = found("Status") or "note", found("Updated")
         else:
@@ -316,7 +317,7 @@ def handoffs(root):
         sections = {}
         for name, _, body in (p.partition("\n") for p in parts):  # a section repeated by a later edit adds its items
             sections.setdefault(name.strip(), []).extend(section_items(body))
-        found = lambda field: (re.search(rf"^{field}:[ \t]*(\S.*)$", head, re.M) or [None, ""])[1].strip()
+        found = lambda field, head=head: (re.search(rf"^{field}:[ \t]*(\S.*)$", head, re.M) or [None, ""])[1].strip()
         branch, _, commit = found("Branch").partition(" @ ")
         title = next((line[2:] for line in head.splitlines() if line.startswith("# ")), path.stem)
         yield {"file": path.name, "date": found("Date") or path.name[:10], "branch": branch.strip(),
