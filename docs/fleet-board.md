@@ -61,7 +61,7 @@ The `Fleet:` line above the prompt ends with `· subagents 3● 1◐`: running s
 
 The `Fleet:` line above the prompt adds the runs still going: ` · parallel 17/31 🔄3 ✋2` (done of all; running and waiting parts only when not zero) and ` · one-by-one 5/12` (the current item); at most two, then `+N`; nothing without a run going. `/fleet text` gives the same block right after its first line.
 
-**Review count.** The panel counts only the review events the commands report (`run_progress.py review`): queue mode's reviewer subagent per task and the second-agent reviews of the default mode. It does not count reviewer subagents from the subagent records, so a review is never counted twice, and a cross-check review (which runs as a process, not a subagent) counts too.
+**Review count.** The panel counts only the review events the commands report (`run_progress.py review`): queue mode's `ap-reviewer` subagent per task and the second-agent reviews of the default mode. It does not count `ap-reviewer` subagents from the subagent records, so a review is never counted twice, and a cross-check review (which runs as a process, not a subagent) counts too.
 
 **The helper.** `P` = `python3 -B scripts/run_progress.py`; every subcommand but `start` takes `--run ID`, the id `start` printed:
 

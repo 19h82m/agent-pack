@@ -1355,7 +1355,7 @@ class AgentsConfigTests(CrossCheckTestCase):
         self.assertEqual(self.template['fallback_on'], list(cc.TRIGGERS))
         self.assertEqual(cc.step_chain(self.template, 'queue.held-review'), ['codex', 'antigravity', 'opencode'])
         # Decision 3 of issue 5: an external agent reviews each queue task, the reviewer subagent only when none can.
-        self.assertEqual(cc.step_chain(self.template, cc.REVIEW_STEP)[-1], 'subagent:reviewer')
+        self.assertEqual(cc.step_chain(self.template, cc.REVIEW_STEP)[-1], 'subagent:ap-reviewer')
         self.assertIn(cc.step_chain(self.template, cc.REVIEW_STEP)[0], cc.SECONDS)
         # /ap-parallel's high tier: a second review by other external agents than the first one's agent.
         self.assertEqual(cc.step_chain(self.template, 'parallel.review-2'), ['antigravity', 'opencode'])
@@ -1370,7 +1370,7 @@ class AgentsConfigTests(CrossCheckTestCase):
         for step in ('parallel.review', 'queue.held-review'):
             self.assertEqual(cc.load_config(self.repo, step=step)['chain'], ['antigravity', 'codex'])
         # The queue's task review stays with the reviewer subagent, as before the file.
-        self.assertEqual(cc.load_config(self.repo, review=True)['chain'], ['subagent:reviewer'])
+        self.assertEqual(cc.load_config(self.repo, review=True)['chain'], ['subagent:ap-reviewer'])
         del self.config['fallback'], self.config['second']
         (self.repo / cc.CONFIG).write_text(json.dumps(self.config))
         self.assertEqual(cc.load_config(self.repo)['chain'], ['codex'])
@@ -1411,12 +1411,12 @@ class AgentsConfigTests(CrossCheckTestCase):
     def test_a_subagent_stays_last_after_the_command_line(self):
         # Without agents.json the review step is the reviewer subagent alone.
         load = lambda *args, **kwargs: cc.load_config(self.repo, *args, review=True, **kwargs)['chain']
-        self.assertEqual(load(fallback='codex'), ['codex', 'subagent:reviewer'])
-        self.assertEqual(load('antigravity'), ['antigravity', 'subagent:reviewer'])
+        self.assertEqual(load(fallback='codex'), ['codex', 'subagent:ap-reviewer'])
+        self.assertEqual(load('antigravity'), ['antigravity', 'subagent:ap-reviewer'])
         self.write(self.template)
-        self.assertEqual(load(fallback='opencode'), ['codex', 'opencode', 'subagent:reviewer'])
-        self.assertEqual(load(fallback='none'), ['codex', 'subagent:reviewer'])
-        self.assertEqual(load('opencode'), ['opencode', 'antigravity', 'subagent:reviewer'])
+        self.assertEqual(load(fallback='opencode'), ['codex', 'opencode', 'subagent:ap-reviewer'])
+        self.assertEqual(load(fallback='none'), ['codex', 'subagent:ap-reviewer'])
+        self.assertEqual(load('opencode'), ['opencode', 'antigravity', 'subagent:ap-reviewer'])
 
     def test_effort_leaves_the_opencode_variant_alone(self):
         self.write(self.template)
@@ -1449,10 +1449,10 @@ class AgentsConfigTests(CrossCheckTestCase):
 
     def test_a_cross_check_run_takes_external_agents_only(self):
         self.write(self.template)
-        with self.assertRaisesRegex(cc.RunError, 'step queue.task-review names subagent:reviewer'):
+        with self.assertRaisesRegex(cc.RunError, 'step queue.task-review names subagent:ap-reviewer'):
             cc.load_config(self.repo, step=cc.REVIEW_STEP)
         config = cc.load_config(self.repo, review=True)
-        self.assertEqual((config['chain'][-1], config['fallbacks']), ('subagent:reviewer', ['antigravity', 'opencode']))
+        self.assertEqual((config['chain'][-1], config['fallbacks']), ('subagent:ap-reviewer', ['antigravity', 'opencode']))
 
     def check_review(self, *args):
         out = io.StringIO()
@@ -1472,7 +1472,7 @@ class AgentsConfigTests(CrossCheckTestCase):
         code, out = self.check_review()
         self.assertEqual(code, 0, out)
         self.assertIn('codex: not ready', out)
-        self.assertIn('review uses the subagent reviewer', out)
+        self.assertIn('review uses the subagent ap-reviewer', out)
         # A step without a subagent fails when none of its agents is ready.
         code, out = self.check_review('--step', 'parallel.review-2')
         self.assertEqual(code, 1, out)
@@ -1485,7 +1485,7 @@ class AgentsConfigTests(CrossCheckTestCase):
                 ({'clients': {'cursor': {'model': 'm'}}}, 'clients'),
                 ({'steps': {**steps, 'cross-check.second': {'agent': 'claude'}}}, 'each agent is'),
                 ({'steps': {**steps, 'cross-check.second': {'agent': 'codex', 'fallbacks': ['codex']}}}, 'once'),
-                ({'steps': {**steps, cc.REVIEW_STEP: {'agent': 'subagent:reviewer', 'fallbacks': ['codex']}}},
+                ({'steps': {**steps, cc.REVIEW_STEP: {'agent': 'subagent:ap-reviewer', 'fallbacks': ['codex']}}},
                  'only be the last'),
                 ({'steps': {**steps, 'parallel.review': {'inherit': 'nope'}}}, 'inherit names another step'),
                 ({'steps': {**steps, 'a': {'inherit': 'b'}, 'b': {'inherit': 'a'}}}, 'circle'),
@@ -1871,13 +1871,13 @@ class ReviewTests(CrossCheckTestCase):
         self.assertEqual(code, cc.USE_SUBAGENT, out)
         self.assertIn('skipped opencode free model opencode/a-free: opencode hit a usage or rate limit', out)
         self.assertIn('skipped opencode free model opencode/b-free: opencode exited 1', out)
-        self.assertIn('run the subagent reviewer', out)
+        self.assertIn('run the subagent ap-reviewer', out)
         self.assertFalse(self.output.exists())
 
     def test_without_agents_json_the_reviewer_subagent_reviews_as_before(self):
         code, out = self.main()
         self.assertEqual((code, self.calls()), (cc.USE_SUBAGENT, []))
-        self.assertIn('run the subagent reviewer', out)
+        self.assertIn('run the subagent ap-reviewer', out)
 
     def test_another_error_or_a_chain_without_a_subagent_fails(self):
         self.agents()

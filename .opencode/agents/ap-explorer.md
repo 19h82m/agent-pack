@@ -1,5 +1,5 @@
 ---
-name: explorer
+name: ap-explorer
 description: "Use to find where or how something works in the codebase without pulling the files into the parent's context; read-only, returns conclusions with file:line. Not for reviewing or changing code."
 mode: subagent
 permissions:

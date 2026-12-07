@@ -1,5 +1,5 @@
 ---
-name: linux-cli-modern
+name: ap-linux-cli-modern
 description: >-
   Prefer fast Linux CLI tools (ripgrep rg, fd, jq/yq, optional bat/eza) over
   grep/find for search and discovery. Use when running shell commands,

@@ -41,7 +41,7 @@ Check, and stop with the reason when one fails:
 - The base is current: run `git fetch origin`; when the current branch is behind its upstream (`git rev-list --count HEAD..@{u}` above 0), stop and say so, so the person can fast-forward it (`git pull --ff-only`) or name another base. Worktrees made from a stale base start without the work merged since.
 - Record the base: `git rev-parse HEAD` and the branch.
 
-Then say what the run costs: each worker is a separate session; at most `max_groups_per_wave` groups of a wave run at once (`config/parallel.json`, default 3; the other groups of the wave start as running ones end); their permission prompts appear in this session. Reviews (section 5) follow each group's tier: low adds none, normal one external agent, high two in parallel; each adds a few minutes, and none starts another Claude process unless a chain falls back to the `reviewer` subagent.
+Then say what the run costs: each worker is a separate session; at most `max_groups_per_wave` groups of a wave run at once (`config/parallel.json`, default 3; the other groups of the wave start as running ones end); their permission prompts appear in this session. Reviews (section 5) follow each group's tier: low adds none, normal one external agent, high two in parallel; each adds a few minutes, and none starts another Claude process unless a chain falls back to the `ap-reviewer` subagent.
 
 ## 4. Approve the waves
 

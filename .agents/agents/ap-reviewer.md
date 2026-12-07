@@ -1,35 +1,10 @@
 ---
-name: reviewer
+name: ap-reviewer
 description: "Use to review a commit, a range or the uncommitted diff for bugs, regressions and tests that prove nothing; read-only, returns findings ranked blocking / fix before deploy / low. Not for style review or for fixing the code."
-mode: subagent
-permissions:
-  - action: edit
-    resource: "*"
-    effect: deny
-  - action: shell
-    resource: "*"
-    effect: ask
-  - action: shell
-    resource: "git status *"
-    effect: allow
-  - action: shell
-    resource: "git diff *"
-    effect: allow
-  - action: shell
-    resource: "git log *"
-    effect: allow
-  - action: shell
-    resource: "git show *"
-    effect: allow
-  - action: shell
-    resource: "python3 scripts/sync_agents.py --check *"
-    effect: allow
-  - action: shell
-    resource: "*>*"
-    effect: ask
-  - action: shell
-    resource: "*--ou*"
-    effect: ask
+mainAgent: false
+subagent: true
+inheritMcp: false
+tools: [read_file, run_command, manage_task]
 ---
 
 Review what the parent names: a commit (git show <sha>), a range (git log and git diff A..B), or, when nothing is named, the uncommitted diff (git diff HEAD plus untracked files). When the parent names a task, plan or acceptance criteria, read them and compare: say what the change misses, does differently or adds beyond them. Read the surrounding code as needed to judge the change.

@@ -4,6 +4,10 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+### Upgrade
+
+- The pack's subagents and skills are renamed to `ap-*` (no aliases). `config/agent-pack.json` and `config/agents.json` are project-owned, so merge them by hand: rename the five agent keys to `ap-reviewer`, `ap-explorer`, `ap-docs-sync`, `ap-test-runner` and `ap-task-implementer` with `prompt_file: config/subagents/ap-<name>.md` (keep the project's own models and extra agents), and write `subagent:ap-reviewer` in the `queue.task-review` step. Until then sync fails on the missing `config/subagents/<name>.md`. Also update the project's own references to the old names (AGENTS.md table, CLAUDE.md, project rules and notes that name `docs-sync-before-push`, `karpathy-guidelines`, `karpathy-llm-wiki`, `linux-cli-modern` or a subagent).
+
 ### Added
 
 - README *Languages*: one table of the pack's language settings (the always-on English rule for everything in Git, commands answering in the user's language, cross-check `language`, the Fleet panel's `FLEET_LANG` / `lang`), and that the pack sets no conversation language, so a user's own instructions decide it.
@@ -14,6 +18,8 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 - `queue_state.py add` (#49): adds a fixup task with its own ID (`2b`) on the line of the tasks it fixes (`--for 1,2`), with their write sets unless `--write` names others, so the batched low findings at the end of a line can run; before, `record-review` with only low findings moved the task to `done` or `held`, which `claim` refuses, and no command added a task. On a held line the fixup ends held.
 
 ### Changed
+
+- Every subagent and skill the pack ships carries the `ap-` prefix, like the shared commands, so they are told apart from a project's own and from built-in agents: subagents `ap-reviewer`, `ap-explorer`, `ap-docs-sync`, `ap-test-runner`, `ap-task-implementer` (keys in config/agent-pack.json, prompts in `config/subagents/ap-*.md`, generated outputs for every client) and skills `ap-docs-sync-before-push`, `ap-karpathy-guidelines`, `ap-karpathy-llm-wiki`, `ap-linux-cli-modern` (`.agents/skills/ap-*/`). `config/agents.json`, its template and `cross_check.py` without that file name `subagent:ap-reviewer`. Rules keep their file names (`karpathy-guidelines.md`, `linux-cli-modern.md`): they are not invoked by name, and a project's own copy under the same name still replaces them.
 
 - The always-on `linux-cli-modern` rule also asks to read a file over about 500 lines in parts (offset/limit, `sed -n`) when the needed section is known, and smaller files whole, since a second read costs a whole request. In a week across the user's projects 75 % of text `Read` calls were already partial; about 100 whole reads of files over 20k characters (~0.9M tokens) stayed in the context for the rest of their sessions.
 - The `reviewer` subagent and the external review prompt (`templates/cross-check/review.md`, used by Codex, Antigravity and OpenCode in `/ap-cross-check` and `/ap-parallel`) take three ideas from Claude Code's `/code-review`: a problem the change did not introduce or make worse is ranked low and marked pre-existing with the rank it would have on its own, so it does not hold the change; each finding says confirmed (traced in the code or run) or plausible (inferred); and a change that breaks a project rule covering the changed files (AGENTS.md, CLAUDE.md, .agents/rules/) is reported with the rule. The ranks and the routing of findings are unchanged.

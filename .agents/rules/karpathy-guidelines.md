@@ -5,7 +5,7 @@ alwaysApply: true
 
 # Karpathy behavioral guidelines
 
-Adapted from [multica-ai/andrej-karpathy-skills](https://github.com/multica-ai/andrej-karpathy-skills) (MIT). Bias toward caution over speed; use judgment on trivial tasks. Full text and worked examples: [karpathy-guidelines skill](../skills/karpathy-guidelines/SKILL.md).
+Adapted from [multica-ai/andrej-karpathy-skills](https://github.com/multica-ai/andrej-karpathy-skills) (MIT). Bias toward caution over speed; use judgment on trivial tasks. Full text and worked examples: [ap-karpathy-guidelines skill](../skills/ap-karpathy-guidelines/SKILL.md).
 
 1. **Think before coding.** State assumptions. If several interpretations exist or something is unclear, name it and ask instead of picking silently. Say so when a simpler approach exists. A question the user has not answered is not agreement: go on only with a reversible default and keep the question open (in a handoff under Open, not Decisions).
 2. **Simplicity first.** Minimum code that solves the problem: no speculative features, single-use abstractions, unrequested configurability or handling of impossible cases.

@@ -1,5 +1,5 @@
 ---
-name: docs-sync-before-push
+name: ap-docs-sync-before-push
 description: Keep docs, rules, skills and adapters for Claude Code, Codex, OpenCode and Antigravity current before finishing, committing, pushing or opening a PR, and write a commit message that a later agent can search.
 ---
 

@@ -1,4 +1,4 @@
-name = "docs-sync"
+name = "ap-docs-sync"
 description = "Use before a commit or push to find the docs, rules, skills, indexes and changelog entries that a diff, commit or range leaves stale; read-only, returns the exact edits. Not for code review."
 model = "gpt-6.2-sol"
 model_reasoning_effort = "medium"

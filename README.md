@@ -86,7 +86,7 @@ flowchart LR
 ## What's included
 
 - **One source, four adapters.** Edit rules, skills, commands and `config/agent-pack.json` once. `scripts/sync_agents.py` generates each client's files, refuses to overwrite hand edits, previews diffs, backs up every changing run and rolls back on demand.
-- **Shared subagents.** `reviewer`, `explorer` and `docs-sync` (read-only), `test-runner` (diagnoses failures) and `task-implementer` (one task, one commit in a named worktree).
+- **Shared subagents.** `ap-reviewer`, `ap-explorer` and `ap-docs-sync` (read-only), `ap-test-runner` (diagnoses failures) and `ap-task-implementer` (one task, one commit in a named worktree).
 - **Cross-check in rounds (`/ap-cross-check`).** Runs Claude Code and a second agent (Codex, Antigravity or OpenCode, with ordered fallbacks in `config/agents.json` or `config/cross-check.json`) independently in a temporary worktree for up to N rounds. Note: the model IDs in `config/cross-check.json` and `config/agents.json` are defaults — adjust them to the models available on your accounts. Details: [docs/cross-check.md](docs/cross-check.md).
 - **Parallel work (`/ap-parallel` & `--queue`).** Splits a plan into waves of independent worktree groups or runs a long task list unattended on line branches with per-commit reviews and end-of-run questions. Settings live in `config/parallel.json`. Details: [docs/shared-agent-context.md](docs/shared-agent-context.md#parallel-work).
 - **Memory & handoffs in Git.** Status-tracked notes (`candidate`, `approved`, `deprecated`) with `scripts/check_memory.py`, plus `/ap-handoff`, `/ap-whats-left` and `/ap-one-by-one` to carry context across clients and models. Read-only native session lookup via `scripts/sessions.py` (with best-effort secret redaction).
@@ -193,4 +193,4 @@ Native chats and session histories, credentials, account settings and each clien
 
 ## License
 
-MIT; see [LICENSE](LICENSE). Vendored third-party skills keep their own MIT licenses: [karpathy-guidelines](.agents/skills/karpathy-guidelines/LICENSE) and [karpathy-llm-wiki](.agents/skills/karpathy-llm-wiki/LICENSE).
+MIT; see [LICENSE](LICENSE). Vendored third-party skills keep their own MIT licenses: [ap-karpathy-guidelines](.agents/skills/ap-karpathy-guidelines/LICENSE) and [ap-karpathy-llm-wiki](.agents/skills/ap-karpathy-llm-wiki/LICENSE).

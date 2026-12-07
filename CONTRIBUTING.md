@@ -47,7 +47,7 @@ It checks out `HEAD` in temporary worktrees and runs Python 3.11 and 3.14 (via `
 
 ## Commit messages
 
-Follow `.agents/skills/docs-sync-before-push/SKILL.md`:
+Follow `.agents/skills/ap-docs-sync-before-push/SKILL.md`:
 - One-line subject with the outcome.
 - Concise body explaining `Why:`, `Decision:`, `Verified:` (and `Not verified:` when applicable).
 - Trailers (`Refs: #N`, `Note: docs/agent-memory/<file>.md`) as one final block.
