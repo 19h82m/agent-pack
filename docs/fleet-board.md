@@ -163,10 +163,17 @@ No key sends a decision by itself: `a` or `d` only asks, and `y` exists only whi
 ## Who may decide
 
 - Buttons are pressed only by a person. `/fleet-answer` and `/fleet-deny` are taken only when typed at the prompt or through Remote Control; from a model, a plugin or another session they are refused.
-- The hook accepts a decision file only for the request id it waits on and only when the panel wrote it.
+- The hook accepts a decision file only for the request id it waits on and only with the panel's marker (`"by": "fleet-board"`). The marker tells a panel's file from a stray one; it is not a signature, and any process can write it (see the boundary below).
 - In every session with the plugin, the model's tool calls that write the control files (`decisions/` and `panel/` in the fleet folder) are denied: a file tool by its path, a shell command when a writing word (`>`, `tee`, `cp`, `python3`, …) comes before the path. Text that only names the folder, such as a commit message or a doc, is not blocked.
 
-**Limit:** agents run as the same Linux user. A model that hides the path from the check (for example by building it in a script) could still write a decision file. Full protection needs a sandbox in which `~/.claude-fleet` is read-only for agents. Until then, use panel mode for sessions you trust to follow the rules, and keep it off for the rest.
+**Boundary (verified 2026-12-07):** the checks above stop the model's ordinary tool calls and commands typed by anything but a person; they do not stop another process of the same Linux user. The panel and the hook exchange plain files with nothing secret in them, so any process of that user (a script, another session's shell command, a model that hides the path from the check, for example by building it in a script) can:
+
+- read the open request's id from `sessions/SESSION.json` (`request.id`, a random id the hook writes there while it waits);
+- write `decisions/REQUEST.json` with that id, `"by": "fleet-board"` and `"kind": "approve"`: the hook answers Claude Code with `allow`, and the call runs as if the person had approved it in the panel. A forged deny, answer, skip or pause is taken the same way;
+- turn panel mode on for any session by writing `on` to `panel/SESSION` (the hook reads it at each request), and make the hook wait by touching `pane-alive`: keeping panel mode off for a session does not keep its requests out of reach;
+- do so faster than the person: the hook reads the file every 0.5 s.
+
+Such a process cannot forge a decision before the request exists (the id is new for each request), and it gains nothing it could not do itself: it already runs as the user who owns the session. Panel mode adds a way to make a session's model run a call the person did not approve, not a new privilege. Other Linux users cannot write the fleet folder while it is not writable for them: the hook creates its folders with the umask's permissions, so with a shared group and a umask such as 002, check that `~/.claude-fleet` is not reachable for that group. Full protection needs a sandbox in which `~/.claude-fleet` is read-only for agents and their commands. Until then, use the plugin (panel mode or not) only where every process of the user is trusted, and decide in the session for anything you would not want approved behind your back.
 
 ## Files
 
