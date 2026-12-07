@@ -103,7 +103,7 @@ Shared commands from `config/commands/`: `/NAME` in Claude Code, OpenCode and An
 | `/ap-parallel` | run the groups of a plan in parallel worktrees; `--queue <source>` for a long task list |
 | `/ap-preflight` | run the project's declared CI checks (`config/ci-checks.json`) from this worktree before pushing |
 | `/ap-handoff` | write a handoff to `docs/agent-memory/sessions/` before switching client, model or session |
-| `/ap-whats-left` | list what handoffs left open, with traces of what later commits closed |
+| `/ap-whats-left` | list what handoffs left open and the open issues (GitHub or GitLab), with traces of what later commits, handoffs and closed issues closed |
 | `/ap-one-by-one` | walk through such a list, or one from an earlier answer, one item at a time |
 
 ### Claude Code hooks
@@ -128,7 +128,8 @@ Codex, OpenCode and Antigravity follow `AGENTS.md` and the commit and CI checks 
 | `config/agent-pack.json` | MCP servers (Antigravity: only those with `"antigravity": true`) and shared subagents for all four clients; project Codex/OpenCode settings under `clients` |
 | `config/subagents/*.md` | Prompts of the shipped subagents, named by `prompt_file` in `config/agent-pack.json`; pack-owned, so an upgrade updates them |
 | `docs/agent-memory/` | Shared decisions and working agreements: [index](docs/agent-memory/README.md) and [contract](docs/agent-memory/CONTRACT.md) |
-| `docs/agent-memory/sessions/` | Session handoffs written by `/ap-handoff` |
+| `docs/agent-memory/sessions/` | Session handoffs written by `/ap-handoff`; keep them in Git (this public pack repository ignores its own) |
+| `config/tracker.json` | Issue tracker for `/ap-whats-left`, `/ap-handoff` and `/ap-one-by-one`: `kind` (auto, github, gitlab, none) and `create` (ask, never) |
 | `llm-wiki/` | Optional source-based knowledge, created on first ingest |
 
 Generated outputs are one-way: edit the source, never the output.
@@ -144,7 +145,9 @@ python3 -B scripts/sync_agents.py --prune-backups    # list old backups; add --y
 
 1. Run `/ap-handoff` (Codex: `$ap-handoff`) to write `docs/agent-memory/sessions/YYYY-MM-DD-topic.md`.
 2. Start the next session in any client or model — the always-on `agent-memory` rule reads the newest matching handoff.
-3. Promote durable decisions to `docs/agent-memory/` notes once approved.
+3. Promote durable decisions to `docs/agent-memory/` notes once approved, and items that outlive the next sessions to issues (`/ap-handoff` proposes them; the handoff keeps `-> #N`).
+
+Handoffs belong in Git, so they move with the project. This pack's own repository is public and ignores `docs/agent-memory/sessions/`; its durable open items live in GitHub issues instead. A project that is not public should not copy that ignore line.
 
 Look up earlier native sessions directly (read-only, secrets masked; `--raw` turns masking off):
 
@@ -153,6 +156,7 @@ python3 -B scripts/sessions.py list
 python3 -B scripts/sessions.py show ID [--tools]
 python3 -B scripts/sessions.py [--memory] search PATTERN [--limit N]
 python3 -B scripts/sessions.py handoffs [--topic REGEX]
+python3 -B scripts/sessions.py issues [--closed-since YYYY-MM-DD]
 ```
 
 ## Verify

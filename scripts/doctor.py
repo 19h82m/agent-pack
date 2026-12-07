@@ -12,6 +12,7 @@ from check_memory import candidates, inspect_memory
 from clients import CLIENT_NAMES as CLIENTS
 from preflight import workflow_drift
 from queue_state import parallel_errors
+from sessions import tracker_config
 from sync_agents import ROOT, sync_pack
 from worktrees import inspect_worktrees
 
@@ -80,6 +81,10 @@ def checks(root, timeout=10):
                 results.append(('WARN', 'parallel', err))
         except (ValueError, OSError) as error:
             results.append(('WARN', 'parallel', f'config/parallel.json: {error}'))
+    try:
+        tracker_config(root)
+    except ValueError as error:
+        results.append(('WARN', 'tracker', str(error)))
     removable = [item['path'] for item in inspect_worktrees(root) if item['removable']]
     if removable:
         results.append(('WARN', 'worktrees', f"{len(removable)} merged clean worktree(s) can be removed "

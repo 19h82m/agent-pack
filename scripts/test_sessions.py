@@ -399,3 +399,99 @@ class HandoffTableItemsTests(unittest.TestCase):
 
     def test_checkbox_bullets_stay_items(self):
         self.assertEqual(section_items("- [ ] push X\n- [ ] merge #1\n"), ["[ ] push X", "[ ] merge #1"])
+
+
+class IssuesTests(unittest.TestCase):
+    """sessions.py issues with fake gh and glab on PATH."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.project, self.bin = base / "project", base / "bin"
+        self.project.mkdir()
+        self.bin.mkdir()
+        subprocess.run(["git", "init", "-q", str(self.project)], check=True)
+        self.calls = base / "calls"
+        for tool in ("gh", "glab"):
+            fake = self.bin / tool
+            fake.write_text('#!/bin/sh\necho "$0 $*" >> "$FAKE_CALLS"\n'
+                            '[ -n "$FAKE_FAIL" ] && { echo "$FAKE_FAIL" >&2; exit 1; }\ncat "$FAKE_OUT"\n')
+            fake.chmod(0o755)
+        self.out = base / "out.json"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def remote(self, url):
+        subprocess.run(["git", "-C", str(self.project), "remote", "add", "origin", url], check=True)
+
+    def run_issues(self, *args, rows=(), fail="", code=0, before=()):
+        self.out.write_text(json.dumps(list(rows)))
+        env = {"PATH": f"{self.bin}:/usr/bin:/bin", "FAKE_OUT": str(self.out), "FAKE_CALLS": str(self.calls),
+               "FAKE_FAIL": fail, "HOME": self.tmp.name}
+        result = subprocess.run([sys.executable, "-B", str(SCRIPT), "--root", str(self.project), *before, "issues", *args],
+                                capture_output=True, text=True, env=env)
+        self.assertEqual(result.returncode, code, result.stderr + result.stdout)
+        return result.stdout
+
+    def called(self):
+        return self.calls.read_text() if self.calls.exists() else ""
+
+    def test_github_open_issues_sorted_with_labels_and_source(self):
+        self.remote("git@github.com:me/repo.git")
+        out = self.run_issues(rows=[
+            {"number": 20, "title": "Backlog", "labels": [{"name": "P3"}], "updatedAt": "2026-12-06T20:59:58Z",
+             "url": "https://github.com/me/repo/issues/20"},
+            {"number": 19, "title": "Prepare 1.0", "labels": [], "updatedAt": "2026-12-06T01:27:43Z", "url": "u19"}])
+        self.assertEqual(results(out), ["#19 Prepare 1.0 · updated 2026-12-06 · u19",
+                                        "#20 Backlog [P3] · updated 2026-12-06 · https://github.com/me/repo/issues/20"])
+        self.assertIn("# Tracker: github (origin remote); 2 open issues.", out)
+        self.assertIn("gh issue list", self.called())
+        self.assertIn("--state open", self.called())
+
+    def test_github_closed_since_searches_by_close_date(self):
+        self.remote("https://github.com/me/repo")
+        out = self.run_issues("--closed-since", "2026-12-06", rows=[
+            {"number": 22, "title": "Tests fail", "labels": [], "closedAt": "2026-12-06T03:19:20Z", "url": "u22"}])
+        self.assertEqual(results(out), ["#22 Tests fail · closed 2026-12-06 · u22"])
+        self.assertIn("--state closed --search closed:>=2026-12-06", self.called())
+        self.assertIn("1 issues closed since 2026-12-06.", out)
+
+    def test_gitlab_reads_iid_web_url_and_drops_issues_closed_before_the_date(self):
+        self.remote("git@gitlab.com:me/repo.git")
+        out = self.run_issues("--closed-since", "2026-12-01", rows=[
+            {"iid": 3, "title": "New", "labels": ["bug"], "closed_at": "2026-12-02T10:00:00Z", "web_url": "w3"},
+            {"iid": 1, "title": "Old", "labels": [], "closed_at": "2026-11-01T10:00:00Z", "web_url": "w1"}])
+        self.assertEqual(results(out), ["#3 New [bug] · closed 2026-12-02 · w3"])
+        self.assertIn("glab issue list --output json --per-page 100 --closed", self.called())
+
+    def test_no_remote_or_unknown_host_reads_nothing_and_says_so(self):
+        out = self.run_issues()
+        self.assertEqual(out.strip(), "# Tracker: none (no origin remote); issues not read.")
+        self.remote("https://example.org/me/repo.git")
+        self.assertIn("neither GitHub nor GitLab", self.run_issues())
+        self.assertEqual(self.called(), "")
+
+    def test_a_failing_tool_is_incomplete_not_an_empty_list(self):
+        self.remote("git@github.com:me/repo.git")
+        out = self.run_issues(fail="gh: not logged in", code=1)
+        self.assertIn("# Incomplete: gh failed: ['gh: not logged in']; issues not read.", out)
+        self.assertEqual(results(out), [])
+
+    def test_tracker_json_overrides_the_remote_and_rejects_an_unknown_kind(self):
+        self.remote("git@github.com:me/repo.git")
+        (self.project / "config").mkdir()
+        tracker = self.project / "config/tracker.json"
+        tracker.write_text('{"kind": "none"}')
+        self.assertIn("# Tracker: none (config/tracker.json)", self.run_issues())
+        tracker.write_text('{"kind": "jira"}')
+        self.assertIn("# Incomplete: config/tracker.json: kind must be one of", self.run_issues(code=1))
+        self.assertEqual(self.called(), "")
+
+    def test_titles_are_masked_unless_raw_and_a_bad_date_is_refused(self):
+        self.remote("git@github.com:me/repo.git")
+        rows = [{"number": 1, "title": "leaked api_key=abcd1234efgh5678", "labels": [], "updatedAt": "", "url": "u"}]
+        self.assertNotIn("abcd1234efgh5678", self.run_issues(rows=rows))
+        self.assertIn("abcd1234efgh5678", self.run_issues(rows=rows, before=["--raw"]))
+        self.run_issues("--closed-since", "yesterday", code=2)
+

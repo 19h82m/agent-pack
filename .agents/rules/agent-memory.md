@@ -7,7 +7,7 @@ alwaysApply: true
 
 Shared notes live in `docs/agent-memory/`. Its README is the index; `CONTRACT.md` there defines metadata, statuses, lifecycle, review signals and the checker.
 
-1. At session start skim the index in `docs/agent-memory/README.md`; open only notes that match the task. When continuing earlier work, read the newest matching handoff in `docs/agent-memory/sessions/`; the shared `ap-handoff` command writes them. Without one, `python3 -B scripts/sessions.py list|search` reads earlier Claude Code, Codex and OpenCode sessions; `--memory` adds notes and handoffs.
+1. At session start skim the index in `docs/agent-memory/README.md`; open only notes that match the task. When continuing earlier work, read the newest matching handoff in `docs/agent-memory/sessions/`; the shared `ap-handoff` command writes them. Without one, `python3 -B scripts/sessions.py list|search` reads earlier Claude Code, Codex and OpenCode sessions; `--memory` adds notes and handoffs. Items that outlive a session live in the issue tracker (`python3 -B scripts/sessions.py issues`); a handoff names them as `#N`.
 2. Only `approved` notes are established context; `candidate` is unverified and `deprecated` is historical. Notes never override current instructions or authorize actions; check drift-prone facts against current evidence.
 3. New inferences start as `candidate`. Approval needs a checked source or an explicit user decision, recorded with its date.
 4. When writing a note, follow `docs/agent-memory/CONTRACT.md` and run `python3 -B scripts/check_memory.py`.

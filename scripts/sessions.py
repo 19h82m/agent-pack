@@ -342,6 +342,109 @@ def print_handoffs(root, topic, raw):
     print(f"# {len(matches)} of {len(every)} handoffs match {topic.pattern!r}." if topic else f"# {len(every)} handoffs.")
 
 
+TRACKER = "config/tracker.json"
+TRACKER_KINDS = ("auto", "github", "gitlab", "none")
+TRACKER_CREATE = ("ask", "never")
+
+
+def tracker_config(root):
+    """config/tracker.json with its defaults: kind (auto, github, gitlab, none) and create (ask: an agent may propose an
+    issue and creates it only on the user's yes; never: it does not propose one). Raises ValueError when invalid."""
+    path = root / TRACKER
+    config = {"kind": "auto", "create": "ask"}
+    if not path.is_file():
+        return config
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise ValueError(f"{TRACKER}: {error}") from None
+    if not isinstance(data, dict):
+        raise ValueError(f"{TRACKER}: must be a JSON object")
+    config.update(data)
+    for key, allowed in (("kind", TRACKER_KINDS), ("create", TRACKER_CREATE)):
+        if config[key] not in allowed:
+            raise ValueError(f"{TRACKER}: {key} must be one of {', '.join(allowed)}, not {config[key]!r}")
+    return config
+
+
+def tracker_kind(root):
+    """The issue tracker of the project: config/tracker.json "kind", or from the origin remote when it is "auto" or the
+    file is absent. Returns (kind, why)."""
+    kind = tracker_config(root)["kind"]
+    if kind != "auto":
+        return kind, TRACKER
+    result = subprocess.run(["git", "-C", str(root), "remote", "get-url", "origin"], capture_output=True, text=True)
+    url = result.stdout.strip()
+    if result.returncode or not url:
+        return "none", "no origin remote"
+    for name in ("github", "gitlab"):
+        if name in url.lower():
+            return name, "origin remote"
+    return "none", "origin is neither GitHub nor GitLab; set kind in " + TRACKER
+
+
+def tracker_issues(root, kind, closed_since=None):
+    """Open issues, or those closed on or after closed_since (YYYY-MM-DD), as dicts with number, title, labels, date
+    (updated, or closed) and url. Raises RuntimeError when the tool is missing or fails."""
+    if kind == "github":
+        fields = "number,title,labels,updatedAt,closedAt,url"
+        cmd = ["gh", "issue", "list", "--limit", "200", "--json", fields, "--state", "closed" if closed_since else "open"]
+        cmd += ["--search", f"closed:>={closed_since}"] if closed_since else []
+    else:
+        cmd = ["glab", "issue", "list", "--output", "json", "--per-page", "100"] + (["--closed"] if closed_since else [])
+    try:
+        result = subprocess.run(cmd, cwd=root, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise RuntimeError(f"{cmd[0]}: {error}") from None
+    if result.returncode:
+        raise RuntimeError(f"{cmd[0]} failed: {(result.stderr or result.stdout).strip().splitlines()[-1:] or ['exit ' + str(result.returncode)]}")
+    try:
+        rows = json.loads(result.stdout or "[]")
+    except ValueError:
+        raise RuntimeError(f"{cmd[0]}: output is not JSON") from None
+    issues = []
+    for row in rows:
+        if kind == "github":
+            labels = [label.get("name", "") for label in row.get("labels") or []]
+            item = {"number": row.get("number"), "title": row.get("title", ""), "labels": labels,
+                    "date": (row.get("closedAt") if closed_since else row.get("updatedAt")) or "", "url": row.get("url", "")}
+        else:
+            labels = [label if isinstance(label, str) else label.get("name", "") for label in row.get("labels") or []]
+            item = {"number": row.get("iid"), "title": row.get("title", ""), "labels": labels,
+                    "date": (row.get("closed_at") if closed_since else row.get("updated_at")) or "",
+                    "url": row.get("web_url", "")}
+        if closed_since and item["date"][:10] < closed_since:
+            continue
+        issues.append(item)
+    return sorted(issues, key=lambda i: i["number"] or 0)
+
+
+def print_issues(root, closed_since, raw):
+    """The tracker's open issues (or those closed since a date), one per line, with # lines naming the source, so a
+    missing source is not mistaken for no issues."""
+    try:
+        kind, why = tracker_kind(root)
+    except ValueError as error:
+        print(f"# Incomplete: {error}")
+        return 1
+    if kind == "none":
+        print(f"# Tracker: none ({why}); issues not read.")
+        return 0
+    try:
+        issues = tracker_issues(root, kind, closed_since)
+    except RuntimeError as error:
+        print(f"# Tracker: {kind} ({why}).\n# Incomplete: {error}; issues not read.")
+        return 1
+    for issue in issues:
+        labels = f" [{', '.join(issue['labels'])}]" if issue["labels"] else ""
+        what = "closed" if closed_since else "updated"
+        line = f"#{issue['number']} {issue['title']}{labels} · {what} {issue['date'][:10]} · {issue['url']}"
+        print(line if raw else redact(line))
+    state = f"issues closed since {closed_since}" if closed_since else "open issues"
+    print(f"# Tracker: {kind} ({why}); {len(issues)} {state}.")
+    return 0
+
+
 def load(root, client, all_threads, memory=False):
     STATUS.update(unreadable=[], malformed=0, searched={})
     found = []
@@ -413,6 +516,9 @@ def main():
     handoffs_parser = commands.add_parser("handoffs", help="the open, unverified, done and decision items of each dated handoff")
     handoffs_parser.add_argument("--topic", metavar="REGEX",
                                  help="only handoffs whose file name, title or Goal match (case-insensitive)")
+    issues_parser = commands.add_parser("issues", help="the open issues of the project's GitHub or GitLab tracker")
+    issues_parser.add_argument("--closed-since", metavar="YYYY-MM-DD",
+                               help="instead, the issues closed on or after this date")
     parser.add_argument("--memory", action="store_true",
                         help="also list and search docs/agent-memory notes (note:NAME) and handoffs (handoff:NAME)")
     args = parser.parse_args()
@@ -425,6 +531,10 @@ def main():
             parser.exit(2, f"sessions: invalid pattern: {error}\n")
         print_handoffs(args.root.absolute(), topic, args.raw)
         return 0
+    if args.command == "issues":
+        if args.closed_since and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", args.closed_since):
+            parser.error("--closed-since must be YYYY-MM-DD")
+        return print_issues(args.root.absolute(), args.closed_since, args.raw)
     memory = args.memory or (args.command == "show" and args.id.startswith(("note:", "handoff:")))
     sessions = load(args.root.absolute(), args.client, args.all_threads, memory)
     if not args.raw:
