@@ -14,7 +14,9 @@ environment) also takes the person's decision from the panel: on a permission re
 at most 330: the hooks.json timeout of these hooks is 360) it returns nothing, and Claude Code asks in the session as
 usual. It does not wait at all when no Fleet pane is open anywhere: the mod of a session showing the pane touches
 ~/.claude-fleet/pane-alive on its poll, and a file older than PANE_FRESH seconds (or none) means nobody can decide in the
-panel. Outside panel mode the hook never waits, and no hook waits more than LOCK_WAIT seconds for a session's lock.
+panel. An invalid FLEET_WAIT_SECONDS is reported on stderr, and the hook does not wait either. Outside panel mode the
+hook never waits, and no hook waits more than LOCK_WAIT seconds for a session's lock. A request the hook waits on carries
+`held_until` (epoch ms, when the wait ends): the panel decides only such a request, and only before that time.
 
 FLEET_HOME moves the data directory (tests). The hook prints only a hook answer, and exits 0 on any error of its own,
 so a broken state file never stops a session.
@@ -27,6 +29,7 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import json
+import math
 import os
 import re
 import sys
@@ -223,18 +226,21 @@ def failure(event):
     return {'kind': kind, 'error': error, 'until': until, 'text': safe(text, 200), 'at': now()}
 
 
-def record(event):
-    """Update the session's state for one hook event; return the request to decide from the panel, if any."""
+def record(event, hold=None):
+    """Update the session's state for one hook event; return the request to decide from the panel, if any. `hold` is
+    how many seconds the hook can wait for the panel's decision, or None when it cannot (no Fleet pane open, an invalid
+    FLEET_WAIT_SECONDS): only a request the hook holds gets `held_until`, so a later event never makes one decidable."""
     session = event.get('session_id') or 'unknown'
     name = event.get('hook_event_name', '')
     tool = event.get('tool_name', '')
     data = event.get('tool_input') or {}
     request = None
+    # Read the switch once: the mode the panel sees is the one this request is held in.
+    mode = panel_mode(session)
     with locked(session) as state:
         cwd = event.get('cwd') or state.get('cwd') or os.getcwd()
         state.setdefault('started_at', now())
-        state.update(session_id=session, cwd=cwd, project=project(cwd), pid=os.getppid(),
-                     panel_mode=panel_mode(session))
+        state.update(session_id=session, cwd=cwd, project=project(cwd), pid=os.getppid(), panel_mode=mode)
         if name != 'Notification':
             state['last_activity_at'] = now()
         if name == 'SessionEnd':
@@ -269,9 +275,11 @@ def record(event):
             wait(state)
             state.update(reason='plan', request={'id': None, 'kind': 'plan', 'action': 'approve the plan'})
         if request:
+            if mode and hold is not None:
+                request['held_until'] = int((time.time() + hold) * 1000)
             wait(state)
             state.update(reason=request['kind'], request=request)
-    return request if request and panel_mode(session) else None
+    return request if request and 'held_until' in request else None
 
 
 def pane_alive():
@@ -280,6 +288,20 @@ def pane_alive():
         return time.time() - (home() / 'pane-alive').stat().st_mtime <= PANE_FRESH
     except OSError:
         return False
+
+
+def wait_seconds():
+    """How long a hook in panel mode waits for the panel's decision: FLEET_WAIT_SECONDS, at most MAX_WAIT."""
+    raw = os.environ.get('FLEET_WAIT_SECONDS') or DEFAULT_WAIT
+    try:
+        value = float(raw)
+    except ValueError:
+        value = float('nan')
+    # 0 leaves no time to poll, and infinity is no alias for the maximum.
+    if not (math.isfinite(value) and value > 0):
+        raise ValueError(f'FLEET_WAIT_SECONDS must be a finite number of seconds above 0, not {raw!r}; '
+                         'the session asks in its dialog')
+    return min(value, MAX_WAIT)
 
 
 def decision(request_id, deadline):
@@ -341,7 +363,8 @@ def settle(event, request, found):
     with locked(event.get('session_id') or 'unknown') as state:
         if found:
             work(state, safe(f'panel: {found.get("kind")} {found.get("text", "")}', 120))
-        else:
+        elif (state.get('request') or {}).get('id') == request['id']:
+            # Only for the request the session shows: an older request's timeout must not hide the current one's.
             state['panel_timeout'] = request['id']
 
 
@@ -352,15 +375,19 @@ def main(argv=None):
         return 2
     try:
         event = json.loads(sys.stdin.read() or '{}')
-        request = record(event)
-        if not request:
-            return 0
+        # Both before record(): a request the hook will not wait on is never published as held.
+        try:
+            hold = wait_seconds()
+        except ValueError as error:
+            print(f'fleet_state: {error}', file=sys.stderr)
+            hold = None
         if not pane_alive():
             # Nobody sees the panel: the session asks in its own dialog at once.
-            settle(event, request, None)
+            hold = None
+        request = record(event, hold)
+        if not request:
             return 0
-        wait_seconds = min(float(os.environ.get('FLEET_WAIT_SECONDS') or DEFAULT_WAIT), MAX_WAIT)
-        found = decision(request['id'], time.monotonic() + wait_seconds)
+        found = decision(request['id'], time.monotonic() + hold)
         settle(event, request, found)
         if found:
             print(json.dumps(answer(event, request, found)))
