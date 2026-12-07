@@ -891,6 +891,15 @@ class StatusTests(CrossCheckTestCase):
         self.assertTrue(lines[1].startswith('a\\ud800b: started unknown'), lines[1])
         self.assertTrue(lines[2].startswith('2026-12-03-1000-ok: '), lines[2])
 
+    def test_pending_prints_one_plain_line_per_run(self):
+        self.assertEqual(cc.pending_line({'run': 'r', 'status': 'failed', 'completed_round': False, 'rounds': True}),
+                         'r: started unknown, last finished round none of unknown, failed')
+        self.assertEqual(cc.pending_line({'run': 'r', 'unreadable': 'first\nsecond'}),
+                         'r: status.json unreadable (first second)')
+        self.assertEqual(cc.pending_line({'run': 'r', 'status': 'done', 'created': 'a\r\nb', 'completed_round': 1,
+                                          'rounds': 2}),
+                         'r: started a b, last finished round 1 of 2, done')
+
     def test_pending_without_runs(self):
         self.assertEqual(cc.pending(self.repo, self.config), [])
 

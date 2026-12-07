@@ -1413,18 +1413,19 @@ def pending(repo, config):
 
 
 def pending_line(status):
-    """One line for a run of pending(); a lone surrogate from the JSON is escaped, as strict UTF-8 cannot print it."""
-    return pending_text(status).encode('utf-8', 'backslashreplace').decode()
+    """One line for a run of pending(): line breaks in an error or a JSON string become spaces, and a lone surrogate
+    from the JSON is escaped, as strict UTF-8 cannot print it."""
+    return ' '.join(pending_text(status).splitlines()).encode('utf-8', 'backslashreplace').decode()
 
 
 def pending_text(status):
     if 'unreadable' in status:
         return f"{status['run']}: status.json unreadable ({status['unreadable']})"
     last = status.get('completed_round')
-    last = last if isinstance(last, int) and last >= 0 else 'none'
+    last = last if type(last) is int and last >= 0 else 'none'
     state = status['status'] + (' (its process ended)' if status['status'] in ('starting', 'running') else '')
     return (f"{status['run']}: started {status.get('created') or 'unknown'}, last finished round {last} of "
-            f"{status.get('rounds') if isinstance(status.get('rounds'), int) else 'unknown'}, {state}")
+            f"{status.get('rounds') if type(status.get('rounds')) is int else 'unknown'}, {state}")
 
 
 def resume(repo, config, run, sleep=time.sleep):
