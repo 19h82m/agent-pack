@@ -1682,9 +1682,12 @@ const sentText = (claim: string) => {
 
 // The person's decision for a request, for the hook that waits on it, and a line in the panel's history. Every path
 // (card buttons, keys, slash commands) comes here, and nothing is written unless a hook may still wait on the request
-// (notWaited); the request is claimed in `sent` before the write, so a second decision for it is refused, and only the
-// write itself can fail after the claim (it then gives the claim back). Returns why nothing was written, '' once it
-// was, or 'noHistory' once it was but its history line could not be written.
+// (notWaited); the request is claimed in `sent` before the write, so a second decision for it from this panel is
+// refused, and then in the fleet folder (decisions/REQUEST.claim, created only while absent), which the hook also
+// claims as its wait ends (fleet_state.py take()): of the hook and every panel only the first gets it, so a decision is
+// written only while its hook still waits. Only the write itself can fail after the claim (it then gives both claims
+// back). Returns why nothing was written, '' once it was, or 'noHistory' once it was but its history line could not be
+// written.
 async function decide($: EngineInterface, worker: Worker, decision: Decision): Promise<Refusal | '' | 'noHistory'> {
   const id = worker.request?.id
   if (!id) return 'changed'
@@ -1700,6 +1703,23 @@ async function decide($: EngineInterface, worker: Worker, decision: Decision): P
     return isClaimed ? { ...all, [id]: WRITING } : all
   })
   if (!isClaimed) return isPending ? 'pending' : 'decided'
+  const claim = `${dir}/decisions/${id}.claim`
+  let claimed: { isSet?: boolean; version?: number }
+  try {
+    claimed = await $.fs.write(claim, JSON.stringify({ id, by: 'fleet-board', session: await $.session.id(), ts: row.ts }), {
+      ifVersion: 0,
+    })
+  } catch (error) {
+    await update($, sent, ({ [id]: _, ...rest }) => rest)
+    throw error
+  }
+  if (!claimed?.isSet) {
+    // The hook's wait ended, or a panel in another session decided first: give this panel's claim back.
+    await update($, sent, ({ [id]: _, ...rest }) => rest)
+    const owner = await $.fs.read(claim).then(body => (JSON.parse(body) as Raw).by, () => undefined)
+
+    return owner === 'hook' ? 'timeout' : 'decided'
+  }
   // The card the person decided on: the hook ignores a decision whose card differs from the request it recorded, so a
   // process that rewrote the card in the state file gets nothing approved (fleet_state.py decision()).
   const card = worker.request
@@ -1707,6 +1727,8 @@ async function decide($: EngineInterface, worker: Worker, decision: Decision): P
   try {
     await $.fs.write(`${dir}/decisions/${id}.json`, JSON.stringify({ ...row, shown }))
   } catch (error) {
+    // No condition: the file exists, so nobody else can have created it since this panel's claim.
+    await $.fs.remove(claim).catch(() => undefined)
     await update($, sent, ({ [id]: _, ...rest }) => rest)
     throw error
   }

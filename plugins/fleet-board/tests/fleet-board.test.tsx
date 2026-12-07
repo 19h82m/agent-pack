@@ -107,9 +107,11 @@ test('the panel shows real sessions and runs and sends decisions for sessions in
   on('fs.read', (_, e) => ({ value: files[e.path] ?? '' }))
   on('fs.exists', (_, e) => ({ value: e.path in files || Object.keys(files).some(path => path.startsWith(`${e.path}/`)) }))
   on('fs.write', (_, e) => {
+    // A request's claim file is created only while absent (`ifVersion: 0`).
+    if (e.ifVersion === 0 && e.path in files) return { value: { isSet: false, version: 1 } }
     files[e.path] = e.text
 
-    return { value: undefined }
+    return { value: e.ifVersion === undefined ? undefined : { isSet: true, version: 1 } }
   })
   on('clock.now', () => ({ value: NOW }))
   on('clock.every', () => ({ value: undefined }))
@@ -498,20 +500,26 @@ const world = (
   })
   on('fs.write', async (_, e) => {
     await beforeWrite?.(e.path)
-    const options = (e as { options?: { ifVersion?: number } }).options
-    if (options?.ifVersion !== undefined) {
+    // The condition comes on the event itself (0: only while absent), and the answer then carries the version.
+    const { ifVersion } = e as { ifVersion?: number }
+    if (ifVersion !== undefined) {
       const now = e.path in files ? (versions[e.path] ?? 1) : 0
-      if (now !== options.ifVersion) return { value: { isSet: false, version: now } }
+      if (now !== ifVersion) return { value: { isSet: false, version: now } }
     }
     files[e.path] = e.text
     versions[e.path] = (versions[e.path] ?? 0) + 1
 
-    return { value: options?.ifVersion !== undefined ? { isSet: true, version: versions[e.path] ?? 1 } : undefined }
+    return { value: ifVersion !== undefined ? { isSet: true, version: versions[e.path] ?? 1 } : undefined }
   })
   on('fs.remove', (_, e) => {
+    const { ifVersion } = e as { ifVersion?: number }
+    if (ifVersion !== undefined && (e.path in files ? (versions[e.path] ?? 1) : 0) !== ifVersion) {
+      return { value: { isDeleted: false, version: e.path in files ? (versions[e.path] ?? 1) : 0 } }
+    }
     delete files[e.path]
+    delete versions[e.path]
 
-    return { value: undefined }
+    return { value: ifVersion !== undefined ? { isDeleted: true, version: 0 } : undefined }
   })
   on('command.register', (_, e) => ({ value: { command: e.name } }))
   on('ui.toast', (_, e) => {
@@ -1606,6 +1614,62 @@ test('two overlapping decisions for one request: the first is written, the secon
   expect((files[`${HOME}/history.jsonl`] ?? '').trim().split('\n')).toHaveLength(1)
 })
 
+test('a decision claims its request in the fleet folder before it is written, so the hook and other panels see it', async ($, on) => {
+  const order: string[] = []
+  const { files, refreshBoard } = await keysWorld($, on, { beforeWrite: path => void order.push(path) })
+  const run = (args: string) => $.command.run({ command: 'fleet-deny', args, origin: { kind: 'composer' }, presentation })
+  await refreshBoard()
+  expect((await run('req-approve')).text).toBe('app-40: denial written; its hook takes it while it waits.')
+  expect(order.filter(path => path.includes('/decisions/'))).toEqual([
+    `${HOME}/decisions/req-approve.claim`,
+    `${HOME}/decisions/req-approve.json`,
+  ])
+  expect(JSON.parse(files[`${HOME}/decisions/req-approve.claim`] ?? '{}')).toMatchObject({
+    id: 'req-approve',
+    by: 'fleet-board',
+    session: 'aaaa1111-self',
+  })
+})
+
+test('the hook claiming the request as its wait ends, or another panel, between the check and the write: nothing is written', async ($, on) => {
+  // The interleaving the claim file closes (#52 item 5): the state still shows the request held when the panel
+  // checks it, and someone else claims it just before the panel's own claim lands.
+  let rival: string | null = null
+  const claim = `${HOME}/decisions/req-approve.claim`
+  const { files, toasts, refreshBoard } = await keysWorld($, on, {
+    beforeWrite: path => {
+      if (path === claim && rival && !(claim in files)) files[claim] = JSON.stringify({ id: 'req-approve', by: rival })
+    },
+  })
+  const run = (args: string) => $.command.run({ command: 'fleet-deny', args, origin: { kind: 'composer' }, presentation })
+  await refreshBoard()
+
+  rival = 'hook'
+  expect((await run('req-approve')).text).toBe(
+    "The panel's wait for request req-approve timed out: app-40 asks in its own dialog. Nothing was written.",
+  )
+  expect(files[`${HOME}/decisions/req-approve.json`]).toBeUndefined()
+  expect(files[`${HOME}/history.jsonl`]).toBeUndefined()
+  // The refusal gives this panel's own claim back: the card does not say "Sent" or "being written".
+  const listed = (await refreshBoard()).text ?? ''
+  expect(listed).not.toContain('Изпратено')
+  expect(listed).not.toContain('Решението се записва…')
+
+  // A panel in another session claimed it first: this one writes nothing either, and a button says so.
+  rival = 'fleet-board'
+  files[claim] = JSON.stringify({ id: 'req-approve', by: 'fleet-board', session: 'ffff6666-other' })
+  expect((await run('req-approve')).text).toBe('A decision for request req-approve was already written; nothing new was written.')
+  expect(files[`${HOME}/decisions/req-approve.json`]).toBeUndefined()
+  expect(files[`${HOME}/history.jsonl`]).toBeUndefined()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const before = toasts.length
+  await ui.press({ key: 'bbbb2222-app:approve' })
+  await ui.unmount()
+  expect(files[`${HOME}/decisions/req-approve.json`]).toBeUndefined()
+  expect(toasts.slice(before)).toHaveLength(1)
+  expect(toasts.at(-1)).toBe('Искането се смени или вече е решено: нищо не е изпратено.')
+})
+
 test('a failed claim update after the decision file is written strands nothing: written, history, toast, views', async ($, on) => {
   // The update that turns the claim from being written into the decision's kind fails.
   // Every write of the decision's kind conflicts, so update() gives up and rejects; the claim stays WRITING.
@@ -1747,6 +1811,8 @@ test('a failed clock call or decision write leaves no claim, and a retry writes'
   expect(await run('fleet-answer', 'req-q yes').then(() => 'ran', () => 'failed')).toBe('failed')
   expect(isWriteBroken).toBe(false)
   expect(files[`${HOME}/decisions/req-q.json`]).toBeUndefined()
+  // The claim file is given back too, so the retry can claim the request again.
+  expect(files[`${HOME}/decisions/req-q.claim`]).toBeUndefined()
   expect((await run('fleet-answer', 'req-q yes')).text).toBe('Answer for otherapp-tests written; its hook takes it while it waits.')
   expect(JSON.parse(files[`${HOME}/decisions/req-q.json`] ?? '{}')).toMatchObject({ kind: 'answer', text: 'yes' })
 })
