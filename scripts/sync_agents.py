@@ -300,7 +300,9 @@ def agent_models(name, models):
     return {client: {key: entry[key] for key in ("model", "effort") if key in entry} for client, entry in models.items()}
 
 
-def desired(root):
+def desired(root, pack=None):
+    """Generated files for root. With pack (bootstrap's check before copying), a prompt_file under config/subagents/
+    that root lacks is read from pack, since the install or upgrade copies it there first."""
     config = json.loads((root / "config/agent-pack.json").read_text())
     if not isinstance(config, dict):
         raise ValueError("Agent-pack configuration must be an object")
@@ -336,6 +338,8 @@ def desired(root):
         description = agent["description"]
         if has_file:
             prompt_path = check_parents(root, root / agent["prompt_file"])
+            if not prompt_path.is_file() and pack is not None and agent["prompt_file"].startswith("config/subagents/"):
+                prompt_path = check_parents(pack, pack / agent["prompt_file"])
             if not prompt_path.is_file():
                 raise ValueError(f"{name}: prompt_file not found: {agent['prompt_file']}")
             prompt = prompt_path.read_text(encoding="utf-8").strip()
