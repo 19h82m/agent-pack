@@ -142,6 +142,171 @@ class QueueStateTests(unittest.TestCase):
             queue_state.release_task(q, 'T-1', 'done')      # the user's cross-check merged the held branch
             self.assertEqual([t['id'] for t in queue_state.next_runnable(queue_state.read_queue(q))], ['T-2'])
 
+    def test_line_goes_on_while_its_previous_task_is_reviewed(self):
+        # #49 item 1: the line's next task starts at once; the review reads committed history only.
+        with tempfile.TemporaryDirectory() as tmp:
+            q = self.make_queue(tmp, [
+                {'id': 'T-1', 'line': 'A', 'writes': ['a.py']},
+                {'id': 'T-2', 'line': 'A', 'needs': ['T-1'], 'writes': ['a.py']},
+                {'id': 'T-3', 'line': 'A', 'needs': ['T-2'], 'writes': ['a.py']},
+                {'id': 'T-4', 'line': 'B', 'writes': ['a.py']},
+                {'id': 'T-5', 'line': 'C', 'needs': ['T-1'], 'writes': ['c.py']},
+                {'id': 'T-6', 'line': 'D', 'writes': ['d.py']},
+            ], max_lines=2)
+            runnable = lambda: [t['id'] for t in queue_state.next_runnable(queue_state.read_queue(q))]  # noqa: E731
+            queue_state.claim_task(q, 'T-1')
+            self.assertEqual(queue_state.main(['release', '--file', str(q), 'T-1', '--status', 'reviewing']), 0)
+            # Same line: T-2 builds on the commit. Other lines: T-4 overlaps the write set under review, T-5's
+            # dependency is not on the integration line yet; T-6 waits for the slot T-2 takes.
+            self.assertEqual(runnable(), ['T-2', 'T-6'])
+            queue_state.claim_task(q, 'T-2')
+            self.assertEqual(queue_state.record_review(q, 'T-1', blocking=1)['status'], 'fixup')
+            # The fixup waits for the line, and T-2 and the fixup on one line take one slot of two.
+            with self.assertRaisesRegex(ValueError, 'line A is busy'):
+                queue_state.claim_task(q, 'T-1')
+            self.assertEqual(runnable(), ['T-6'])
+            queue_state.release_task(q, 'T-2', 'reviewing')
+            # The fixup goes before the line's next task.
+            self.assertNotIn('T-3', runnable())
+            queue_state.claim_task(q, 'T-1')
+            self.assertEqual(queue_state.record_review(q, 'T-1')['status'], 'done')
+            self.assertEqual(runnable(), ['T-3', 'T-5'])
+            self.assertNotIn('[waits]', queue_state.format_summary(queue_state.read_queue(q)))
+            self.assertEqual(queue_state.record_review(q, 'T-2')['status'], 'done')
+            queue_state.claim_task(q, 'T-3')
+            queue_state.release_task(q, 'T-3', 'reviewing')
+            # A review ends only through record-review.
+            with self.assertRaisesRegex(ValueError, "cannot go from 'reviewing' to 'done'"):
+                queue_state.release_task(q, 'T-3', 'done')
+
+    def test_task_under_review_blocks_an_overlapping_task_of_another_line(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            q = self.make_queue(tmp, [
+                {'id': 'T-1', 'line': 'A', 'writes': ['a.py']},
+                {'id': 'T-2', 'line': 'B', 'writes': ['a.py']},
+            ])
+            queue_state.claim_task(q, 'T-1')
+            queue_state.release_task(q, 'T-1', 'reviewing')
+            self.assertEqual(queue_state.next_runnable(queue_state.read_queue(q)), [])
+            with self.assertRaisesRegex(ValueError, 'its write set overlaps a running task'):
+                queue_state.claim_task(q, 'T-2')
+
+    def test_two_pending_fixups_of_one_line_run_one_after_the_other(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            q = self.make_queue(tmp, [
+                {'id': 'T-1', 'line': 'A', 'writes': ['a.py']},
+                {'id': 'T-2', 'line': 'A', 'writes': ['a.py']},
+                {'id': 'T-3', 'line': 'A', 'writes': ['a.py']},
+            ])
+            for task_id in ('T-1', 'T-2'):
+                queue_state.claim_task(q, task_id)
+                queue_state.release_task(q, task_id, 'reviewing')
+            # Both reviews ask for a fixup; a batched low fixup is added on the same line too.
+            queue_state.record_review(q, 'T-1', blocking=1)
+            queue_state.record_review(q, 'T-2', fix_before_deploy=1, low=1)
+            queue_state.add_fixup(q, 'T-2b', ['T-1'])
+            queue_state.claim_task(q, 'T-2')
+            for task_id in ('T-1', 'T-2b'):
+                with self.assertRaisesRegex(ValueError, 'line A is busy'):
+                    queue_state.claim_task(q, task_id)
+            queue_state.record_review(q, 'T-2')
+            queue_state.claim_task(q, 'T-1')
+            queue_state.record_review(q, 'T-1')
+            self.assertEqual(queue_state.next_runnable(queue_state.read_queue(q)), [])   # T-3 waits for T-2b
+            queue_state.claim_task(q, 'T-2b')
+            self.assertEqual(queue_state.record_review(q, 'T-2b')['status'], 'done')
+            self.assertEqual([t['id'] for t in queue_state.next_runnable(queue_state.read_queue(q))], ['T-3'])
+
+    def test_review_stopped_for_a_decision_resumes_without_a_second_running_task(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            q = self.make_queue(tmp, [
+                {'id': 'T-1', 'line': 'A', 'writes': ['a.py']},
+                {'id': 'T-2', 'line': 'A', 'needs': ['T-1'], 'writes': ['a.py']},
+                {'id': 'T-3', 'line': 'B', 'writes': ['b.py']},
+            ])
+            queue_state.claim_task(q, 'T-1')
+            queue_state.release_task(q, 'T-1', 'reviewing')
+            queue_state.claim_task(q, 'T-2')
+            queue_state.release_task(q, 'T-1', 'needs_decision', note='precheck BLOCKED')
+            queue_state.release_task(q, 'T-1', 'reviewing')          # the user decided
+            self.assertEqual(queue_state.record_review(q, 'T-1')['status'], 'done')
+            statuses = [t['status'] for t in queue_state.read_queue(q)['tasks']]
+            self.assertEqual(statuses.count('running'), 1)
+            queue_state.release_task(q, 'T-3', 'needs_decision')
+            with self.assertRaisesRegex(ValueError, 'no commit under review'):
+                queue_state.release_task(q, 'T-3', 'reviewing')
+
+    def test_a_line_is_held_or_not_as_a_whole(self):
+        # A not-held task after a held one on its branch would end done and free other lines' dependents.
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(ValueError, 'line x mixes held and not held'):
+                self.make_queue(tmp, [{'id': 'H-1', 'line': 'x', 'held': True}, {'id': 'H-2', 'line': 'x'}])
+            q = self.make_queue(tmp, [
+                {'id': 'H-1', 'line': 'x', 'held': True},
+                {'id': 'B-1', 'line': 'b', 'needs': ['H-1']},
+                {'id': 'C-1'},
+            ])
+            with self.assertRaisesRegex(ValueError, 'B-1 is on line b, not x'):
+                queue_state.claim_task(q, 'B-1', 'x')
+            with self.assertRaisesRegex(ValueError, 'cannot join line x'):
+                queue_state.claim_task(q, 'C-1', 'x')
+            self.assertEqual(queue_state.claim_task(q, 'C-1', 'c')['line'], 'c')
+
+    def test_add_takes_only_committed_tasks_and_a_real_id(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            q = self.make_queue(tmp, [{'id': '1', 'line': 'a'}, {'id': '2', 'line': 'a'}])
+            with self.assertRaisesRegex(ValueError, 'not yet: 1'):
+                queue_state.add_fixup(q, '1b', ['1'])
+            queue_state.claim_task(q, '1')
+            queue_state.release_task(q, '1', 'done')
+            with self.assertRaisesRegex(ValueError, 'needs an ID'):
+                queue_state.add_fixup(q, ' ', ['1'])
+            self.assertEqual(queue_state.add_fixup(q, '1b', ['1', '1'])['fixes'], ['1'])
+
+    def test_held_dependency_is_met_on_its_own_line_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            q = self.make_queue(tmp, [
+                {'id': 'H-1', 'line': 'held-x', 'held': True, 'writes': ['a.py']},
+                {'id': 'H-2', 'line': 'held-x', 'held': True, 'needs': ['H-1'], 'writes': ['b.py']},
+                {'id': 'A-1', 'line': 'clear', 'needs': ['H-1'], 'writes': ['c.py']},
+            ])
+            queue_state.claim_task(q, 'H-1')
+            self.assertEqual(queue_state.record_review(q, 'H-1')['status'], 'held')
+            # H-2 builds on H-1 on the held branch; A-1 would start without H-1's change, which is never pushed.
+            self.assertEqual([t['id'] for t in queue_state.next_runnable(queue_state.read_queue(q))], ['H-2'])
+            summary = queue_state.format_summary(queue_state.read_queue(q))
+            self.assertIn('A-1 [waits]', summary)
+            self.assertNotIn('H-2 [waits]', summary)
+
+    def test_batched_low_findings_get_a_fixup_task_also_on_a_held_line(self):
+        # #49 item 2: record-review with only low findings ends the task, and a done or held task cannot be claimed.
+        with tempfile.TemporaryDirectory() as tmp:
+            q = self.make_queue(tmp, [
+                {'id': '1', 'line': 'held-x', 'held': True, 'writes': ['a.py']},
+                {'id': '2', 'line': 'held-x', 'held': True, 'needs': ['1'], 'writes': ['b.py']},
+                {'id': '3', 'line': 'clear', 'writes': ['c.py']},
+            ])
+            for task_id in ('1', '2'):
+                queue_state.claim_task(q, task_id)
+                self.assertEqual(queue_state.record_review(q, task_id, low=1)['status'], 'held')
+            self.assertEqual(queue_state.main(['add', '--file', str(q), '2b', '--for', '1,2', '--title', 'low']), 0)
+            added = queue_state._find(queue_state.read_queue(q), '2b')
+            self.assertEqual((added['status'], added['line'], added['held'], added['writes'], added['fixes']),
+                             ('fixup', 'held-x', True, ['a.py', 'b.py'], ['1', '2']))
+            queue_state.claim_task(q, '2b')
+            self.assertEqual(queue_state.record_review(q, '2b')['status'], 'held')
+            with self.assertRaisesRegex(ValueError, 'already exists'):
+                queue_state.add_fixup(q, '2b', ['1'])
+            with self.assertRaisesRegex(ValueError, 'share one line'):
+                queue_state.add_fixup(q, '4b', ['1', '3'])
+            with self.assertRaisesRegex(ValueError, 'unknown task id: 9'):
+                queue_state.add_fixup(q, '9b', ['9'])
+            queue_state.claim_task(q, '3')
+            queue_state.release_task(q, '3', 'done')
+            self.assertEqual(queue_state.add_fixup(q, '3b', ['3'], writes=['c_test.py'])['writes'], ['c_test.py'])
+            self.assertFalse(queue_state._find(queue_state.read_queue(q), '3b')['held'])
+
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -15,16 +15,24 @@ from check_memory import glob_regex
 
 ROOT = Path(__file__).resolve().parents[1]
 # A dependency is met only when its change is on the integration line: a held task waits for the user's
-# cross-check (its branch is never pushed) and a skipped or failed one never made the change.
+# cross-check (its branch is never pushed) and a skipped or failed one never made the change. A task of the same
+# line also builds on a held or reviewing dependency, whose commit is already on that line's branch.
 SATISFIED_STATES = ('done', 'closed')
+SAME_LINE_STATES = ('held', 'reviewing')
 ACTIVE_STATES = ('running', 'fixup')
-# Status changes release_task may make; record_review and claim_task make their own (running -> fixup/done/held,
-# queued/fixup -> running). Anything else is a coordinator error and is refused.
+# A committed task whose review runs: it frees its line and slot, so the line's next task starts at once, and it
+# counts as met for a dependent task on the same line only (that task builds on the commit; another line could
+# start from a change that the review sends to fixup or that ends held). Its write set still blocks other lines.
+REVIEWING = 'reviewing'
+# Status changes release_task may make; record_review and claim_task make their own (running/reviewing ->
+# fixup/done/held, queued/fixup -> running). Anything else is a coordinator error and is refused.
 TRANSITIONS = {
     'queued': {'blocked', 'external', 'needs_decision', 'skipped', 'failed', 'closed'},
-    'running': {'done', 'held', 'fixup', 'needs_decision', 'blocked', 'failed', 'queued'},
+    'running': {'done', 'held', 'fixup', REVIEWING, 'needs_decision', 'blocked', 'failed', 'queued'},
+    REVIEWING: {'needs_decision', 'failed'},
     'fixup': {'done', 'held', 'needs_decision', 'blocked', 'failed', 'queued'},
-    'needs_decision': {'queued', 'running', 'blocked', 'external', 'skipped', 'failed', 'closed'},
+    # -> reviewing only for a task whose review was stopped for a decision (release_task checks it).
+    'needs_decision': {'queued', 'running', REVIEWING, 'blocked', 'external', 'skipped', 'failed', 'closed'},
     'blocked': {'queued', 'needs_decision', 'skipped', 'failed', 'closed'},
     'external': {'queued', 'needs_decision', 'skipped', 'failed', 'closed'},
     'failed': {'queued', 'skipped', 'closed'},
@@ -123,6 +131,10 @@ def init_queue(path: Path, tasks: list[dict], max_lines: int = 6) -> dict:
             'reviews': [],
             'note': str(raw.get('note', '')),
         })
+    # A line is one branch: a task after a held one carries its unpushed commit, so it cannot be done on its own.
+    for line in {t['line'] for t in normalized if t['line']}:
+        if len({t['held'] for t in normalized if t['line'] == line}) > 1:
+            raise ValueError(f'line {line} mixes held and not held tasks; a held line holds only held tasks')
     data = {'version': 1, 'created': now_iso(), 'updated': now_iso(), 'max_lines': max_lines, 'tasks': normalized}
     with locked_queue(path):
         write_queue(path, data)
@@ -163,20 +175,30 @@ def _writes_conflict(writes: list[str], taken: list[str]) -> bool:
     return any(writes_overlap(w, t) for w in writes for t in taken)
 
 
+def dependency_met(task: dict, dep: dict) -> bool:
+    return dep.get('status') in SATISFIED_STATES or (
+        dep.get('status') in SAME_LINE_STATES and bool(task.get('line')) and dep.get('line') == task['line'])
+
+
 def _blockers(data: dict, task: dict, limit: int, taken_lines=None, taken_writes=None) -> list[str]:
     """Why a queued or fixup task cannot run now; empty when it can."""
     tasks = data.get('tasks', [])
     by_id = {t['id']: t for t in tasks}
-    others = [t for t in tasks if t['status'] in ACTIVE_STATES and t['id'] != task['id']]
+    # Pending fixups of one line wait for each other only once one of them runs; else two would block for good.
+    others = [t for t in tasks if t['status'] in ACTIVE_STATES and t['id'] != task['id'] and not (
+        task['status'] == 'fixup' and t['status'] == 'fixup' and t.get('line') == task.get('line'))]
     lines = {t['line'] for t in others if t.get('line')} | set(taken_lines or ())
-    writes = [w for t in others for w in t.get('writes', [])] + list(taken_writes or ())
+    # A slot is a line: a fixup waiting on a line whose next task runs takes no second slot.
+    slots = {t.get('line') or f"#{t['id']}" for t in others} | set(taken_lines or ())
+    in_review = [t for t in tasks if t['status'] == REVIEWING and not (task.get('line') and t.get('line') == task['line'])]
+    writes = [w for t in others + in_review for w in t.get('writes', [])] + list(taken_writes or ())
     reasons = []
     if task['status'] == 'queued':
-        if len(others) + len(taken_lines or ()) >= limit:
+        if len(slots) >= limit:
             reasons.append(f'no free slot ({limit} running)')
         if task.get('waits_for'):
             reasons.append('waits for an event')
-        unmet = [dep for dep in task.get('needs', []) if by_id.get(dep, {}).get('status') not in SATISFIED_STATES]
+        unmet = [dep for dep in task.get('needs', []) if not dependency_met(task, by_id.get(dep, {}))]
         if unmet:
             reasons.append('needs ' + ', '.join(f"{dep} ({by_id.get(dep, {}).get('status', 'unknown')})" for dep in unmet))
     if task.get('line') and task['line'] in lines:
@@ -215,6 +237,10 @@ def claim_task(path: Path, task_id: str, line: str | None = None) -> dict:
         task = _find(data, task_id)
         if task['status'] not in ('queued', 'fixup'):
             raise ValueError(f"task {task_id} cannot be claimed from status '{task['status']}'")
+        if line and task.get('line') and line != task['line']:
+            raise ValueError(f"task {task_id} is on line {task['line']}, not {line}")
+        if line and any(t['line'] == line and t.get('held') != task.get('held') for t in data['tasks']):
+            raise ValueError(f"task {task_id} cannot join line {line}: it mixes held and not held tasks")
         if line:
             task['line'] = line
         # The same checks as next-runnable, under the lock: another coordinator may have claimed since.
@@ -226,12 +252,49 @@ def claim_task(path: Path, task_id: str, line: str | None = None) -> dict:
         return task
 
 
+def add_fixup(path: Path, task_id: str, fixes: list[str], title: str = '', writes: list[str] | None = None) -> dict:
+    """Add a fixup task (status fixup) on the line of the tasks it fixes, such as the batched low findings at the
+    end of a line. It holds the line until it is claimed and reviewed, and ends held on a held line."""
+    with locked_queue(path):
+        data = read_queue(path)
+        if not task_id.strip():
+            raise ValueError('a fixup task needs an ID')
+        if any(t['id'] == task_id for t in data.get('tasks', [])):
+            raise ValueError(f'task id {task_id} already exists')
+        if not fixes:
+            raise ValueError('a fixup task needs the tasks it fixes (--for)')
+        fixed = [_find(data, ref) for ref in dict.fromkeys(fixes)]
+        lines = {t.get('line', '') for t in fixed}
+        if len(lines) != 1 or '' in lines:
+            raise ValueError(f"the tasks a fixup fixes must share one line, not {', '.join(sorted(lines)) or 'none'}")
+        unreviewed = [t['id'] for t in fixed if t['status'] not in (REVIEWING, 'fixup', 'done', 'held')]
+        if unreviewed:
+            raise ValueError(f"a fixup fixes committed tasks; not yet: {', '.join(unreviewed)}")
+        task = {
+            'id': task_id,
+            'line': lines.pop(),
+            'title': title,
+            'status': 'fixup',
+            'held': any(t.get('held') for t in fixed),
+            'needs': [],
+            'writes': list(writes) if writes else list(dict.fromkeys(w for t in fixed for w in t.get('writes', []))),
+            'waits_for': None,
+            'reviews': [],
+            'note': '',
+            'fixes': [t['id'] for t in fixed],
+        }
+        data['tasks'].append(task)
+        write_queue(path, data)
+        return task
+
+
 def record_review(path: Path, task_id: str, blocking: int = 0, fix_before_deploy: int = 0, low: int = 0, note: str = '') -> dict:
     with locked_queue(path):
         data = read_queue(path)
         task = _find(data, task_id)
-        if task['status'] != 'running':
-            raise ValueError(f"task {task_id} has no commit to review (status '{task['status']}', expected 'running')")
+        if task['status'] not in ('running', REVIEWING):
+            raise ValueError(f"task {task_id} has no commit to review (status '{task['status']}', "
+                             f"expected 'running' or '{REVIEWING}')")
         task.setdefault('reviews', []).append({
             'at': now_iso(), 'blocking': blocking, 'fix_before_deploy': fix_before_deploy, 'low': low, 'note': note,
         })
@@ -253,6 +316,10 @@ def release_task(path: Path, task_id: str, status: str, note: str = '') -> dict:
             raise ValueError(f"unknown status '{status}' (one of {', '.join(TRANSITIONS)})")
         if status not in TRANSITIONS.get(task['status'], set()):
             raise ValueError(f"task {task_id} cannot go from '{task['status']}' to '{status}'")
+        if status == REVIEWING and task['status'] == 'needs_decision' and not task.get('committed'):
+            raise ValueError(f"task {task_id} has no commit under review (it was not '{REVIEWING}')")
+        if status == REVIEWING:
+            task['committed'] = True
         task['status'] = status
         if note:
             task['note'] = note
@@ -273,8 +340,9 @@ def format_summary(data: dict) -> str:
             lines.append(f"  - {task['id']} [{task['status']}] {task.get('title', '')} {task.get('note', '')}".rstrip())
         elif task['status'] == 'queued':
             # A dependency that ended without its change on the line (held, skipped, failed, ...) stalls the task.
-            stuck = [d for d in task.get('needs', []) if by_id.get(d, {}).get('status') in
-                     (set(TRANSITIONS) - set(SATISFIED_STATES) - {'queued', 'running', 'fixup'}) | {None}]
+            stuck = [d for d in task.get('needs', []) if not dependency_met(task, by_id.get(d, {})) and
+                     by_id.get(d, {}).get('status') in
+                     (set(TRANSITIONS) - set(SATISFIED_STATES) - {'queued', 'running', 'fixup', REVIEWING}) | {None}]
             if stuck:
                 lines.append(f"  - {task['id']} [waits] {task.get('title', '')} needs "
                              + ', '.join(f"{d} ({by_id.get(d, {}).get('status', 'unknown')})" for d in stuck))
@@ -298,6 +366,14 @@ def main(argv: list[str] | None = None) -> int:
     p_claim.add_argument('--file', type=Path, required=True)
     p_claim.add_argument('task')
     p_claim.add_argument('--line')
+
+    p_add = sub.add_parser('add', help='add a fixup task on the line of the tasks it fixes')
+    p_add.add_argument('--file', type=Path, required=True)
+    p_add.add_argument('task')
+    p_add.add_argument('--for', dest='fixes', required=True, help='comma-separated IDs of the tasks it fixes')
+    p_add.add_argument('--title', default='')
+    p_add.add_argument('--write', action='append', dest='writes',
+                       help='a write-set entry (repeatable); default: the write sets of the fixed tasks')
 
     p_rev = sub.add_parser('record-review', help='record review findings and route to fixup or done/held')
     p_rev.add_argument('--file', type=Path, required=True)
@@ -331,6 +407,10 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == 'claim':
             task = claim_task(args.file, args.task, args.line)
             print(f"claimed {task['id']} ({task['status']})")
+        elif args.command == 'add':
+            fixes = [ref.strip() for ref in args.fixes.split(',') if ref.strip()]
+            task = add_fixup(args.file, args.task, fixes, args.title, args.writes)
+            print(f"added {task['id']} ({task['status']}) on line {task['line']}")
         elif args.command == 'record-review':
             task = record_review(args.file, args.task, args.blocking, args.fix_before_deploy, args.low, args.note)
             print(f"reviewed {task['id']} -> {task['status']}")
