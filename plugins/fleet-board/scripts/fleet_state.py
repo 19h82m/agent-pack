@@ -160,10 +160,13 @@ def read_state(path):
 @contextlib.contextmanager
 def locked(session):
     """Read, change and write one session's state under a lock; hooks of one session can run at once."""
+    # Created private (0700): with a shared group and umask 002 another user could otherwise write decisions. An
+    # existing folder keeps its mode; docs/fleet-board.md asks to check it.
+    home().mkdir(mode=0o700, parents=True, exist_ok=True)
     folder = home() / 'sessions'
-    folder.mkdir(parents=True, exist_ok=True)
+    folder.mkdir(mode=0o700, exist_ok=True)
     for name in ('decisions', 'panel'):  # the panel writes here and cannot create folders
-        (home() / name).mkdir(exist_ok=True)
+        (home() / name).mkdir(mode=0o700, exist_ok=True)
     path = folder / f'{session}.json'
     with open(folder / f'{session}.lock', 'w') as lock:
         deadline = time.monotonic() + LOCK_WAIT

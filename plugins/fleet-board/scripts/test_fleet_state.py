@@ -130,6 +130,17 @@ class StateTests(Base):
         self.run_hook(hook_event_name='SessionEnd')
         self.assertFalse((self.home / 'subagents' / 's1.json').exists())
 
+    def test_the_folders_the_hook_creates_are_private_under_a_group_umask(self):
+        fleet = self.home / 'fleet'
+        old = os.umask(0o002)
+        try:
+            with patch.dict(os.environ, {'FLEET_HOME': str(fleet)}):
+                self.run_hook(hook_event_name='SessionStart')
+        finally:
+            os.umask(old)
+        for folder in (fleet, fleet / 'sessions', fleet / 'decisions', fleet / 'panel'):
+            self.assertEqual(folder.stat().st_mode & 0o777, 0o700, folder)
+
 
 class SecretTests(Base):
     def test_secrets_are_masked_in_steps_and_requests(self):
