@@ -10,7 +10,8 @@ The panel reads these files together with `claude agents --json`.
 
 A session in panel mode (the panel's switch writes `on` to ~/.claude-fleet/panel/SESSION_ID, or FLEET_APPROVALS=panel in its
 environment) also takes the person's decision from the panel: on a permission request or a question the hook waits for
-~/.claude-fleet/decisions/REQUEST_ID.json and answers with it. Without a decision in FLEET_WAIT_SECONDS (default 300,
+~/.claude-fleet/decisions/REQUEST_ID.json and answers with it, when the card it carries is the request the hook
+recorded. Without a decision in FLEET_WAIT_SECONDS (default 300,
 at most 330: the hooks.json timeout of these hooks is 360) it returns nothing, and Claude Code asks in the session as
 usual. It does not wait at all when no Fleet pane is open anywhere: the mod of a session showing the pane touches
 ~/.claude-fleet/pane-alive on its poll, and a file older than PANE_FRESH seconds (or none) means nobody can decide in the
@@ -304,9 +305,17 @@ def wait_seconds():
     return min(value, MAX_WAIT)
 
 
-def decision(request_id, deadline):
-    """The panel's decision for a request, or None when none comes before the deadline."""
-    path = home() / 'decisions' / f'{request_id}.json'
+def shown(request):
+    """The card the panel shows for a request, as its decision carries it back (`shown`)."""
+    return {'action': request.get('action', ''), 'why': request.get('why', ''), 'questions': request.get('questions', [])}
+
+
+def decision(request, deadline):
+    """The panel's decision for a request, or None when none comes before the deadline. A decision counts only when
+    the card it carries is the one this hook recorded: a process that rewrote the card in the session state gets the
+    person's decision for its text ignored, not applied to the real call (#52). It detects a changed card; it does not
+    stop a process that writes the decision file itself (docs/fleet-board.md, Boundary)."""
+    path = home() / 'decisions' / f'{request["id"]}.json'
     while time.monotonic() < deadline:
         try:
             found = json.loads(path.read_text())
@@ -314,7 +323,7 @@ def decision(request_id, deadline):
             time.sleep(POLL)
             continue
         path.unlink(missing_ok=True)
-        if found.get('id') == request_id and found.get('by') == 'fleet-board':
+        if found.get('id') == request['id'] and found.get('by') == 'fleet-board' and found.get('shown') == shown(request):
             return found
     return None
 
@@ -387,7 +396,7 @@ def main(argv=None):
         request = record(event, hold)
         if not request:
             return 0
-        found = decision(request['id'], time.monotonic() + hold)
+        found = decision(request, time.monotonic() + hold)
         settle(event, request, found)
         if found:
             print(json.dumps(answer(event, request, found)))

@@ -17,6 +17,7 @@ Paths: `config/commands/ap-parallel.md`, `config/commands/ap-parallel/**`, `scri
 - 2026-12-07: Checked after #52 item 3 (held branch queue-42b/held-fleet, about 110 changed lines in register.tsx): one decision check in `decide()` and a claim; no module split, as the change is a fix of existing paths, not a substantial rework. The remaining hook/panel races need a lock shared by the hook and the panel, a design change left to #52 (user decision 2026-12-07). The decisions still hold.
 - 2026-12-07: Checked after the #52 item 3 cross-check fixes (same held branch, about 120 more changed lines in register.tsx, 40 in fleet_state.py): eligibility moved to the request (`held_until`, written by the hook) and the check, claim and history warning stay in `decide()`; still a fix of existing paths, so register.tsx was not split. The two review fixups after it (views follow an ended hold and a pending write; a failed claim update strands nothing) are of the same kind. The decisions still hold.
 - 2026-12-07: Checked after #52 item 1 (branch fix/fleet-guard-first-match, about 15 changed lines in register.tsx's `writesControl`): a small fix of the guard's text match, so no split is due. The decisions still hold.
+- 2026-12-07: Checked after #52 item 2 (branch fix/fleet-card-binding, a few lines in register.tsx's `decide()` and in fleet_state.py's `decision()`): the decision carries the shown card and the hook compares it; a small fix, no split due. The decisions still hold.
 
 ## Decisions (why)
 
