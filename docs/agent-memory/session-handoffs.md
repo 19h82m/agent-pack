@@ -8,6 +8,7 @@ Paths: `config/commands/ap-handoff.md`
 
 ## Validation
 
+- 2026-12-07: Step 5 (data in a shared environment) moved word for word to `config/commands/ap-handoff/data.md`, read only for such sessions (#40); the section names, tags and decisions still hold.
 - 2026-12-07: ap-handoff step 7 proposes issues for items that outlive the next one or two sessions, creates them only on the user's yes and keeps the item in Open with `-> #N`; ap-whats-left reads `sessions.py issues` (user decision 2026-12-07, see Decisions). The section structure and the decisions above still hold; Open bullets gain the `-> #N` suffix only.
 - 2026-12-06: Checked step 2 update to `config/commands/ap-handoff.md` for copying `/tmp` and scratchpad plans/queues into the durable run folder (`scripts/run_progress.py save`) or `reports/` (#15); tested in `scripts/test_run_progress.py`, section structure and decisions still hold.
 - 2026-12-06: Checked commits 4c74193 and f6f3379 on config/commands/ap-handoff.md: context_watch hook prompts for a handoff at 50 % and 75 % of the context window, keeping one file per topic and day within a session and never overwriting another session's file. The section structure and decisions below still hold.

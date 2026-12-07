@@ -1,6 +1,8 @@
 # ap-parallel: queue mode
 
-Section 7 of the shared command `/ap-parallel` (config/commands/ap-parallel.md), read only for `--queue`; the command's opening paragraphs (progress, queue state) apply too, and "section 2", "section 3" and "section 5" mean the sections of that file.
+Section 7 of the shared command `/ap-parallel` (config/commands/ap-parallel.md), read only for `--queue`; the command's opening paragraphs (progress) and the queue state below apply too, and "section 2", "section 3" and "section 5" mean the sections of that file.
+
+**Queue state (`--queue` mode, when `scripts/queue_state.py` exists).** Unlike progress, the queue state decides what runs, so it is not best-effort. Keep it with `python3 -B scripts/queue_state.py` (`init`, `next-runnable`, `claim`, `record-review`, `release`, `summary`) against the queue JSON in the durable run folder (`run_progress.py path --run ID`), never by hand-editing. Dispatch a task only after `claim` for it succeeded; record a review with `record-review` on the running task and every other status change with `release`. When a call exits 1, do not dispatch or move on as if it had worked: its message names the reason (no free slot, an unmet or held dependency, a busy line, an overlapping write set, a status change that is not allowed). Pick another runnable task, wait for the blocker, or put the question to the user. A task whose dependency is held or skipped stays queued and `summary` lists it under `[waits]`; it is an end-of-run question, not something to start. Without the script, keep the queue table by hand as below.
 
 ## 7. Queue mode (`--queue`)
 

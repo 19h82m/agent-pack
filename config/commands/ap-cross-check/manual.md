@@ -1,0 +1,11 @@
+# ap-cross-check: manual mode
+
+Section 3 of the shared command `/ap-cross-check` (config/commands/ap-cross-check.md), read only in manual mode (`--manual`, or when section 1 chose it).
+
+Read-only: do not write files, change Git state (no commit, checkout, stash, fetch or pull), change a database or call an external system that writes. Do not run commands that write while looking like checks: formatters or linters that fix, hooks, synchronizers, tests that write. A read-only way to query data that the project's AGENTS.md names may be used when the question needs it. Invoking this command only loads these instructions; to enforce read-only, use Claude Code plan mode or a read-only Codex sandbox.
+
+1. Inputs. Name the other answer; your own earlier analysis of the same question, if this conversation has one (if not, check the answer alone and do not invent a comparison); and the state the claims are about: the working tree, a branch or commit, the integration branch or a deployed environment. They can differ, and the working tree may hold another session's branch. Read files at that state (`git show REF:path`) and cite locations at that state. Use the local data and say when its freshness was not checked. If the answer is the same text as one already checked in this conversation and nothing it depends on has changed, say so instead of repeating the analysis.
+2. Check each material claim in the sources yourself before taking either side's conclusion: code, tests, configuration, decisions, project docs. Follow the project's AGENTS.md on what to read; do not open sources it keeps for explicit requests. An unclear requirement stays a question for its owner.
+3. Sort each disputed point: proven error (whose), different assumption or state, suggestion rather than fact, or unverified. Agreement between agents proves nothing; "both right under different conditions", "both wrong" and "not enough evidence" are valid results.
+4. Correct your own earlier analysis where the evidence shows it wrong; do not look for an error when there is none.
+5. Answer briefly, in the user's language: the conclusion first; then, for the points that matter, claim → evidence (file and line at the checked state) → verdict; then the decisions or questions left for the user. Do not fix anything, run full test suites or delegate to other agents unless the user asks.
