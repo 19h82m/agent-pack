@@ -156,6 +156,8 @@ test('the panel shows real sessions and runs and sends decisions for sessions in
   await ui.press({ key: 'dddd4444-q:option-1' })
   const answer = JSON.parse(files[`${HOME}/decisions/req-q.json`] ?? '{}')
   expect(answer).toMatchObject({ id: 'req-q', by: 'fleet-board', kind: 'answer', text: 'no', category: 'rule' })
+  // The decision carries the card it answers; the hook ignores it for any other card (fleet_state.py decision()).
+  expect(answer.shown).toEqual({ action: '', why: '', questions: [{ question: 'Keep the old WAV header?', options: ['yes', 'no'] }] })
   expect(await ui.find({ type: 'Button', key: 'dddd4444-q:option-0' })).toBeUndefined()
 
   // Deny fills the prompt; only a person's command is taken.
@@ -172,7 +174,11 @@ test('the panel shows real sessions and runs and sends decisions for sessions in
     presentation,
   })
   expect(result.text).toBe('app-40: denial with instruction written; its hook takes it while it waits.')
-  expect(JSON.parse(files[`${HOME}/decisions/req-approve.json`] ?? '{}')).toMatchObject({ kind: 'deny', text: 'use the stdlib' })
+  expect(JSON.parse(files[`${HOME}/decisions/req-approve.json`] ?? '{}')).toMatchObject({
+    kind: 'deny',
+    text: 'use the stdlib',
+    shown: { action: 'Bash: uv add python-dateutil', why: 'date parsing', questions: [] },
+  })
   expect(files[`${HOME}/history.jsonl`]?.split('\n').filter(Boolean).length).toBe(2)
 
   // Over Remote Control a client that places the pane gets it and a short answer, nothing else.

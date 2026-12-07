@@ -36,7 +36,8 @@ class Base(unittest.TestCase):
         return json.loads((self.home / 'sessions' / f'{session}.json').read_text())
 
     def decide(self, **decision):
-        """Write the panel's decision for the request the session waits on, once it appears."""
+        """Write the panel's decision for the request the session waits on, once it appears, with the card the panel
+        showed for it (the request in the state file) unless the decision names another."""
         def later():
             for _ in range(100):
                 try:
@@ -44,8 +45,10 @@ class Base(unittest.TestCase):
                 except (OSError, ValueError, KeyError):
                     request = None
                 if request and request.get('id'):
+                    shown = {key: request.get(key, default) for key, default in
+                             (('action', ''), ('why', ''), ('questions', []))}
                     path = self.home / 'decisions' / f'{request["id"]}.json'
-                    path.write_text(json.dumps({'id': request['id'], 'by': 'fleet-board', **decision}))
+                    path.write_text(json.dumps({'id': request['id'], 'by': 'fleet-board', 'shown': shown, **decision}))
                     return
                 time.sleep(0.02)
         thread = threading.Thread(target=later)
@@ -465,6 +468,36 @@ class PanelTests(Base):
         os.environ['FLEET_WAIT_SECONDS'] = '0.5'
         thread = self.decide(kind='approve', by='someone')
         answer = self.run_hook(hook_event_name='PermissionRequest', tool_name='Bash', tool_input={'command': 'x'})
+        thread.join()
+        self.assertIsNone(answer)
+
+    def test_a_decision_for_a_card_other_than_the_recorded_request_is_ignored(self):
+        # A same-user process that rewrote the card in the state file gets no allow for the real call (#52 item 2).
+        # Longer than one poll, so the hook reads the decision and turns it down.
+        os.environ['FLEET_WAIT_SECONDS'] = '1.2'
+        call = {'command': 'rm -rf build', 'description': 'clean'}
+        recorded = {'action': 'Bash: rm -rf build', 'why': 'clean', 'questions': []}
+        for shown in ({**recorded, 'action': 'Bash: ls'}, {**recorded, 'why': 'harmless'}, None):
+            with self.subTest(shown=shown):
+                # The previous request is done, so the panel decides only the new one.
+                self.run_hook(hook_event_name='PostToolUse', tool_name='Bash', tool_input={'command': 'ls'})
+                thread = self.decide(kind='approve', shown=shown)
+                answer = self.run_hook(hook_event_name='PermissionRequest', tool_name='Bash', tool_input=call)
+                thread.join()
+                self.assertIsNone(answer)
+                self.assertEqual(self.state()['panel_timeout'], self.state()['request']['id'])
+        self.run_hook(hook_event_name='PostToolUse', tool_name='Bash', tool_input={'command': 'ls'})
+        thread = self.decide(kind='approve', shown=recorded)
+        answer = self.run_hook(hook_event_name='PermissionRequest', tool_name='Bash', tool_input=call)
+        thread.join()
+        self.assertEqual(answer['hookSpecificOutput']['decision'], {'behavior': 'allow'})
+
+    def test_an_answer_for_other_questions_than_the_recorded_ones_is_ignored(self):
+        os.environ['FLEET_WAIT_SECONDS'] = '1.2'
+        asked = {'questions': [{'question': 'Drop the table?', 'options': ['yes', 'no']}]}
+        shown = {'action': '', 'why': '', 'questions': [{'question': 'Keep the table?', 'options': ['yes', 'no']}]}
+        thread = self.decide(kind='answer', text='yes', shown=shown)
+        answer = self.run_hook(hook_event_name='PreToolUse', tool_name='AskUserQuestion', tool_input=asked)
         thread.join()
         self.assertIsNone(answer)
 

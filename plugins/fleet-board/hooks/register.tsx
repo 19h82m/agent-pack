@@ -1700,8 +1700,12 @@ async function decide($: EngineInterface, worker: Worker, decision: Decision): P
     return isClaimed ? { ...all, [id]: WRITING } : all
   })
   if (!isClaimed) return isPending ? 'pending' : 'decided'
+  // The card the person decided on: the hook ignores a decision whose card differs from the request it recorded, so a
+  // process that rewrote the card in the state file gets nothing approved (fleet_state.py decision()).
+  const card = worker.request
+  const shown = { action: card?.action ?? '', why: card?.why ?? '', questions: card?.questions ?? [] }
   try {
-    await $.fs.write(`${dir}/decisions/${id}.json`, JSON.stringify(row))
+    await $.fs.write(`${dir}/decisions/${id}.json`, JSON.stringify({ ...row, shown }))
   } catch (error) {
     await update($, sent, ({ [id]: _, ...rest }) => rest)
     throw error
