@@ -312,7 +312,7 @@ class PanelTests(Base):
         hooks = json.loads((Path(fleet_state.__file__).parents[1] / 'hooks/hooks.json').read_text())['hooks']
         for name in ('PermissionRequest', 'PreToolUse'):
             timeout = hooks[name][0]['hooks'][0]['timeout']
-            self.assertGreaterEqual(timeout, fleet_state.MAX_WAIT + fleet_state.LOCK_WAIT * 2 + 10, name)
+            self.assertGreaterEqual(timeout, fleet_state.MAX_WAIT + fleet_state.GRACE + fleet_state.LOCK_WAIT * 2 + 10, name)
             self.assertLessEqual(timeout, 600, name)
         os.environ['FLEET_WAIT_SECONDS'] = '99999'
         seen = []
@@ -491,6 +491,113 @@ class PanelTests(Base):
         answer = self.run_hook(hook_event_name='PermissionRequest', tool_name='Bash', tool_input=call)
         thread.join()
         self.assertEqual(answer['hookSpecificOutput']['decision'], {'behavior': 'allow'})
+
+    def claim(self, request_id, by='fleet-board'):
+        """Create the request's claim file exclusively, as the panel does with `ifVersion: 0`; False when it exists."""
+        path = self.home / 'decisions' / f'{request_id}.claim'
+        try:
+            descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            return False
+        with os.fdopen(descriptor, 'w') as claim:
+            claim.write(json.dumps({'id': request_id, 'by': by}))
+        return True
+
+    def test_the_hook_claims_a_request_whose_wait_ends_so_a_panel_writes_nothing_after(self):
+        # The panel claims a request before it writes; the hook claims it when its wait ends, so a decision can no
+        # longer land in a folder no hook reads (#52 item 5).
+        os.environ['FLEET_WAIT_SECONDS'] = '0.3'
+        self.assertIsNone(self.run_hook(hook_event_name='PermissionRequest', tool_name='Bash', tool_input={'command': 'x'}))
+        request_id = self.state()['request']['id']
+        claim = json.loads((self.home / 'decisions' / f'{request_id}.claim').read_text())
+        self.assertEqual(claim, {'id': request_id, 'by': 'hook'})
+        self.assertFalse(self.claim(request_id))
+        self.assertEqual(self.state()['panel_timeout'], request_id)
+
+    def test_a_decision_claimed_before_the_wait_ends_is_taken_even_when_its_file_lands_after(self):
+        os.environ['FLEET_WAIT_SECONDS'] = '1.0'
+        claimed = []
+
+        def panel():
+            request = None
+            for _ in range(100):
+                request = (self.state() if (self.home / 'sessions' / 's1.json').exists() else {}).get('request')
+                if request and request.get('id'):
+                    break
+                time.sleep(0.02)
+            if not (request and request.get('id')):
+                return
+            claimed.append(self.claim(request['id']))
+            # The panel's write lands after the hook's wait ended, but within its grace for a claimed request.
+            time.sleep(1.4)
+            shown = {'action': request['action'], 'why': request['why'], 'questions': []}
+            (self.home / 'decisions' / f'{request["id"]}.json').write_text(
+                json.dumps({'id': request['id'], 'by': 'fleet-board', 'kind': 'approve', 'shown': shown}))
+
+        thread = threading.Thread(target=panel)
+        thread.start()
+        answer = self.run_hook(hook_event_name='PermissionRequest', tool_name='Bash', tool_input={'command': 'ls'})
+        thread.join()
+        self.assertEqual(claimed, [True])
+        self.assertEqual(answer['hookSpecificOutput']['decision'], {'behavior': 'allow'})
+        self.assertNotIn('panel_timeout', self.state())
+
+    def test_a_claim_whose_decision_never_lands_ends_the_wait_after_the_grace(self):
+        os.environ['FLEET_WAIT_SECONDS'] = '0.2'
+        event = {'session_id': 's1', 'cwd': '/work/myapp', 'hook_event_name': 'PermissionRequest',
+                 'tool_name': 'Bash', 'tool_input': {'command': 'x'}}
+        request = fleet_state.record(event, 0.2)
+        self.assertTrue(self.claim(request['id']))
+        begun = time.monotonic()
+        with patch.object(fleet_state, 'GRACE', 0.3):
+            self.assertIsNone(fleet_state.decision(request, time.monotonic() + 0.2))
+        self.assertGreaterEqual(time.monotonic() - begun, 0.5)
+        self.assertLess(time.monotonic() - begun, 1.5)
+
+    def test_a_claimed_decision_turned_down_ends_the_wait_without_the_grace(self):
+        # The claim's decision came with another card and was turned down: no other decision can follow it.
+        event = {'session_id': 's1', 'cwd': '/work/myapp', 'hook_event_name': 'PermissionRequest',
+                 'tool_name': 'Bash', 'tool_input': {'command': 'x'}}
+        request = fleet_state.record(event, 0.6)
+        self.assertTrue(self.claim(request['id']))
+        (self.home / 'decisions' / f'{request["id"]}.json').write_text(json.dumps(
+            {'id': request['id'], 'by': 'fleet-board', 'kind': 'approve',
+             'shown': {'action': 'Bash: ls', 'why': '', 'questions': []}}))
+        begun = time.monotonic()
+        with patch.object(fleet_state, 'GRACE', 3.0):
+            self.assertIsNone(fleet_state.decision(request, time.monotonic() + 0.6))
+        self.assertLess(time.monotonic() - begun, 2)
+        # The hook's own claim is written whole through a temporary name, which does not stay behind.
+        other = fleet_state.record(event, 0.2)
+        self.assertIsNone(fleet_state.decision(other, time.monotonic() + 0.2))
+        self.assertEqual(json.loads((self.home / 'decisions' / f'{other["id"]}.claim').read_text()),
+                         {'id': other['id'], 'by': 'hook'})
+        self.assertEqual([path.name for path in (self.home / 'decisions').iterdir() if path.name.endswith('.tmp')], [])
+
+    def test_an_older_requests_decision_never_clears_the_newer_request(self):
+        event = {'session_id': 's1', 'cwd': '/work/myapp', 'hook_event_name': 'PermissionRequest',
+                 'tool_name': 'Bash', 'tool_input': {'command': 'x'}}
+        first = fleet_state.record(event, 2)
+        second = fleet_state.record(event, 2)
+        fleet_state.settle(event, first, {'kind': 'approve'})
+        self.assertEqual(self.state()['request']['id'], second['id'])
+        self.assertEqual(self.state()['status'], 'waiting')
+        fleet_state.settle(event, second, {'kind': 'approve'})
+        self.assertIsNone(self.state()['request'])
+        self.assertEqual(self.state()['status'], 'working')
+
+    def test_old_decisions_and_claims_no_hook_reads_are_removed(self):
+        folder = self.home / 'decisions'
+        folder.mkdir(exist_ok=True)
+        old = time.time() - fleet_state.STALE - 60
+        for name in ('old.json', 'old.claim', 'fresh.json', 'fresh.claim', 'notes.txt'):
+            (folder / name).write_text('{}')
+        for name in ('old.json', 'old.claim', 'notes.txt'):
+            os.utime(folder / name, (old, old))
+        with patch.object(fleet_state, 'decision', lambda _request, _deadline: None):
+            self.run_hook(hook_event_name='PermissionRequest', tool_name='Bash', tool_input={'command': 'x'})
+        self.assertEqual(sorted(path.name for path in folder.iterdir() if not path.name.startswith(self.state()['request']['id'])),
+                         ['fresh.claim', 'fresh.json', 'notes.txt'])
 
     def test_an_answer_for_other_questions_than_the_recorded_ones_is_ignored(self):
         os.environ['FLEET_WAIT_SECONDS'] = '1.2'

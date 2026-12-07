@@ -54,7 +54,7 @@ declare module 'claude-code' {
       stat(path: string): Promise<{ version?: any; size?: number; mtimeMs?: number; [key: string]: any }>
       exists(path: string): Promise<boolean>
       list(path: string): Promise<{ name: string; kind: 'file' | 'dir' | 'other'; size: number; mtimeMs: number; isLink: boolean }[]>
-      remove(path: string): Promise<void>
+      remove(path: string, options?: { ifVersion?: any }): Promise<{ isDeleted?: boolean } | any>
       mkdir(path: string): Promise<void>
     }
     process: {

@@ -13,7 +13,8 @@ environment) also takes the person's decision from the panel: on a permission re
 ~/.claude-fleet/decisions/REQUEST_ID.json and answers with it, when the card it carries is the request the hook
 recorded. Without a decision in FLEET_WAIT_SECONDS (default 300,
 at most 330: the hooks.json timeout of these hooks is 360) it returns nothing, and Claude Code asks in the session as
-usual. It does not wait at all when no Fleet pane is open anywhere: the mod of a session showing the pane touches
+usual. As the wait ends the hook claims the request in ~/.claude-fleet/decisions/REQUEST_ID.claim, which the panel
+creates before it writes a decision; when the panel claimed it first, the hook waits up to GRACE seconds more for it. It does not wait at all when no Fleet pane is open anywhere: the mod of a session showing the pane touches
 ~/.claude-fleet/pane-alive on its poll, and a file older than PANE_FRESH seconds (or none) means nobody can decide in the
 panel. An invalid FLEET_WAIT_SECONDS is reported on stderr, and the hook does not wait either. Outside panel mode the
 hook never waits, and no hook waits more than LOCK_WAIT seconds for a session's lock. A request the hook waits on carries
@@ -50,6 +51,12 @@ MAX_WAIT = 330
 PANE_FRESH = 60
 # How long a hook tries to take a session's lock before it gives up (and exits 0 without an answer).
 LOCK_WAIT = 5.0
+# How long a hook waits past its wait for the decision of a request the panel claimed before the wait ended: the panel
+# claims, then writes, so its file can land just after. Within the hooks.json timeout with MAX_WAIT and two locks.
+GRACE = 5.0
+# Decision and claim files older than this, in seconds, belong to no waiting hook (a killed hook, a request answered in
+# the session's dialog): a hook that holds a new request removes them.
+STALE = 3600
 LOCK_PAUSE = 0.05
 READ_TRIES = 5
 READ_PAUSE = 0.02
@@ -278,9 +285,40 @@ def record(event, hold=None):
         if request:
             if mode and hold is not None:
                 request['held_until'] = int((time.time() + hold) * 1000)
+                prune()
             wait(state)
             state.update(reason=request['kind'], request=request)
     return request if request and 'held_until' in request else None
+
+
+def prune():
+    """Remove the decision and claim files no hook reads any more (older than STALE)."""
+    folder = home() / 'decisions'
+    for path in [*folder.glob('*.json'), *folder.glob('*.claim')]:
+        with contextlib.suppress(OSError):
+            if time.time() - path.stat().st_mtime > STALE:
+                path.unlink()
+
+
+def take(request):
+    """Claim the request for the hook as its wait ends: True unless the panel claimed it first. The claim file is
+    created exclusively by whoever comes first, the panel before it writes a decision (`$.fs.write` with
+    `ifVersion: 0`) or the hook here, so a decision is written only while a hook still waits for it."""
+    path = home() / 'decisions' / f'{request["id"]}.claim'
+    # Written whole under another name, then linked into place: link() fails when the name exists, as O_EXCL does,
+    # and a panel that reads the claim never finds it empty.
+    temporary = path.with_name(f'.{path.name}.{os.getpid()}.tmp')
+    try:
+        temporary.write_text(json.dumps({'id': request['id'], 'by': 'hook'}))
+        temporary.chmod(0o600)
+        os.link(temporary, path)
+    except FileExistsError:
+        return False
+    except OSError:
+        return True  # no claim can be made here, so the wait just ends, as before claims
+    finally:
+        temporary.unlink(missing_ok=True)
+    return True
 
 
 def pane_alive():
@@ -311,11 +349,24 @@ def shown(request):
 
 
 def decision(request, deadline):
-    """The panel's decision for a request, or None when none comes before the deadline. A decision counts only when
-    the card it carries is the one this hook recorded: a process that rewrote the card in the session state gets the
-    person's decision for its text ignored, not applied to the real call (#52). It detects a changed card; it does not
-    stop a process that writes the decision file itself (docs/fleet-board.md, Boundary)."""
+    """The panel's decision for a request, or None when none comes before the deadline. At the deadline the hook
+    claims the request (take()); when the panel claimed it first, its decision is on the way and is waited for up to
+    GRACE more. A decision counts only when the card it carries is the one this hook recorded: a process that rewrote
+    the card in the session state gets the person's decision for its text ignored, not applied to the real call
+    (#52). It detects a changed card; it does not stop a process that writes the decision file itself
+    (docs/fleet-board.md, Boundary)."""
+    found, rejected = poll(request, deadline)
+    if found or take(request) or rejected:
+        # A turned-down file was the claim's decision: no other one can follow it.
+        return found
+    return poll(request, time.monotonic() + GRACE)[0]
+
+
+def poll(request, deadline):
+    """Read the request's decision file every POLL seconds until a valid one comes or the deadline passes; return
+    it (or None) and whether a file was turned down meanwhile."""
     path = home() / 'decisions' / f'{request["id"]}.json'
+    rejected = False
     while time.monotonic() < deadline:
         try:
             found = json.loads(path.read_text())
@@ -324,8 +375,9 @@ def decision(request, deadline):
             continue
         path.unlink(missing_ok=True)
         if found.get('id') == request['id'] and found.get('by') == 'fleet-board' and found.get('shown') == shown(request):
-            return found
-    return None
+            return found, rejected
+        rejected = True
+    return None, rejected
 
 
 CATEGORY = {
@@ -370,7 +422,10 @@ def answer(event, request, found):
 def settle(event, request, found):
     """After a decision or a timeout, the session works again or waits in its own dialog."""
     with locked(event.get('session_id') or 'unknown') as state:
-        if found:
+        current = (state.get('request') or {}).get('id')
+        if found and current in (None, request['id']):
+            # Only while the session shows this request (or none): an older request's decision must not clear a
+            # newer one the panel still has to decide. The call still gets the decision; only its step is not recorded.
             work(state, safe(f'panel: {found.get("kind")} {found.get("text", "")}', 120))
         elif (state.get('request') or {}).get('id') == request['id']:
             # Only for the request the session shows: an older request's timeout must not hide the current one's.
