@@ -4,6 +4,7 @@ import io
 import json
 import os
 import shutil
+import stat
 import tempfile
 import threading
 import time
@@ -192,6 +193,27 @@ class RunProgressTests(unittest.TestCase):
             self.assertEqual(self.call('clean')[1], '')
         self.assertTrue((self.home / 'runs' / run).is_dir())
         self.assertIn('busy-old', self.call('clean')[1])
+
+    def test_a_missing_fleet_folder_and_its_parents_are_created_private(self):
+        home = self.home / 'nested' / 'fleet'
+        old = os.umask(0o022)
+        try:
+            with patch.dict(os.environ, {'FLEET_HOME': str(home)}):
+                run = self.start()
+                code, folder, _ = self.call('path', '--run', run)
+        finally:
+            os.umask(old)
+        self.assertEqual(code, 0)
+        for path in (self.home / 'nested', home, home / 'runs', Path(folder)):
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o700, path)
+
+    def test_an_existing_fleet_folder_keeps_its_mode(self):
+        self.home.chmod(0o755)
+        (self.home / 'runs').mkdir(0o775)
+        (self.home / 'runs').chmod(0o775)
+        self.start()
+        self.assertEqual(stat.S_IMODE(self.home.stat().st_mode), 0o755)
+        self.assertEqual(stat.S_IMODE((self.home / 'runs').stat().st_mode), 0o775)
 
     def test_task_note(self):
         run = self.start(run='notes')

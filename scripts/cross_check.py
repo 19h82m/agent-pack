@@ -47,7 +47,7 @@ from pathlib import Path
 
 import agent_runners as ar
 from redact import redact
-from sync_backups import atomic_bytes
+from sync_backups import atomic_bytes, private_dirs
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = 'config/cross-check.json'
@@ -538,8 +538,7 @@ def fleet_mirror(folder, status):
     """Copy the run's state to ~/.claude-fleet/runs/ (FLEET_HOME moves it), where the Fleet panel of the fleet-board
     plugin shows Codex and Antigravity runs. Best effort: a failure never stops the run."""
     try:
-        runs = Path(os.environ.get('FLEET_HOME') or Path.home() / '.claude-fleet') / 'runs'
-        runs.mkdir(parents=True, exist_ok=True)
+        runs = private_dirs(Path(os.environ.get('FLEET_HOME') or Path.home() / '.claude-fleet') / 'runs')
         try:
             task = next((line.strip() for line in (folder / 'task.md').read_text().splitlines() if line.strip()), '')
         except OSError:
