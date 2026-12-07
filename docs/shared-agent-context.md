@@ -410,6 +410,19 @@ and the state of each environment. The agent-memory rule tells the next session 
 Handoffs are reviewed in the Git diff like other changes and must not contain secrets or transcript excerpts. Suggested
 notes become docs/agent-memory/ notes only after the user approves them.
 
+Handoffs and the issue tracker split the work by how long an item lives: a handoff holds the session's state and the
+items for the next one or two sessions; an item that outlives them (backlog, a plan, a bug, an Unverified claim two
+handoffs carried) goes to an issue, and the handoff keeps it in Open with `-> #N`, so nothing is deleted. ap-handoff
+proposes such issues under *For the user* and creates one only on the user's yes; private matters (personal settings,
+other projects, people, machines) stay in the handoff, and in a public repository the draft first passes
+`ci/check_public.py` where the project has it. ap-whats-left reads both: an item naming `#N` follows that issue, an issue
+closed since the oldest handoff is a "likely closed" trace, and open issues no handoff names are listed as the backlog.
+ap-one-by-one takes `issues [LABEL]` as a source, moves an item to an issue on the user's yes and closes an issue only on
+the user's yes. config/tracker.json (project-owned, from templates/tracker.json) sets `kind` (auto from the origin URL,
+github, gitlab or none) and `create` (ask, or never to propose none); doctor warns when it is invalid. A project keeps its
+handoffs in Git; this pack's own repository is public and git-ignores docs/agent-memory/sessions/, so its durable open
+items live in GitHub issues.
+
 scripts/sessions.py reads native histories without writing anything: Claude Code JSONL under CLAUDE_CONFIG_DIR or
 ~/.claude/projects/, Codex rollouts under CODEX_HOME or ~/.codex/sessions/ and archived_sessions/, and the OpenCode
 SQLite database XDG_DATA_HOME/opencode/opencode.db or ~/.local/share/opencode/opencode.db, opened with mode=ro. OpenCode
@@ -427,8 +440,11 @@ their Status, time: Updated) and handoffs in sessions/ as handoff:NAME (Date lin
 handoff:NAME prints the file as it is, without --memory. README.md and CONTRACT.md are not searched. handoffs reads only
 the dated handoffs (sessions/YYYY-MM-DD-*.md, never native histories) and prints each one's file, date, branch and
 commit, title, Goal, the items of Open, Unverified, Done and Decisions (None. is left out) and Next step; --topic REGEX
-(case-insensitive, NFC) keeps those whose file name, title or Goal match, and the last line counts them. /ap-whats-left
-builds on it, and /ap-one-by-one records dropped items and items closed on the user's word under a handoff's Decisions
+(case-insensitive, NFC) keeps those whose file name, title or Goal match, and the last line counts them. issues
+[--closed-since YYYY-MM-DD] prints the tracker's open issues (or those closed on or after the date) through `gh` or
+`glab`, one line each with number, title, labels, date and URL, masked like the rest, and ends with a `# Tracker:` line
+naming the source; no origin remote, an unknown host, kind none, or a failing or logged-out tool is said in that line
+(`Incomplete:`, exit 1), never shown as no issues. /ap-whats-left builds on handoffs and issues, and /ap-one-by-one records dropped items and items closed on the user's word under a handoff's Decisions
 so that /ap-whats-left stops reporting them. It keeps typed and pasted user text (including HTML/XML), slash commands, !
 commands and assistant text, the questions, options and answers of Claude Code's AskUserQuestion (Claude Code may store
 the message text before a tool call only as a short thinking summary, so the question can be all that is left of it),

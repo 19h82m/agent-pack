@@ -2,12 +2,13 @@
 
 Status: approved
 Created: 2026-10-26
-Updated: 2026-12-06
+Updated: 2026-12-07
 Source: User decision 2026-10-26 in the Claude Code session that added the handoff command (commit e5ab26a); see sessions/2026-10-26-session-sync-phase-1-handoff.md
 Paths: `config/commands/ap-handoff.md`
 
 ## Validation
 
+- 2026-12-07: ap-handoff step 7 proposes issues for items that outlive the next one or two sessions, creates them only on the user's yes and keeps the item in Open with `-> #N`; ap-whats-left reads `sessions.py issues` (user decision 2026-12-07, see Decisions). The section structure and the decisions above still hold; Open bullets gain the `-> #N` suffix only.
 - 2026-12-06: Checked step 2 update to `config/commands/ap-handoff.md` for copying `/tmp` and scratchpad plans/queues into the durable run folder (`scripts/run_progress.py save`) or `reports/` (#15); tested in `scripts/test_run_progress.py`, section structure and decisions still hold.
 - 2026-12-06: Checked commits 4c74193 and f6f3379 on config/commands/ap-handoff.md: context_watch hook prompts for a handoff at 50 % and 75 % of the context window, keeping one file per topic and day within a session and never overwriting another session's file. The section structure and decisions below still hold.
 - 2026-11-27: ap-handoff marks items `[system]` / `[data]` and adds `Data changes` and `Data state` when a session worked with data in a shared environment (user decision 2026-11-27, first used in myapp). The section names stay, and a new test shows that `sessions.py handoffs` keeps the tags and skips the two data sections; the decisions above still hold.
@@ -23,7 +24,8 @@ The shared `ap-handoff` command ([config/commands/ap-handoff.md](../../config/co
 
 ## Decisions (why)
 
-- Handoffs live in Git under `sessions/` — they must move with the project across machines, clients and models; native histories cannot be resumed in another client.
+- Handoffs live in Git under `sessions/` — they must move with the project across machines, clients and models; native histories cannot be resumed in another client. Exception: this pack's own repository is public and git-ignores `sessions/`; its durable open items live in GitHub issues instead, without a backup or a private notes repository — user decision 2026-12-07.
+- Handoffs and issues split by lifetime: the session's state and the items of the next one or two sessions stay in the handoff, an item that outlives them goes to an issue (created only on the user's yes, never for private matters), and the handoff keeps it as `-> #N`; nothing is deleted from a handoff — user decision 2026-12-07.
 - Written only when the user runs the command — the same behavior in all clients; Codex and OpenCode have no equivalent session-end hook, and automatic summaries would need an extra LLM call.
 - Code and data are told apart by a tag on each item, not by new subsections: `sessions.py` reads Done, Decisions, Open and Unverified by their names, and a subheading inside them would join the item before it. A session's data writes and the state of each environment go in two sections of their own — user decision 2026-11-27.
 - No persistent IDs for handoff items — user decision 2026-11-20, after a measurement the same day: ap-whats-left ran on all 107 Open and Unverified items of this repository's 17 handoffs (two Claude Code runs on claude-opus-5-5, one Codex run on gpt-6.2-sol) against statuses set by hand from commits and later handoffs. Claude Code made no wrong call (one borderline partial item; the two runs differed on 2 items), about $1.40 and 5 minutes a run; Codex left 3 items open while quoting the commits that closed them and closed 1 without a trace. No error was one an item ID would have prevented; the real problems were items that report done work, handoffs extended after their commit and bundled items. Measure again before reopening this, for example in a project with many bundled handoffs such as myapp.

@@ -2,13 +2,14 @@
 
 Status: approved
 Created: 2026-10-27
-Updated: 2026-12-06
+Updated: 2026-12-07
 Source: Commits f9fc88d and e1c7ff7 (scripts/bootstrap.py PROJECT_OWNED, inventory, upgrade_plan); user asked for this candidate note 2026-10-27, see sessions/2026-10-27-codex-review-improvements.md
 Paths: `scripts/bootstrap.py`
 Review after: 2027-01-31
 
 ## Validation
 
+- 2026-12-07: Added `config/tracker.json` to `PACK_FILES` and `PROJECT_OWNED` (template `templates/tracker.json`) for the issue tracker of ap-whats-left, ap-handoff and ap-one-by-one (user decision 2026-12-07); an upgrade adds it to a project without one, as for config/ci-checks.json. Tested in scripts/test_sessions.py and scripts/test_doctor.py; the decisions below still hold.
 - 2026-12-06: Issue #19 item 3 (user decision 2026-12-06): docs/agent-pack-changelog.md left PACK_FILES and joined LEGACY_FILES, so projects no longer get the changelog, an upgrade deletes an unchanged old copy, and the upgrade preview prints the path of the pack's copy. doctor.py already read the changelog from the pack source. Tested in scripts/test_bootstrap.py (test_the_changelog_stays_in_the_pack_and_the_preview_names_it).
 - 2026-12-06: Issue #19 (Prepare 1.0, user decision 2026-12-06): --no-task-workflow, LEGACY_OWNED and the Cursor-era lock conversion left the pack after 0.99.0. load_lock refuses a lock that a pack older than 0.97.0 wrote (pack_version lower, absent or unreadable, task_workflow true or absent, or invalid JSON) with the 0.99 command, and bootstrap checks it in every mode before planning or writing; write_lock still writes task_workflow false. LEGACY_FILES stays for the exact retired paths a 0.97–0.99 lock or journal may list, with the KEPT rule for a hook script .claude/settings.json still runs. The user confirmed the version gate 2026-12-06. Tested in scripts/test_bootstrap.py and scripts/test_doctor.py.
 - 2026-12-06: Issue #19: bootstrap.PACK_ONLY keeps `scripts/test_*` and `scripts/fixtures/*` out of pack_paths, so projects no longer get the pack's tests and upgrade_plan deletes unchanged old copies (an edited one is a conflict). The 0.98.1 entry below (tests running in projects) is historical; its fallbacks were removed. Tested in scripts/test_bootstrap.py (test_pack_tests_stay_in_the_pack_and_an_upgrade_removes_old_copies).
@@ -40,7 +41,7 @@ Bootstrap and upgrade sort every path into pack-managed, project-owned or genera
 
 ## Decisions (why)
 
-- Project-owned files (AGENTS.md, CLAUDE.md, .gitignore, config/agent-pack.json, config/cross-check.json, config/parallel.json, config/agents.json, config/ci-checks.json, docs/agent-memory/README.md, .claude/settings.json, .pre-commit-config.yaml) are copied only when absent and never overwritten; an upgrade also adds one the pack introduced after the lock was written. Projects customise them, so a pack update can only flag them for a manual merge.
+- Project-owned files (AGENTS.md, CLAUDE.md, .gitignore, config/agent-pack.json, config/cross-check.json, config/parallel.json, config/agents.json, config/ci-checks.json, config/tracker.json, docs/agent-memory/README.md, .claude/settings.json, .pre-commit-config.yaml) are copied only when absent and never overwritten; an upgrade also adds one the pack introduced after the lock was written. Projects customise them, so a pack update can only flag them for a manual merge.
 - Defaults of a project-owned file that tests or tools need live in a separate pack-managed copy (templates/cross-check.json): the project's own file may differ, and an upgrade must still keep the defaults current.
 - The pack has no task workflow since 2026-11-25. Since 1.0 a lock older than 0.97.0 (or one that may still record the workflow) is refused in every bootstrap mode with the 0.99 command, which removes it with --no-task-workflow, so the removal is never silent or skipped; the new lock says false.
 - config/agent-pack.lock.json is the base for a three-way upgrade. Without a base, a local edit cannot be told apart from an outdated copy.
