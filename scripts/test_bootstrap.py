@@ -380,7 +380,7 @@ class ExistingProjectTests(unittest.TestCase):
         self.assertEqual(sa.sync_pack(self.project, check=True), [])
 
     def test_handwritten_antigravity_files_are_conflicts_on_install_and_upgrade(self):
-        paths = ['.agents/agents/reviewer.md', '.agents/mcp_config.json']
+        paths = ['.agents/agents/ap-reviewer.md', '.agents/mcp_config.json']
         def write_by_hand():
             for rel in paths:
                 (self.project / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -404,7 +404,7 @@ class ExistingProjectTests(unittest.TestCase):
         self.assertEqual(code, 1)
         for rel in paths:
             self.assertIn(rel, out)
-        with self.assertRaisesRegex(ValueError, r'Resolve conflicts first.*\.agents/agents/reviewer\.md'):
+        with self.assertRaisesRegex(ValueError, r'Resolve conflicts first.*\.agents/agents/ap-reviewer\.md'):
             self.run_upgrade()
         self.assertEqual(snapshot(self.project), before)
         # An install over the existing state finds them too.
@@ -418,7 +418,7 @@ class ExistingProjectTests(unittest.TestCase):
             (self.project / rel).unlink()
         self.assertEqual(self.run_upgrade(preview=True)[0], 0)
         self.run_upgrade()
-        self.assertIn('subagent: true', (self.project / '.agents/agents/reviewer.md').read_text())
+        self.assertIn('subagent: true', (self.project / '.agents/agents/ap-reviewer.md').read_text())
         self.assertEqual(sa.sync_pack(self.project, check=True), [])
 
     def test_an_always_on_rule_with_trigger_stops_an_upgrade_preview(self):
@@ -537,16 +537,16 @@ class ExistingProjectTests(unittest.TestCase):
 
     def test_subagent_prompts_are_pack_files_and_inline_prompts_still_sync(self):
         self.assertIn('config/subagents', bootstrap.PACK_TREES)
-        rel, config = 'config/subagents/reviewer.md', 'config/agent-pack.json'
+        rel, config = 'config/subagents/ap-reviewer.md', 'config/agent-pack.json'
         self.run_bootstrap()
         lock = json.loads((self.project / bootstrap.LOCK).read_text())
         self.assertIn(rel, lock['files'])
         prompt = (self.project / rel).read_text().strip()
-        self.assertTrue((self.project / '.claude/agents/reviewer.md').read_text().endswith('\n\n' + prompt + '\n'))
+        self.assertTrue((self.project / '.claude/agents/ap-reviewer.md').read_text().endswith('\n\n' + prompt + '\n'))
         # A prompt fix in the pack reaches the project on upgrade, though config/agent-pack.json is project-owned.
         (self.source / rel).write_text('Fixed reviewer prompt.\n')
         self.run_upgrade()
-        self.assertTrue((self.project / '.claude/agents/reviewer.md').read_text().endswith('\n\nFixed reviewer prompt.\n'))
+        self.assertTrue((self.project / '.claude/agents/ap-reviewer.md').read_text().endswith('\n\nFixed reviewer prompt.\n'))
         # A project from a pack with inline prompts: its config stays as it is (REVIEW) and keeps syncing.
         agents = json.loads((self.project / config).read_text())
         for name, agent in agents['agents'].items():
@@ -562,9 +562,9 @@ class ExistingProjectTests(unittest.TestCase):
         self.assertIn(('add', rel), plan)
         self.assertIn(('review', config), plan)
         self.run_upgrade()
-        self.assertIn('"prompt": "Old reviewer prompt."', (self.project / config).read_text())
+        self.assertIn('"prompt": "Old ap-reviewer prompt."', (self.project / config).read_text())
         self.assertTrue((self.project / rel).is_file())
-        self.assertTrue((self.project / '.claude/agents/reviewer.md').read_text().endswith('\n\nOld reviewer prompt.\n'))
+        self.assertTrue((self.project / '.claude/agents/ap-reviewer.md').read_text().endswith('\n\nOld ap-reviewer prompt.\n'))
         self.assertEqual(sa.sync_pack(self.project, check=True), [])
 
     def entry_points(self):

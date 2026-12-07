@@ -311,7 +311,7 @@ class BackupTests(unittest.TestCase):
         self.assertEqual(sa.sync_pack(target, check=True), [])
         self.assertEqual(inspect_memory(target / 'docs/agent-memory')[0], [])
         self.assertTrue((target / '.agents/skills/ap-handoff/SKILL.md').is_file())
-        self.assertTrue((target / '.codex/agents/explorer.toml').is_file())
+        self.assertTrue((target / '.codex/agents/ap-explorer.toml').is_file())
 
     def test_archives_ignore_themselves_in_git(self):
         subprocess.run(['git', 'init', '-q', str(self.root)], check=True)

@@ -6,13 +6,13 @@ At session start read docs/agent-memory/README.md, then only notes relevant to t
 
 | Topic | Rule | Skill |
 |-------|------|-------|
-| Coding behavior | karpathy-guidelines (always on) | karpathy-guidelines |
-| Linux CLI | linux-cli-modern (always on) | linux-cli-modern |
-| Documentation | docs-and-skills-sync (always on) | docs-sync-before-push |
-| Commit messages | docs-and-skills-sync (always on) | docs-sync-before-push |
+| Coding behavior | karpathy-guidelines (always on) | ap-karpathy-guidelines |
+| Linux CLI | linux-cli-modern (always on) | ap-linux-cli-modern |
+| Documentation | docs-and-skills-sync (always on) | ap-docs-sync-before-push |
+| Commit messages | docs-and-skills-sync (always on) | ap-docs-sync-before-push |
 | Language of repository content | repository-language (always on) | — |
 | Subagent models and wait loops | subagent-models (always on; Claude Code hook scripts/agent_model_guard.py) | — |
-| Agent pack sources and sync | agent-pack-sync (scoped) | docs-sync-before-push |
+| Agent pack sources and sync | agent-pack-sync (scoped) | ap-docs-sync-before-push |
 | Shared memory | agent-memory (always on) | — |
 | Session handoff | agent-memory (always on) | ap-handoff (shared command) |
 | Open items | agent-memory (always on) | ap-whats-left (what handoffs left open), ap-one-by-one (walk through a list one item at a time); shared commands |
@@ -20,7 +20,7 @@ At session start read docs/agent-memory/README.md, then only notes relevant to t
 | All sessions and what waits for the user | — | fleet-board Claude Code plugin of agent-pack (installed per user from the pack's plugins/, not copied into projects; docs/fleet-board.md) |
 | Checking another agent's answer | — | ap-cross-check (shared command: Claude Code and Codex, Antigravity or OpenCode in rounds via scripts/cross_check.py, the second agent and its ordered fallbacks per step in config/agents.json, else one read-only check; docs/cross-check.md) |
 | Pre-push CI checks | docs-and-skills-sync (always on) | ap-preflight (shared command: runs declared CI checks from config/ci-checks.json via scripts/preflight.py) |
-| Wiki | llm-wiki (scoped) | karpathy-llm-wiki |
+| Wiki | llm-wiki (scoped) | ap-karpathy-llm-wiki |
 
 Run python3 scripts/sync_agents.py after editing rules, commands or config/agent-pack.json. Run python3 scripts/sync_agents.py --check before finishing; python3 -B scripts/doctor.py gives a read-only health report. Before every push, follow docs-sync-before-push.
 
@@ -54,7 +54,7 @@ Shared notes live in `docs/agent-memory/`. Its README is the index; `CONTRACT.md
 
 When behavior, configuration or workflows change, update existing documentation in the same change set. Do not invent product documentation trees. Shared notes under docs/agent-memory/ are separate from product documentation; a note-only edit updates the shared-note index without duplicating its content in README.
 
-Before finishing or committing, scan the diff, update the relevant docs, rules and skills, and run the tests. Before every push or PR, follow .agents/skills/docs-sync-before-push/SKILL.md and emit its gate report; write every commit message as in its "Commit message" section. Never push with known drift.
+Before finishing or committing, scan the diff, update the relevant docs, rules and skills, and run the tests. Before every push or PR, follow .agents/skills/ap-docs-sync-before-push/SKILL.md and emit its gate report; write every commit message as in its "Commit message" section. Never push with known drift.
 
 Wiki content: use the wiki skill; do not duplicate product documentation or agent configuration there.
 
@@ -64,7 +64,7 @@ Never commit secrets, tokens or .env files, or put them in rules, skills, memory
 
 # Karpathy behavioral guidelines
 
-Adapted from [multica-ai/andrej-karpathy-skills](https://github.com/multica-ai/andrej-karpathy-skills) (MIT). Bias toward caution over speed; use judgment on trivial tasks. Full text and worked examples: [karpathy-guidelines skill](.agents/skills/karpathy-guidelines/SKILL.md).
+Adapted from [multica-ai/andrej-karpathy-skills](https://github.com/multica-ai/andrej-karpathy-skills) (MIT). Bias toward caution over speed; use judgment on trivial tasks. Full text and worked examples: [ap-karpathy-guidelines skill](.agents/skills/ap-karpathy-guidelines/SKILL.md).
 
 1. **Think before coding.** State assumptions. If several interpretations exist or something is unclear, name it and ask instead of picking silently. Say so when a simpler approach exists. A question the user has not answered is not agreement: go on only with a reversible default and keep the question open (in a handoff under Open, not Decisions).
 2. **Simplicity first.** Minimum code that solves the problem: no speculative features, single-use abstractions, unrequested configurability or handling of impossible cases.
@@ -80,7 +80,7 @@ Adapted from [multica-ai/andrej-karpathy-skills](https://github.com/multica-ai/a
 - Do not mass-refactor unrelated files to `rg` unless asked.
 - Keep command output short, since every line stays in context: `head`/`tail`, `rg -m`, `sed -n` ranges, `gh … --json … --jq`, quiet test and lint flags. Read long logs in parts. Read a file over about 500 lines in parts (offset/limit, `sed -n`) when you know the section you need; read smaller files whole, since a second read costs a whole request.
 
-Substitution table, flags and install: [linux-cli-modern skill](.agents/skills/linux-cli-modern/SKILL.md).
+Substitution table, flags and install: [ap-linux-cli-modern skill](.agents/skills/ap-linux-cli-modern/SKILL.md).
 
 ### Shared rule: repository-language
 
@@ -95,7 +95,7 @@ Substitution table, flags and install: [linux-cli-modern skill](.agents/skills/l
 # Subagent models
 
 - Pick the cheapest model that fits: Haiku for lookups, file and code search, fetching or summarising pages, listings; Sonnet for running tests and checks, docs sync, mechanical edits with clear acceptance criteria, normal-risk reviews; Opus only for design, risky or cross-cutting implementation, high-tier reviews, or when the user asks.
-- Typed agents carry their own model (config/agent-pack.json: explorer Haiku, docs-sync and test-runner Sonnet, reviewer and task-implementer Opus). Never pass a stronger `model` than the agent's own unless the user asked; a weaker one is fine.
+- Typed agents carry their own model (config/agent-pack.json: ap-explorer Haiku, ap-docs-sync and ap-test-runner Sonnet, ap-reviewer and ap-task-implementer Opus). Never pass a stronger `model` than the agent's own unless the user asked; a weaker one is fine.
 - A general-purpose agent always gets an explicit `model`. In Claude Code, scripts/agent_model_guard.py denies calls that break these two bullets.
 - Every wait loop (`until`/`while` polling) has a deadline, such as `timeout`, and does not hide the polled command's errors with `2>/dev/null`: an unsupported flag then loops forever.
 
@@ -104,7 +104,7 @@ Substitution table, flags and install: [linux-cli-modern skill](.agents/skills/l
 Before a task that matches a rule's paths or description, read that rule.
 
 - .agents/rules/agent-pack-sync.md: Agent pack sources, generated adapters and synchronization for Claude Code, Codex, OpenCode and Antigravity. Paths: `.agents/**`, `.claude/**`, `.codex/**`, `.opencode/**`, `config/**`, `scripts/sync_*.py`, `scripts/bootstrap.py`, `docs/shared-agent-context.md`, `AGENTS.md`, `CLAUDE.md`, `opencode.json`, `.mcp.json`.
-- .agents/rules/llm-wiki.md: LLM wiki under llm-wiki/ — ingest/query/lint via karpathy-llm-wiki skill; not product docs. Paths: `llm-wiki/**`.
+- .agents/rules/llm-wiki.md: LLM wiki under llm-wiki/ — ingest/query/lint via ap-karpathy-llm-wiki skill; not product docs. Paths: `llm-wiki/**`.
 
 ### Memory notes for files
 

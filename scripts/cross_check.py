@@ -224,14 +224,14 @@ def read_json(repo, name):
 
 def derived_agents(config):
     """config/agents.json as config/cross-check.json alone says it, for a project without the former: the second agent
-    and its one fallback for every step that runs cross-check, the old triggers, and the reviewer subagent for the
+    and its one fallback for every step that runs cross-check, the old triggers, and the ap-reviewer subagent for the
     queue's task review."""
     first = {'agent': config.get('second') or 'codex', 'fallbacks': [config['fallback']] if config.get('fallback') else []}
     return {'clients': {name: config[name] for name in AGENTS if isinstance(config.get(name), dict)},
             'fallback_on': list(LEGACY_TRIGGERS),
             'steps': {DEFAULT_STEP: first, 'parallel.review': {'inherit': DEFAULT_STEP},
                       'queue.held-review': {'inherit': DEFAULT_STEP},
-                      REVIEW_STEP: {'agent': 'subagent:reviewer', 'fallbacks': []}}}
+                      REVIEW_STEP: {'agent': 'subagent:ap-reviewer', 'fallbacks': []}}}
 
 
 def agents_errors(agents):

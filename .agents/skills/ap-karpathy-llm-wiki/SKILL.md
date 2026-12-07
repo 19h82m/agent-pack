@@ -1,5 +1,5 @@
 ---
-name: karpathy-llm-wiki
+name: ap-karpathy-llm-wiki
 description: >-
   Use when building or maintaining the LLM wiki under llm-wiki/. Triggers:
   ingesting sources into a wiki, querying wiki knowledge, linting wiki quality,
@@ -30,7 +30,7 @@ The **wiki root is `llm-wiki/`**, not the git repo root. Treat `llm-wiki/` as th
 - In-article Raw links stay wiki-root-relative: `../../raw/<topic>/<file>.md` from `llm-wiki/wiki/<topic>/`.
 - Log "no material" paths stay wiki-root-relative (`raw/topic/file.md`) so `check_evidence.py` can match them.
 - In conversation, cite articles as `[Title](llm-wiki/wiki/topic/article.md)` (git-repo-relative).
-- Lint: `python3 .agents/skills/karpathy-llm-wiki/scripts/check_evidence.py llm-wiki`
+- Lint: `python3 .agents/skills/ap-karpathy-llm-wiki/scripts/check_evidence.py llm-wiki`
 
 **Do not** write wiki files under `docs/`, `.claude/`, `.codex/`, `.agents/`, or `.opencode/`. **Do not** ingest product docs, any agent rules/skills, `.env`, credentials, or secrets into the wiki. **Do not** run `npx add-skill` in this repo (that would create colliding root `raw/` and `wiki/`).
 
@@ -215,7 +215,7 @@ Fix these automatically:
 
 ### Mechanical Reports (no fixes)
 
-Run these mechanically with `python3 .agents/skills/karpathy-llm-wiki/scripts/check_evidence.py llm-wiki` (optionally followed by wiki-root-relative article paths to limit scope, e.g. `wiki/topic/article.md`). Default scope is the whole wiki; the script is fast. Report findings; never auto-fix facts.
+Run these mechanically with `python3 .agents/skills/ap-karpathy-llm-wiki/scripts/check_evidence.py llm-wiki` (optionally followed by wiki-root-relative article paths to limit scope, e.g. `wiki/topic/article.md`). Default scope is the whole wiki; the script is fast. Report findings; never auto-fix facts.
 
 **Source fidelity** — reported suspects are candidates, not verdicts: derived values and product names may appear. Judge each against the raw context and report only real mismatches.
 

@@ -42,7 +42,7 @@ synchronize private chats or session histories, credentials, account settings or
   Markdown with mode: subagent, Codex
   .codex/agents/NAME.toml and Antigravity .agents/agents/NAME.md (mainAgent: false, so it is only delegated to).
   .claude/agents is a real directory, so a project's own Claude Code agents can sit beside the generated ones. The pack
-  ships five: reviewer, explorer and docs-sync (readonly), test-runner and task-implementer (implements one named task
+  ships five: ap-reviewer, ap-explorer and ap-docs-sync (readonly), ap-test-runner and ap-task-implementer (implements one named task
   as one commit in a named worktree, for /ap-parallel --queue lines). Each description says when to use the agent and
   what it is not for. Their prompts live in config/subagents/NAME.md, named by prompt_file: that folder is pack-owned,
   so an upgrade delivers prompt fixes like any pack file (an edited copy is KEPT, or a CONFLICT when the pack changed it
@@ -53,8 +53,8 @@ synchronize private chats or session histories, credentials, account settings or
   enforcement, not one guarantee (see the table). models maps claude and codex to {"model", optional "effort"}, each
   written only into that client's file: Claude Code frontmatter model and effort, Codex model and
   model_reasoning_effort, written as quoted strings; sync refuses an id that YAML would read as true, false or null,
-  or that ends in ":". The pack ships gpt-6.2-sol for Codex and, for Claude Code, claude-opus-5-5 for reviewer and
-  task-implementer, claude-sonnet-5-5 for docs-sync and test-runner and claude-haiku-5-5 for explorer, all at medium
+  or that ends in ":". The pack ships gpt-6.2-sol for Codex and, for Claude Code, claude-opus-5-5 for ap-reviewer and
+  ap-task-implementer, claude-sonnet-5-5 for ap-docs-sync and ap-test-runner and claude-haiku-5-5 for ap-explorer, all at medium
   (user decisions 2026-12-06 and 2026-12-07).
   Sync refuses other clients: OpenCode subagents keep the session's model; agy 1.5.25 agent files have no effort field,
   and an agent file naming a model, even gemini-4-neon, did not load (probed 2026-12-07: "unknown agent", no model
@@ -89,7 +89,7 @@ The template has no MCP servers or client settings. Example format:
         }
       },
       "agents": {
-        "reviewer": {
+        "ap-reviewer": {
           "description": "Review correctness and missing tests",
           "prompt": "Inspect the relevant diff and return actionable findings.",
           "readonly": true
@@ -505,10 +505,10 @@ It classifies each task as CLEAR, RISKY, BLOCKED (needs a user decision not reco
 data or production access). CLEAR tasks run unattended in lines: one worktree and branch per line, created by the
 session with `git worktree add`, one background subagent and one commit per task, a review of each commit by its review tier
 (low: none; normal: the first ready external agent of the step `queue.task-review`, `scripts/cross_check.py review`;
-Codex, then Antigravity, then OpenCode in the template, or else the reviewer subagent; high: also a second review on
+Codex, then Antigravity, then OpenCode in the template, or else the ap-reviewer subagent; high: also a second review on
 `parallel.review-2` by another agent), blocking findings fixed as the next commit of the line. RISKY
 tasks run the same way on held branches that are never pushed; the end page gives the cross-check line for each. Task
-agents are the `task-implementer` subagent with a short brief when the project defines it (a general-purpose agent with
+agents are the `ap-task-implementer` subagent with a short brief when the project defines it (a general-purpose agent with
 the full brief otherwise); one that needs a decision returns `STATUS: NEEDS_DECISION` and changes nothing; questions are
 asked together at the end, or earlier when a line has nothing else to run. After the approval nothing waits for the user
 that does not need them: with `autostart` (`clear-and-held` by default; `clear` asks before held lines; `off` asks

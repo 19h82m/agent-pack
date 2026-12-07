@@ -10,4 +10,4 @@ alwaysApply: true
 - Do not mass-refactor unrelated files to `rg` unless asked.
 - Keep command output short, since every line stays in context: `head`/`tail`, `rg -m`, `sed -n` ranges, `gh … --json … --jq`, quiet test and lint flags. Read long logs in parts. Read a file over about 500 lines in parts (offset/limit, `sed -n`) when you know the section you need; read smaller files whole, since a second read costs a whole request.
 
-Substitution table, flags and install: [linux-cli-modern skill](../skills/linux-cli-modern/SKILL.md).
+Substitution table, flags and install: [ap-linux-cli-modern skill](../skills/ap-linux-cli-modern/SKILL.md).

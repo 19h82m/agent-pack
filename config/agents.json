@@ -35,7 +35,7 @@
     },
     "queue.task-review": {
       "agent": "codex",
-      "fallbacks": ["antigravity", "opencode", "subagent:reviewer"]
+      "fallbacks": ["antigravity", "opencode", "subagent:ap-reviewer"]
     }
   }
 }

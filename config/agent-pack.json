@@ -1,9 +1,9 @@
 {
   "mcpServers": {},
   "agents": {
-    "reviewer": {
+    "ap-reviewer": {
       "description": "Use to review a commit, a range or the uncommitted diff for bugs, regressions and tests that prove nothing; read-only, returns findings ranked blocking / fix before deploy / low. Not for style review or for fixing the code.",
-      "prompt_file": "config/subagents/reviewer.md",
+      "prompt_file": "config/subagents/ap-reviewer.md",
       "readonly": true,
       "models": {
         "claude": {
@@ -16,9 +16,9 @@
         }
       }
     },
-    "explorer": {
+    "ap-explorer": {
       "description": "Use to find where or how something works in the codebase without pulling the files into the parent's context; read-only, returns conclusions with file:line. Not for reviewing or changing code.",
-      "prompt_file": "config/subagents/explorer.md",
+      "prompt_file": "config/subagents/ap-explorer.md",
       "readonly": true,
       "models": {
         "claude": {
@@ -31,9 +31,9 @@
         }
       }
     },
-    "docs-sync": {
+    "ap-docs-sync": {
       "description": "Use before a commit or push to find the docs, rules, skills, indexes and changelog entries that a diff, commit or range leaves stale; read-only, returns the exact edits. Not for code review.",
-      "prompt_file": "config/subagents/docs-sync.md",
+      "prompt_file": "config/subagents/ap-docs-sync.md",
       "readonly": true,
       "models": {
         "claude": {
@@ -46,9 +46,9 @@
         }
       }
     },
-    "test-runner": {
+    "ap-test-runner": {
       "description": "Use to run tests and, when they fail, find the root cause and propose the smallest fix. Not for a plain pass/fail summary of a scope (a project check-runner agent, where one exists, only reports) or for writing features.",
-      "prompt_file": "config/subagents/test-runner.md",
+      "prompt_file": "config/subagents/ap-test-runner.md",
       "models": {
         "claude": {
           "model": "claude-sonnet-5-5",
@@ -60,9 +60,9 @@
         }
       }
     },
-    "task-implementer": {
+    "ap-task-implementer": {
       "description": "Use to implement ONE named task as one commit in the worktree and branch the parent names (an /ap-parallel queue line, a delegated plan item); stops with NEEDS_DECISION instead of guessing. Not for review, exploration, several tasks at once or pushing.",
-      "prompt_file": "config/subagents/task-implementer.md",
+      "prompt_file": "config/subagents/ap-task-implementer.md",
       "models": {
         "claude": {
           "model": "claude-opus-5-5",

@@ -1,5 +1,5 @@
 ---
-name: task-implementer
+name: ap-task-implementer
 description: "Use to implement ONE named task as one commit in the worktree and branch the parent names (an /ap-parallel queue line, a delegated plan item); stops with NEEDS_DECISION instead of guessing. Not for review, exploration, several tasks at once or pushing."
 model: "claude-opus-5-5"
 effort: "medium"

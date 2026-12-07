@@ -533,9 +533,9 @@ class PackTests(unittest.TestCase):
     def test_shipped_subagents_reach_every_client_with_their_readonly_limits(self):
         """The pack's own config/agent-pack.json."""
         shipped = json.loads((sa.ROOT / 'config/agent-pack.json').read_text())['agents']
-        self.assertEqual(set(shipped), {'reviewer', 'explorer', 'docs-sync', 'test-runner', 'task-implementer'})
+        self.assertEqual(set(shipped), {'ap-reviewer', 'ap-explorer', 'ap-docs-sync', 'ap-test-runner', 'ap-task-implementer'})
         self.assertEqual({name for name, agent in shipped.items() if agent.get('readonly')},
-                         {'reviewer', 'explorer', 'docs-sync'})
+                         {'ap-reviewer', 'ap-explorer', 'ap-docs-sync'})
         for name, agent in shipped.items():
             self.assertRegex(agent['description'], r'^Use (to|before) .*\. Not for ', name)
             # Pack-owned prompt files, so an upgrade delivers prompt fixes; the project-owned JSON only points there.
@@ -556,23 +556,23 @@ class PackTests(unittest.TestCase):
             self.assertEqual('inheritMcp: false' in antigravity, readonly, name)
             self.assertEqual('write_file' in antigravity, not readonly, name)
             # Explicit models (user decisions 2026-12-06 and 2026-12-07), each only in its own client's file.
-            claude_model = {'explorer': 'claude-haiku-5-5', 'docs-sync': 'claude-sonnet-5-5',
-                            'test-runner': 'claude-sonnet-5-5'}.get(name, 'claude-opus-5-5')
+            claude_model = {'ap-explorer': 'claude-haiku-5-5', 'ap-docs-sync': 'claude-sonnet-5-5',
+                            'ap-test-runner': 'claude-sonnet-5-5'}.get(name, 'claude-opus-5-5')
             self.assertIn(f'\nmodel: "{claude_model}"\neffort: "medium"\n', claude, name)
             self.assertEqual((codex['model'], codex['model_reasoning_effort']), ('gpt-6.2-sol', 'medium'))
             self.assertNotIn('model:', opencode + antigravity)
-        implementer = prompts['task-implementer']
+        implementer = prompts['ap-task-implementer']
         for phrase in ('STATUS: NEEDS_DECISION', 'git checkout --', 'git apply', 'Never use git stash', 'test_lock',
                        'Never push'):
             self.assertIn(phrase, implementer)
         queue = (sa.ROOT / 'config/commands/ap-parallel/queue.md').read_text()
         # The test lock: only for tests on the shared resource, always with an acquire timeout, BLOCKED instead of
         # waiting forever, on a path every worktree shares.
-        for text in (implementer, prompts['reviewer'], prompts['test-runner'], queue):
+        for text in (implementer, prompts['ap-reviewer'], prompts['ap-test-runner'], queue):
             for phrase in ('flock -w 600 -E 75', '$(git rev-parse --git-common-dir)', 'lock busy for 10 min', 'disposable'):
                 self.assertIn(phrase, text)
-        self.assertNotIn('flock /tmp/', queue + implementer + prompts['test-runner'])
-        self.assertIn('`task-implementer` subagent', queue)
+        self.assertNotIn('flock /tmp/', queue + implementer + prompts['ap-test-runner'])
+        self.assertIn('`ap-task-implementer` subagent', queue)
         self.assertIn('**Full brief**', queue)
 
 if __name__ == '__main__':
