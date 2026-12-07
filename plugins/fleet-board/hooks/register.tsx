@@ -934,7 +934,7 @@ const asText = (
     if (request.kind === 'plan') lines.push(`  ${s.planWaitingText}`)
     if (request.kind === 'blocked') lines.push(`  ${s.blockedWaitingText(worker.ref)}`)
     if (request.kind === 'input') lines.push(`  ${s.inputWaiting(request.action)}`)
-    const decided = request.id ? done[request.id] : undefined
+    const decided = claimOf(done, request.id)
     if (decided) lines.push(`  ${sentText(decided)}`)
     const command =
       request.kind === 'approval'
@@ -1662,6 +1662,17 @@ type Decision = { kind: string; text?: string; category?: Category }
 // What a claim holds in `sent` while its decision is being written; the decision's kind replaces it once written.
 const WRITING = 'writing'
 
+// The decisions this mod wrote, by request: a claim left at WRITING because the update after the write failed still
+// counts as written for the views and for a second decision.
+const written = new Map<string, string>()
+
+// A request's claim in `sent` as the views show it: the written decision's kind, WRITING while it is written, or none.
+const claimOf = (done: Record<string, string>, id: string | null | undefined) => {
+  const claim = id ? done[id] : undefined
+
+  return claim === WRITING && id ? (written.get(id) ?? WRITING) : claim
+}
+
 // The line a view shows for a claimed request: being written, or sent.
 const sentText = (claim: string) => {
   const s = S()
@@ -1685,7 +1696,7 @@ async function decide($: EngineInterface, worker: Worker, decision: Decision): P
   let isPending = false
   await update($, sent, all => {
     isClaimed = !all[id]
-    isPending = all[id] === WRITING
+    isPending = all[id] === WRITING && !written.has(id)
     return isClaimed ? { ...all, [id]: WRITING } : all
   })
   if (!isClaimed) return isPending ? 'pending' : 'decided'
@@ -1695,7 +1706,9 @@ async function decide($: EngineInterface, worker: Worker, decision: Decision): P
     await update($, sent, ({ [id]: _, ...rest }) => rest)
     throw error
   }
-  await update($, sent, all => ({ ...all, [id]: decision.kind }))
+  written.set(id, decision.kind)
+  // The decision file is written: a failed update leaves WRITING in `sent`, which `written` overrides.
+  await update($, sent, all => ({ ...all, [id]: decision.kind })).catch(() => undefined)
   // The decision is written and stays claimed; a missing history line only adds a warning.
   let isHistoryMissing = false
   try {
@@ -2147,7 +2160,7 @@ export const register: Register = (on, options) => {
       const isOpen = open.includes(worker.id)
       const request = worker.request
       const requestId = request?.id ?? ''
-      const decided = requestId ? done[requestId] : undefined
+      const decided = claimOf(done, requestId)
       const isHeld = isHeldNow(worker, now)
       const canDecide = isHeld && Boolean(requestId) && !decided && request?.kind !== 'plan'
       const category = chosen[requestId] ?? 'task'

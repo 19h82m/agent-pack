@@ -1600,6 +1600,39 @@ test('two overlapping decisions for one request: the first is written, the secon
   expect((files[`${HOME}/history.jsonl`] ?? '').trim().split('\n')).toHaveLength(1)
 })
 
+test('a failed claim update after the decision file is written strands nothing: written, history, toast, views', async ($, on) => {
+  // The update that turns the claim from being written into the decision's kind fails.
+  // Every write of the decision's kind conflicts, so update() gives up and rejects; the claim stays WRITING.
+  let rejected = 0
+  on('state.set', async (_$, e, next) => {
+    const write = e as { key?: string; value?: Record<string, unknown> | null }
+    if (write.key === 'sent' && write.value?.['req-approve'] === 'deny') {
+      rejected++
+
+      return { value: { isSet: false, version: 9999 } }
+    }
+
+    return next(e)
+  })
+  const { files, toasts, refreshBoard } = await keysWorld($, on)
+  const run = (args: string) => $.command.run({ command: 'fleet-deny', args, origin: { kind: 'composer' }, presentation })
+  await refreshBoard()
+  expect((await run('req-approve first')).text).toBe('app-40: denial with instruction written; its hook takes it while it waits.')
+  expect(rejected).toBeGreaterThan(0)
+  expect(JSON.parse(files[`${HOME}/decisions/req-approve.json`] ?? '{}')).toMatchObject({ kind: 'deny', text: 'first' })
+  expect((files[`${HOME}/history.jsonl`] ?? '').trim().split('\n')).toHaveLength(1)
+  expect(toasts.at(-1)).toBe('app-40 · отказано: first')
+  // A second decision is told the first was written, not that it is being written; both views say sent.
+  expect((await run('req-approve second')).text).toBe('A decision for request req-approve was already written; nothing new was written.')
+  const listed = (await refreshBoard()).text ?? ''
+  expect(listed).toContain('  Изпратено: отказано')
+  expect(listed).not.toContain('Решението се записва…')
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: 'Изпратено: отказано' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Решението се записва…' })).toBeUndefined()
+  await ui.unmount()
+})
+
 test('the card shows a claim whose decision is still being written as such, not as sent, and offers no decision', async ($, on) => {
   // The claim as decide() stores it in `sent` before its write lands.
   on('state.get', async (_$, e, next) => {

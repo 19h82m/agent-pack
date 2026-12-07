@@ -445,6 +445,21 @@ class PanelTests(Base):
                 self.assertNotIn('held_until', state['request'])
                 self.assertIn('FLEET_WAIT_SECONDS', errors.getvalue())
 
+    def test_an_empty_wait_value_means_the_default_wait(self):
+        # As unset, like an empty FLEET_LANG: the request is held for DEFAULT_WAIT, and nothing is reported.
+        os.environ['FLEET_WAIT_SECONDS'] = ''
+        seen = []
+        errors = io.StringIO()
+        before = time.time() * 1000
+        with patch('sys.stderr', errors), patch.object(
+                fleet_state, 'decision',
+                lambda _id, deadline: seen.append((deadline - time.monotonic(), self.state()['request']))):
+            self.run_hook(hook_event_name='PermissionRequest', tool_name='Bash', tool_input={'command': 'x'})
+        wait, request = seen[0]
+        self.assertAlmostEqual(wait, fleet_state.DEFAULT_WAIT, delta=1)
+        self.assertGreaterEqual(request['held_until'], before + fleet_state.DEFAULT_WAIT * 1000 - 1)
+        self.assertEqual(errors.getvalue(), '')
+
     def test_a_decision_without_the_panel_marker_is_ignored(self):
         # The marker tells a stray file from the panel's; any same-user process can still write it (docs: Boundary).
         os.environ['FLEET_WAIT_SECONDS'] = '0.5'
