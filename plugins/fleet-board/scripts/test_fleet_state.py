@@ -374,7 +374,8 @@ class PanelTests(Base):
                                         tool_input={'command': 'y'}))
         self.assertTrue(self.state()['panel_mode'])
 
-    def test_a_decision_not_written_by_the_panel_is_ignored(self):
+    def test_a_decision_without_the_panel_marker_is_ignored(self):
+        # The marker tells a stray file from the panel's; any same-user process can still write it (docs: Boundary).
         os.environ['FLEET_WAIT_SECONDS'] = '0.5'
         thread = self.decide(kind='approve', by='someone')
         answer = self.run_hook(hook_event_name='PermissionRequest', tool_name='Bash', tool_input={'command': 'x'})
