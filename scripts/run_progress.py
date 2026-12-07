@@ -46,6 +46,8 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from sync_backups import private_dirs
+
 KINDS = ('parallel', 'parallel-queue', 'one-by-one')
 # queued: not started; running (fixup: a review's fix being made); done; held: done on a held branch, waits for the
 # person's cross-check; needs_decision, blocked, external: waits for a person; failed; and the outcomes of
@@ -90,8 +92,7 @@ def folder_of(run: str) -> Path:
 
 @contextlib.contextmanager
 def locked(run: str):
-    runs = fleet_runs()
-    runs.mkdir(parents=True, exist_ok=True)
+    runs = private_dirs(fleet_runs())
     with open(runs / f'.{run_id(run)}.lock', 'a') as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
         try:
@@ -225,8 +226,7 @@ def change(args) -> None:
 
 
 def folder(args) -> str:
-    path = folder_of(args.run)
-    path.mkdir(parents=True, exist_ok=True)
+    path = private_dirs(folder_of(args.run))
     return str(path)
 
 

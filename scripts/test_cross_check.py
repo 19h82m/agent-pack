@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -1927,6 +1928,25 @@ class FleetMirrorTests(unittest.TestCase):
             # The panel can tell a live run from one whose pid another process got.
             self.assertEqual((row['pid'], row['pid_started']), (4242, 777))
             self.assertEqual(row['agents'], ['claude', 'antigravity'])
+
+    def test_the_mirror_creates_a_missing_fleet_folder_private_and_keeps_an_existing_mode(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / 'nested' / 'fleet'
+            old = os.umask(0o022)
+            try:
+                with patch.dict(os.environ, {'FLEET_HOME': str(home)}):
+                    cc.write_status(Path(tmp), {'run': 'r', 'status': 'done'})
+            finally:
+                os.umask(old)
+            for path in (Path(tmp) / 'nested', home, home / 'runs'):
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o700, path)
+            existing = Path(tmp) / 'shared'
+            existing.mkdir()
+            existing.chmod(0o755)
+            with patch.dict(os.environ, {'FLEET_HOME': str(existing)}):
+                cc.write_status(Path(tmp), {'run': 'r', 'status': 'done'})
+            self.assertEqual(stat.S_IMODE(existing.stat().st_mode), 0o755)
+            self.assertEqual(stat.S_IMODE((existing / 'runs').stat().st_mode), 0o700)
 
     def test_a_mirror_failure_does_not_stop_the_run(self):
         with tempfile.TemporaryDirectory() as tmp:

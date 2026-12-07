@@ -61,6 +61,20 @@ def target_fingerprint(target):
     return {'kind': 'file', 'sha256': hashlib.sha256(target.encode('utf-8')).hexdigest(), 'mode': 0o644}
 
 
+def private_dirs(path):
+    """Create the folder and its missing parents private (0700) whatever the umask; an existing folder keeps its mode."""
+    path = Path(path)
+    for folder in [*reversed(path.parents), path]:
+        if folder.is_dir():
+            continue
+        try:
+            folder.mkdir(0o700)
+        except FileExistsError:
+            continue
+        folder.chmod(0o700)
+    return path
+
+
 def atomic_bytes(path, data, mode):
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, name = tempfile.mkstemp(dir=path.parent)
