@@ -30,10 +30,11 @@ jobs:
           uv python install ${{ matrix.python-version }}
           dirname "$(uv python find --no-project ${{ matrix.python-version }})" >> "$GITHUB_PATH"
       - run: python3 --version
-      # ruff's version and paths are set once, in scripts/local_ci.py (RUFF, lint()).
+      # ruff's version and paths are set once, in scripts/local_ci.py (RUFF, lint()). The unit and plugin tests run
+      # in parallel under pytest-xdist; its pins repeat local_ci.PYTEST (test_local_ci checks that they agree).
       - run: python3 -B scripts/local_ci.py --lint
-      - run: python3 -B -m unittest discover -s scripts -p 'test_*.py'
-      - run: python3 -B -m unittest discover -s plugins/fleet-board/scripts -p 'test_*.py'
+      - run: uv run --no-project --python ${{ matrix.python-version }} --with=pytest==9.2.0 --with=pytest-xdist==3.8.0
+          python -B -m pytest -q -n auto -p no:cacheprovider scripts plugins/fleet-board/scripts
       - run: python3 -B -m unittest discover -s ci -p 'test_*.py'
       - run: python3 -B ci/check_public.py
       - run: python3 -B scripts/check_memory.py
@@ -72,8 +73,8 @@ jobs:
           dirname "$(uv python find --no-project ${{ matrix.python-version }})" >> "$GITHUB_PATH"
       - run: python3 --version
       - run: python3 -B scripts/local_ci.py --lint
-      - run: python3 -B -m unittest discover -s scripts -p 'test_*.py'
-      - run: python3 -B -m unittest discover -s plugins/fleet-board/scripts -p 'test_*.py'
+      - run: uv run --no-project --python ${{ matrix.python-version }} --with=pytest==9.2.0 --with=pytest-xdist==3.8.0
+          python -B -m pytest -q -n auto -p no:cacheprovider scripts plugins/fleet-board/scripts
       - run: python3 -B -m unittest discover -s ci -p 'test_*.py'
       - run: python3 -B ci/check_public.py
       - run: python3 -B scripts/check_memory.py
