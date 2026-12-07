@@ -4,6 +4,10 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+### Changed
+
+- `/ap-handoff`: the *Resume* section is a first message the next session can act on alone (project and goal, files and sections to read, worktree and first state commands, steps up to the user's next decision, defaults for open questions, what not to start, the language), and the command ends by showing it to the user as one block to copy, not only the file path and the Next step.
+
 ## [1.0.0] - 2026-12-07
 
 ### Upgrade
