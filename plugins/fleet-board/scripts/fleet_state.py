@@ -230,11 +230,12 @@ def record(event):
     tool = event.get('tool_name', '')
     data = event.get('tool_input') or {}
     request = None
+    # Read the switch once: the mode the panel sees is the one this request is held in.
+    mode = panel_mode(session)
     with locked(session) as state:
         cwd = event.get('cwd') or state.get('cwd') or os.getcwd()
         state.setdefault('started_at', now())
-        state.update(session_id=session, cwd=cwd, project=project(cwd), pid=os.getppid(),
-                     panel_mode=panel_mode(session))
+        state.update(session_id=session, cwd=cwd, project=project(cwd), pid=os.getppid(), panel_mode=mode)
         if name != 'Notification':
             state['last_activity_at'] = now()
         if name == 'SessionEnd':
@@ -271,7 +272,7 @@ def record(event):
         if request:
             wait(state)
             state.update(reason=request['kind'], request=request)
-    return request if request and panel_mode(session) else None
+    return request if request and mode else None
 
 
 def pane_alive():
@@ -341,7 +342,8 @@ def settle(event, request, found):
     with locked(event.get('session_id') or 'unknown') as state:
         if found:
             work(state, safe(f'panel: {found.get("kind")} {found.get("text", "")}', 120))
-        else:
+        elif (state.get('request') or {}).get('id') == request['id']:
+            # Only for the request the session shows: an older request's timeout must not hide the current one's.
             state['panel_timeout'] = request['id']
 
 

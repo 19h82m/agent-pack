@@ -1489,6 +1489,62 @@ test('/fleet-deny and /fleet-answer write nothing for a request no hook waits on
   expect(files[`${HOME}/history.jsonl`]).toBeUndefined()
 })
 
+test('a timeout the hook records after the last refresh stops /fleet-deny, /fleet-answer and y', async ($, on) => {
+  const { files, toasts, refreshBoard } = await keysWorld($, on)
+  const run = (command: string, args: string) => $.command.run({ command, args, origin: { kind: 'composer' }, presentation })
+  await refreshBoard()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'bbbb2222-app:pick' })
+  await ui.press({ key: 'bbbb2222-app:key-approve' })
+  expect(await ui.find({ type: 'Button', key: 'bbbb2222-app:yes' })).toBeDefined()
+
+  // Both hooks' waits end now (fleet_state.py's settle()); the board still shows the requests as open.
+  files[`${HOME}/sessions/bbbb2222-app.json`] = JSON.stringify({ ...(SESSIONS['bbbb2222-app.json'] as object), panel_timeout: 'req-approve' })
+  files[`${HOME}/sessions/dddd4444-q.json`] = JSON.stringify({ ...(SESSIONS['dddd4444-q.json'] as object), panel_timeout: 'req-q' })
+
+  await ui.press({ key: 'bbbb2222-app:yes' })
+  expect(toasts.at(-1)).toBe('app-40: чакането на панела за това искане изтече; реши в самата сесия. Нищо не е изпратено.')
+  expect((await run('fleet-deny', 'req-approve')).text).toBe(
+    "The panel's wait for request req-approve timed out: app-40 asks in its own dialog. Nothing was written.",
+  )
+  expect((await run('fleet-answer', 'req-q yes')).text).toBe(
+    "The panel's wait for request req-q timed out: otherapp-tests asks in its own dialog. Nothing was written.",
+  )
+  expect(files[`${HOME}/decisions/req-approve.json`]).toBeUndefined()
+  expect(files[`${HOME}/decisions/req-q.json`]).toBeUndefined()
+  expect(files[`${HOME}/history.jsonl`]).toBeUndefined()
+  await ui.unmount()
+})
+
+test('card buttons write nothing for a timed-out request, and are gone once the board shows the timeout', async ($, on) => {
+  const { files, toasts, refreshBoard } = await keysWorld($, on)
+  await refreshBoard()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Button', key: 'bbbb2222-app:approve' })).toBeDefined()
+  files[`${HOME}/sessions/bbbb2222-app.json`] = JSON.stringify({ ...(SESSIONS['bbbb2222-app.json'] as object), panel_timeout: 'req-approve' })
+
+  await ui.press({ key: 'bbbb2222-app:approve' })
+  expect(files[`${HOME}/decisions/req-approve.json`]).toBeUndefined()
+  expect(files[`${HOME}/history.jsonl`]).toBeUndefined()
+  expect(toasts.at(-1)).toBe('app-40: чакането на панела за това искане изтече; реши в самата сесия. Нищо не е изпратено.')
+
+  await refreshBoard()
+  expect(await ui.find({ type: 'Button', key: 'bbbb2222-app:approve' })).toBeUndefined()
+  expect(await ui.find({ type: 'Button', key: 'bbbb2222-app:pause' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('two overlapping decisions for one request: the first is written, the second refused', async ($, on) => {
+  const { files, refreshBoard } = await keysWorld($, on)
+  const run = (args: string) => $.command.run({ command: 'fleet-deny', args, origin: { kind: 'composer' }, presentation })
+  await refreshBoard()
+  const [first, second] = await Promise.all([run('req-approve first'), run('req-approve second')])
+  expect(first.text).toBe('app-40: denial with instruction written; its hook takes it while it waits.')
+  expect(second.text).toBe('A decision for request req-approve was already written; nothing new was written.')
+  expect(JSON.parse(files[`${HOME}/decisions/req-approve.json`] ?? '{}')).toMatchObject({ kind: 'deny', text: 'first' })
+  expect((files[`${HOME}/history.jsonl`] ?? '').trim().split('\n')).toHaveLength(1)
+})
+
 test('without /proc (macOS) a record adds its state to a listed session but never a card of its own', async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
   const agents = [

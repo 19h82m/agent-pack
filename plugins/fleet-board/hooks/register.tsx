@@ -1652,21 +1652,38 @@ const collisionBand = (count: number) => S().collisionBand(count)
 
 type Decision = { kind: string; text?: string; category?: Category }
 
-// The person's decision for a request, for the hook that waits on it, and a line in the panel's history.
-async function decide($: EngineInterface, worker: Worker, decision: Decision) {
+// The person's decision for a request, for the hook that waits on it, and a line in the panel's history. Every path
+// (card buttons, keys, slash commands) comes here, and nothing is written unless a hook may still wait on the request
+// (notWaited); the request is claimed in `sent` before the write, so a second decision for it is refused. Returns why
+// nothing was written, or '' once it was.
+async function decide($: EngineInterface, worker: Worker, decision: Decision): Promise<Refusal | ''> {
   const id = worker.request?.id
-  if (!id) return
+  if (!id) return 'changed'
+  const why = await notWaited($, worker)
+  if (why) return why
+  let isClaimed = false
+  await update($, sent, all => {
+    isClaimed = !all[id]
+    return isClaimed ? { ...all, [id]: decision.kind } : all
+  })
+  if (!isClaimed) return 'decided'
   const dir = await home($)
   const ts = new Date(await $.clock.now()).toISOString()
   const row = { id, by: 'fleet-board', ts, session: worker.id, name: worker.name, ...decision }
-  await $.fs.write(`${dir}/decisions/${id}.json`, JSON.stringify(row))
+  try {
+    await $.fs.write(`${dir}/decisions/${id}.json`, JSON.stringify(row))
+  } catch (error) {
+    await update($, sent, ({ [id]: _, ...rest }) => rest)
+    throw error
+  }
   const history = `${dir}/history.jsonl`
   const before = (await $.fs.exists(history)) ? await $.fs.read(history) : ''
   const action = worker.request?.action || worker.request?.questions[0]?.question || ''
   await $.fs.write(history, `${before}${JSON.stringify({ ...row, action })}\n`)
-  await update($, sent, all => ({ ...all, [id]: decision.kind }))
   const label = S().sentLabel[decision.kind] ?? decision.kind
   $.ui.toast(`${worker.name} · ${label}${decision.text ? `: ${decision.text}` : ''}`)
+
+  return ''
 }
 
 async function setPanelMode($: EngineInterface, worker: Worker, isOn: boolean) {
@@ -1779,18 +1796,44 @@ async function findRequest($: EngineInterface, id: string) {
   return state.workers.find(one => one.request?.id === id)
 }
 
-// Why no hook waits for a decision on a worker's request ('' when one may): the session is not in panel mode, the
-// hook's wait timed out, or a decision was already sent. The keys and the slash commands check this before decide().
-async function notWaited($: EngineInterface, worker: Worker) {
+// Why decide() wrote nothing: the session no longer shows the request, is not in panel mode, its hook's wait timed
+// out, or a decision for the request was already written.
+type Refusal = 'changed' | 'mode' | 'timeout' | 'decided'
+
+// Why no hook waits for a decision on a worker's request ('' when one may), from the session's state as the hook left
+// it now, not as the board's last refresh saw it: the hook may have recorded a timeout (fleet_state.py settle()) or a
+// new request since.
+async function notWaited($: EngineInterface, worker: Worker): Promise<Refusal | ''> {
   const id = worker.request?.id ?? ''
-  if (!worker.panelMode) return `${worker.name} is not in panel mode: decide in the session. Nothing was written.`
-  if (worker.panelTimedOut) {
-    return `The panel's wait for request ${id} timed out: ${worker.name} asks in its own dialog. Nothing was written.`
+  let state: Raw = {}
+  try {
+    state = JSON.parse(await $.fs.read(`${await home($)}/sessions/${worker.id}.json`)) as Raw
+  } catch {
+    // A state file gone or half written: the request cannot be confirmed, so nothing is written.
   }
-  if ((await read($, sent))[id]) return `A decision for request ${id} was already written; nothing new was written.`
+  const request = state.request as Raw | null | undefined
+  if (!id || text(request?.id) !== id) return 'changed'
+  if (state.panel_mode !== true) return 'mode'
+  if (text(state.panel_timeout) === id) return 'timeout'
 
   return ''
 }
+
+// What a slash command says when decide() wrote nothing.
+const refusalText = (why: Refusal, worker: Worker) => {
+  const id = worker.request?.id ?? ''
+  if (why === 'mode') return `${worker.name} is not in panel mode: decide in the session. Nothing was written.`
+  if (why === 'timeout') {
+    return `The panel's wait for request ${id} timed out: ${worker.name} asks in its own dialog. Nothing was written.`
+  }
+  if (why === 'decided') return `A decision for request ${id} was already written; nothing new was written.`
+
+  return `Request ${id} of ${worker.name} is no longer open. Nothing was written.`
+}
+
+// The toast for a button or key whose decision decide() did not write.
+const refusalToast = (why: Refusal, worker: Worker) =>
+  why === 'timeout' ? S().toastTimedOut(worker.name) : why === 'mode' ? S().toastNotPanelMode(worker.name) : S().toastRequestChanged
 
 // The panel's control files, which the hook takes as the person's decision. Text that only names the folder (a
 // commit message, a doc) is not a write; a file tool's path, or a shell command that names a control file after a
@@ -1972,10 +2015,9 @@ export const register: Register = (on, options) => {
     if (!worker || worker.request?.kind !== 'question' || !reply.trim()) {
       return shown('Usage: /fleet-answer <request id> <answer>, for an open question of a session in panel mode.')
     }
-    const why = await notWaited($, worker)
-    if (why) return shown(why)
     const category = (await read($, categories))[id] ?? 'task'
-    await decide($, worker, { kind: 'answer', text: reply.trim(), category })
+    const why = await decide($, worker, { kind: 'answer', text: reply.trim(), category })
+    if (why) return shown(refusalText(why, worker))
 
     return shown(`Answer for ${worker.name} written; its hook takes it while it waits.`)
   })
@@ -1987,15 +2029,14 @@ export const register: Register = (on, options) => {
     if (!worker || worker.request?.kind !== 'approval') {
       return shown('Usage: /fleet-deny <request id> [instruction], for an open request of a session in panel mode.')
     }
-    const why = await notWaited($, worker)
-    if (why) return shown(why)
     const reason = rest.trim()
-    await decide($, worker, { kind: 'deny', text: reason || undefined })
+    const why = await decide($, worker, { kind: 'deny', text: reason || undefined })
+    if (why) return shown(refusalText(why, worker))
 
     return shown(
       reason
         ? `${worker.name}: denial with instruction written; its hook takes it while it waits.`
-        : `${worker.name}: denial written; its hook takes it while it waits, and the session looks for another way.`,
+        : `${worker.name}: denial written; its hook takes it while it waits.`,
     )
   })
 
@@ -2038,15 +2079,20 @@ export const register: Register = (on, options) => {
       await update($, confirming, () => null)
     }
     // `y` sends for the request that was shown when `a` / `d` was pressed, never for one that replaced it since:
-    // the request is looked up again by its id, still an approval, and a hook still waits on it (notWaited).
+    // the request is looked up again by its id, still an approval, and decide() checks that a hook still waits on it.
+    // A button or key whose decision is not written says why in a toast.
+    const send = async (worker: Worker, decision: Decision) => {
+      const why = await decide($, worker, decision)
+      if (why) $.ui.toast(refusalToast(why, worker))
+    }
     const confirm = async (requestId: string, kind: 'approve' | 'deny') => {
       await update($, confirming, () => null)
       const worker = await findRequest($, requestId)
-      if (!worker || worker.request?.kind !== 'approval' || (await notWaited($, worker))) {
+      if (!worker || worker.request?.kind !== 'approval') {
         $.ui.toast(S().toastRequestChanged)
         return
       }
-      await decide($, worker, { kind })
+      await send(worker, { kind })
     }
 
     const s = S()
@@ -2057,7 +2103,8 @@ export const register: Register = (on, options) => {
       const request = worker.request
       const requestId = request?.id ?? ''
       const decided = requestId ? done[requestId] : undefined
-      const canDecide = worker.panelMode && Boolean(requestId) && !decided && request?.kind !== 'plan'
+      const canDecide =
+        worker.panelMode && !worker.panelTimedOut && Boolean(requestId) && !decided && request?.kind !== 'plan'
       const category = chosen[requestId] ?? 'task'
       const single = request?.kind === 'question' && request.questions.length === 1 ? request.questions[0] : undefined
       const meta = [AGENT[worker.agent] ?? worker.agent, s.kind[worker.kind], worker.isSelf ? s.thisSession : '']
@@ -2214,7 +2261,7 @@ export const register: Register = (on, options) => {
                 key={`${worker.id}:approve`}
                 label={s.btnApprove}
                 variant="primary"
-                onPress={() => decide($, worker, { kind: 'approve' })}
+                onPress={() => send(worker, { kind: 'approve' })}
               />
             )}
             {canDecide && request?.kind === 'approval' && (
@@ -2230,7 +2277,7 @@ export const register: Register = (on, options) => {
                   key={`${worker.id}:option-${index}`}
                   label={`${index + 1}) ${option}`}
                   variant={index === 0 ? 'primary' : undefined}
-                  onPress={() => decide($, worker, { kind: 'answer', text: option, category })}
+                  onPress={() => send(worker, { kind: 'answer', text: option, category })}
                 />
               ))}
             {canDecide && request?.kind === 'question' && (
@@ -2244,18 +2291,18 @@ export const register: Register = (on, options) => {
               <Button
                 key={`${worker.id}:self`}
                 label={s.btnDecideSelf}
-                onPress={() => decide($, worker, { kind: 'decide_self' })}
+                onPress={() => send(worker, { kind: 'decide_self' })}
               />
             )}
             {canDecide && (
               <Button
                 key={`${worker.id}:skip`}
                 label={s.btnSkipTask}
-                onPress={() => decide($, worker, { kind: 'skip_task' })}
+                onPress={() => send(worker, { kind: 'skip_task' })}
               />
             )}
             {canDecide && (
-              <Button key={`${worker.id}:pause`} label={s.btnPause} onPress={() => decide($, worker, { kind: 'pause' })} />
+              <Button key={`${worker.id}:pause`} label={s.btnPause} onPress={() => send(worker, { kind: 'pause' })} />
             )}
             {canDecide && request?.kind === 'question' && (
               <Button

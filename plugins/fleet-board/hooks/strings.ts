@@ -152,6 +152,8 @@ const EN = {
   toastOpenWindowFail: (name: string, err: string | number, line: string) =>
     `${name}: failed to open window (${err}); copy: ${line}`,
   toastRequestChanged: 'The request changed or was already decided: nothing was sent.',
+  toastTimedOut: (name: string) => `${name}: the panel's wait for this request timed out; decide in the session. Nothing was sent.`,
+  toastNotPanelMode: (name: string) => `${name} is not in panel mode: decide in the session. Nothing was sent.`,
   thisSession: 'this session',
   startedAgo: (at: string, dur: string) => `started ${at} (${dur})`,
   hiddenTag: 'hidden',
@@ -339,6 +341,8 @@ const BG: Strings = {
   toastOpenWindowFail: (name: string, err: string | number, line: string) =>
     `${name}: не успях да отворя прозорец (${err}); копирай: ${line}`,
   toastRequestChanged: 'Искането се смени или вече е решено: нищо не е изпратено.',
+  toastTimedOut: (name: string) => `${name}: чакането на панела за това искане изтече; реши в самата сесия. Нищо не е изпратено.`,
+  toastNotPanelMode: (name: string) => `${name} не е в режим панел: реши в самата сесия. Нищо не е изпратено.`,
   thisSession: 'тази сесия',
   startedAgo: (at: string, dur: string) => `започна ${at} (${dur})`,
   hiddenTag: 'скрита',

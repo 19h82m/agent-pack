@@ -374,6 +374,25 @@ class PanelTests(Base):
                                         tool_input={'command': 'y'}))
         self.assertTrue(self.state()['panel_mode'])
 
+    def test_the_published_mode_is_the_one_the_hook_waits_in(self):
+        # The switch changes while the event is recorded: one read decides both what the panel sees and the wait.
+        for first, second in ((False, True), (True, False)):
+            with self.subTest(first=first), patch.object(fleet_state, 'panel_mode', side_effect=[first, second]):
+                request = fleet_state.record({'session_id': 's1', 'cwd': '/work/myapp',
+                                              'hook_event_name': 'PermissionRequest', 'tool_name': 'Bash',
+                                              'tool_input': {'command': 'x'}})
+                self.assertEqual(request is not None, self.state()['panel_mode'])
+
+    def test_an_older_requests_timeout_never_hides_the_current_ones(self):
+        event = {'session_id': 's1', 'cwd': '/work/myapp', 'hook_event_name': 'PermissionRequest',
+                 'tool_name': 'Bash', 'tool_input': {'command': 'x'}}
+        first = fleet_state.record(event)
+        second = fleet_state.record(event)
+        fleet_state.settle(event, second, None)
+        fleet_state.settle(event, first, None)
+        self.assertEqual(self.state()['request']['id'], second['id'])
+        self.assertEqual(self.state()['panel_timeout'], second['id'])
+
     def test_a_decision_without_the_panel_marker_is_ignored(self):
         # The marker tells a stray file from the panel's; any same-user process can still write it (docs: Boundary).
         os.environ['FLEET_WAIT_SECONDS'] = '0.5'
