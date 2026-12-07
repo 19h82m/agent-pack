@@ -4,6 +4,14 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-07
+
+### Upgrade
+
+- Upgrade only from 0.97.0 or newer. A project below 0.97 or with a Cursor-era layout is refused with the exact pack 0.99 command: upgrade it with a checkout of tag `v0.99.0` first (`git -C <pack> worktree add <dir> v0.99.0`, then `python3 <dir>/scripts/bootstrap.py --target <project> --upgrade`), then with this pack.
+- The upgrade deletes the unchanged copies of the pack tests (`scripts/test_*.py`, `scripts/test_redact_vectors.json`, `scripts/fixtures/`) and of `docs/agent-pack-changelog.md`, and adds `config/subagents/` and `config/tracker.json` (the issue tracker; `kind` auto reads it from the origin URL). A copy the project edited is a conflict, and so is a project-edited `.github/workflows/agent-pack.yml` (it now runs `scripts/doctor.py` instead of the tests): merge it by hand.
+- Merge the REVIEW of `AGENTS.md`, `CLAUDE.md`, `config/agent-pack.json` (`prompt_file` lines and `models`), `config/agents.json` (`parallel.review-2`) and `config/cross-check.json` (`reuse_sessions`), then `python3 scripts/bootstrap.py --accept-review <file>` for each; until then the old inline prompts and defaults keep working.
+
 ### Added
 
 - OpenCode runs on free models: `clients.opencode.model` is `auto-free` in `config/agents.json`. Each OpenCode run of cross-check (`start`, `review`) takes the free models of `opencode models` (ids ending in `-free`, plus `opencode/big-pickle`) in the listed order and moves to the next one, in the same session, on a usage limit or a refused model; when all are limited it waits for the earliest reset within `max_limit_wait_seconds` or hands over to the next fallback agent. `status.json` records `free_models`, and `check` prints the list (or why it could not list them). An explicit model behaves as before.
