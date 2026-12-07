@@ -1894,18 +1894,26 @@ const refusalToast = (why: Refusal, worker: Worker) =>
         : S().toastRequestChanged
 
 // The panel's control files, which the hook takes as the person's decision. Text that only names the folder (a
-// commit message, a doc) is not a write; a file tool's path, or a shell command that names a control file after a
-// word that can write one, is. A best effort: a command that builds the path elsewhere is not caught.
-const CONTROL = /[.]claude-fleet\/+(decisions|panel)(\/|\b)/
+// commit message, a doc) is not a write; a file tool's path (`file_path`, `notebook_path` or `path`, with `.`, `..` and
+// repeated slashes resolved), or a shell command that names a control file after a word that can write one, at any of
+// its mentions, is. A best effort: a command that builds the path elsewhere, or reaches it by a relative path after
+// `cd`, is not caught.
+const CONTROL = /[.]claude-fleet\/+(?:[.]\/+)*(decisions|panel)(\/|\b)/
 const WRITER = /(>|\b(tee|cp|mv|touch|ln|rm|dd|sed|python3?|node|perl|sh|bash)\b)/
+const resolved = (path: string) =>
+  path
+    .split('/')
+    .reduce<string[]>((parts, part) => (part === '..' ? parts.slice(0, -1) : part && part !== '.' ? [...parts, part] : parts), [])
+    .join('/')
 const writesControl = (input: unknown) => {
   const row = (input ?? {}) as Raw
-  const path = text(row.file_path) || text(row.notebook_path)
-  if (path) return CONTROL.test(path)
+  const path = text(row.file_path) || text(row.notebook_path) || text(row.path)
+  if (path) return CONTROL.test(resolved(path))
   const command = text(row.command)
-  const at = command.search(CONTROL)
+  // A writing word before any mention is a writing word before the last one.
+  const last = [...command.matchAll(new RegExp(CONTROL.source, 'g'))].at(-1)
 
-  return at >= 0 && WRITER.test(command.slice(0, at))
+  return last !== undefined && WRITER.test(command.slice(0, last.index))
 }
 
 const shown = (message: string) => ({ text: message, isTextDisplayOnly: true as const })
