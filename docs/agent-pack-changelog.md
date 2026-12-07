@@ -8,6 +8,10 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 - `/ap-handoff`: the *Resume* section is a first message the next session can act on alone (project and goal, files and sections to read, worktree and first state commands, steps up to the user's next decision, defaults for open questions, what not to start, the language), and the command ends by showing it to the user as one block to copy, not only the file path and the Next step.
 
+### Fixed
+
+- Upgrade note missing since 0.99.0: the Claude Code marketplace moved from `plugins/.claude-plugin/` to the repository root (`.claude-plugin/marketplace.json`, #18). A marketplace added from a local `plugins/` folder no longer loads (`claude plugin list`: fleet-board "failed to load"); re-add it from the root: `claude plugin marketplace remove agent-pack`, `claude plugin marketplace add <pack checkout>` (or `19h82m/agent-pack`), `claude plugin install fleet-board@agent-pack`, then set its options again with `/plugin configure fleet-board@agent-pack` (removing a marketplace uninstalls its plugins and their options) and `/reload-plugins` (#41).
+
 ## [1.0.0] - 2026-12-07
 
 ### Upgrade
