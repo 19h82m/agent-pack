@@ -236,6 +236,33 @@ class QueueStateTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'no commit under review'):
                 queue_state.release_task(q, 'T-3', 'reviewing')
 
+    def test_a_line_is_held_or_not_as_a_whole(self):
+        # A not-held task after a held one on its branch would end done and free other lines' dependents.
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(ValueError, 'line x mixes held and not held'):
+                self.make_queue(tmp, [{'id': 'H-1', 'line': 'x', 'held': True}, {'id': 'H-2', 'line': 'x'}])
+            q = self.make_queue(tmp, [
+                {'id': 'H-1', 'line': 'x', 'held': True},
+                {'id': 'B-1', 'line': 'b', 'needs': ['H-1']},
+                {'id': 'C-1'},
+            ])
+            with self.assertRaisesRegex(ValueError, 'B-1 is on line b, not x'):
+                queue_state.claim_task(q, 'B-1', 'x')
+            with self.assertRaisesRegex(ValueError, 'cannot join line x'):
+                queue_state.claim_task(q, 'C-1', 'x')
+            self.assertEqual(queue_state.claim_task(q, 'C-1', 'c')['line'], 'c')
+
+    def test_add_takes_only_committed_tasks_and_a_real_id(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            q = self.make_queue(tmp, [{'id': '1', 'line': 'a'}, {'id': '2', 'line': 'a'}])
+            with self.assertRaisesRegex(ValueError, 'not yet: 1'):
+                queue_state.add_fixup(q, '1b', ['1'])
+            queue_state.claim_task(q, '1')
+            queue_state.release_task(q, '1', 'done')
+            with self.assertRaisesRegex(ValueError, 'needs an ID'):
+                queue_state.add_fixup(q, ' ', ['1'])
+            self.assertEqual(queue_state.add_fixup(q, '1b', ['1', '1'])['fixes'], ['1'])
+
     def test_held_dependency_is_met_on_its_own_line_only(self):
         with tempfile.TemporaryDirectory() as tmp:
             q = self.make_queue(tmp, [

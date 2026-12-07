@@ -131,6 +131,10 @@ def init_queue(path: Path, tasks: list[dict], max_lines: int = 6) -> dict:
             'reviews': [],
             'note': str(raw.get('note', '')),
         })
+    # A line is one branch: a task after a held one carries its unpushed commit, so it cannot be done on its own.
+    for line in {t['line'] for t in normalized if t['line']}:
+        if len({t['held'] for t in normalized if t['line'] == line}) > 1:
+            raise ValueError(f'line {line} mixes held and not held tasks; a held line holds only held tasks')
     data = {'version': 1, 'created': now_iso(), 'updated': now_iso(), 'max_lines': max_lines, 'tasks': normalized}
     with locked_queue(path):
         write_queue(path, data)
@@ -233,6 +237,10 @@ def claim_task(path: Path, task_id: str, line: str | None = None) -> dict:
         task = _find(data, task_id)
         if task['status'] not in ('queued', 'fixup'):
             raise ValueError(f"task {task_id} cannot be claimed from status '{task['status']}'")
+        if line and task.get('line') and line != task['line']:
+            raise ValueError(f"task {task_id} is on line {task['line']}, not {line}")
+        if line and any(t['line'] == line and t.get('held') != task.get('held') for t in data['tasks']):
+            raise ValueError(f"task {task_id} cannot join line {line}: it mixes held and not held tasks")
         if line:
             task['line'] = line
         # The same checks as next-runnable, under the lock: another coordinator may have claimed since.
@@ -249,14 +257,19 @@ def add_fixup(path: Path, task_id: str, fixes: list[str], title: str = '', write
     end of a line. It holds the line until it is claimed and reviewed, and ends held on a held line."""
     with locked_queue(path):
         data = read_queue(path)
+        if not task_id.strip():
+            raise ValueError('a fixup task needs an ID')
         if any(t['id'] == task_id for t in data.get('tasks', [])):
             raise ValueError(f'task id {task_id} already exists')
         if not fixes:
             raise ValueError('a fixup task needs the tasks it fixes (--for)')
-        fixed = [_find(data, ref) for ref in fixes]
+        fixed = [_find(data, ref) for ref in dict.fromkeys(fixes)]
         lines = {t.get('line', '') for t in fixed}
         if len(lines) != 1 or '' in lines:
             raise ValueError(f"the tasks a fixup fixes must share one line, not {', '.join(sorted(lines)) or 'none'}")
+        unreviewed = [t['id'] for t in fixed if t['status'] not in (REVIEWING, 'fixup', 'done', 'held')]
+        if unreviewed:
+            raise ValueError(f"a fixup fixes committed tasks; not yet: {', '.join(unreviewed)}")
         task = {
             'id': task_id,
             'line': lines.pop(),

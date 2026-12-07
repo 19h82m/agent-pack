@@ -52,7 +52,7 @@ A task that needs a BLOCKED or EXTERNAL task's result is BLOCKED too. A task tha
 
 ### 7.3 Lines
 
-A line is one worktree and one branch; its tasks run one after another, one commit each, in the list's order. CLEAR tasks go to one integration line; split them into a few independent lines only when their write sets and shared resources (as in section 2) do not overlap. RISKY tasks go to held lines, one per risk area (such as `held-migrations`), split the same way. At most `max_lines` lines run at once; the rest wait. Line names use lowercase letters, digits and `-`. Shared outputs that every task touches (a changelog, a list of changes) are written by each task in its own line; say that the user resolves their merge conflicts when the lines meet.
+A line is one worktree and one branch; its tasks run one after another, one commit each, in the list's order. CLEAR tasks go to one integration line; split them into a few independent lines only when their write sets and shared resources (as in section 2) do not overlap. RISKY tasks go to held lines, one per risk area (such as `held-migrations`), split the same way; a held line holds only RISKY (held) tasks, and `queue_state.py init` refuses a line that mixes them. At most `max_lines` lines run at once; the rest wait. Line names use lowercase letters, digits and `-`. Shared outputs that every task touches (a changelog, a list of changes) are written by each task in its own line; say that the user resolves their merge conflicts when the lines meet.
 
 ### 7.4 Preflight and approval
 
