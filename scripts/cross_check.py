@@ -25,8 +25,9 @@ when no fallback is left, a usage limit waits for the reset and any other error 
 review runs the brief on stdin as one read-only answer of the first ready agent of a step (queue.task-review by default),
 falling back along its chain; a `subagent:NAME` entry ends the chain with exit 3, for the session to run that subagent.
 
-resume RUN continues from the last finished round, status [RUN] shows where a run is, clean removes leftover worktrees
-and check says whether the full mode can run here (exit 0) or why not."""
+resume RUN continues from the last finished round, status [RUN] shows where a run is, pending lists this project's runs
+that ended without final-result.md, clean removes leftover worktrees and check says whether the full mode can run here
+(exit 0) or why not."""
 import argparse
 import contextlib
 import fcntl
@@ -1388,6 +1389,22 @@ def find_run(repo, config, run=None):
     return found[-1]
 
 
+def pending(repo, config):
+    """The statuses of this project's runs that ended without final-result.md, oldest first: a run whose process still
+    lives is not over yet; one whose process died while it ran (still 'running' in status.json) is."""
+    reports = reports_dir(repo, config)
+    folders = sorted(path.parent for path in reports.glob('*/status.json')) if reports.is_dir() else []
+    return [status for folder in folders if not (folder / 'final-result.md').is_file()
+            and not alive(status := read_status(folder))]
+
+
+def pending_line(status):
+    last = status.get('completed_round', -1)
+    state = status['status'] + (' (its process ended)' if status['status'] in ('starting', 'running') else '')
+    return (f"{status['run']}: started {status.get('created') or 'unknown'}, last finished round "
+            f"{last if last >= 0 else 'none'} of {status.get('rounds')}, {state}")
+
+
 def resume(repo, config, run, sleep=time.sleep):
     folder = find_run(repo, config, run)
     status = read_status(folder)
@@ -1606,6 +1623,7 @@ def main(argv=None):
     again.add_argument('run')
     show = sub.add_parser('status', help='where a run is (the newest without RUN)')
     show.add_argument('run', nargs='?')
+    sub.add_parser('pending', help="list this project's runs that ended without final-result.md")
     sub.add_parser('clean', help='remove leftover worktrees of this project')
     ready = sub.add_parser('check', help='exit 0 when the full mode can run here')
     ready.add_argument('--review', action='store_true',
@@ -1673,7 +1691,7 @@ def main(argv=None):
             if (warning := login_warning(repo, config)):
                 print(warning)
             return 0
-        # resume, status and clean take the agents of each run from its status.json, not from the current step.
+        # resume, status, pending and clean take the agents of each run from its status.json, not from the current step.
         config = load_config(repo, getattr(args, 'second', None), getattr(args, 'fallback', None),
                              getattr(args, 'step', None), settings_only=args.command != 'start')
         if args.command == 'start':
@@ -1693,6 +1711,10 @@ def main(argv=None):
                           and alive(read_status(folder))]
                 if others:
                     print('also running: ' + ', '.join(others) + ' (status RUN shows one)')
+        elif args.command == 'pending':
+            found = pending(repo, config)
+            print('\n'.join(map(pending_line, found)) or 'no finished run without final-result.md')
+            return 0
         else:
             removed = clean(repo, config)
             print('\n'.join(f'removed {p}' for p in removed) or 'no leftover worktrees')

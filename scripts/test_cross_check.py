@@ -811,6 +811,32 @@ class StatusTests(CrossCheckTestCase):
         self.assertIn('finished: round 0 and 0 of 0 cross rounds', text)
         self.assertIn('00-codex-result.md', text)
 
+    def test_pending_lists_ended_runs_without_a_final_result(self):
+        reports = cc.reports_dir(self.repo, self.config)
+        runs = {'2026-12-01-1000-done': ('done', None, 2), '2026-12-02-1000-final': ('done', None, 2),
+                '2026-12-03-1000-live': ('running', os.getpid(), 0), '2026-12-04-1000-gone': ('running', None, -1),
+                '2026-12-05-1000-failed': ('failed', None, 0)}
+        for run, (state, pid, last) in runs.items():
+            (reports / run).mkdir(parents=True)
+            cc.write_status(reports / run, {'run': run, 'status': state, 'pid': pid, 'completed_round': last,
+                                            'rounds': 2, 'created': '2026-12-01T10:00:00'})
+        (reports / '2026-12-02-1000-final' / 'final-result.md').write_text('# Final\n')
+        self.assertEqual([s['run'] for s in cc.pending(self.repo, self.config)],
+                         ['2026-12-01-1000-done', '2026-12-04-1000-gone', '2026-12-05-1000-failed'])
+        out = io.StringIO()
+        with patch.object(cc, 'ROOT', self.repo), patch.object(cc, 'load_config', lambda *a, **k: self.config), \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(cc.main(['pending']), 0)
+        self.assertEqual(out.getvalue().splitlines(), [
+            '2026-12-01-1000-done: started 2026-12-01T10:00:00, last finished round 2 of 2, done',
+            '2026-12-04-1000-gone: started 2026-12-01T10:00:00, last finished round none of 2, running (its process '
+            'ended)',
+            '2026-12-05-1000-failed: started 2026-12-01T10:00:00, last finished round 0 of 2, failed'])
+        self.assertEqual(sorted(p.name for p in reports.iterdir()), sorted(runs))
+
+    def test_pending_without_runs(self):
+        self.assertEqual(cc.pending(self.repo, self.config), [])
+
     def test_usage_of_each_agent_per_round(self):
         # Claude Code's answer comes from its JSON result; a run that waited for a limit counts in its round.
         self.behave(claude=['limit', 'ok'], codex=['ok'])
