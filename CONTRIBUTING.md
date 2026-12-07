@@ -31,6 +31,12 @@ python3 -B scripts/check_memory.py
 python3 -B scripts/doctor.py
 ```
 
+The tests are plain unittest. CI and `scripts/local_ci.py` run the first two suites in parallel with pytest-xdist through uv, about five times faster; the same by hand, from the repository root:
+
+```bash
+uv run --no-project --with pytest==9.2.0 --with pytest-xdist==3.8.0 python -B -m pytest -q -n auto -p no:cacheprovider scripts plugins/fleet-board/scripts
+```
+
 Before pushing or opening a pull request, run the full local CI mirror against your committed `HEAD`:
 
 ```bash

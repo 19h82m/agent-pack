@@ -20,8 +20,9 @@ class LocalCiTests(unittest.TestCase):
             return  # a project bootstrap copied this into (it has a lock); its own CI is not the pack's
         ci = path.read_text()
         for command in ('scripts/check_memory.py', 'scripts/sync_agents.py --check', 'git diff --exit-code',
-                        'git ls-files --others --exclude-standard', "unittest discover -s scripts -p 'test_*.py'",
-                        "unittest discover -s plugins/fleet-board/scripts -p 'test_*.py'",
+                        'git ls-files --others --exclude-standard',
+                        'python -B -m pytest -q -n auto -p no:cacheprovider scripts plugins/fleet-board/scripts',
+                        *(f'--with={package}' for package in local_ci.PYTEST),
                         "unittest discover -s ci -p 'test_*.py'", 'ci/check_public.py',
                         'plugins/fleet-board/tsconfig.json'):
             self.assertIn(command, ci)
