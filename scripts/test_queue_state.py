@@ -142,6 +142,43 @@ class QueueStateTests(unittest.TestCase):
             queue_state.release_task(q, 'T-1', 'done')      # the user's cross-check merged the held branch
             self.assertEqual([t['id'] for t in queue_state.next_runnable(queue_state.read_queue(q))], ['T-2'])
 
+    def test_line_goes_on_while_its_previous_task_is_reviewed(self):
+        # #49 item 1: the line's next task starts at once; the review reads committed history only.
+        with tempfile.TemporaryDirectory() as tmp:
+            q = self.make_queue(tmp, [
+                {'id': 'T-1', 'line': 'A', 'writes': ['a.py']},
+                {'id': 'T-2', 'line': 'A', 'needs': ['T-1'], 'writes': ['a.py']},
+                {'id': 'T-3', 'line': 'A', 'needs': ['T-2'], 'writes': ['a.py']},
+                {'id': 'T-4', 'line': 'B', 'writes': ['a.py']},
+                {'id': 'T-5', 'line': 'C', 'needs': ['T-1'], 'writes': ['c.py']},
+                {'id': 'T-6', 'line': 'D', 'writes': ['d.py']},
+            ], max_lines=2)
+            runnable = lambda: [t['id'] for t in queue_state.next_runnable(queue_state.read_queue(q))]  # noqa: E731
+            queue_state.claim_task(q, 'T-1')
+            self.assertEqual(queue_state.main(['release', '--file', str(q), 'T-1', '--status', 'reviewing']), 0)
+            # Same line: T-2 builds on the commit. Other lines: T-4 overlaps the write set under review, T-5's
+            # dependency is not on the integration line yet; T-6 waits for the slot T-2 takes.
+            self.assertEqual(runnable(), ['T-2', 'T-6'])
+            queue_state.claim_task(q, 'T-2')
+            self.assertEqual(queue_state.record_review(q, 'T-1', blocking=1)['status'], 'fixup')
+            # The fixup waits for the line, and T-2 and the fixup on one line take one slot of two.
+            with self.assertRaisesRegex(ValueError, 'line A is busy'):
+                queue_state.claim_task(q, 'T-1')
+            self.assertEqual(runnable(), ['T-6'])
+            queue_state.release_task(q, 'T-2', 'reviewing')
+            # The fixup goes before the line's next task.
+            self.assertNotIn('T-3', runnable())
+            queue_state.claim_task(q, 'T-1')
+            self.assertEqual(queue_state.record_review(q, 'T-1')['status'], 'done')
+            self.assertEqual(runnable(), ['T-3', 'T-5'])
+            self.assertNotIn('[waits]', queue_state.format_summary(queue_state.read_queue(q)))
+            self.assertEqual(queue_state.record_review(q, 'T-2')['status'], 'done')
+            queue_state.claim_task(q, 'T-3')
+            queue_state.release_task(q, 'T-3', 'reviewing')
+            # A review ends only through record-review.
+            with self.assertRaisesRegex(ValueError, "cannot go from 'reviewing' to 'done'"):
+                queue_state.release_task(q, 'T-3', 'done')
+
 
 if __name__ == '__main__':
     unittest.main()

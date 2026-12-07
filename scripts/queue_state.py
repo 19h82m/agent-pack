@@ -18,11 +18,16 @@ ROOT = Path(__file__).resolve().parents[1]
 # cross-check (its branch is never pushed) and a skipped or failed one never made the change.
 SATISFIED_STATES = ('done', 'closed')
 ACTIVE_STATES = ('running', 'fixup')
-# Status changes release_task may make; record_review and claim_task make their own (running -> fixup/done/held,
-# queued/fixup -> running). Anything else is a coordinator error and is refused.
+# A committed task whose review runs: it frees its line and slot, so the line's next task starts at once, and it
+# counts as met for a dependent task on the same line only (that task builds on the commit; another line could
+# start from a change that the review sends to fixup or that ends held). Its write set still blocks other lines.
+REVIEWING = 'reviewing'
+# Status changes release_task may make; record_review and claim_task make their own (running/reviewing ->
+# fixup/done/held, queued/fixup -> running). Anything else is a coordinator error and is refused.
 TRANSITIONS = {
     'queued': {'blocked', 'external', 'needs_decision', 'skipped', 'failed', 'closed'},
-    'running': {'done', 'held', 'fixup', 'needs_decision', 'blocked', 'failed', 'queued'},
+    'running': {'done', 'held', 'fixup', REVIEWING, 'needs_decision', 'blocked', 'failed', 'queued'},
+    REVIEWING: {'needs_decision', 'failed'},
     'fixup': {'done', 'held', 'needs_decision', 'blocked', 'failed', 'queued'},
     'needs_decision': {'queued', 'running', 'blocked', 'external', 'skipped', 'failed', 'closed'},
     'blocked': {'queued', 'needs_decision', 'skipped', 'failed', 'closed'},
@@ -169,14 +174,21 @@ def _blockers(data: dict, task: dict, limit: int, taken_lines=None, taken_writes
     by_id = {t['id']: t for t in tasks}
     others = [t for t in tasks if t['status'] in ACTIVE_STATES and t['id'] != task['id']]
     lines = {t['line'] for t in others if t.get('line')} | set(taken_lines or ())
-    writes = [w for t in others for w in t.get('writes', [])] + list(taken_writes or ())
+    # A slot is a line: a fixup waiting on a line whose next task runs takes no second slot.
+    slots = {t.get('line') or f"#{t['id']}" for t in others} | set(taken_lines or ())
+    in_review = [t for t in tasks if t['status'] == REVIEWING and not (task.get('line') and t.get('line') == task['line'])]
+    writes = [w for t in others + in_review for w in t.get('writes', [])] + list(taken_writes or ())
     reasons = []
     if task['status'] == 'queued':
-        if len(others) + len(taken_lines or ()) >= limit:
+        if len(slots) >= limit:
             reasons.append(f'no free slot ({limit} running)')
         if task.get('waits_for'):
             reasons.append('waits for an event')
-        unmet = [dep for dep in task.get('needs', []) if by_id.get(dep, {}).get('status') not in SATISFIED_STATES]
+
+        def met(dep: dict) -> bool:
+            return dep.get('status') in SATISFIED_STATES or (
+                dep.get('status') == REVIEWING and bool(task.get('line')) and dep.get('line') == task['line'])
+        unmet = [dep for dep in task.get('needs', []) if not met(by_id.get(dep, {}))]
         if unmet:
             reasons.append('needs ' + ', '.join(f"{dep} ({by_id.get(dep, {}).get('status', 'unknown')})" for dep in unmet))
     if task.get('line') and task['line'] in lines:
@@ -230,8 +242,9 @@ def record_review(path: Path, task_id: str, blocking: int = 0, fix_before_deploy
     with locked_queue(path):
         data = read_queue(path)
         task = _find(data, task_id)
-        if task['status'] != 'running':
-            raise ValueError(f"task {task_id} has no commit to review (status '{task['status']}', expected 'running')")
+        if task['status'] not in ('running', REVIEWING):
+            raise ValueError(f"task {task_id} has no commit to review (status '{task['status']}', "
+                             f"expected 'running' or '{REVIEWING}')")
         task.setdefault('reviews', []).append({
             'at': now_iso(), 'blocking': blocking, 'fix_before_deploy': fix_before_deploy, 'low': low, 'note': note,
         })
@@ -274,7 +287,7 @@ def format_summary(data: dict) -> str:
         elif task['status'] == 'queued':
             # A dependency that ended without its change on the line (held, skipped, failed, ...) stalls the task.
             stuck = [d for d in task.get('needs', []) if by_id.get(d, {}).get('status') in
-                     (set(TRANSITIONS) - set(SATISFIED_STATES) - {'queued', 'running', 'fixup'}) | {None}]
+                     (set(TRANSITIONS) - set(SATISFIED_STATES) - {'queued', 'running', 'fixup', REVIEWING}) | {None}]
             if stuck:
                 lines.append(f"  - {task['id']} [waits] {task.get('title', '')} needs "
                              + ', '.join(f"{d} ({by_id.get(d, {}).get('status', 'unknown')})" for d in stuck))
