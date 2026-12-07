@@ -9,6 +9,7 @@ Review after: 2027-01-31
 
 ## Validation
 
+- 2026-12-07: Checked the bootstrap prompt_file fix (fix/bootstrap-prompt-file-validation): the pre-copy check reads a config/subagents/ prompt_file the project lacks from the pack; ownership unchanged, PROJECT_OWNED and PACK_TREES unchanged, the decisions below still hold.
 - 2026-12-07: Checked 968517d, the only commit since 33a8158 that changed scripts/bootstrap.py: ruff import sorting only, no change in behaviour. PROJECT_OWNED still lists the 12 files named below; the decisions below still hold.
 - 2026-12-07: Issue #46 (user decision 2026-12-07): `upgrade_plan`, `write_lock` and doctor.py ask for a review of a project-owned file only when the project has it; one it lacks (config/agents.json derived from config/cross-check.json, or a deleted file) records the pack hash, so it is not added again and an old pending review clears on the next upgrade. Tested in scripts/test_bootstrap.py (test_a_project_owned_file_the_project_lacks_gets_no_review) and scripts/test_doctor.py; the decisions below still hold.
 - 2026-12-07: Added `config/tracker.json` to `PACK_FILES` and `PROJECT_OWNED` (template `templates/tracker.json`) for the issue tracker of ap-whats-left, ap-handoff and ap-one-by-one (user decision 2026-12-07); an upgrade adds it to a project without one, as for config/ci-checks.json. Tested in scripts/test_sessions.py and scripts/test_doctor.py; the decisions below still hold.

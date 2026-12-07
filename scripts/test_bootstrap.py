@@ -567,6 +567,27 @@ class ExistingProjectTests(unittest.TestCase):
         self.assertTrue((self.project / '.claude/agents/ap-reviewer.md').read_text().endswith('\n\nOld ap-reviewer prompt.\n'))
         self.assertEqual(sa.sync_pack(self.project, check=True), [])
 
+    def test_upgrade_accepts_a_prompt_file_that_only_the_new_pack_ships(self):
+        # A project already names the pack's next prompt file (renamed agent keys merged by hand before the upgrade).
+        self.run_bootstrap()
+        rel, config = 'config/subagents/ap-extra.md', 'config/agent-pack.json'
+        (self.source / rel).write_text('Extra prompt.\n')
+        agents = json.loads((self.project / config).read_text())
+        agents['agents']['ap-extra'] = {'description': 'Extra.', 'prompt_file': rel}
+        (self.project / config).write_text(json.dumps(agents, indent=2) + '\n')
+        self.assertFalse((self.project / rel).exists())
+        self.run_upgrade(preview=True)
+        self.run_upgrade()
+        self.assertTrue((self.project / '.claude/agents/ap-extra.md').read_text().endswith('\n\nExtra prompt.\n'))
+        self.assertEqual(sa.sync_pack(self.project, check=True), [])
+        # A prompt file that neither the project nor the pack has is still refused before anything is written.
+        agents['agents']['ap-missing'] = {'description': 'Missing.', 'prompt_file': 'config/subagents/ap-missing.md'}
+        (self.project / config).write_text(json.dumps(agents, indent=2) + '\n')
+        before = snapshot(self.project)
+        with self.assertRaisesRegex(ValueError, 'ap-missing: prompt_file not found'):
+            self.run_upgrade()
+        self.assertEqual(snapshot(self.project), before)
+
     def entry_points(self):
         """Every way into bootstrap that reads the project, each run with the test pack as ROOT where it has a target."""
         def cli_upgrade():

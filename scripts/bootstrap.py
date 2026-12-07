@@ -171,7 +171,7 @@ def unmanaged_outputs(source, target):
         ('.claude/agents', 'md'), ('.opencode/agents', 'md'), ('.codex/agents', 'toml'), ('.agents/agents', 'md'))]
     # Sync takes over an unlisted file whose content it would write anyway.
     try:
-        wanted = desired(target)
+        wanted = desired(target, pack=source)
     except (ValueError, OSError):
         wanted = {}
     return [('conflict', rel) for rel in outputs if rel not in known and (found := node(target, rel)) is not None
@@ -673,9 +673,10 @@ def bootstrap(target=None, preview=False, upgrade=False, accept_review=None, rec
         refuse_legacy_layout(root)
     # Every mode refuses a lock that only pack 0.99 can migrate, before planning or writing.
     old_lock = load_lock(root) if upgrade or (root.is_dir() and pack_destination(root, LOCK).is_file()) else None
-    # Catch configuration errors before anything is written (the generator also needs AGENTS.md).
+    # Catch configuration errors before anything is written (the generator also needs AGENTS.md); shipped prompt
+    # files the pack is about to copy are read from the pack.
     if pack_destination(root, 'config/agent-pack.json').is_file() and pack_destination(root, 'AGENTS.md').is_file():
-        desired(root)
+        desired(root, pack=ROOT)
     fresh = not upgrade and (not root.exists() or not any(root.iterdir()))
     plan, base = upgrade_plan(ROOT, root) if upgrade else (inventory(ROOT, root), {})
     accepted_set = set()
