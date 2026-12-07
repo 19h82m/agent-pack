@@ -32,8 +32,8 @@ synchronize private chats or session histories, credentials, account settings or
   as /NAME and skills only as @skill-id, so opencode.json gets a native command NAME and a permission rule that denies
   the duplicate skill. $ARGUMENTS means the user's task input; Codex reads it as an instruction, not shell substitution.
   A command must not share a name with an existing skill. Shell expansion, client-specific agent/model fields and file
-  directives are not portable. A long command keeps the text of one mode in config/commands/NAME/*.md and names it by
-  that path (the agent reads it only when the mode applies, as /ap-parallel does with ap-parallel/queue.md); sync reads
+  directives are not portable. A long command keeps the text of one mode or case in config/commands/NAME/*.md and names
+  it by that path (the agent reads it only when it applies, as /ap-parallel does with ap-parallel/queue.md); sync reads
   only config/commands/*.md, so those files are no commands, and bootstrap copies them with the rest of
   config/commands/.
 - **Subagents:** only config/agent-pack.json, with description, either prompt (inline text) or prompt_file (a

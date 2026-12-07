@@ -6,6 +6,7 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ### Changed
 
+- Shared commands load less text per run (#40): parts used only in one case moved, word for word, to reference files the command reads when that case applies. `/ap-cross-check` manual mode to `ap-cross-check/manual.md` (8.7 KB to 6.5 KB per run); `/ap-parallel` normal and high review steps to `ap-parallel/review.md` and the queue state paragraph to `ap-parallel/queue.md` (15.6 KB to 13.6 KB); `/ap-handoff` step 5, data in a shared environment, to `ap-handoff/data.md` (8.7 KB to 7.8 KB). No rule changed; bootstrap copies the new files with `config/commands/`.
 - `/ap-handoff`: the *Resume* section is a first message the next session can act on alone (project and goal, files and sections to read, worktree and first state commands, steps up to the user's next decision, defaults for open questions, what not to start, the language), and the command ends by showing it to the user as one block to copy, not only the file path and the Next step.
 
 ### Fixed
