@@ -512,7 +512,8 @@ def refuse_legacy_layout(root):
 
 
 def sync_pack(root, *, check=False, migrate=False, preview=False, rollback=None, backups=None):
-    """Synchronize, check, preview or roll back; a changing run appends its backup ID to backups."""
+    """Synchronize, check, preview or roll back. A changing run passes its backup ID to backups.append once the archive
+    is saved, before its first write; bootstrap's append also records it in the upgrade journal."""
     root = Path(root).resolve()
     if rollback is None:
         refuse_legacy_layout(root)  # before the lock file in the temp directory; checked again under the lock
@@ -612,11 +613,9 @@ def _sync_pack(root, *, check, migrate, preview=False, backups=None):
             parent = parent.parent
         if os.statvfs(parent).f_flag & os.ST_RDONLY:
             raise OSError(f"Read-only destination {rel}; run bootstrap outside the restricted agent sandbox")
-    backup_id = apply_with_backup(root, targets)
+    backup_id = apply_with_backup(root, targets, None if backups is None else backups.append)
     if backup_id:
         print(f'Sync backup: {BACKUPS}/{backup_id}', file=sys.stderr)
-        if backups is not None:
-            backups.append(backup_id)
     for rel in [*stale, *stale_links]:
         # Do not leave an empty generated skill or rule directory behind.
         for parent in (root / rel).parents:

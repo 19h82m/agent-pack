@@ -379,6 +379,29 @@ class ExistingProjectTests(unittest.TestCase):
         self.assertEqual((self.project / 'docs/shared-agent-context.md').read_text(), orig_docs)
         self.assertEqual(sa.sync_pack(self.project, check=True), [])
 
+    def test_recover_rolls_back_a_sync_killed_after_its_first_generated_file(self):
+        self.run_bootstrap()
+        rel, agent = 'config/subagents/ap-reviewer.md', '.claude/agents/ap-reviewer.md'
+        old_agent = (self.project / agent).read_text()
+        (self.source / rel).write_text('Fixed reviewer prompt.\n')
+        real, written = sb.install_target, []
+
+        def install_then_die(path, target):
+            if written:
+                raise KeyboardInterrupt('killed')  # a hard kill skips every except Exception rollback
+            written.append(path)
+            real(path, target)
+        with patch.object(sb, 'install_target', install_then_die), self.assertRaises(KeyboardInterrupt):
+            self.run_upgrade()
+        self.assertTrue(written)
+        self.assertEqual(len(bootstrap.inspect_journal(self.project)['sync_runs']), 1)
+        with patch.object(bootstrap, 'ROOT', self.source), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(bootstrap.bootstrap(self.project, recover=True), 0)
+        self.assertEqual((self.project / agent).read_text(), old_agent)
+        self.assertNotEqual((self.project / rel).read_text(), 'Fixed reviewer prompt.\n')
+        self.assertEqual(sa.sync_pack(self.project, check=True), [])
+        self.assertFalse(bootstrap.journal_path(self.project).is_file())
+
     def test_handwritten_antigravity_files_are_conflicts_on_install_and_upgrade(self):
         paths = ['.agents/agents/ap-reviewer.md', '.agents/mcp_config.json']
         def write_by_hand():
