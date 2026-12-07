@@ -15,8 +15,10 @@ from check_memory import glob_regex
 
 ROOT = Path(__file__).resolve().parents[1]
 # A dependency is met only when its change is on the integration line: a held task waits for the user's
-# cross-check (its branch is never pushed) and a skipped or failed one never made the change.
+# cross-check (its branch is never pushed) and a skipped or failed one never made the change. A task of the same
+# line also builds on a held or reviewing dependency, whose commit is already on that line's branch.
 SATISFIED_STATES = ('done', 'closed')
+SAME_LINE_STATES = ('held', 'reviewing')
 ACTIVE_STATES = ('running', 'fixup')
 # A committed task whose review runs: it frees its line and slot, so the line's next task starts at once, and it
 # counts as met for a dependent task on the same line only (that task builds on the commit; another line could
@@ -168,6 +170,11 @@ def _writes_conflict(writes: list[str], taken: list[str]) -> bool:
     return any(writes_overlap(w, t) for w in writes for t in taken)
 
 
+def dependency_met(task: dict, dep: dict) -> bool:
+    return dep.get('status') in SATISFIED_STATES or (
+        dep.get('status') in SAME_LINE_STATES and bool(task.get('line')) and dep.get('line') == task['line'])
+
+
 def _blockers(data: dict, task: dict, limit: int, taken_lines=None, taken_writes=None) -> list[str]:
     """Why a queued or fixup task cannot run now; empty when it can."""
     tasks = data.get('tasks', [])
@@ -184,11 +191,7 @@ def _blockers(data: dict, task: dict, limit: int, taken_lines=None, taken_writes
             reasons.append(f'no free slot ({limit} running)')
         if task.get('waits_for'):
             reasons.append('waits for an event')
-
-        def met(dep: dict) -> bool:
-            return dep.get('status') in SATISFIED_STATES or (
-                dep.get('status') == REVIEWING and bool(task.get('line')) and dep.get('line') == task['line'])
-        unmet = [dep for dep in task.get('needs', []) if not met(by_id.get(dep, {}))]
+        unmet = [dep for dep in task.get('needs', []) if not dependency_met(task, by_id.get(dep, {}))]
         if unmet:
             reasons.append('needs ' + ', '.join(f"{dep} ({by_id.get(dep, {}).get('status', 'unknown')})" for dep in unmet))
     if task.get('line') and task['line'] in lines:
@@ -317,7 +320,8 @@ def format_summary(data: dict) -> str:
             lines.append(f"  - {task['id']} [{task['status']}] {task.get('title', '')} {task.get('note', '')}".rstrip())
         elif task['status'] == 'queued':
             # A dependency that ended without its change on the line (held, skipped, failed, ...) stalls the task.
-            stuck = [d for d in task.get('needs', []) if by_id.get(d, {}).get('status') in
+            stuck = [d for d in task.get('needs', []) if not dependency_met(task, by_id.get(d, {})) and
+                     by_id.get(d, {}).get('status') in
                      (set(TRANSITIONS) - set(SATISFIED_STATES) - {'queued', 'running', 'fixup', REVIEWING}) | {None}]
             if stuck:
                 lines.append(f"  - {task['id']} [waits] {task.get('title', '')} needs "

@@ -179,12 +179,27 @@ class QueueStateTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "cannot go from 'reviewing' to 'done'"):
                 queue_state.release_task(q, 'T-3', 'done')
 
+    def test_held_dependency_is_met_on_its_own_line_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            q = self.make_queue(tmp, [
+                {'id': 'H-1', 'line': 'held-x', 'held': True, 'writes': ['a.py']},
+                {'id': 'H-2', 'line': 'held-x', 'held': True, 'needs': ['H-1'], 'writes': ['b.py']},
+                {'id': 'A-1', 'line': 'clear', 'needs': ['H-1'], 'writes': ['c.py']},
+            ])
+            queue_state.claim_task(q, 'H-1')
+            self.assertEqual(queue_state.record_review(q, 'H-1')['status'], 'held')
+            # H-2 builds on H-1 on the held branch; A-1 would start without H-1's change, which is never pushed.
+            self.assertEqual([t['id'] for t in queue_state.next_runnable(queue_state.read_queue(q))], ['H-2'])
+            summary = queue_state.format_summary(queue_state.read_queue(q))
+            self.assertIn('A-1 [waits]', summary)
+            self.assertNotIn('H-2 [waits]', summary)
+
     def test_batched_low_findings_get_a_fixup_task_also_on_a_held_line(self):
         # #49 item 2: record-review with only low findings ends the task, and a done or held task cannot be claimed.
         with tempfile.TemporaryDirectory() as tmp:
             q = self.make_queue(tmp, [
                 {'id': '1', 'line': 'held-x', 'held': True, 'writes': ['a.py']},
-                {'id': '2', 'line': 'held-x', 'held': True, 'writes': ['b.py']},
+                {'id': '2', 'line': 'held-x', 'held': True, 'needs': ['1'], 'writes': ['b.py']},
                 {'id': '3', 'line': 'clear', 'writes': ['c.py']},
             ])
             for task_id in ('1', '2'):
