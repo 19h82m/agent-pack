@@ -187,5 +187,13 @@ class DoctorTests(DoctorTestCase):
         self.assertEqual([detail for level, detail in self.levels('lock') if level == 'WARN'], [])
 
 
+    def test_an_invalid_tracker_config_warns(self):
+        self.assertEqual(self.levels('tracker'), [])
+        (self.root / 'config').mkdir(exist_ok=True)
+        (self.root / 'config/tracker.json').write_text('{"kind": "github", "create": "always"}')
+        self.assertEqual(self.levels('tracker'),
+                         [('WARN', "config/tracker.json: create must be one of ask, never, not 'always'")])
+
+
 if __name__ == '__main__':
     unittest.main()
