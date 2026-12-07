@@ -63,7 +63,7 @@ Progress: after the approval run `P start --kind parallel --project <repository 
 
 ## 5. Run the waves
 
-**Claude Code.** For each group of the wave, up to `max_groups_per_wave` at once (section 3), call the Agent tool in the background with `name` set to the group name and `isolation: "worktree"` on the call itself. Its prompt is the brief:
+**Claude Code.** For each group of the wave, up to `max_groups_per_wave` at once (section 3), call the Agent tool in the background with `name` set to the group name and `isolation: "worktree"` on the call itself, and `model: "sonnet"` for a low-tier group, `model: "opus"` for normal and high (a general-purpose agent always names its model). Its prompt is the brief:
 
 - **Group and tasks:** the group name and the item IDs with their text.
 - **Goal:** the result to reach.

@@ -123,6 +123,7 @@ class DoctorTests(DoctorTestCase):
             '.claude/settings.json: add a PostToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/sync_agents.py" --hook claude',
             '.claude/settings.json: add a SessionStart hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/bootstrap_claude_memory.py" --hook',
             '.claude/settings.json: add a PreToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/note_context.py" --hook',
+            '.claude/settings.json: add a PreToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/agent_model_guard.py" --hook',
             '.claude/settings.json: add a PreToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/notify.py" --hook',
             '.claude/settings.json: add a Notification hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/notify.py" --hook',
             '.claude/settings.json: add a Stop hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/notify.py" --hook',

@@ -183,15 +183,22 @@ nothing happens. It does nothing outside Linux or with AGENT_PACK_NOTIFY=0 (for 
 .claude/settings.local.json); AGENT_PACK_NOTIFY_SOUND=0 there rings the bell without the sound. It never blocks and
 prints nothing. Claude PostToolUse (every tool) and UserPromptSubmit run scripts/context_watch.py: it reads the usage of
 the last main-conversation reply in the session's transcript (input, cache read, cache creation and output tokens) and,
-the first time the context reaches a level of AGENT_PACK_HANDOFF_AT (percent, default 50,75) of
+the first time the context reaches a level of AGENT_PACK_HANDOFF_AT (percent, default 40,60) of
 AGENT_PACK_CONTEXT_WINDOW tokens (default 200000; the transcript does not record the window, so set it in the env of
-~/.claude/settings.json when the account has another), gives the agent added context: write or update the session's
-handoff with /ap-handoff now, updating the file this session already wrote today (never another session's). The usage
+~/.claude/settings.json when the account has another), gives the agent added context. At the lowest level: if the task is
+finished, update the handoff and suggest /clear or a new session from its Resume text, else go on; at a higher level
+(or a jump past both): write or update the session's handoff with /ap-handoff now, updating the file this session
+already wrote today (never another session's). The usage
 counts input, cache read, cache creation and output tokens; Claude Code's synthetic replies (limits, API errors) have
 none and are skipped. Each level is named once per session (a 0600 file in the temp directory); when the context falls
 below the lowest level again, after a compaction, the levels start over. Hooks inside subagents (agent_id in the input)
 are ignored, AGENT_PACK_CONTEXT_WATCH=0 turns it off, and it never blocks (prints {} on any error). Codex, OpenCode and
-Antigravity get only the rule in /ap-handoff. Codex and OpenCode use AGENTS.md plus commit/CI checks; no undocumented
+Antigravity get only the rule in /ap-handoff. Claude PreToolUse for Agent and Task runs scripts/agent_model_guard.py:
+it denies, with a one-line reason, a general-purpose subagent (no subagent_type) without an explicit model, and a typed
+agent asked for a stronger model than the model: line of its .claude/agents/<name>.md (haiku < sonnet < opus; fable
+and unknown values count as strongest). Forks, a weaker or equal model and agents without such a file or line pass;
+AGENT_PACK_MODEL_GUARD=0 turns it off, and it allows the call on any error. The always-on subagent-models rule says
+which model fits which work. Codex and OpenCode use AGENTS.md plus commit/CI checks; no undocumented
 hook format is installed. Bootstrap archives and removes a legacy .codex/hooks.json that uses CLAUDE_PROJECT_DIR. Codex
 writes such a file again while its import from Claude is on (external-agent-import-sync-enabled in
 ~/.codex/config.toml); the sync error names that setting.
@@ -233,7 +240,8 @@ remain. Only absent paths are copied. PROJECT_OWNED files are copied when absent
 preview and apply list what such a kept file still lacks or still refers to (MANUAL MERGE): .gitignore entries for .env
 and .env.* (git check-ignore on .env and a made-up .env.* name inside Git, so tracked templates such as !.env.local are
 fine; exact lines outside), a Claude PostToolUse command with scripts/sync_agents.py --hook, a SessionStart command with
-scripts/bootstrap_claude_memory.py --hook and a PreToolUse command with scripts/note_context.py --hook, PreToolUse,
+scripts/bootstrap_claude_memory.py --hook, PreToolUse commands with scripts/note_context.py --hook and
+scripts/agent_model_guard.py --hook, PreToolUse,
 Notification and Stop commands with scripts/notify.py --hook, PostToolUse and UserPromptSubmit commands with
 scripts/context_watch.py --hook, Claude hooks that still run .cursor/hooks scripts, a pack rule duplicated by a project
 rule of the same name, pack Python files that no exclude pattern of the pre-commit config matches while it runs ruff,

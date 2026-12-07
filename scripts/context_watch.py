@@ -4,15 +4,17 @@
 The pack's .claude/settings.json calls it on PostToolUse (every tool) and UserPromptSubmit. It reads
 the usage of the last main-conversation reply in the session's transcript (input, cache read, cache
 creation and output tokens: what the context holds now; synthetic replies with no usage are skipped) and compares it with the context window. When
-the context first reaches a level of AGENT_PACK_HANDOFF_AT (percent, default "50,75"), the agent
-gets added context: run /ap-handoff now, updating the handoff this session already wrote today.
+the context first reaches a level of AGENT_PACK_HANDOFF_AT (percent, default "40,60"), the agent
+gets added context. At the lowest level: if the task is finished, update the handoff and suggest /clear or a
+new session from its Resume text; mid-task, go on. At a higher level: run /ap-handoff now, updating the
+handoff this session already wrote today.
 Each level is named once per session; when the context drops below the lowest level again (after
 a compaction), the levels start over. State: a 0600 file in the temp directory.
 
 The window is AGENT_PACK_CONTEXT_WINDOW tokens (default 200000), for example 400000 in the env of
 ~/.claude/settings.json; the transcript does not record it. AGENT_PACK_CONTEXT_WATCH=0 turns the
 hook off. Hooks inside subagents (agent_id in the input) are ignored. Codex, OpenCode and
-Antigravity have no such hook; /ap-handoff tells them to write one at about 50 %.
+Antigravity have no such hook; /ap-handoff tells them to write one at about 40 %.
 The hook never blocks: on any problem it prints {} and exits 0.
 
 Usage:
@@ -28,7 +30,7 @@ import tempfile
 from pathlib import Path
 
 DEFAULT_WINDOW = 200_000
-DEFAULT_LEVELS = (50, 75)
+DEFAULT_LEVELS = (40, 60)
 TAIL_BYTES = 4 * 1024 * 1024
 
 
@@ -121,12 +123,14 @@ def context(event):
     if not reached:
         return None
     write_state(state, fired | set(reached))
-    first = not fired
-    action = ("write the session's handoff" if first else "update the session's handoff")
-    return (f"Context is at about {percent:.0f} % ({tokens:,} of {size:,} tokens). Per /ap-handoff, {action} now: "
-            "when this session already wrote today's handoff for the topic in docs/agent-memory/sessions/, update "
-            "that file instead of writing a new one (never another session's file). Say so to the person in one "
-            "line, then go on with the task.")
+    size_note = f"Context is at about {percent:.0f} % ({tokens:,} of {size:,} tokens). "
+    if max(reached) == marks[0]:
+        return (size_note + "If the current task is finished (e.g. its PR merged), update the session's handoff "
+                "(/ap-handoff) and suggest the person run /clear or start a new session from its Resume text; "
+                "mid-task, go on.")
+    return (size_note + "Per /ap-handoff, write or update the session's handoff now: update the file this session "
+            "already wrote today in docs/agent-memory/sessions/, never another session's. Say so in one line, "
+            "then go on with the task.")
 
 
 def main():

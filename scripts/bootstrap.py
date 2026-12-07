@@ -66,6 +66,8 @@ HOOKS = (('.claude/settings.json', 'PostToolUse', 'scripts/sync_agents.py',
           'python3 "${CLAUDE_PROJECT_DIR}/scripts/bootstrap_claude_memory.py" --hook'),
          ('.claude/settings.json', 'PreToolUse', 'scripts/note_context.py',
           'python3 "${CLAUDE_PROJECT_DIR}/scripts/note_context.py" --hook'),
+         ('.claude/settings.json', 'PreToolUse', 'scripts/agent_model_guard.py',
+          'python3 "${CLAUDE_PROJECT_DIR}/scripts/agent_model_guard.py" --hook'),
          *(('.claude/settings.json', event, 'scripts/notify.py', 'python3 "${CLAUDE_PROJECT_DIR}/scripts/notify.py" --hook')
            for event in ('PreToolUse', 'Notification', 'Stop')),
          *(('.claude/settings.json', event, 'scripts/context_watch.py',
