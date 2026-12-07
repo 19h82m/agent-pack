@@ -1,14 +1,14 @@
 """Per-run local backups and guarded rollback for the agent-pack synchronizer."""
-from datetime import UTC, datetime
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import stat
 import tempfile
 import uuid
+from datetime import UTC, datetime
+from pathlib import Path
 
 BACKUPS = '.agents/sync-backups'
 FIXED = {'AGENTS.md', '.mcp.json', 'opencode.json', '.codex/config.toml', '.codex/hooks.json', '.agents/mcp_config.json',
@@ -151,7 +151,7 @@ def apply_with_backup(root, targets):
         if fingerprint(safe_path(root, entry['path'])) != entry['before']:
             raise ValueError(f'File changed during backup: {entry["path"]}; backup {run_id}')
     try:
-        for entry, (path, target) in zip(entries, work):
+        for entry, (path, target) in zip(entries, work, strict=True):
             if fingerprint(safe_path(root, entry['path'])) != entry['before']:
                 raise ValueError(f'File changed during synchronization: {entry["path"]}')
             install_target(path, target)

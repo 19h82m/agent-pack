@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Synchronize Claude Code, Codex, OpenCode and Antigravity from one set of sources. Requires Python 3.11+."""
 from __future__ import annotations
+
 import argparse
 import contextlib
 import difflib
@@ -16,8 +17,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.dont_write_bytecode = True
-from sync_backups import BACKUPS, apply_with_backup, check_parents, prune, rollback as restore_backup  # noqa: E402 (after dont_write_bytecode)
+# Imported after dont_write_bytecode so that they leave no __pycache__.
 from check_memory import scoped_notes  # noqa: E402
+from sync_backups import BACKUPS, apply_with_backup, check_parents, prune, rollback as restore_backup  # noqa: E402
 
 START = "<!-- BEGIN SHARED AGENT RULES -->"
 END = "<!-- END SHARED AGENT RULES -->"
@@ -87,7 +89,7 @@ def mcp_configs(servers):
             raise ValueError(f"{name}: specify command or url, exclusively")
         if (local and "headers" in server) or (not local and ("env" in server or "args" in server)):
             raise ValueError(f"{name}: headers are remote-only; env/args are local-only")
-        def convert(value, target):
+        def convert(value, target, name=name):
             if isinstance(value, dict) and set(value) == {"env"}:
                 key = value["env"]
                 if not isinstance(key, str) or not re.fullmatch(r"[A-Z_][A-Z0-9_]*", key):
@@ -236,7 +238,7 @@ def load_rules(root):
             raise ValueError(f"{rel}: an alwaysApply rule cannot have trigger; Antigravity already reads it in AGENTS.md")
         found = re.search(r"^description:[ \t]*(.*)$", front, re.M)
         description = found.group(1).strip().strip('"').strip("'") if found else ""
-        def rebase(link):
+        def rebase(link, rel=rel):
             target = link.group(1)
             if ":" in target or target.startswith(("/", "#")):
                 return link.group(0)

@@ -2,6 +2,7 @@
 """Run a project's declared CI checks (config/ci-checks.json) from the current worktree and report PASS/FAIL per check.
 Standard library only."""
 from __future__ import annotations
+
 import argparse
 import contextlib
 import fnmatch

@@ -11,7 +11,7 @@ import worktrees
 
 
 def _git(cwd: Path, *args: str):
-    subprocess.run(['git', '-C', str(cwd), *args], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    subprocess.run(['git', '-C', str(cwd), *args], check=True, capture_output=True)
 
 
 class WorktreesTests(unittest.TestCase):

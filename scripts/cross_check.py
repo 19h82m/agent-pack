@@ -28,9 +28,7 @@ falling back along its chain; a `subagent:NAME` entry ends the chain with exit 3
 resume RUN continues from the last finished round, status [RUN] shows where a run is, clean removes leftover worktrees
 and check says whether the full mode can run here (exit 0) or why not."""
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 import contextlib
-from datetime import datetime, timedelta, timezone
 import fcntl
 import json
 import os
@@ -42,6 +40,8 @@ import sys
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import agent_runners as ar
@@ -1582,7 +1582,7 @@ def login_warning(repo, config, now=None):
     except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError, AttributeError):
         return None
     longest = timedelta(seconds=(config['rounds'] + 1) * config['timeout_seconds'])
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     if ends - now >= longest:
         return None
     return (f"warning: Claude Code's sign-in ends at {ends.astimezone().isoformat(timespec='minutes')}, before a run "

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Queue bookkeeping and config validation for /ap-parallel --queue. Standard library only."""
 from __future__ import annotations
+
 import argparse
 import contextlib
 import fcntl

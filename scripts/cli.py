@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Console entry point for `uvx --from git+https://github.com/19h82m/agent-pack agent-pack <command>`."""
 from __future__ import annotations
+
 import sys
 from pathlib import Path
 

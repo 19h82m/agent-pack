@@ -1,10 +1,10 @@
 """Review warnings and explicit cross-note relationships, without mutation."""
-from datetime import date
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import date
+from pathlib import Path
 
 from check_memory import inspect_memory
 from test_check_memory import INDEX, NOTE

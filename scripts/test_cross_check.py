@@ -3,17 +3,17 @@ one-shot review, with fake claude, codex, agy and opencode clients in a temporar
 import argparse
 import atexit
 import contextlib
-from datetime import datetime, timezone
 import io
 import json
 import os
 import re
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import UTC, datetime
+from pathlib import Path
 from unittest.mock import patch
 
 import bootstrap
@@ -880,11 +880,11 @@ class CheckTests(CrossCheckTestCase):
 
     def test_login_warning_when_the_sign_in_ends_before_a_run_could(self):
         self.config.update(rounds=2, timeout_seconds=3600)
-        now = datetime(2026, 11, 20, 12, 0, tzinfo=timezone.utc)
+        now = datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
         self.assertIsNone(cc.login_warning(self.repo, self.config, now))
         (self.bin / 'login-expires').write_text('2026-11-20T14:30:00.000Z')
         self.assertIn("Claude Code's sign-in ends at", cc.login_warning(self.repo, self.config, now))
-        self.assertIsNone(cc.login_warning(self.repo, self.config, datetime(2026, 11, 20, 11, 0, tzinfo=timezone.utc)))
+        self.assertIsNone(cc.login_warning(self.repo, self.config, datetime(2026, 11, 20, 11, 0, tzinfo=UTC)))
 
 
 class CheckOutputTests(unittest.TestCase):

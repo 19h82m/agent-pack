@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Inspect and safely garbage-collect merged, clean sibling Git worktrees. Standard library only."""
 from __future__ import annotations
+
 import argparse
 import os
 import subprocess
@@ -11,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(['git', '-C', str(cwd), *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    return subprocess.run(['git', '-C', str(cwd), *args], capture_output=True, text=True)
 
 
 def default_base(root: Path) -> str:
