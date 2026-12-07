@@ -355,6 +355,25 @@ class PanelTests(Base):
         self.assertIsNone(answer)
         self.assertFalse(self.state()['panel_mode'])
 
+    def test_the_switch_set_to_off_wins_over_the_environment(self):
+        os.environ['FLEET_APPROVALS'] = 'panel'
+        (self.home / 'panel' / 's1').write_text('off\n')
+        answer = self.run_hook(hook_event_name='PermissionRequest', tool_name='Bash', tool_input={'command': 'x'})
+        self.assertIsNone(answer)
+        self.assertFalse(self.state()['panel_mode'])
+
+    def test_without_a_switch_the_environment_turns_panel_mode_on(self):
+        os.environ['FLEET_APPROVALS'] = 'panel'
+        os.environ['FLEET_WAIT_SECONDS'] = '0.2'
+        (self.home / 'panel' / 's1').unlink()
+        self.assertIsNone(self.run_hook(hook_event_name='PermissionRequest', tool_name='Bash',
+                                        tool_input={'command': 'x'}))
+        self.assertTrue(self.state()['panel_mode'])
+        (self.home / 'panel' / 's1').write_text('on\n')
+        self.assertIsNone(self.run_hook(hook_event_name='PermissionRequest', tool_name='Bash',
+                                        tool_input={'command': 'y'}))
+        self.assertTrue(self.state()['panel_mode'])
+
     def test_a_decision_not_written_by_the_panel_is_ignored(self):
         os.environ['FLEET_WAIT_SECONDS'] = '0.5'
         thread = self.decide(kind='approve', by='someone')

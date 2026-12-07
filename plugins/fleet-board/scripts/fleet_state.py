@@ -135,13 +135,12 @@ def questions(data):
 
 
 def panel_mode(session):
-    """FLEET_APPROVALS=panel, or the panel's switch file for the session, unless it says off."""
-    if os.environ.get('FLEET_APPROVALS') == 'panel':
-        return True
+    """The panel's switch file for the session (anything but off is on); without one, FLEET_APPROVALS=panel. The
+    switch wins, so the panel's Decide in session also ends panel mode for a session started with the variable."""
     try:
         return (home() / 'panel' / session).read_text().strip() != 'off'
     except OSError:
-        return False
+        return os.environ.get('FLEET_APPROVALS') == 'panel'
 
 
 def read_state(path):
