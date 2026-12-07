@@ -141,6 +141,22 @@ python3 -B scripts/sync_agents.py --rollback ID      # restore one run
 python3 -B scripts/sync_agents.py --prune-backups    # list old backups; add --yes to delete
 ```
 
+## Languages
+
+The pack sets no conversation language. Agents answer in the language you write in, or in the one your own client
+instructions set (for example `~/.claude/CLAUDE.md` or a global `AGENTS.md`). The settings below are all the pack has:
+
+| What | Setting | Default |
+|------|---------|---------|
+| Everything written to Git: code, comments, docs, commit messages, rules, skills, notes, handoffs | always-on rule `.agents/rules/repository-language.md` | English |
+| Plans, questions and end pages of `/ap-parallel`, `/ap-one-by-one` and `/ap-cross-check --manual` | none: the command text says "in the user's language" | the language of the conversation |
+| `final-result.md` of a cross-check | `language` in `config/cross-check.json` (a language name such as `"German"`) | `null`: English |
+| Fleet panel UI | `FLEET_LANG` in the session's environment, or the plugin option `lang` (`en`, `bg`) | English |
+
+To keep a repository in another language, edit `.agents/rules/repository-language.md` and run
+`python3 scripts/sync_agents.py`. The rule is pack-managed: an upgrade keeps your edited copy, and stops with a
+conflict to merge by hand only when the pack changed the rule too ([install and upgrade](docs/install-and-upgrade.md)).
+
 ## Continue in another client
 
 1. Run `/ap-handoff` (Codex: `$ap-handoff`) to write `docs/agent-memory/sessions/YYYY-MM-DD-topic.md`.
