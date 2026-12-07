@@ -586,11 +586,12 @@ def process_started(pid):
 def alive(status):
     """Whether a process still runs this run (its pid in status.json, on this machine, started when status.json says)."""
     pid = status.get('pid')
-    if status.get('status') not in ('starting', 'running') or not isinstance(pid, int):
+    # A damaged status.json may hold a bool, 0 or a negative pid (a process group to kill(2)) or one past the C int.
+    if status.get('status') not in ('starting', 'running') or type(pid) is not int or pid <= 0:
         return False
     try:
         os.kill(pid, 0)
-    except ProcessLookupError:
+    except (ProcessLookupError, OverflowError):
         return False
     except PermissionError:
         pass

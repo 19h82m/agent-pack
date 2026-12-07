@@ -446,6 +446,17 @@ class RoundTests(CrossCheckTestCase):
         self.assertEqual(cc.resume(self.repo, self.config, status['run'])['status'], 'done')
         self.assertIsNone(cc.read_status(Path(status['folder']))['pid_started'])
 
+    def test_a_pid_that_names_no_single_process_is_not_alive(self):
+        # 0 and negative pids name process groups, True is an int to Python, 2**31 overflows kill(2)'s pid_t.
+        for pid in (0, -1, True, 2 ** 31, 2 ** 64):
+            self.assertFalse(cc.alive({'status': 'running', 'pid': pid}), pid)
+        reports = cc.reports_dir(self.repo, self.config)
+        for run, pid in (('2026-12-01-1000-huge', 2 ** 31), ('2026-12-02-1000-zero', 0)):
+            (reports / run).mkdir(parents=True)
+            cc.write_status(reports / run, {'run': run, 'status': 'starting', 'pid': pid})
+        self.assertEqual([s['run'] for s in cc.pending(self.repo, self.config)],
+                         ['2026-12-01-1000-huge', '2026-12-02-1000-zero'])
+
     def test_two_runs_at_once_keep_apart(self):
         from concurrent.futures import ThreadPoolExecutor
         when = datetime(2026, 11, 11, 15, 30)
