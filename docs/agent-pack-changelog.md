@@ -6,6 +6,7 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ### Added
 
+- README *Languages*: one table of the pack's language settings (the always-on English rule for everything in Git, commands answering in the user's language, cross-check `language`, the Fleet panel's `FLEET_LANG` / `lang`), and that the pack sets no conversation language, so a user's own instructions decide it.
 - `cross_check.py pending` (`/ap-cross-check --pending`, #20): lists, read-only, this project's cross-check runs that ended without `final-result.md` (run name, start time, last finished round, state), so they are not forgotten; a run whose process still lives is left out, and a run folder whose `status.json` cannot be read is named on its own line instead of hiding the other runs.
 
 - `queue_state.py add` (#49): adds a fixup task with its own ID (`2b`) on the line of the tasks it fixes (`--for 1,2`), with their write sets unless `--write` names others, so the batched low findings at the end of a line can run; before, `record-review` with only low findings moved the task to `done` or `held`, which `claim` refuses, and no command added a task. On a held line the fixup ends held.
