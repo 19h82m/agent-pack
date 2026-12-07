@@ -70,7 +70,7 @@ Working tree: <clean | dirty: N changed or untracked files>
 
 ## Resume
 
-<a ready-to-paste first message for the next session: read this file, the linked durable sources, then the first step>
+<a ready-to-paste first message for the next session, enough on its own: the project and the goal in one line; this file's path and the durable sources to read, with sections or line ranges; the worktree and branch to work in and the first commands that show its state; the order of the next steps up to the point where the user is asked (push, PR, a shared environment); the defaults the session follows for unanswered questions; what it must not start without asking; the language to talk to the user in>
 
 ## Suggested memory notes
 
@@ -91,4 +91,4 @@ Working tree: <clean | dirty: N changed or untracked files>
    - Never close or edit an issue without the user's yes; an issue closed with the user's yes goes under Done as "closed #N" with the reason.
    - Nothing is deleted from the handoff: the item stays in Open with `-> #N`, so its history remains.
 8. Do not create or change docs/agent-memory/ notes yourself; list them under Suggested memory notes for the user to approve.
-9. Show the user the file path, the *For the user* list (with any Proposed issues) and the Next step. Do not commit unless the user asks.
+9. Show the user the file path, the *For the user* list (with any Proposed issues), the Next step and the *Resume* text as one fenced block the user can copy whole. Do not commit unless the user asks.
