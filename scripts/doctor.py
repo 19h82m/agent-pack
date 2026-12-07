@@ -141,9 +141,14 @@ def codex_allow_rules():
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', type=Path, default=ROOT, help='project root (default: this repository)')
+    parser.add_argument('--json', action='store_true', help='print {"root", "results": [{level, area, detail}]} for scripts')
     args = parser.parse_args(argv)
-    results = checks(args.root.resolve())
-    for level, area, detail in results:
+    root = args.root.resolve()
+    results = checks(root)
+    if args.json:
+        print(json.dumps({'root': str(root), 'results': [{'level': level, 'area': area, 'detail': detail}
+                                                         for level, area, detail in results]}, indent=2))
+    for level, area, detail in [] if args.json else results:
         print(f'{level:4} {area}: {detail}')
     return int(any(level == 'FAIL' for level, _, _ in results))
 
