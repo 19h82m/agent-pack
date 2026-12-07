@@ -2146,3 +2146,30 @@ test('English is the default UI language when FLEET_LANG is unset', async ($, on
   expect(listed).toContain('◐ waiting for YOU · approval')
   expect(listed).toContain('Asks: Bash: uv add python-dateutil')
 })
+
+test("the model may not write the panel's control files, however the path is spelled", async ($, on) => {
+  on('clock.now', () => ({ value: NOW }))
+  on('clock.every', () => ({ value: undefined }))
+  world(on, {}, async () => ({ exitCode: 0, stdout: '[]', stderr: '' }))
+  on('tool.check', () => ({ decision: 'allow' }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const check = async (input: Record<string, unknown>) =>
+    ((await $.tool.check({ tool_use_id: 'tu-1', isReadOnly: false, input })) as { decision?: string }).decision
+
+  // A command that first reads a control file and then writes it.
+  expect(await check({ command: `cat ${HOME}/decisions/r.json; echo '{}' > ${HOME}/decisions/r.json` })).toBe('deny')
+  expect(await check({ command: `echo on > ${HOME}/panel/s` })).toBe('deny')
+  expect(await check({ command: `echo {} > ${HOME}/./decisions/r.json` })).toBe('deny')
+  // A file tool path with /./, // or .. in it, and a tool whose path field names a control file.
+  expect(await check({ file_path: `${HOME}/./decisions/r.json` })).toBe('deny')
+  expect(await check({ file_path: `${HOME}//panel/s` })).toBe('deny')
+  expect(await check({ file_path: `${HOME}/runs/../decisions/r.json` })).toBe('deny')
+  expect(await check({ notebook_path: `${HOME}/./panel/s` })).toBe('deny')
+  expect(await check({ path: `${HOME}/decisions/r.json` })).toBe('deny')
+
+  // Text that only names the folder, a read, and files beside the control folders stay allowed.
+  expect(await check({ command: 'git commit -m "docs: explain .claude-fleet/decisions and .claude-fleet/panel"' })).toBe('allow')
+  expect(await check({ command: `cat ${HOME}/decisions/r.json` })).toBe('allow')
+  expect(await check({ file_path: `${HOME}/sessions/s.json` })).toBe('allow')
+  expect(await check({ path: '/work/docs/fleet-board.md' })).toBe('allow')
+})
