@@ -26,6 +26,19 @@ The always-on rule is the short policy: [linux-cli-modern.md](../../rules/linux-
 - **Inside `kubectl exec … --` or a minimal image**: keep `grep` / `ls` when the container lacks `rg`.
 - **Keep classic tools**: `awk` / `sed` for numeric logic and portable one-liners, `head -1` on `curl -sI` smoke tests.
 
+## Short output
+
+Each line a command prints stays in the agent's context for the rest of the session. Ask for what you need:
+
+| Task | Prefer | Not |
+|------|--------|-----|
+| First or last lines | `… \| head -50`, `tail -50 FILE` | printing a whole log |
+| A file range | `sed -n '120,180p' FILE`, editor read with offset and limit | the whole file to see one function |
+| Search hits | `rg -n -m 5 PAT`, `rg -c PAT`, `rg -l PAT` | every match in a large tree |
+| GitHub CLI | `gh pr view N --json state,mergeable --jq .state`, `gh run view ID --log-failed \| tail -80` | full `gh … view` or `--log` |
+| Tests and linters | `pytest -q --tb=short`, `ruff check -q`, the project's check runner | verbose runners on a passing suite |
+| Long command output | redirect to a scratch file, then `rg`/`tail` it | re-running the command to see another part |
+
 Install: `sudo apt install ripgrep fd-find jq` (Debian/Ubuntu; `fd` from `fd-find`). Optional interactive tools: `bat`, `eza`, `dust`, `tldr`, `delta`.
 
 Flags, host-side examples, Fedora and macOS install, and the `command -v rg` fallback: [reference.md](reference.md).
