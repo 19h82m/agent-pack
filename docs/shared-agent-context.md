@@ -258,8 +258,8 @@ projects), git commit (null outside Git), a SHA-256 for each non-project-owned p
 pack's hash of each project-owned file. --upgrade --target compares lock (base), project (local) and the running pack
 (upstream) per file. Entries for skills generated from config/commands are ignored, because sync owns them. Per file the
 plan is: same, add, update, delete, kept (local-only change, old base retained) or conflict (both changed, or an
-unlocked local file in the way); project-owned files only get review, except that a project-owned file the pack added
-after the lock was written is added when the project has none. --preview prints this plan; apply refuses on conflicts
+unlocked local file in the way); project-owned files only get review, and only when the project has the file, except
+that a project-owned file the pack added after the lock was written is added when the project has none. --preview prints this plan; apply refuses on conflicts
 and rewrites the lock. Before any write, install and upgrade run the generator on an existing config/agent-pack.json
 (with AGENTS.md), and the lock must be version 1 (or unversioned) with SHA-256 values and only relative pack paths: no
 absolute or .. paths, nothing outside PACK_TREES/PACK_FILES, no project-owned entries. Every destination is refused if a

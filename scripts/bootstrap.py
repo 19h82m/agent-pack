@@ -358,7 +358,8 @@ def write_lock(source, target, kept=None, owned_base=None):
     load_lock (and a pack older than 0.97.0) that this lock is not from before the task workflow's removal.
 
     When owned_base is given (an upgrade), a project-owned file whose pack copy changed keeps its old base and is
-    recorded in pending_reviews until the project matches the pack copy or accepts it with --accept-review."""
+    recorded in pending_reviews until the project matches the pack copy or accepts it with --accept-review. A file the
+    project does not have (derived from another, or deleted) has nothing to merge and records the pack hash."""
     files = {rel: pack_hash(source, rel) for rel in pack_paths(source)
              if rel not in PROJECT_OWNED and local_hash(pack_destination(target, rel)) == pack_hash(source, rel)}
     files.update(kept or {})
@@ -366,7 +367,8 @@ def write_lock(source, target, kept=None, owned_base=None):
     for rel in PROJECT_OWNED:
         upstream = pack_hash(source, rel)
         old = None if owned_base is None else owned_base.get(rel)
-        if old is not None and upstream != old and local_hash(pack_destination(target, rel)) != upstream:
+        local = local_hash(pack_destination(target, rel))
+        if old is not None and upstream != old and local is not None and local != upstream:
             owned[rel] = old
             pending[rel] = upstream
         else:
@@ -445,8 +447,8 @@ def upgrade_plan(source, target):
             status = 'conflict'
         plan.append((status, rel))
     for rel, old in lock.get('project_owned', {}).items():
-        upstream = pack_hash(source, rel)
-        if upstream != old and node_hash(node(target, rel)) != upstream:
+        upstream, local = pack_hash(source, rel), node_hash(node(target, rel))
+        if upstream != old and local is not None and local != upstream:  # an absent file has nothing to merge
             plan.append(('review', rel))
     # A project-owned file new in the pack is copied when absent; one the lock knows was the project's to delete.
     for rel in PROJECT_OWNED:

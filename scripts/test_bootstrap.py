@@ -491,6 +491,33 @@ class ExistingProjectTests(unittest.TestCase):
         (self.project / 'config/cross-check.json').unlink()
         self.assertIn(('add', rel), bootstrap.upgrade_plan(self.source, self.project)[0])
 
+    def test_a_project_owned_file_the_project_lacks_gets_no_review(self):
+        # #46: a project that derives config/agents.json from config/cross-check.json has no such file, so a later
+        # pack change to it has nothing to merge.
+        self.run_bootstrap()
+        rel = 'config/agents.json'
+        lock = json.loads((self.project / bootstrap.LOCK).read_text())
+        del lock['project_owned'][rel]  # a lock from a pack before 0.98.0
+        self.write_lock(lock)
+        (self.project / rel).unlink()
+        self.run_upgrade()
+        self.assertFalse((self.project / rel).exists())
+        updated = json.loads((self.source / rel).read_text())
+        updated['changed_by_the_pack'] = True
+        (self.source / rel).write_text(json.dumps(updated, indent=2) + '\n')
+        self.assertNotIn(('review', rel), bootstrap.upgrade_plan(self.source, self.project)[0])
+        self.run_upgrade()
+        lock = json.loads((self.project / bootstrap.LOCK).read_text())
+        self.assertNotIn(rel, lock.get('pending_reviews', {}))
+        self.assertEqual(lock['project_owned'][rel], bootstrap.pack_hash(self.source, rel))
+        self.assertFalse((self.project / rel).exists())
+        # A lock that already records such a review (written before the fix) loses it on the next upgrade.
+        lock['pending_reviews'] = {rel: lock['project_owned'][rel]}
+        lock['project_owned'][rel] = '0' * 64
+        self.write_lock(lock)
+        self.run_upgrade()
+        self.assertNotIn('pending_reviews', json.loads((self.project / bootstrap.LOCK).read_text()))
+
     def test_upgrade_keeps_a_customised_parallel_settings_file_without_the_new_keys(self):
         self.run_bootstrap()
         rel = 'config/parallel.json'
