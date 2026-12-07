@@ -179,6 +179,35 @@ class QueueStateTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "cannot go from 'reviewing' to 'done'"):
                 queue_state.release_task(q, 'T-3', 'done')
 
+    def test_batched_low_findings_get_a_fixup_task_also_on_a_held_line(self):
+        # #49 item 2: record-review with only low findings ends the task, and a done or held task cannot be claimed.
+        with tempfile.TemporaryDirectory() as tmp:
+            q = self.make_queue(tmp, [
+                {'id': '1', 'line': 'held-x', 'held': True, 'writes': ['a.py']},
+                {'id': '2', 'line': 'held-x', 'held': True, 'writes': ['b.py']},
+                {'id': '3', 'line': 'clear', 'writes': ['c.py']},
+            ])
+            for task_id in ('1', '2'):
+                queue_state.claim_task(q, task_id)
+                self.assertEqual(queue_state.record_review(q, task_id, low=1)['status'], 'held')
+            self.assertEqual(queue_state.main(['add', '--file', str(q), '2b', '--for', '1,2', '--title', 'low']), 0)
+            added = queue_state._find(queue_state.read_queue(q), '2b')
+            self.assertEqual((added['status'], added['line'], added['held'], added['writes'], added['fixes']),
+                             ('fixup', 'held-x', True, ['a.py', 'b.py'], ['1', '2']))
+            queue_state.claim_task(q, '2b')
+            self.assertEqual(queue_state.record_review(q, '2b')['status'], 'held')
+            with self.assertRaisesRegex(ValueError, 'already exists'):
+                queue_state.add_fixup(q, '2b', ['1'])
+            with self.assertRaisesRegex(ValueError, 'share one line'):
+                queue_state.add_fixup(q, '4b', ['1', '3'])
+            with self.assertRaisesRegex(ValueError, 'unknown task id: 9'):
+                queue_state.add_fixup(q, '9b', ['9'])
+            queue_state.claim_task(q, '3')
+            queue_state.release_task(q, '3', 'done')
+            self.assertEqual(queue_state.add_fixup(q, '3b', ['3'], writes=['c_test.py'])['writes'], ['c_test.py'])
+            self.assertFalse(queue_state._find(queue_state.read_queue(q), '3b')['held'])
+
+
 
 if __name__ == '__main__':
     unittest.main()

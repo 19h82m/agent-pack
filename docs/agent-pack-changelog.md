@@ -8,6 +8,8 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 - `cross_check.py pending` (`/ap-cross-check --pending`, #20): lists, read-only, this project's cross-check runs that ended without `final-result.md` (run name, start time, last finished round, state), so they are not forgotten; a run whose process still lives is left out, and a run folder whose `status.json` cannot be read is named on its own line instead of hiding the other runs.
 
+- `queue_state.py add` (#49): adds a fixup task with its own ID (`2b`) on the line of the tasks it fixes (`--for 1,2`), with their write sets unless `--write` names others, so the batched low findings at the end of a line can run; before, `record-review` with only low findings moved the task to `done` or `held`, which `claim` refuses, and no command added a task. On a held line the fixup ends held.
+
 ### Changed
 
 - Shared commands load less text per run (#40): parts used only in one case moved, word for word, to reference files the command reads when that case applies. `/ap-cross-check` manual mode to `ap-cross-check/manual.md` (8.7 KB to 6.5 KB per run); `/ap-parallel` normal and high review steps to `ap-parallel/review.md` and the queue state paragraph to `ap-parallel/queue.md` (15.6 KB to 13.6 KB); `/ap-handoff` step 5, data in a shared environment, to `ap-handoff/data.md` (8.7 KB to 7.8 KB). No rule changed; bootstrap copies the new files with `config/commands/`.

@@ -238,6 +238,37 @@ def claim_task(path: Path, task_id: str, line: str | None = None) -> dict:
         return task
 
 
+def add_fixup(path: Path, task_id: str, fixes: list[str], title: str = '', writes: list[str] | None = None) -> dict:
+    """Add a fixup task (status fixup) on the line of the tasks it fixes, such as the batched low findings at the
+    end of a line. It holds the line until it is claimed and reviewed, and ends held on a held line."""
+    with locked_queue(path):
+        data = read_queue(path)
+        if any(t['id'] == task_id for t in data.get('tasks', [])):
+            raise ValueError(f'task id {task_id} already exists')
+        if not fixes:
+            raise ValueError('a fixup task needs the tasks it fixes (--for)')
+        fixed = [_find(data, ref) for ref in fixes]
+        lines = {t.get('line', '') for t in fixed}
+        if len(lines) != 1 or '' in lines:
+            raise ValueError(f"the tasks a fixup fixes must share one line, not {', '.join(sorted(lines)) or 'none'}")
+        task = {
+            'id': task_id,
+            'line': lines.pop(),
+            'title': title,
+            'status': 'fixup',
+            'held': any(t.get('held') for t in fixed),
+            'needs': [],
+            'writes': list(writes) if writes else list(dict.fromkeys(w for t in fixed for w in t.get('writes', []))),
+            'waits_for': None,
+            'reviews': [],
+            'note': '',
+            'fixes': [t['id'] for t in fixed],
+        }
+        data['tasks'].append(task)
+        write_queue(path, data)
+        return task
+
+
 def record_review(path: Path, task_id: str, blocking: int = 0, fix_before_deploy: int = 0, low: int = 0, note: str = '') -> dict:
     with locked_queue(path):
         data = read_queue(path)
@@ -312,6 +343,14 @@ def main(argv: list[str] | None = None) -> int:
     p_claim.add_argument('task')
     p_claim.add_argument('--line')
 
+    p_add = sub.add_parser('add', help='add a fixup task on the line of the tasks it fixes')
+    p_add.add_argument('--file', type=Path, required=True)
+    p_add.add_argument('task')
+    p_add.add_argument('--for', dest='fixes', required=True, help='comma-separated IDs of the tasks it fixes')
+    p_add.add_argument('--title', default='')
+    p_add.add_argument('--write', action='append', dest='writes',
+                       help='a write-set entry (repeatable); default: the write sets of the fixed tasks')
+
     p_rev = sub.add_parser('record-review', help='record review findings and route to fixup or done/held')
     p_rev.add_argument('--file', type=Path, required=True)
     p_rev.add_argument('task')
@@ -344,6 +383,10 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == 'claim':
             task = claim_task(args.file, args.task, args.line)
             print(f"claimed {task['id']} ({task['status']})")
+        elif args.command == 'add':
+            fixes = [ref.strip() for ref in args.fixes.split(',') if ref.strip()]
+            task = add_fixup(args.file, args.task, fixes, args.title, args.writes)
+            print(f"added {task['id']} ({task['status']}) on line {task['line']}")
         elif args.command == 'record-review':
             task = record_review(args.file, args.task, args.blocking, args.fix_before_deploy, args.low, args.note)
             print(f"reviewed {task['id']} -> {task['status']}")
