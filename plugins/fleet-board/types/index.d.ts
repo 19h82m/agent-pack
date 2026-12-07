@@ -71,6 +71,8 @@ export type Worker = {
   panelMode: boolean
   // The hook's wait for the current request ended without a decision: the session asks in its own dialog.
   panelTimedOut: boolean
+  // When the hook's wait for the current request ends (epoch ms); null when no hook waits on it from the panel.
+  heldUntil: number | null
   failure: Failure | null
   subagents: Subagent[]
   // The session's process and its start time (field 22 of /proc/PID/stat) where Claude Code's record or

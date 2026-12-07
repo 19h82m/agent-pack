@@ -78,6 +78,7 @@ class StateTests(Base):
         self.assertEqual(state['request']['action'], 'Bash: uv add python-dateutil')
         self.assertEqual(state['request']['why'], 'date parsing')
         self.assertFalse(state['panel_mode'])
+        self.assertNotIn('held_until', state['request'])
 
     def test_a_question_keeps_its_text_and_options(self):
         self.run_hook(hook_event_name='PreToolUse', tool_name='AskUserQuestion', tool_input={'questions': [
@@ -300,7 +301,8 @@ class PanelTests(Base):
                 self.assertIsNone(answer)
                 state = self.state()
                 self.assertEqual(state['status'], 'waiting')
-                self.assertEqual(state['panel_timeout'], state['request']['id'])
+                # Never held: the panel refuses it and says to decide in the session.
+                self.assertNotIn('held_until', state['request'])
 
     def test_the_wait_is_bounded_by_the_hook_timeout(self):
         self.assertEqual((fleet_state.DEFAULT_WAIT, fleet_state.MAX_WAIT), (300, 330))
@@ -380,18 +382,68 @@ class PanelTests(Base):
             with self.subTest(first=first), patch.object(fleet_state, 'panel_mode', side_effect=[first, second]):
                 request = fleet_state.record({'session_id': 's1', 'cwd': '/work/myapp',
                                               'hook_event_name': 'PermissionRequest', 'tool_name': 'Bash',
-                                              'tool_input': {'command': 'x'}})
+                                              'tool_input': {'command': 'x'}}, 2)
                 self.assertEqual(request is not None, self.state()['panel_mode'])
+                self.assertEqual('held_until' in self.state()['request'], first)
 
     def test_an_older_requests_timeout_never_hides_the_current_ones(self):
         event = {'session_id': 's1', 'cwd': '/work/myapp', 'hook_event_name': 'PermissionRequest',
                  'tool_name': 'Bash', 'tool_input': {'command': 'x'}}
-        first = fleet_state.record(event)
-        second = fleet_state.record(event)
+        first = fleet_state.record(event, 2)
+        second = fleet_state.record(event, 2)
         fleet_state.settle(event, second, None)
         fleet_state.settle(event, first, None)
         self.assertEqual(self.state()['request']['id'], second['id'])
         self.assertEqual(self.state()['panel_timeout'], second['id'])
+
+    def test_only_a_request_the_hook_waits_on_is_held_and_only_until_its_wait_ends(self):
+        os.environ['FLEET_WAIT_SECONDS'] = '2'
+        seen = []
+        before = time.time() * 1000
+        with patch.object(fleet_state, 'decision', lambda _id, deadline: seen.append(self.state()['request'])):
+            self.run_hook(hook_event_name='PermissionRequest', tool_name='Bash', tool_input={'command': 'x'})
+        after = time.time() * 1000
+        self.assertGreaterEqual(seen[0]['held_until'], before + 2000 - 1)
+        self.assertLessEqual(seen[0]['held_until'], after + 2000)
+        # Outside panel mode the same request is recorded but not held.
+        (self.home / 'panel' / 's1').write_text('off')
+        self.run_hook(hook_event_name='PermissionRequest', tool_name='Bash', tool_input={'command': 'x'})
+        self.assertNotIn('held_until', self.state()['request'])
+
+    def test_a_later_event_never_changes_whether_a_request_is_held(self):
+        event = {'hook_event_name': 'PermissionRequest', 'tool_name': 'Bash', 'tool_input': {'command': 'x'}}
+        notification = {'hook_event_name': 'Notification', 'notification_type': 'permission_prompt', 'message': 'x'}
+        # Asked in the dialog, then the switch goes on: a Notification keeps the request, still not held.
+        (self.home / 'panel' / 's1').write_text('off')
+        self.run_hook(**event)
+        asked = self.state()['request']
+        (self.home / 'panel' / 's1').write_text('on')
+        self.run_hook(**notification)
+        self.assertTrue(self.state()['panel_mode'])
+        self.assertEqual(self.state()['request'], asked)
+        self.assertNotIn('held_until', self.state()['request'])
+        # Held, then the switch goes off: the hold stays as the hook wrote it.
+        with patch.object(fleet_state, 'decision', lambda _id, deadline: None):
+            self.run_hook(**event)
+        held = self.state()['request']['held_until']
+        (self.home / 'panel' / 's1').write_text('off')
+        self.run_hook(**notification)
+        self.assertFalse(self.state()['panel_mode'])
+        self.assertEqual(self.state()['request']['held_until'], held)
+
+    def test_an_invalid_wait_value_holds_nothing_and_says_why(self):
+        for value in ('soon', '-5', 'nan'):
+            with self.subTest(value=value):
+                os.environ['FLEET_WAIT_SECONDS'] = value
+                errors = io.StringIO()
+                with patch('sys.stderr', errors):
+                    answer = self.run_hook(hook_event_name='PermissionRequest', tool_name='Bash',
+                                           tool_input={'command': 'x'})
+                self.assertIsNone(answer)
+                state = self.state()
+                self.assertEqual(state['status'], 'waiting')
+                self.assertNotIn('held_until', state['request'])
+                self.assertIn('FLEET_WAIT_SECONDS', errors.getvalue())
 
     def test_a_decision_without_the_panel_marker_is_ignored(self):
         # The marker tells a stray file from the panel's; any same-user process can still write it (docs: Boundary).

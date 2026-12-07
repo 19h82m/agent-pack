@@ -361,6 +361,7 @@ const fromSession = (
   const isRecordNewer = (recorded === 'busy' || recorded === 'idle') && (kind !== 'background' || ['busy', 'idle'].includes(listed))
   const live = isRecordNewer ? recorded : listed
   let request = toRequest(state?.request)
+  const heldUntil = ((state?.request ?? {}) as Raw).held_until
   const hookStatus = text(state?.status)
   const failure = hookStatus === 'error' ? toFailure(state?.failure) : null
   let status: WorkerStatus = live === 'busy' || live === 'working' || live === 'running' ? 'running' : 'idle'
@@ -424,6 +425,8 @@ const fromSession = (
     panelMode: state?.panel_mode === true,
     // fleet_state.py's settle() records the request whose wait ended without a decision.
     panelTimedOut: Boolean(request?.id) && text(state?.panel_timeout) === request?.id,
+    // Set by the hook only on a request it waits on (fleet_state.py record()): when its wait ends.
+    heldUntil: typeof heldUntil === 'number' ? heldUntil : null,
     failure: status === 'failed' ? failure : null,
     subagents,
     pid: pidOf(record?.pid) ?? pidOf(agent.pid),
@@ -485,6 +488,7 @@ const fromRun = (run: Raw, now: number, processAlive = true): Worker | null => {
     hasHooks: false,
     panelMode: false,
     panelTimedOut: false,
+    heldUntil: null,
     failure: null,
     subagents: [],
     pid,
@@ -938,8 +942,9 @@ const asText = (
         : request.kind === 'question'
           ? s.answerCmd(request.id ?? '')
           : ''
-    if (worker.panelMode && request.id && command && !decided) lines.push(`  ${s.requestCmd(request.id, command)}`)
-    if (!worker.panelMode && command) {
+    const isHeld = isHeldNow(worker, now)
+    if (isHeld && request.id && command && !decided) lines.push(`  ${s.requestCmd(request.id, command)}`)
+    if (!isHeld && command) {
       lines.push(`  ${s.decideInSessionText(worker.kind === 'background' ? worker.ref : '')}`)
     }
   }
@@ -1652,39 +1657,56 @@ const collisionBand = (count: number) => S().collisionBand(count)
 
 type Decision = { kind: string; text?: string; category?: Category }
 
+// The requests whose claimed decision is being written by this mod, to tell such a claim from a written one.
+const writing = new Set<string>()
+
 // The person's decision for a request, for the hook that waits on it, and a line in the panel's history. Every path
 // (card buttons, keys, slash commands) comes here, and nothing is written unless a hook may still wait on the request
-// (notWaited); the request is claimed in `sent` before the write, so a second decision for it is refused. Returns why
-// nothing was written, or '' once it was.
-async function decide($: EngineInterface, worker: Worker, decision: Decision): Promise<Refusal | ''> {
+// (notWaited); the request is claimed in `sent` before the write, so a second decision for it is refused, and only the
+// write itself can fail after the claim (it then gives the claim back). Returns why nothing was written, '' once it
+// was, or 'noHistory' once it was but its history line could not be written.
+async function decide($: EngineInterface, worker: Worker, decision: Decision): Promise<Refusal | '' | 'noHistory'> {
   const id = worker.request?.id
   if (!id) return 'changed'
-  const why = await notWaited($, worker)
+  const { why, now } = await notWaited($, worker)
   if (why) return why
+  const dir = await home($)
+  const row = { id, by: 'fleet-board', ts: new Date(now).toISOString(), session: worker.id, name: worker.name, ...decision }
   let isClaimed = false
   await update($, sent, all => {
     isClaimed = !all[id]
+    if (isClaimed) writing.add(id)
     return isClaimed ? { ...all, [id]: decision.kind } : all
   })
-  if (!isClaimed) return 'decided'
-  const dir = await home($)
-  const ts = new Date(await $.clock.now()).toISOString()
-  const row = { id, by: 'fleet-board', ts, session: worker.id, name: worker.name, ...decision }
+  if (!isClaimed) return writing.has(id) ? 'pending' : 'decided'
   try {
     await $.fs.write(`${dir}/decisions/${id}.json`, JSON.stringify(row))
   } catch (error) {
-    await update($, sent, ({ [id]: _, ...rest }) => rest)
+    await update($, sent, ({ [id]: _, ...rest }) => {
+      writing.delete(id)
+      return rest
+    })
     throw error
   }
-  const history = `${dir}/history.jsonl`
-  const before = (await $.fs.exists(history)) ? await $.fs.read(history) : ''
-  const action = worker.request?.action || worker.request?.questions[0]?.question || ''
-  await $.fs.write(history, `${before}${JSON.stringify({ ...row, action })}\n`)
+  writing.delete(id)
+  // The decision is written and stays claimed; a missing history line only adds a warning.
+  let isHistoryMissing = false
+  try {
+    const history = `${dir}/history.jsonl`
+    const before = (await $.fs.exists(history)) ? await $.fs.read(history) : ''
+    const action = worker.request?.action || worker.request?.questions[0]?.question || ''
+    await $.fs.write(history, `${before}${JSON.stringify({ ...row, action })}\n`)
+  } catch {
+    isHistoryMissing = true
+  }
   const label = S().sentLabel[decision.kind] ?? decision.kind
-  $.ui.toast(`${worker.name} · ${label}${decision.text ? `: ${decision.text}` : ''}`)
+  $.ui.toast(`${worker.name} · ${label}${decision.text ? `: ${decision.text}` : ''}${historyNote(isHistoryMissing)}`)
 
-  return ''
+  return isHistoryMissing ? 'noHistory' : ''
 }
+
+// The warning a written decision carries when its history line is missing.
+const historyNote = (isMissing: boolean) => (isMissing ? ` ${S().historyMissing}` : '')
 
 async function setPanelMode($: EngineInterface, worker: Worker, isOn: boolean) {
   const dir = await home($)
@@ -1796,36 +1818,45 @@ async function findRequest($: EngineInterface, id: string) {
   return state.workers.find(one => one.request?.id === id)
 }
 
-// Why decide() wrote nothing: the session no longer shows the request, is not in panel mode, its hook's wait timed
-// out, or a decision for the request was already written.
-type Refusal = 'changed' | 'mode' | 'timeout' | 'decided'
+// Why decide() wrote nothing: the session no longer shows the request, its hook's wait timed out, its hook never
+// waited on it (not in panel mode when it was asked, no Fleet pane open, an invalid FLEET_WAIT_SECONDS), or a decision
+// for the request is being written or was written.
+type Refusal = 'changed' | 'timeout' | 'mode' | 'pending' | 'decided'
 
-// Why no hook waits for a decision on a worker's request ('' when one may), from the session's state as the hook left
-// it now, not as the board's last refresh saw it: the hook may have recorded a timeout (fleet_state.py settle()) or a
-// new request since.
-async function notWaited($: EngineInterface, worker: Worker): Promise<Refusal | ''> {
+// Whether a hook still waits on the worker's request, as the board's last refresh saw it.
+const isHeldNow = (worker: Worker, now: number) => !worker.panelTimedOut && worker.heldUntil !== null && worker.heldUntil > now
+
+// Why no hook waits for a decision on a worker's request ('' when one may), and the time of the check, from the
+// session's state as the hook left it now, not as the board's last refresh saw it: the hook may have recorded a timeout
+// (fleet_state.py settle()) or a new request since. Only a request the hook holds carries `held_until`, and the hold
+// ends then even when the hook could not record its timeout.
+async function notWaited($: EngineInterface, worker: Worker): Promise<{ why: Refusal | ''; now: number }> {
+  const now = await $.clock.now()
   const id = worker.request?.id ?? ''
   let state: Raw = {}
   try {
-    state = JSON.parse(await $.fs.read(`${await home($)}/sessions/${worker.id}.json`)) as Raw
+    const parsed: unknown = JSON.parse(await $.fs.read(`${await home($)}/sessions/${worker.id}.json`))
+    if (parsed && typeof parsed === 'object') state = parsed as Raw
   } catch {
     // A state file gone or half written: the request cannot be confirmed, so nothing is written.
   }
   const request = state.request as Raw | null | undefined
-  if (!id || text(request?.id) !== id) return 'changed'
-  if (state.panel_mode !== true) return 'mode'
-  if (text(state.panel_timeout) === id) return 'timeout'
+  const heldUntil = request?.held_until
+  if (!id || text(request?.id) !== id) return { why: 'changed', now }
+  if (text(state.panel_timeout) === id || (typeof heldUntil === 'number' && heldUntil <= now)) return { why: 'timeout', now }
+  if (typeof heldUntil !== 'number') return { why: 'mode', now }
 
-  return ''
+  return { why: '', now }
 }
 
 // What a slash command says when decide() wrote nothing.
 const refusalText = (why: Refusal, worker: Worker) => {
   const id = worker.request?.id ?? ''
-  if (why === 'mode') return `${worker.name} is not in panel mode: decide in the session. Nothing was written.`
+  if (why === 'mode') return `${worker.name} did not hand request ${id} to the panel: decide in the session. Nothing was written.`
   if (why === 'timeout') {
     return `The panel's wait for request ${id} timed out: ${worker.name} asks in its own dialog. Nothing was written.`
   }
+  if (why === 'pending') return `A decision for request ${id} is being written; nothing new was written.`
   if (why === 'decided') return `A decision for request ${id} was already written; nothing new was written.`
 
   return `Request ${id} of ${worker.name} is no longer open. Nothing was written.`
@@ -1833,7 +1864,13 @@ const refusalText = (why: Refusal, worker: Worker) => {
 
 // The toast for a button or key whose decision decide() did not write.
 const refusalToast = (why: Refusal, worker: Worker) =>
-  why === 'timeout' ? S().toastTimedOut(worker.name) : why === 'mode' ? S().toastNotPanelMode(worker.name) : S().toastRequestChanged
+  why === 'timeout'
+    ? S().toastTimedOut(worker.name)
+    : why === 'mode'
+      ? S().toastNotHeld(worker.name)
+      : why === 'pending'
+        ? S().toastBeingWritten(worker.name)
+        : S().toastRequestChanged
 
 // The panel's control files, which the hook takes as the person's decision. Text that only names the folder (a
 // commit message, a doc) is not a write; a file tool's path, or a shell command that names a control file after a
@@ -2017,9 +2054,9 @@ export const register: Register = (on, options) => {
     }
     const category = (await read($, categories))[id] ?? 'task'
     const why = await decide($, worker, { kind: 'answer', text: reply.trim(), category })
-    if (why) return shown(refusalText(why, worker))
+    if (why && why !== 'noHistory') return shown(refusalText(why, worker))
 
-    return shown(`Answer for ${worker.name} written; its hook takes it while it waits.`)
+    return shown(`Answer for ${worker.name} written; its hook takes it while it waits.${historyNote(why === 'noHistory')}`)
   })
 
   on('command.run', { command: 'fleet-deny' }, async ($, e) => {
@@ -2031,12 +2068,12 @@ export const register: Register = (on, options) => {
     }
     const reason = rest.trim()
     const why = await decide($, worker, { kind: 'deny', text: reason || undefined })
-    if (why) return shown(refusalText(why, worker))
+    if (why && why !== 'noHistory') return shown(refusalText(why, worker))
 
     return shown(
-      reason
+      (reason
         ? `${worker.name}: denial with instruction written; its hook takes it while it waits.`
-        : `${worker.name}: denial written; its hook takes it while it waits.`,
+        : `${worker.name}: denial written; its hook takes it while it waits.`) + historyNote(why === 'noHistory'),
     )
   })
 
@@ -2083,7 +2120,7 @@ export const register: Register = (on, options) => {
     // A button or key whose decision is not written says why in a toast.
     const send = async (worker: Worker, decision: Decision) => {
       const why = await decide($, worker, decision)
-      if (why) $.ui.toast(refusalToast(why, worker))
+      if (why && why !== 'noHistory') $.ui.toast(refusalToast(why, worker))
     }
     const confirm = async (requestId: string, kind: 'approve' | 'deny') => {
       await update($, confirming, () => null)
@@ -2103,8 +2140,8 @@ export const register: Register = (on, options) => {
       const request = worker.request
       const requestId = request?.id ?? ''
       const decided = requestId ? done[requestId] : undefined
-      const canDecide =
-        worker.panelMode && !worker.panelTimedOut && Boolean(requestId) && !decided && request?.kind !== 'plan'
+      const isHeld = isHeldNow(worker, now)
+      const canDecide = isHeld && Boolean(requestId) && !decided && request?.kind !== 'plan'
       const category = chosen[requestId] ?? 'task'
       const single = request?.kind === 'question' && request.questions.length === 1 ? request.questions[0] : undefined
       const meta = [AGENT[worker.agent] ?? worker.agent, s.kind[worker.kind], worker.isSelf ? s.thisSession : '']
@@ -2195,7 +2232,7 @@ export const register: Register = (on, options) => {
           {request?.kind === 'blocked' && <Text color="warning">{s.blockedWaitingPane(worker.ref)}</Text>}
           {worker.status === 'lost' && lostLines(worker.ref).map(line => <Text color="warning">{line}</Text>)}
           {decided && <Text color="success">{s.sentPrefix(s.sentLabel[decided] ?? decided)}</Text>}
-          {request && !['plan', 'blocked', 'input'].includes(request.kind) && !worker.panelMode && (
+          {request && !['plan', 'blocked', 'input'].includes(request.kind) && !isHeld && (
             <Text dimColor>{s.decideInSessionPane(isBackground ? worker.ref : '')}</Text>
           )}
 
