@@ -31,7 +31,8 @@ TRANSITIONS = {
     'running': {'done', 'held', 'fixup', REVIEWING, 'needs_decision', 'blocked', 'failed', 'queued'},
     REVIEWING: {'needs_decision', 'failed'},
     'fixup': {'done', 'held', 'needs_decision', 'blocked', 'failed', 'queued'},
-    'needs_decision': {'queued', 'running', 'blocked', 'external', 'skipped', 'failed', 'closed'},
+    # -> reviewing only for a task whose review was stopped for a decision (release_task checks it).
+    'needs_decision': {'queued', 'running', REVIEWING, 'blocked', 'external', 'skipped', 'failed', 'closed'},
     'blocked': {'queued', 'needs_decision', 'skipped', 'failed', 'closed'},
     'external': {'queued', 'needs_decision', 'skipped', 'failed', 'closed'},
     'failed': {'queued', 'skipped', 'closed'},
@@ -179,7 +180,9 @@ def _blockers(data: dict, task: dict, limit: int, taken_lines=None, taken_writes
     """Why a queued or fixup task cannot run now; empty when it can."""
     tasks = data.get('tasks', [])
     by_id = {t['id']: t for t in tasks}
-    others = [t for t in tasks if t['status'] in ACTIVE_STATES and t['id'] != task['id']]
+    # Pending fixups of one line wait for each other only once one of them runs; else two would block for good.
+    others = [t for t in tasks if t['status'] in ACTIVE_STATES and t['id'] != task['id'] and not (
+        task['status'] == 'fixup' and t['status'] == 'fixup' and t.get('line') == task.get('line'))]
     lines = {t['line'] for t in others if t.get('line')} | set(taken_lines or ())
     # A slot is a line: a fixup waiting on a line whose next task runs takes no second slot.
     slots = {t.get('line') or f"#{t['id']}" for t in others} | set(taken_lines or ())
@@ -300,6 +303,10 @@ def release_task(path: Path, task_id: str, status: str, note: str = '') -> dict:
             raise ValueError(f"unknown status '{status}' (one of {', '.join(TRANSITIONS)})")
         if status not in TRANSITIONS.get(task['status'], set()):
             raise ValueError(f"task {task_id} cannot go from '{task['status']}' to '{status}'")
+        if status == REVIEWING and task['status'] == 'needs_decision' and not task.get('committed'):
+            raise ValueError(f"task {task_id} has no commit under review (it was not '{REVIEWING}')")
+        if status == REVIEWING:
+            task['committed'] = True
         task['status'] = status
         if note:
             task['note'] = note
