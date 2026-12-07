@@ -1402,7 +1402,7 @@ def pending(repo, config):
             continue
         try:
             status = read_status(folder)
-        except (OSError, ValueError) as error:
+        except (OSError, ValueError, RecursionError) as error:  # RecursionError: JSON nested too deep to decode
             found.append({'run': folder.name, 'unreadable': str(error) or type(error).__name__})
             continue
         if not isinstance(status, dict) or not all(isinstance(status.get(key), str) for key in ('run', 'status')):
@@ -1413,6 +1413,11 @@ def pending(repo, config):
 
 
 def pending_line(status):
+    """One line for a run of pending(); a lone surrogate from the JSON is escaped, as strict UTF-8 cannot print it."""
+    return pending_text(status).encode('utf-8', 'backslashreplace').decode()
+
+
+def pending_text(status):
     if 'unreadable' in status:
         return f"{status['run']}: status.json unreadable ({status['unreadable']})"
     last = status.get('completed_round')

@@ -871,6 +871,26 @@ class StatusTests(CrossCheckTestCase):
         self.assertTrue(all('status.json unreadable (' in line for line in lines[:4]), lines)
         self.assertEqual(lines[4], '2026-12-05-1000-bare: started unknown, last finished round none of unknown, failed')
 
+    def test_pending_survives_crafted_json(self):
+        reports = cc.reports_dir(self.repo, self.config)
+        crafted = {'2026-12-01-1000-deep': '[' * 100000 + ']' * 100000,
+                   '2026-12-02-1000-surrogate': '{"run": "a\\ud800b", "status": "failed"}'}
+        for run, text in crafted.items():
+            (reports / run).mkdir(parents=True)
+            (reports / run / 'status.json').write_text(text)
+        cc.write_status(reports / '2026-12-03-1000-ok', {'run': '2026-12-03-1000-ok', 'status': 'failed'})
+        out = io.BytesIO()
+        stdout = io.TextIOWrapper(out, encoding='utf-8', errors='strict')
+        with patch.object(cc, 'ROOT', self.repo), patch.object(cc, 'load_config', lambda *a, **k: self.config), \
+                patch.object(sys, 'stdout', stdout):
+            self.assertEqual(cc.main(['pending']), 0)
+            stdout.flush()
+        lines = out.getvalue().decode().splitlines()
+        self.assertEqual(len(lines), 3, lines)
+        self.assertTrue(lines[0].startswith('2026-12-01-1000-deep: status.json unreadable ('), lines[0])
+        self.assertTrue(lines[1].startswith('a\\ud800b: started unknown'), lines[1])
+        self.assertTrue(lines[2].startswith('2026-12-03-1000-ok: '), lines[2])
+
     def test_pending_without_runs(self):
         self.assertEqual(cc.pending(self.repo, self.config), [])
 
