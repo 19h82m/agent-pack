@@ -84,7 +84,7 @@ test('the panel shows real sessions and runs and sends decisions for sessions in
   const filled: string[] = []
   const ran: string[][] = []
   let isPlaced = true
-  on('env.get', (_$, e) => ({ value: e.name === 'HOME' ? '/home/me' : undefined }))
+  on('env.get', (_$, e) => ({ value: ({ HOME: '/home/me', FLEET_LANG: 'bg' } as Record<string, string | undefined>)[e.name] }))
   on('process.run', (_, e) => {
     ran.push([...e.argv])
     const stdout = e.argv[1] === 'agents' ? JSON.stringify(AGENTS) : ''
@@ -337,7 +337,7 @@ test('the text panel gives each request its id and ready command, or says to dec
       request: { id: 'req-a2', kind: 'approval', action: 'Bash: rm -rf build', why: 'clean build' },
     }),
   }
-  on('env.get', (_$, e) => ({ value: e.name === 'HOME' ? '/home/me' : undefined }))
+  on('env.get', (_$, e) => ({ value: ({ HOME: '/home/me', FLEET_LANG: 'bg' } as Record<string, string | undefined>)[e.name] }))
   on('process.run', (_, e) => {
     const stdout = e.argv[1] === 'agents' ? JSON.stringify(agents) : ''
 
@@ -378,7 +378,7 @@ test('background sessions: the CLI gets the short id, and one started before the
     { kind: 'background', id: 'b02dd292', sessionId: 'b02dd292-5254-468e-93a5-11223c2fc5fb', name: 'old-bg', cwd: '/work/myapp', state: 'blocked', startedAt: BOOT - 22 * 86_400_000 },
   ]
   const ran: string[] = []
-  const env: Record<string, string> = { HOME: '/home/me', CLAUDE_CONFIG_DIR: '/home/me/.config/claude', TERM_PROGRAM: 'ghostty' }
+  const env: Record<string, string> = { HOME: '/home/me', CLAUDE_CONFIG_DIR: '/home/me/.config/claude', TERM_PROGRAM: 'ghostty', FLEET_LANG: 'bg' }
   on('env.get', (_$, e) => ({ value: env[e.name] }))
   const copied: string[] = []
   on('ui.copy', (_, e) => {
