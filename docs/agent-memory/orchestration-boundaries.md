@@ -12,6 +12,7 @@ Paths: `config/commands/ap-parallel.md`, `config/commands/ap-parallel/**`, `scri
 - 2026-12-06: User accepted the three proposals below after the 0.99.0 release; checked against main @ b646a2c (ap-parallel.md 14.8 KB plus ap-parallel/queue.md 26 KB, register.tsx 2384 lines, cross_check.py 1494 lines).
 - 2026-12-07: Checked after the review tiers of /ap-parallel and its queue mode, cross-check session reuse and `check --review`: judgment (tiers, routing) stays in the command text, deterministic checks in `scripts/cross_check.py`; no runtime added and the first role unchanged. cross_check.py grew to 1708 lines without a split; the decisions still hold.
 - 2026-12-07: Checked after #49 (branch fix/queue-state-49) and the queue-42 changes to cross_check.py (`pending`) and register.tsx (`off` over FLEET_APPROVALS): the queue_state gaps the first real queue run showed moved into the script (`reviewing`, `add`, held lines as a whole), as the first decision foresees; judgment stays in queue.md; no runtime added; register.tsx and cross_check.py were not split, as neither change was substantial. The decisions still hold.
+- 2026-12-07: Checked after #53 (branch queue-42b/clear): `ap-parallel/queue.md` documents `push: pr`, which `queue_state.py` already accepted; the publication rule (a done line, push first, then the PR) is judgment in the command text, no script or runtime was added and merging stays with the user. The decisions still hold.
 
 ## Decisions (why)
 

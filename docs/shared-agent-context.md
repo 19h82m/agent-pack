@@ -507,8 +507,9 @@ that does not need them: with `autostart` (`clear-and-held` by default; `clear` 
 before every new line, fixup or task whose wait ended) the next task of a line starts at once, and with `fill_slots` a
 free slot (up to `max_lines`, default 6) gets a new line for a task whose needs are met and whose write set and shared
 resources overlap no running line; each start is one line of output. Never started automatically: BLOCKED and EXTERNAL
-tasks, anything that needs a push, merge or pull request, a write on a shared environment such as staging, anything on
-production, a task overlapping a running line. With `review_routing` the reviewer's blocking and fix-before-deploy
+tasks, anything that needs a push, merge or pull request (except the clear line's pushes that `push` allows and, with
+`push: pr`, its pull request), a write on a shared environment such as staging, anything on production, a task
+overlapping a running line. With `review_routing` the reviewer's blocking and fix-before-deploy
 findings become the next fixup task of the line, its low findings one fixup at the end of the line, and findings that
 need a decision end-of-run questions. `prechecks` are read-only checks of a few seconds (an agent or a command,
 `timeout_seconds` default 60) that run right after a task's commit when the commit's files match their `paths` or the
@@ -526,12 +527,16 @@ review and precheck reports, end page) lives in the run folder `~/.claude-fleet/
 `run_progress.py clean`, which removes the folders of runs finished more than `keep_days_done` (7) days ago and of
 unfinished runs idle more than `keep_days_stale` (30) days, never a run being written or changed in the last day, and
 `finish` prints the folder and when it will be removed. The run ends with one page (`end.md` in the run folder): commits
-per line, review and precheck results, test resources per line, what started automatically, compare links, held branches
-with their cross-check lines, waiting tasks and every question. Settings are in `config/parallel.json` (project-owned,
-copied from `templates/parallel.json` when absent; without it, or without a key, the defaults apply, so an older project
-file keeps working and an upgrade marks it REVIEW): `risky` (`paths` globs and `keywords`), `max_lines`, `autostart`,
-`fill_slots`, `review_each_task`, `review_routing`, `push` (`hold`, or `backup` to push the clear branch as a backup;
-held branches never), `pr_base`, `worktrees_dir`, `test_lock` (a command prefix only for the test commands that use the
+per line, review and precheck results, test resources per line, what started automatically, compare or pull request
+links, held branches with their cross-check lines, waiting tasks and every question. Settings are in
+`config/parallel.json` (project-owned, copied from `templates/parallel.json` when absent; without it, or without a key,
+the defaults apply, so an older project file keeps working and an upgrade marks it REVIEW): `risky` (`paths` globs and `keywords`), `max_lines`, `autostart`,
+`fill_slots`, `review_each_task`, `review_routing`, `push` (`hold`; `backup` to push the clear branch as a backup;
+`pr` to push it once its line is done, every task `done`, every review and fixup finished and every precheck GO,
+checked when the line's last event ends, and only after a successful push open its pull request to `pr_base`, which
+only the user merges; a BLOCKED precheck, an open question or a line that only ended for teardown publishes nothing,
+and the end page says why; a failed push gives the reason, the local branch and its SHA and no compare link; the compare link is given only
+for a pushed branch whose pull request creation failed or is not supported, with the reason; held branches never), `pr_base`, `worktrees_dir`, `test_lock` (a command prefix only for the test commands that use the
 shared database, port or service, never for tests on a line's own, a disposable or no shared resource; always with an
 acquire timeout on a path every worktree shares, such as `flock -w 600 -E 75 "$(git rev-parse
 --git-common-dir)/<project>-tests.lock"`, so an agent whose lock stays busy for 10 minutes reports BLOCKED, "lock busy
