@@ -1391,18 +1391,34 @@ def find_run(repo, config, run=None):
 
 def pending(repo, config):
     """The statuses of this project's runs that ended without final-result.md, oldest first: a run whose process still
-    lives is not over yet; one whose process died while it ran (still 'running' in status.json) is."""
+    lives is not over yet; one whose process died while it ran (still 'running' or 'starting' in status.json) is.
+    A status.json that cannot be read stands as {'run': FOLDER, 'unreadable': REASON}, so it hides no other run."""
     reports = reports_dir(repo, config)
     folders = sorted(path.parent for path in reports.glob('*/status.json')) if reports.is_dir() else []
-    return [status for folder in folders if not (folder / 'final-result.md').is_file()
-            and not alive(status := read_status(folder))]
+    found = []
+    for folder in folders:
+        if (folder / 'final-result.md').is_file():
+            continue
+        try:
+            status = read_status(folder)
+        except (OSError, ValueError) as error:
+            found.append({'run': folder.name, 'unreadable': str(error) or type(error).__name__})
+            continue
+        if not isinstance(status, dict) or not all(isinstance(status.get(key), str) for key in ('run', 'status')):
+            found.append({'run': folder.name, 'unreadable': 'not an object with "run" and "status"'})
+        elif not alive(status):
+            found.append(status)
+    return found
 
 
 def pending_line(status):
-    last = status.get('completed_round', -1)
+    if 'unreadable' in status:
+        return f"{status['run']}: status.json unreadable ({status['unreadable']})"
+    last = status.get('completed_round')
+    last = last if isinstance(last, int) and last >= 0 else 'none'
     state = status['status'] + (' (its process ended)' if status['status'] in ('starting', 'running') else '')
-    return (f"{status['run']}: started {status.get('created') or 'unknown'}, last finished round "
-            f"{last if last >= 0 else 'none'} of {status.get('rounds')}, {state}")
+    return (f"{status['run']}: started {status.get('created') or 'unknown'}, last finished round {last} of "
+            f"{status.get('rounds') if isinstance(status.get('rounds'), int) else 'unknown'}, {state}")
 
 
 def resume(repo, config, run, sleep=time.sleep):

@@ -815,14 +815,18 @@ class StatusTests(CrossCheckTestCase):
         reports = cc.reports_dir(self.repo, self.config)
         runs = {'2026-12-01-1000-done': ('done', None, 2), '2026-12-02-1000-final': ('done', None, 2),
                 '2026-12-03-1000-live': ('running', os.getpid(), 0), '2026-12-04-1000-gone': ('running', None, -1),
-                '2026-12-05-1000-failed': ('failed', None, 0)}
+                '2026-12-05-1000-failed': ('failed', None, 0),
+                # A pid above any pid_max (Linux at most 2**22, macOS 99999) names no process.
+                '2026-12-06-1000-died': ('starting', 2 ** 31 - 1, -1)}
         for run, (state, pid, last) in runs.items():
             (reports / run).mkdir(parents=True)
             cc.write_status(reports / run, {'run': run, 'status': state, 'pid': pid, 'completed_round': last,
                                             'rounds': 2, 'created': '2026-12-01T10:00:00'})
         (reports / '2026-12-02-1000-final' / 'final-result.md').write_text('# Final\n')
+        before = {p: p.read_bytes() for p in reports.rglob('*') if p.is_file()}
         self.assertEqual([s['run'] for s in cc.pending(self.repo, self.config)],
-                         ['2026-12-01-1000-done', '2026-12-04-1000-gone', '2026-12-05-1000-failed'])
+                         ['2026-12-01-1000-done', '2026-12-04-1000-gone', '2026-12-05-1000-failed',
+                          '2026-12-06-1000-died'])
         out = io.StringIO()
         with patch.object(cc, 'ROOT', self.repo), patch.object(cc, 'load_config', lambda *a, **k: self.config), \
                 contextlib.redirect_stdout(out):
@@ -831,8 +835,30 @@ class StatusTests(CrossCheckTestCase):
             '2026-12-01-1000-done: started 2026-12-01T10:00:00, last finished round 2 of 2, done',
             '2026-12-04-1000-gone: started 2026-12-01T10:00:00, last finished round none of 2, running (its process '
             'ended)',
-            '2026-12-05-1000-failed: started 2026-12-01T10:00:00, last finished round 0 of 2, failed'])
+            '2026-12-05-1000-failed: started 2026-12-01T10:00:00, last finished round 0 of 2, failed',
+            '2026-12-06-1000-died: started 2026-12-01T10:00:00, last finished round none of 2, starting (its process '
+            'ended)'])
         self.assertEqual(sorted(p.name for p in reports.iterdir()), sorted(runs))
+        self.assertEqual({p: p.read_bytes() for p in reports.rglob('*') if p.is_file()}, before)
+
+    def test_pending_reports_a_damaged_status_and_lists_the_other_runs(self):
+        reports = cc.reports_dir(self.repo, self.config)
+        damaged = {'2026-12-01-1000-broken': '{"run": ', '2026-12-02-1000-list': '[]', '2026-12-03-1000-empty': '{}'}
+        for run, text in damaged.items():
+            (reports / run).mkdir(parents=True)
+            (reports / run / 'status.json').write_text(text)
+        (reports / '2026-12-04-1000-folder' / 'status.json').mkdir(parents=True)
+        (reports / '2026-12-05-1000-bare').mkdir()
+        cc.write_status(reports / '2026-12-05-1000-bare', {'run': '2026-12-05-1000-bare', 'status': 'failed'})
+        out = io.StringIO()
+        with patch.object(cc, 'ROOT', self.repo), patch.object(cc, 'load_config', lambda *a, **k: self.config), \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(cc.main(['pending']), 0)
+        lines = out.getvalue().splitlines()
+        self.assertEqual([line.split(':')[0] for line in lines], [*damaged, '2026-12-04-1000-folder',
+                                                                  '2026-12-05-1000-bare'])
+        self.assertTrue(all('status.json unreadable (' in line for line in lines[:4]), lines)
+        self.assertEqual(lines[4], '2026-12-05-1000-bare: started unknown, last finished round none of unknown, failed')
 
     def test_pending_without_runs(self):
         self.assertEqual(cc.pending(self.repo, self.config), [])

@@ -6,12 +6,12 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ### Added
 
-- `cross_check.py pending` (`/ap-cross-check --pending`, #20): lists, read-only, this project's cross-check runs that ended without `final-result.md` (run name, start time, last finished round, state), so they are not forgotten; a run whose process still lives is left out.
+- `cross_check.py pending` (`/ap-cross-check --pending`, #20): lists, read-only, this project's cross-check runs that ended without `final-result.md` (run name, start time, last finished round, state), so they are not forgotten; a run whose process still lives is left out, and a run folder whose `status.json` cannot be read is named on its own line instead of hiding the other runs.
 
 ### Changed
 
 - Shared commands load less text per run (#40): parts used only in one case moved, word for word, to reference files the command reads when that case applies. `/ap-cross-check` manual mode to `ap-cross-check/manual.md` (8.7 KB to 6.5 KB per run); `/ap-parallel` normal and high review steps to `ap-parallel/review.md` and the queue state paragraph to `ap-parallel/queue.md` (15.6 KB to 13.6 KB); `/ap-handoff` step 5, data in a shared environment, to `ap-handoff/data.md` (8.7 KB to 7.8 KB). No rule changed; bootstrap copies the new files with `config/commands/`.
-- ruff checks bugbear (B), pyupgrade (UP) and import order (I) too (#20): ruff.toml selects them for `scripts`, `plugins` and `ci`, with `line-length = 120` (only where the import sorter wraps) and `combine-as-imports`. The 37 findings are fixed: imports sorted, `datetime.UTC`, `capture_output=True`, `zip(..., strict=True)` where both sides have one item per entry by construction, and the six loop variables used in a closure (B023) bound explicitly; none of the six was a bug, as each lambda or nested function runs within its own iteration.
+- ruff checks bugbear (B), pyupgrade (UP) and import order (I) too (#20): ruff.toml selects them for `scripts`, `plugins` and `ci`, with `line-length = 120` (only where the import sorter wraps) and `combine-as-imports`. The 37 findings are fixed: imports sorted, `datetime.UTC`, `capture_output=True`, `zip(..., strict=True)` where both sides have one item per entry by construction, and the loop variables used in five closures (six B023 findings, `name` twice in `convert`) bound explicitly, except in `test_bootstrap.py`'s `check_fails`, where `real = bootstrap.sync_pack` moved out of the loop; none was a bug, as each lambda or nested function runs within its own iteration.
 - `/ap-handoff`: the *Resume* section is a first message the next session can act on alone (project and goal, files and sections to read, worktree and first state commands, steps up to the user's next decision, defaults for open questions, what not to start, the language), and the command ends by showing it to the user as one block to copy, not only the file path and the Next step.
 
 ### Fixed
