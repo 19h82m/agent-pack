@@ -29,6 +29,7 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import json
+import math
 import os
 import re
 import sys
@@ -296,8 +297,10 @@ def wait_seconds():
         value = float(raw)
     except ValueError:
         value = float('nan')
-    if not value >= 0:
-        raise ValueError(f'FLEET_WAIT_SECONDS must be a number of seconds, not {raw!r}; the session asks in its dialog')
+    # 0 leaves no time to poll, and infinity is no alias for the maximum.
+    if not (math.isfinite(value) and value > 0):
+        raise ValueError(f'FLEET_WAIT_SECONDS must be a finite number of seconds above 0, not {raw!r}; '
+                         'the session asks in its dialog')
     return min(value, MAX_WAIT)
 
 

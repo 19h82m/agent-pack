@@ -935,7 +935,7 @@ const asText = (
     if (request.kind === 'blocked') lines.push(`  ${s.blockedWaitingText(worker.ref)}`)
     if (request.kind === 'input') lines.push(`  ${s.inputWaiting(request.action)}`)
     const decided = request.id ? done[request.id] : undefined
-    if (decided) lines.push(`  ${s.sentPrefix(s.sentLabel[decided] ?? decided)}`)
+    if (decided) lines.push(`  ${sentText(decided)}`)
     const command =
       request.kind === 'approval'
         ? s.denyCmd(request.id ?? '')
@@ -1088,8 +1088,10 @@ async function load($: EngineInterface) {
   const fresh =
     next ?? { ...before, refreshedAt: now, error: failed, staleSince: before.staleSince ?? (before.refreshedAt || now) }
 
-  // Times move every minute, so the key keeps the minute.
-  const key = JSON.stringify({ ...fresh, refreshedAt: Math.floor(now / 60_000) })
+  // Times move every minute, so the key keeps the minute; a request whose hold ended since changes it too, so the
+  // views, which judge the hold by `refreshedAt`, drop its controls on this refresh.
+  const held = fresh.workers.map(one => isHeldNow(one, now))
+  const key = JSON.stringify({ ...fresh, refreshedAt: Math.floor(now / 60_000), held })
   if (key !== lastKey) {
     lastKey = key
     // A read that started earlier than the one stored (one left running by a reload) does not replace it.
@@ -1657,8 +1659,15 @@ const collisionBand = (count: number) => S().collisionBand(count)
 
 type Decision = { kind: string; text?: string; category?: Category }
 
-// The requests whose claimed decision is being written by this mod, to tell such a claim from a written one.
-const writing = new Set<string>()
+// What a claim holds in `sent` while its decision is being written; the decision's kind replaces it once written.
+const WRITING = 'writing'
+
+// The line a view shows for a claimed request: being written, or sent.
+const sentText = (claim: string) => {
+  const s = S()
+
+  return claim === WRITING ? s.beingWritten : s.sentPrefix(s.sentLabel[claim] ?? claim)
+}
 
 // The person's decision for a request, for the hook that waits on it, and a line in the panel's history. Every path
 // (card buttons, keys, slash commands) comes here, and nothing is written unless a hook may still wait on the request
@@ -1673,22 +1682,20 @@ async function decide($: EngineInterface, worker: Worker, decision: Decision): P
   const dir = await home($)
   const row = { id, by: 'fleet-board', ts: new Date(now).toISOString(), session: worker.id, name: worker.name, ...decision }
   let isClaimed = false
+  let isPending = false
   await update($, sent, all => {
     isClaimed = !all[id]
-    if (isClaimed) writing.add(id)
-    return isClaimed ? { ...all, [id]: decision.kind } : all
+    isPending = all[id] === WRITING
+    return isClaimed ? { ...all, [id]: WRITING } : all
   })
-  if (!isClaimed) return writing.has(id) ? 'pending' : 'decided'
+  if (!isClaimed) return isPending ? 'pending' : 'decided'
   try {
     await $.fs.write(`${dir}/decisions/${id}.json`, JSON.stringify(row))
   } catch (error) {
-    await update($, sent, ({ [id]: _, ...rest }) => {
-      writing.delete(id)
-      return rest
-    })
+    await update($, sent, ({ [id]: _, ...rest }) => rest)
     throw error
   }
-  writing.delete(id)
+  await update($, sent, all => ({ ...all, [id]: decision.kind }))
   // The decision is written and stays claimed; a missing history line only adds a warning.
   let isHistoryMissing = false
   try {
@@ -1700,7 +1707,8 @@ async function decide($: EngineInterface, worker: Worker, decision: Decision): P
     isHistoryMissing = true
   }
   const label = S().sentLabel[decision.kind] ?? decision.kind
-  $.ui.toast(`${worker.name} · ${label}${decision.text ? `: ${decision.text}` : ''}${historyNote(isHistoryMissing)}`)
+  const what = `${worker.name} · ${label}${decision.text ? `: ${decision.text}` : ''}`
+  $.ui.toast(isHistoryMissing ? `${what} · ${S().decisionWritten}${historyNote(true)}` : what)
 
   return isHistoryMissing ? 'noHistory' : ''
 }
@@ -2231,7 +2239,7 @@ export const register: Register = (on, options) => {
           {request?.kind === 'input' && <Text color="warning">{s.inputWaiting(request.action)}</Text>}
           {request?.kind === 'blocked' && <Text color="warning">{s.blockedWaitingPane(worker.ref)}</Text>}
           {worker.status === 'lost' && lostLines(worker.ref).map(line => <Text color="warning">{line}</Text>)}
-          {decided && <Text color="success">{s.sentPrefix(s.sentLabel[decided] ?? decided)}</Text>}
+          {decided && <Text color={decided === WRITING ? 'warning' : 'success'}>{sentText(decided)}</Text>}
           {request && !['plan', 'blocked', 'input'].includes(request.kind) && !isHeld && (
             <Text dimColor>{s.decideInSessionPane(isBackground ? worker.ref : '')}</Text>
           )}

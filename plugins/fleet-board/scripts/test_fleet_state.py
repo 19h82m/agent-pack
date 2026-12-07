@@ -432,7 +432,7 @@ class PanelTests(Base):
         self.assertEqual(self.state()['request']['held_until'], held)
 
     def test_an_invalid_wait_value_holds_nothing_and_says_why(self):
-        for value in ('soon', '-5', 'nan'):
+        for value in ('soon', '-5', 'nan', '0', 'inf', '1e999'):
             with self.subTest(value=value):
                 os.environ['FLEET_WAIT_SECONDS'] = value
                 errors = io.StringIO()

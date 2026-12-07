@@ -1392,18 +1392,22 @@ test('keys in the pane: a number picks a waiting card, o opens it, a decision ne
 })
 
 // The keys' world: the hook's session files, the poll left to the test, and `/fleet text` to refresh the board. `now`
-// and `beforeWrite` let a test fail the clock or a write.
+// and `beforeWrite` let a test move or fail the clock or a write; `env` adds variables (FLEET_LANG).
 const keysWorld = async (
   $: Engine,
   on: On,
-  { now = () => NOW, beforeWrite }: { now?: () => number; beforeWrite?: (path: string) => void | Promise<void> } = {},
+  {
+    now = () => NOW,
+    beforeWrite,
+    env = {},
+  }: { now?: () => number; beforeWrite?: (path: string) => void | Promise<void>; env?: Record<string, string> } = {},
 ) => {
   const files: Record<string, string> = {}
   for (const [name, body] of Object.entries(SESSIONS)) files[`${HOME}/sessions/${name}`] = JSON.stringify(body)
   on('clock.now', () => ({ value: now() }))
   on('clock.every', () => ({ value: undefined }))
   const agents = async () => ({ exitCode: 0, stdout: JSON.stringify(AGENTS), stderr: '' })
-  const { toasts } = world(on, files, agents, {}, undefined, beforeWrite)
+  const { toasts } = world(on, files, agents, env, undefined, beforeWrite)
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   // A new request the hook holds, unless the test says otherwise.
   const setRequest = (request: Record<string, unknown>) => {
@@ -1573,16 +1577,44 @@ test('two overlapping decisions for one request: the first is written, the secon
   })
   const run = (args: string) => $.command.run({ command: 'fleet-deny', args, origin: { kind: 'composer' }, presentation })
   await refreshBoard()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   const first = run('req-approve first')
   await isReached
   const second = await run('req-approve second')
   expect(second.text).toBe('A decision for request req-approve is being written; nothing new was written.')
   expect(files[`${HOME}/decisions/req-approve.json`]).toBeUndefined()
+  // /fleet text does not show the pending claim as sent, nor offer it again. (The test engine's UI queries wait for
+  // the held write, so the card is read during a pending claim in the next test.)
+  const during = (await refreshBoard()).text ?? ''
+  expect(during).toContain('  Иска: Bash: uv add python-dateutil\n  Защо: date parsing\n  Решението се записва…')
+  expect(during).not.toContain('Изпратено: отказано')
+  expect(during).not.toContain('/fleet-deny req-approve')
   release()
   expect((await first).text).toBe('app-40: denial with instruction written; its hook takes it while it waits.')
+  expect(await ui.find({ type: 'Text', text: 'Изпратено: отказано' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Решението се записва…' })).toBeUndefined()
+  expect((await refreshBoard()).text).toContain('  Изпратено: отказано')
+  await ui.unmount()
   expect((await run('req-approve third')).text).toBe('A decision for request req-approve was already written; nothing new was written.')
   expect(JSON.parse(files[`${HOME}/decisions/req-approve.json`] ?? '{}')).toMatchObject({ kind: 'deny', text: 'first' })
   expect((files[`${HOME}/history.jsonl`] ?? '').trim().split('\n')).toHaveLength(1)
+})
+
+test('the card shows a claim whose decision is still being written as such, not as sent, and offers no decision', async ($, on) => {
+  // The claim as decide() stores it in `sent` before its write lands.
+  on('state.get', async (_$, e, next) => {
+    const found = await next(e)
+    if ((e as { key?: string }).key !== 'sent') return found
+
+    return { value: { ...found.value, value: { ...(found.value?.value ?? {}), 'req-approve': 'writing' } } }
+  })
+  const { refreshBoard } = await keysWorld($, on)
+  await refreshBoard()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: 'Решението се записва…' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^Изпратено/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Button', key: 'bbbb2222-app:approve' })).toBeUndefined()
+  await ui.unmount()
 })
 
 test('a request opened in the dialog stays refused after Panel mode on, and both views say to decide in the session', async ($, on) => {
@@ -1692,7 +1724,7 @@ test('a failed history write keeps the decision written and claimed, and says it
   expect((await run('fleet-deny', 'req-approve use the lock file')).text).toBe(
     `app-40: denial with instruction written; its hook takes it while it waits. ${warning}`,
   )
-  expect(toasts.at(-1)).toBe(`app-40 · отказано: use the lock file ${warning}`)
+  expect(toasts.at(-1)).toBe(`app-40 · отказано: use the lock file · решението е записано. ${warning}`)
   expect(JSON.parse(files[`${HOME}/decisions/req-approve.json`] ?? '{}')).toMatchObject({ kind: 'deny', text: 'use the lock file' })
   expect((await run('fleet-deny', 'req-approve')).text).toBe(
     'A decision for request req-approve was already written; nothing new was written.',
@@ -1700,7 +1732,52 @@ test('a failed history write keeps the decision written and claimed, and says it
   expect((await run('fleet-answer', 'req-q yes')).text).toBe(
     `Answer for otherapp-tests written; its hook takes it while it waits. ${warning}`,
   )
+  // A button says so too: written, then the warning (for the session's next question).
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  files[`${HOME}/sessions/dddd4444-q.json`] = JSON.stringify({
+    ...(SESSIONS['dddd4444-q.json'] as object),
+    request: { id: 'req-q9', kind: 'question', questions: [{ question: 'Keep it?', options: ['yes', 'no'] }], held_until: HELD },
+  })
+  await refreshBoard()
+  await ui.press({ key: 'dddd4444-q:option-1' })
+  expect(toasts.at(-1)).toBe(`otherapp-tests · отговор: no · решението е записано. ${warning}`)
+  expect(JSON.parse(files[`${HOME}/decisions/req-q9.json`] ?? '{}')).toMatchObject({ kind: 'answer', text: 'no' })
+  await ui.unmount()
   expect(files[`${HOME}/history.jsonl`]).toBeUndefined()
+})
+
+test('in English too, a button whose history line cannot be written says the decision was written, then warns', async ($, on) => {
+  const { files, toasts, refreshBoard } = await keysWorld($, on, {
+    env: { FLEET_LANG: 'en' },
+    beforeWrite: path => {
+      if (path === `${HOME}/history.jsonl`) throw new Error('disk full')
+    },
+  })
+  await refreshBoard()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'bbbb2222-app:approve' })
+  expect(toasts.at(-1)).toBe(
+    'app-40 · approved · decision written. Warning: its line in the panel history (history.jsonl) could not be written.',
+  )
+  expect(JSON.parse(files[`${HOME}/decisions/req-approve.json`] ?? '{}')).toMatchObject({ kind: 'approve' })
+  await ui.unmount()
+})
+
+test('a hold that ends within the minute of the last refresh drops the controls and the command on the next refresh', async ($, on) => {
+  let now = NOW
+  const { setRequest, refreshBoard } = await keysWorld($, on, { now: () => now })
+  // Held for 10 s more, and nothing else changes: no recorded timeout, the same minute.
+  setRequest({ id: 'req-approve', kind: 'approval', action: 'Bash: uv add python-dateutil', held_until: NOW + 10_000 })
+  expect((await refreshBoard()).text).toContain('/fleet-deny req-approve')
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Button', key: 'bbbb2222-app:approve' })).toBeDefined()
+  now = NOW + 20_000
+  const listed = (await refreshBoard()).text ?? ''
+  expect(listed).not.toContain('/fleet-deny req-approve')
+  expect(listed).toContain('  Иска: Bash: uv add python-dateutil\n  Реши в самата сесия.')
+  expect(await ui.find({ type: 'Button', key: 'bbbb2222-app:approve' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /^Реши в самата сесия, или включи/ })).toBeDefined()
+  await ui.unmount()
 })
 
 test('a state file that reads as JSON null refuses the decision with the usual message', async ($, on) => {
