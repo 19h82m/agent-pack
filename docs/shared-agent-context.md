@@ -532,8 +532,10 @@ links, held branches with their cross-check lines, waiting tasks and every quest
 `config/parallel.json` (project-owned, copied from `templates/parallel.json` when absent; without it, or without a key,
 the defaults apply, so an older project file keeps working and an upgrade marks it REVIEW): `risky` (`paths` globs and `keywords`), `max_lines`, `autostart`,
 `fill_slots`, `review_each_task`, `review_routing`, `push` (`hold`; `backup` to push the clear branch as a backup;
-`pr` to push it when its line is done and open its pull request to `pr_base`, which only the user merges; held
-branches never), `pr_base`, `worktrees_dir`, `test_lock` (a command prefix only for the test commands that use the
+`pr` to push it once its line is done, every task `done`, every review and fixup finished and every precheck GO,
+checked when the line's last event ends, and only after a successful push open its pull request to `pr_base`, which
+only the user merges; a BLOCKED precheck, an open question or a line that only ended for teardown publishes nothing,
+and the end page says why; a failed push gives the reason, the local branch and its SHA; held branches never), `pr_base`, `worktrees_dir`, `test_lock` (a command prefix only for the test commands that use the
 shared database, port or service, never for tests on a line's own, a disposable or no shared resource; always with an
 acquire timeout on a path every worktree shares, such as `flock -w 600 -E 75 "$(git rev-parse
 --git-common-dir)/<project>-tests.lock"`, so an agent whose lock stays busy for 10 minutes reports BLOCKED, "lock busy
