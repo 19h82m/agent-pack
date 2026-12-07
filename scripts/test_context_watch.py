@@ -45,15 +45,29 @@ class ContextWatchTests(unittest.TestCase):
         self.write(reply(150_000))
         self.assertIsNone(context_watch.context(self.event()))
 
+    def test_default_levels_are_40_and_60(self):
+        self.write(reply(165_000))
+        self.assertIn("41 %", context_watch.context(self.event()))
+        self.write(reply(245_000))
+        self.assertIn("now", context_watch.context(self.event()))
+
+    def test_a_jump_past_both_levels_asks_for_the_handoff_now(self):
+        self.write(reply(250_000))
+        text = context_watch.context(self.event())
+        self.assertIn("write or update the session's handoff now", text)
+        self.assertNotIn("/clear", text)
+
     def test_each_level_is_named_once(self):
         self.write(reply(205_000))
         first = context_watch.context(self.event())
-        self.assertIn("write the session's handoff", first)
+        self.assertIn("If the current task is finished", first)
+        self.assertIn("/clear", first)
         self.assertIn("51 %", first)
         self.assertIsNone(context_watch.context(self.event()))
         self.write(reply(310_000))
         second = context_watch.context(self.event())
-        self.assertIn("update the session's handoff", second)
+        self.assertIn("write or update the session's handoff now", second)
+        self.assertNotIn("/clear", second)
         self.assertIsNone(context_watch.context(self.event()))
 
     def test_a_compaction_starts_the_levels_over(self):
@@ -62,7 +76,7 @@ class ContextWatchTests(unittest.TestCase):
         self.write(reply(40_000))
         self.assertIsNone(context_watch.context(self.event()))
         self.write(reply(201_000))
-        self.assertIn("write the session's handoff", context_watch.context(self.event()))
+        self.assertIn("/clear", context_watch.context(self.event()))
 
     def test_synthetic_replies_do_not_start_the_levels_over(self):
         self.write(reply(210_000))

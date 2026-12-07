@@ -16,6 +16,7 @@ agent-pack = "cli:main"
 
 [tool.setuptools]
 py-modules = [
+  "agent_model_guard",
   "agent_runners",
   "bootstrap",
   "bootstrap_claude_memory",

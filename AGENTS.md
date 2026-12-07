@@ -11,6 +11,7 @@ At session start read docs/agent-memory/README.md, then only notes relevant to t
 | Documentation | docs-and-skills-sync (always on) | docs-sync-before-push |
 | Commit messages | docs-and-skills-sync (always on) | docs-sync-before-push |
 | Language of repository content | repository-language (always on) | — |
+| Subagent models and wait loops | subagent-models (always on; Claude Code hook scripts/agent_model_guard.py) | — |
 | Agent pack sources and sync | agent-pack-sync (scoped) | docs-sync-before-push |
 | Shared memory | agent-memory (always on) | — |
 | Session handoff | agent-memory (always on) | ap-handoff (shared command) |
@@ -88,6 +89,15 @@ Substitution table, flags and install: [linux-cli-modern skill](.agents/skills/l
 - Code, comments, documentation, commit messages, rules, skills, handoffs, memory notes and the wiki are written in English, whatever language the conversation uses.
 - Text quoted from a UI, a user or a source (labels, messages, names, domain terms) stays in its original language.
 - Files kept in another language on purpose stay as they are; translate them only when asked.
+
+### Shared rule: subagent-models
+
+# Subagent models
+
+- Pick the cheapest model that fits: Haiku for lookups, file and code search, fetching or summarising pages, listings; Sonnet for running tests and checks, docs sync, mechanical edits with clear acceptance criteria, normal-risk reviews; Opus only for design, risky or cross-cutting implementation, high-tier reviews, or when the user asks.
+- Typed agents carry their own model (config/agent-pack.json: explorer Haiku, docs-sync and test-runner Sonnet, reviewer and task-implementer Opus). Never pass a stronger `model` than the agent's own unless the user asked; a weaker one is fine.
+- A general-purpose agent always gets an explicit `model`. In Claude Code, scripts/agent_model_guard.py denies calls that break these two bullets.
+- Every wait loop (`until`/`while` polling) has a deadline, such as `timeout`, and does not hide the polled command's errors with `2>/dev/null`: an unsupported flag then loops forever.
 
 ### Scoped and on-demand rules
 

@@ -112,7 +112,8 @@ Shared commands from `config/commands/`: `/NAME` in Claude Code, OpenCode and An
 |------|--------------|
 | `sync_agents.py` (after Edit, Write, Bash) | synchronizes generated files and reports failures to the agent without blocking |
 | `note_context.py` (before Read and edits) | names the memory note whose `Paths` match the file, once per session |
-| `context_watch.py` (after every tool, on each prompt) | at 50 % and 75 % of the context asks the agent to write or update the session's handoff |
+| `context_watch.py` (after every tool, on each prompt) | at 40 % of the context suggests updating the handoff and `/clear` once the task is finished; at 60 % asks the agent to write or update the session's handoff now |
+| `agent_model_guard.py` (before Agent calls) | denies a general-purpose subagent without an explicit `model` and a typed one asked for a stronger model than its own; `AGENT_PACK_MODEL_GUARD=0` turns it off |
 | `notify.py` (end of turn, questions, plan approval, permission prompts) | rings the terminal bell and plays a sound; Ghostty and similar terminals put 🔔 in front of the tab title. Linux only; `AGENT_PACK_NOTIFY=0` turns it off, `AGENT_PACK_NOTIFY_SOUND=0` only the sound |
 | `bootstrap_claude_memory.py` (session start) | creates only a private pointer to `docs/agent-memory/` |
 
