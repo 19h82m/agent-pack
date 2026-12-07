@@ -1144,8 +1144,9 @@ async function recordStep($: EngineInterface, call: Raw, step: string) {
   const path = `${dir}/sessions/${session}.json`
   // `agentId` is set on every loop but the main one.
   const isMainLoop = !text(call.agentId)
+  // As fleet_state.py's panel_mode: the panel's switch wins; without one, FLEET_APPROVALS=panel.
   let panelMode = (await $.env.get('FLEET_APPROVALS')) === 'panel'
-  if (!panelMode && (await $.fs.exists(`${dir}/panel/${session}`))) {
+  if (await $.fs.exists(`${dir}/panel/${session}`)) {
     panelMode = (await $.fs.read(`${dir}/panel/${session}`)).trim() !== 'off'
   }
   for (let attempt = 0; attempt < 3; attempt++) {
