@@ -16,6 +16,21 @@
         }
       }
     },
+    "ap-security-reviewer": {
+      "description": "Use to review a commit, a range or the uncommitted diff for security when it touches authentication, authorization, user input, secrets, migrations or dependencies; read-only, returns a short threat model and findings ranked blocking / fix before deploy / low. Not for general correctness review (ap-reviewer) or for fixing the code.",
+      "prompt_file": "config/subagents/ap-security-reviewer.md",
+      "readonly": true,
+      "models": {
+        "claude": {
+          "model": "claude-opus-5-5",
+          "effort": "medium"
+        },
+        "codex": {
+          "model": "gpt-6.2-sol",
+          "effort": "medium"
+        }
+      }
+    },
     "ap-explorer": {
       "description": "Use to find where or how something works in the codebase without pulling the files into the parent's context; read-only, returns conclusions with file:line. Not for reviewing or changing code.",
       "prompt_file": "config/subagents/ap-explorer.md",

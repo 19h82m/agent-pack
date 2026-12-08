@@ -545,9 +545,10 @@ class PackTests(unittest.TestCase):
     def test_shipped_subagents_reach_every_client_with_their_readonly_limits(self):
         """The pack's own config/agent-pack.json."""
         shipped = json.loads((sa.ROOT / 'config/agent-pack.json').read_text())['agents']
-        self.assertEqual(set(shipped), {'ap-reviewer', 'ap-explorer', 'ap-docs-sync', 'ap-test-runner', 'ap-task-implementer'})
+        self.assertEqual(set(shipped), {'ap-reviewer', 'ap-security-reviewer', 'ap-explorer', 'ap-docs-sync',
+                                        'ap-test-runner', 'ap-task-implementer'})
         self.assertEqual({name for name, agent in shipped.items() if agent.get('readonly')},
-                         {'ap-reviewer', 'ap-explorer', 'ap-docs-sync'})
+                         {'ap-reviewer', 'ap-security-reviewer', 'ap-explorer', 'ap-docs-sync'})
         for name, agent in shipped.items():
             self.assertRegex(agent['description'], r'^Use (to|before) .*\. Not for ', name)
             # Pack-owned prompt files, so an upgrade delivers prompt fixes; the project-owned JSON only points there.
@@ -573,6 +574,9 @@ class PackTests(unittest.TestCase):
             self.assertIn(f'\nmodel: "{claude_model}"\neffort: "medium"\n', claude, name)
             self.assertEqual((codex['model'], codex['model_reasoning_effort']), ('gpt-6.2-sol', 'medium'))
             self.assertNotIn('model:', opencode + antigravity)
+        # The security reviewer has a checklist of its own (user decision 2026-12-08), not the general review's.
+        for phrase in ('authorization', 'injection', 'secret', 'migration', 'threat'):
+            self.assertIn(phrase, prompts['ap-security-reviewer'].lower())
         implementer = prompts['ap-task-implementer']
         for phrase in ('STATUS: NEEDS_DECISION', 'git checkout --', 'git apply', 'Never use git stash', 'test_lock',
                        'Never push'):
