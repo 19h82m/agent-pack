@@ -1,3 +1,20 @@
+<div align="center">
+
+# Agent Pack
+
+### The Multi-Agent Engineering Toolkit
+
+**Different agents. Shared memory. Coordinated development.**
+
+Claude Code · Codex · OpenCode · Antigravity
+
+Orchestration · Cross-agent Review · Persistent Memory
+
+Parallel Development · Synchronization · Fleet Monitoring
+
+</div>
+
+---
 # agent-pack
 
 **Why.** When you work with more than one AI coding agent — Claude Code, Codex, OpenCode or Google Antigravity — rules, skills, slash commands, subagents, MCP servers and project decisions quickly drift apart across tool-specific config folders. `agent-pack` keeps one canonical source in Git and generates every client's native adapter files safely, so switching tool, agent or model never loses project knowledge.
