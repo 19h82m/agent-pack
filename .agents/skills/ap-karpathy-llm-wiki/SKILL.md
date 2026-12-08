@@ -10,7 +10,7 @@ license: MIT
 
 # Karpathy LLM Wiki
 
-Vendored from [Astro-Han/karpathy-llm-wiki](https://github.com/Astro-Han/karpathy-llm-wiki) (MIT).
+Vendored from [Astro-Han/karpathy-llm-wiki](https://github.com/Astro-Han/karpathy-llm-wiki) (MIT). Source: https://github.com/Astro-Han/karpathy-llm-wiki at commit eafcc77001e496cc43499e4923b663aec722c813 (2026-07-24); `references/` and `scripts/` match it byte for byte, this file is adapted.
 
 Build and maintain a knowledge base using LLMs. Sources go into raw/, you compile them into wiki articles, and the wiki compounds over time.
 
