@@ -7,6 +7,7 @@ import contextlib
 import fcntl
 import json
 import os
+import subprocess
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -407,6 +408,44 @@ def release_task(path: Path, task_id: str, status: str, note: str = '') -> dict:
         return task
 
 
+def _git(repo: Path, *args: str, ok: tuple[int, ...] = (0,)) -> subprocess.CompletedProcess:
+    result = subprocess.run(['git', '-C', str(repo), '-c', 'core.quotepath=off', *args],
+                            capture_output=True, text=True, timeout=60)
+    if result.returncode not in ok:
+        raise ValueError(f"git {' '.join(args)}: {result.stderr.strip() or 'failed'}")
+    return result
+
+
+def _in_write_set(path: str, writes: list[str]) -> bool:
+    for entry in (w.strip().strip('/') for w in writes):
+        if any(ch in entry for ch in '*?[') and glob_regex(entry).fullmatch(path) or _under(path, entry):
+            return True
+    return False
+
+
+def verify_branch(repo: Path, base: str, branch: str, writes: list[str], one_commit: bool = False,
+                  worktree: Path | None = None) -> tuple[list[str], str]:
+    """Check a worker's branch instead of trusting its report: the problems, and the OK line when there are none."""
+    if _git(repo, 'merge-base', '--is-ancestor', base, branch, ok=(0, 1)).returncode:
+        return [f'base {base[:12]} is not an ancestor of {branch}'], ''
+    problems = []
+    count = int(_git(repo, 'rev-list', '--count', f'{base}..{branch}').stdout)
+    if count == 0:
+        problems.append(f'{branch}: no commit on the base')
+    elif one_commit and count > 1:
+        problems.append(f'{branch}: {count} commits on the base, expected one')
+    # --no-renames lists a renamed file's old path too: removing it is a change outside the write set as well.
+    changed = _git(repo, 'diff', '--name-only', '--no-renames', base, branch).stdout.splitlines()
+    outside = [path for path in changed if not _in_write_set(path, writes)]
+    if outside:
+        problems.append('outside the write set: ' + ', '.join(outside))
+    if worktree is not None:
+        dirty = _git(worktree, 'status', '--porcelain', '--untracked-files=all').stdout.splitlines()
+        if dirty:
+            problems.append('uncommitted changes in the worktree: ' + '; '.join(dirty))
+    return problems, f'OK: {branch} has {count} commit(s) on {base[:12]}, {len(changed)} file(s) in the write set'
+
+
 def format_summary(data: dict, stale_hours: float = STALE_HOURS) -> str:
     tasks = data.get('tasks', [])
     now = datetime.now(UTC)
@@ -484,6 +523,16 @@ def main(argv: list[str] | None = None) -> int:
     p_sum.add_argument('--stale-hours', type=float, default=STALE_HOURS,
                        help=f'list running or reviewing tasks unchanged this long (default {STALE_HOURS}; 0: off)')
 
+    p_ver = sub.add_parser('verify', help="check a worker's branch: base, commits, write set, clean worktree")
+    p_ver.add_argument('--repo', type=Path, default=Path('.'), help='the repository (default: the current folder)')
+    p_ver.add_argument('--base', required=True, help='the commit the work started from')
+    p_ver.add_argument('--branch', required=True, help="the worker's branch or commit")
+    p_ver.add_argument('--write', action='append', dest='writes', help='a write-set entry (repeatable)')
+    p_ver.add_argument('--file', type=Path, help='the queue file, with --task')
+    p_ver.add_argument('--task', help="take the write set from this queue task")
+    p_ver.add_argument('--one-commit', action='store_true', help='exactly one commit (a queue task)')
+    p_ver.add_argument('--worktree', type=Path, help="the worker's worktree, which must have no uncommitted changes")
+
     p_val = sub.add_parser('validate-config', help='validate config/parallel.json against templates/parallel.json')
     p_val.add_argument('--root', type=Path, default=ROOT)
 
@@ -513,6 +562,18 @@ def main(argv: list[str] | None = None) -> int:
             print(f"released {task['id']} -> {task['status']}")
         elif args.command == 'summary':
             print(format_summary(read_queue(args.file), args.stale_hours))
+        elif args.command == 'verify':
+            writes = list(args.writes or [])
+            if args.task:
+                if not args.file:
+                    raise ValueError('--task needs --file')
+                writes += _find(read_queue(args.file), args.task).get('writes', [])
+            if not writes:
+                raise ValueError('no write set: give --write or --file with --task')
+            problems, ok_line = verify_branch(args.repo, args.base, args.branch, writes, args.one_commit,
+                                              args.worktree)
+            print('\n'.join(problems) if problems else ok_line)
+            return 1 if problems else 0
         elif args.command == 'validate-config':
             cfg_path = args.root.resolve() / 'config/parallel.json'
             if not cfg_path.is_file():
