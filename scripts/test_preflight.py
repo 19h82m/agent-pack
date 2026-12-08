@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 import unittest
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
 
@@ -124,6 +125,41 @@ class PreflightTests(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertTrue(lines[0].startswith('BEHIND: staging has newer commits'), lines)
 
+
+    def test_a_check_without_a_runner_stops_blocking_after_its_wait(self):
+        """GitHub often finds no macOS runner: the job queues and is cancelled after 15 min, while a started one takes
+        about 1.5 min. A check named in no_runner_wait_minutes blocks at most that long (user decision 2026-12-08)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'config').mkdir()
+            (root / 'config/ci-checks.json').write_text(json.dumps({'pr_base': 'main', 'checks': [],
+                                                                    'no_runner_wait_minutes': {'checks-macos': 10}}))
+            now = datetime(2026, 12, 8, 17, 30, tzinfo=UTC)
+
+            def verdict(*macos, other=('COMPLETED', 'SUCCESS')):
+                rows = [{'name': 'checks (3.11)', 'status': other[0], 'conclusion': other[1],
+                         'startedAt': '2026-12-08T17:16:00Z'}]
+                rows += [{'name': f'checks-macos ({n})', 'status': s, 'conclusion': c, 'startedAt': started}
+                         for n, (s, c, started) in enumerate(macos)]
+                out = json.dumps({'number': 7, 'baseRefName': 'main', 'statusCheckRollup': rows})
+                with patch.object(preflight.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, out)):
+                    return preflight.check_pr(root, '7', now=now)
+
+            queued_long = ('QUEUED', '', '2026-12-08T17:16:00Z')   # 14 min
+            queued_short = ('QUEUED', '', '2026-12-08T17:25:00Z')  # 5 min
+            code, lines = verdict(queued_long, ('COMPLETED', 'CANCELLED', '2026-12-08T17:00:00Z'))
+            self.assertEqual(code, 0, lines)
+            self.assertTrue(any('no runner' in line and 'checks-macos (0)' in line for line in lines), lines)
+            self.assertTrue(any(line.startswith('OK: PR #7') for line in lines), lines)
+            code, lines = verdict(queued_short)
+            self.assertEqual(code, 1, lines)
+            self.assertIn('checks-macos (0)', lines[0])
+            # A started macOS job that failed is a real failure; other checks keep the old rule.
+            self.assertEqual(verdict(('COMPLETED', 'FAILURE', '2026-12-08T17:16:00Z'))[0], 1)
+            self.assertEqual(verdict(queued_long, other=('QUEUED', ''))[0], 1)
+            # Without the key nothing changes: a queued macOS job blocks.
+            (root / 'config/ci-checks.json').write_text(json.dumps({'pr_base': 'main', 'checks': []}))
+            self.assertEqual(verdict(queued_long)[0], 1)
 
     def test_check_that_hangs_times_out_and_its_children_are_killed(self):
         with tempfile.TemporaryDirectory() as tmp:
