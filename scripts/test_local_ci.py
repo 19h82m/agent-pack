@@ -27,6 +27,9 @@ class LocalCiTests(unittest.TestCase):
                         'plugins/fleet-board/tsconfig.json'):
             self.assertIn(command, ci)
         self.assertIn("python-version: ['3.11',", ci)
+        # GitHub runs the public check with the deny list of the PRIVATE_WORDS secret, never printing a word.
+        self.assertIn('secrets.PRIVATE_WORDS', ci)
+        self.assertIn('ci/check_public.py --hide-words', ci)
 
     def test_a_python_stops_at_its_first_failing_step(self):
         calls = []

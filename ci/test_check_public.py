@@ -82,7 +82,7 @@ class CheckPublicTests(unittest.TestCase):
             self.assertTrue(any('private word' in f for f in self.check(name, words=['acme'])), name)
         self.assertEqual(self.check('acmesoft', words=['acme']), [])
 
-    def run_main(self, files):
+    def run_main(self, files, *args):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             for rel, text in files.items():
@@ -91,7 +91,7 @@ class CheckPublicTests(unittest.TestCase):
             (root / 'words').write_text('acme\n')
             with patch.object(cp, 'ROOT', root), patch.dict(os.environ, {'AGENT_PACK_PRIVATE_WORDS': str(root / 'words')}), \
                     patch('builtins.print') as printed:
-                code = cp.main(list(files))
+                code = cp.main([*args, *files])
             return code, [call.args[0] for call in printed.call_args_list]
 
     def test_the_guard_files_are_checked_for_paths_and_deny_words_but_not_their_patterns(self):
@@ -105,6 +105,16 @@ class CheckPublicTests(unittest.TestCase):
         code, printed = self.run_main({'docs/acme-notes.md': 'clean\n'})
         self.assertEqual(code, 1)
         self.assertIn('file name', printed[0])
+
+
+    def test_hide_words_names_the_list_line_not_the_word(self):
+        # CI logs of a public repository are public: the deny list comes from a secret and must not be printed.
+        files = {'docs/acme-notes.md': 'ask Acme\n'}
+        code, printed = self.run_main(files, '--hide-words')
+        self.assertEqual(code, 1)
+        self.assertFalse([line for line in printed if 'acme' in line.lower().replace('acme-notes', '')], printed)
+        self.assertTrue(any('private word #1 of the list' in line for line in printed), printed)
+        self.assertTrue(any('private word "acme"' in line for line in self.run_main(files)[1]))
 
 
 if __name__ == '__main__':

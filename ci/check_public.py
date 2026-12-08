@@ -8,7 +8,8 @@ Refused anywhere: an e-mail address other than a noreply, example.*, anthropic.c
 a home path of this machine (/home/<user>, /Users/<user>, any user but user, you, me and runner), any path under /proj
 and Claude's encoded project folders (-home-…, -proj-…); the words of an optional local deny list, one per line, in the
 untracked file .private-words or the file named by AGENT_PACK_PRIVATE_WORDS (names of people, projects, hosts that must
-never appear), also inside hyphen or underscore names and in tracked file names. Token shapes (scripts/redact.py's known
+never appear), also inside hyphen or underscore names and in tracked file names. GitHub CI reads the list from the
+PRIVATE_WORDS secret and passes --hide-words, which names a word by its line in the list instead of printing it. Token shapes (scripts/redact.py's known
 tokens and private keys, and credentials in a URL) are refused outside test files, and in test files unless the line
 says allow-secret or the token itself is an obvious fake. This file and its test are checked for paths and deny words
 only, and their pattern lines (marked "# pattern") not at all. Exit 1 with file:line per finding. Standard library only."""
@@ -58,7 +59,7 @@ def word_patterns(words):
     return [re.compile(rf'(?<![A-Za-z0-9]){re.escape(w)}(?![A-Za-z0-9])', re.I) for w in words]
 
 
-def findings(rel, text, words):
+def findings(rel, text, words, hide=False):
     out = []
     word_res = word_patterns(words)
     own = rel in SELF
@@ -79,15 +80,21 @@ def findings(rel, text, words):
                     if is_test(rel) and ('allow-secret' in line or FAKE.search(match.group(0))):
                         continue
                     out.append(f'{rel}:{number}: token-shaped value')
-        for word, word_re in zip(words, word_res, strict=True):
+        for index, (word, word_re) in enumerate(zip(words, word_res, strict=True), 1):
             if word_re.search(line):
-                out.append(f'{rel}:{number}: private word "{word}"')
+                out.append(f'{rel}:{number}: private word {shown(word, index, hide)}')
     return out
 
 
-def name_findings(rel, words):
-    return [f'{rel}: private word "{word}" in the file name'
-            for word, word_re in zip(words, word_patterns(words), strict=True) if word_re.search(rel)]
+def shown(word, index, hide):
+    """The word, or with --hide-words its line in the list: CI logs of a public repository are public."""
+    return f'#{index} of the list' if hide else f'"{word}"'
+
+
+def name_findings(rel, words, hide=False):
+    return [f'{rel}: private word {shown(word, index, hide)} in the file name'
+            for index, (word, word_re) in enumerate(zip(words, word_patterns(words), strict=True), 1)
+            if word_re.search(rel)]
 
 
 def tracked():
@@ -98,11 +105,13 @@ def tracked():
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('files', nargs='*', help='files to check (default: every tracked file)')
+    parser.add_argument('--hide-words', action='store_true',
+                        help='name a deny word by its line in the list, not the word (for public CI logs)')
     args = parser.parse_args(argv)
     words = deny_words()
     problems = []
     for rel in args.files or tracked():
-        problems += name_findings(rel, words)
+        problems += name_findings(rel, words, args.hide_words)
         path = ROOT / rel
         if not path.is_file() or path.is_symlink():
             continue
@@ -110,7 +119,7 @@ def main(argv=None):
             text = path.read_text(encoding='utf-8')
         except (UnicodeDecodeError, OSError):
             continue
-        problems += findings(rel, text, words)
+        problems += findings(rel, text, words, args.hide_words)
     for problem in problems:
         print(problem)
     print(f'public check: {len(problems)} finding(s)' + ('' if words else ' (no local deny list)'))
