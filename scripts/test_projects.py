@@ -29,7 +29,7 @@ def make_project(folder, name, version='1.0.0', sync='', sync_code=0, memory='',
 class ProjectsTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.folder = Path(self.tmp.name)
+        self.folder = Path(self.tmp.name).resolve()  # macOS: /var is a link to /private/var
         self.env = patch.dict(os.environ, {'AGENT_PACK_CONTEXT_WINDOW': '100000'})
         self.env.start()
 
