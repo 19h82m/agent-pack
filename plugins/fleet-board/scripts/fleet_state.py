@@ -75,8 +75,8 @@ def short(text, limit=TEXT):
     return text if len(text) <= limit else text[:limit - 1] + '…'
 
 
-# Values that look like secrets, masked before any text reaches a state file. Best effort; the plugin's register.tsx
-# keeps the same list for the steps it writes.
+# Values that look like secrets, masked before any text reaches a state file. Best effort; the plugin's hooks/text.ts
+# keeps the same list for the steps its mod writes.
 SECRETS = [
     # An Authorization header, and a Bearer or Basic credential outside one only when it has a digit (or +, /):
     # "Basic validation" stays.

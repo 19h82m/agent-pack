@@ -1,6 +1,6 @@
 # Fleet panel (fleet-board plugin)
 
-A side panel in Claude Code that shows every agent session on this machine, what waits for the person and why, and lets the person decide permission requests and questions from one place. It is a Claude Code plugin in `plugins/fleet-board/`, installed once per user, so it works in every project, with or without the pack.
+A side panel in Claude Code that shows every agent session on this machine, what waits for the person and why, and lets the person decide permission requests and questions from one place. It is a Claude Code plugin in `plugins/fleet-board/`, installed once per user, so it works in every project, with or without the pack. Its mod is `hooks/register.tsx` (the state atoms, the file reads and writes, the pane, the band and the commands) with pure modules beside it: `workers.ts` (sessions and runs into cards), `cards.ts` (a card's state and lines), `layout.ts` (groups, order, colours), `progress.ts` (the Runs block), `git.ts` (the git scan), `decisions.ts`, `text.ts` and `strings.ts`.
 
 ## Install
 
@@ -204,7 +204,7 @@ A sandbox protects only the processes it confines: one in which the fleet folder
 
 `FLEET_HOME` moves the folder (the tests use it). The hook never stops a session: on any error of its own it prints a line to stderr and exits 0. The mod's writes never stop a tool call or a subagent either: a failed write is dropped.
 
-Text that looks like a secret is masked as `***` before it reaches a state file, by the hook and the mod alike (one list in `fleet_state.py` and `register.tsx`): the value of an `Authorization:` header; a `Bearer` or `Basic` credential elsewhere when it has a digit, `+` or `/` (so "Basic validation" stays); the password in a URL (`postgresql://app:***@host`), after `curl -u user:` and attached to `-p` of `mysql`, `mysqldump`, `mysqladmin` or `mariadb` (only there: `-p` means other things to other tools); `password=`, `token=`, `secret=`, `api_key=`, `access_key=` style values (also as `"password": "…"` and `--password …`; `tokenizer=` and `max_tokens=` stay); `ghp_`, `github_pat_`, `glpat-`, `sk-`, `xox…-` and `AKIA` keys; and values of 32 or more base64-like characters with a digit after `=` (a path such as `PYTHONPATH=/…` stays). It is best effort: a secret in another form is written as it is.
+Text that looks like a secret is masked as `***` before it reaches a state file, by the hook and the mod alike (one list in `fleet_state.py` and `hooks/text.ts`): the value of an `Authorization:` header; a `Bearer` or `Basic` credential elsewhere when it has a digit, `+` or `/` (so "Basic validation" stays); the password in a URL (`postgresql://app:***@host`), after `curl -u user:` and attached to `-p` of `mysql`, `mysqldump`, `mysqladmin` or `mariadb` (only there: `-p` means other things to other tools); `password=`, `token=`, `secret=`, `api_key=`, `access_key=` style values (also as `"password": "…"` and `--password …`; `tokenizer=` and `max_tokens=` stay); `ghp_`, `github_pat_`, `glpat-`, `sk-`, `xox…-` and `AKIA` keys; and values of 32 or more base64-like characters with a digit after `=` (a path such as `PYTHONPATH=/…` stays). It is best effort: a secret in another form is written as it is.
 
 ## Cost
 

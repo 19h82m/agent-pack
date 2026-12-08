@@ -1,24 +1,47 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
-import { GROUP_MARK, grouped, parseColors, projectColor, subagentCounts, totals } from './layout'
-import type { Group } from './layout'
-import { STRINGS, resolveLang } from './strings'
-import type { Lang } from './strings'
+import { fromProgress, isProgressOver, progressBand, progressRows, progressText } from './progress'
+import { parseColors, projectColor, subagentCounts } from './layout'
+import { resolveLang, S, setLang } from './strings'
+import {
+  failureLine,
+  groupHeading,
+  inGroups,
+  isHidden,
+  look,
+  reopenArgs,
+  reopenLine,
+  staleNote,
+  subagentBand,
+  subagentLines,
+  subagentStepsTitle,
+  totalsLine,
+} from './cards'
+import {
+  historyNote,
+  isHeldNow,
+  isPerson,
+  refusalText,
+  refusalToast,
+  refused,
+  sentText,
+  shown,
+  writesControl,
+  WRITING,
+} from './decisions'
+import type { Decision, Refusal } from './decisions'
+import { collisionBand, collisionRows, gitLine, scanGit } from './git'
+import { action, clock, safe, short, span, started, text } from './text'
+import type { Raw } from './text'
+import { AGENT, fromRun, fromSession, fromState, isRecord, KEEP_MS, SUBAGENT_STEPS, toSubagents } from './workers'
 
 import type {
   Board,
   Category,
-  Failure,
   GitBoard,
-  GitState,
-  Kind,
-  Pr,
   ProgressRun,
-  ProgressTask,
-  Request,
   Subagent,
   Worker,
-  WorkerStatus,
 } from '../types'
 
 // The Fleet panel: every Claude Code session on this machine (Claude Code's own session records in
@@ -35,44 +58,18 @@ const POLL_MS = 5000
 // `claude agents --json` (about 0.15 s and 140 MB per call) runs this often while Claude Code's session records can be
 // read, which give every live session's busy/idle/waiting state at the cost of a file read; on every poll otherwise.
 const AGENTS_MS = 30_000
-// The git scan (each card's branch line and the collisions between worktrees) runs this often, never on every poll;
-// a pull request's state is looked up again after PR_MS. Each git call may take GIT_TIMEOUT_MS, `gh` GH_TIMEOUT_MS.
+// The git scan (git.ts) runs this often, never on every poll.
 const GIT_MS = 90_000
-const PR_MS = 180_000
-const GIT_TIMEOUT_MS = 5000
-const GH_TIMEOUT_MS = 10_000
-// A card shows this many collision lines and counts the rest.
-const COLLISIONS_SHOWN = 3
-// A working session with no activity for this long is shown as stuck.
-const STUCK_MS = 15 * 60_000
-// A state file without a live session, or a finished run, stays this long.
-const KEEP_MS = 30 * 60_000
-// A session's subagent records: the last this many, and a finished one for this long.
+// A session's subagent records: the last this many (a finished one stays SUBAGENT_KEEP_MS, workers.ts).
 const SUBAGENTS = 20
-const SUBAGENT_KEEP_MS = 3 * 60 * 60_000
 // A subagent's current step is written at most this often per subagent; a later one waits for the next write or poll.
 const SUBAGENT_STEP_MS = 2500
-// A subagent record keeps its last this many tool calls, for the steps of an opened card.
-const SUBAGENT_STEPS = 5
-// An idle session with no activity for this long is shown as inactive (user decision 2026-12-08: an hour; a pause of
-// half an hour is no old session).
-const IDLE_OLD_MS = 60 * 60_000
 // How a session tells the person that its subagent finished or wants a decision (userConfig `subagentNotify`, or
 // FLEET_SUBAGENT_NOTIFY in its environment, which wins).
 const NOTIFY_MODES = ['off', 'toast', 'push'] as const
 type NotifyMode = (typeof NOTIFY_MODES)[number]
-// As scripts/fleet_state.py writes them: the last steps kept, and the length of one.
+// As scripts/fleet_state.py writes them: the last steps kept (the length of one is TEXT, text.ts).
 const STEPS = 8
-// /ap-parallel and /ap-one-by-one runs (scripts/run_progress.py): a finished one shrinks to one line after
-// PROGRESS_FULL_MS and leaves after PROGRESS_KEEP_MS; an unfinished one whose file has not changed for PROGRESS_STALE_MS
-// (its session ended without `finish`) leaves too. At most PROGRESS_LINES line rows per run.
-const PROGRESS_KINDS = ['parallel', 'parallel-queue', 'one-by-one'] as const
-const PROGRESS_FULL_MS = 30 * 60_000
-const PROGRESS_KEEP_MS = 4 * 60 * 60_000
-const PROGRESS_STALE_MS = 24 * 60 * 60_000
-const PROGRESS_QUIET_MS = 60 * 60_000
-const PROGRESS_LINES = 8
-const TEXT = 300
 
 const EMPTY: Board = { workers: [], progress: [], refreshedAt: 0, error: null, staleSince: null }
 
@@ -92,63 +89,10 @@ const selected = atom({ plugin: 'fleet-board', key: 'selected' } as const, null)
 const confirming = atom({ plugin: 'fleet-board', key: 'confirming' } as const, null)
 const closing = atom({ plugin: 'fleet-board', key: 'closing' } as const, null)
 
-let lang: Lang = 'en'
-const S = () => STRINGS[lang]
-
-const AGENT: Record<string, string> = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity', agy: 'Antigravity' }
 // The person's project colours (userConfig `projectColors`, FLEET_PROJECT_COLORS wins per project), set at start.
 let projectColors: Record<string, string> = {}
 
 const CATEGORY_NEXT: Record<Category, Category> = { task: 'rule', rule: 'decision', decision: 'task' }
-
-type Raw = Record<string, unknown>
-
-const text = (value: unknown): string => (typeof value === 'string' ? value : '')
-const time = (value: unknown): number | null => {
-  if (typeof value === 'number') return value
-  const parsed = Date.parse(text(value))
-
-  return Number.isNaN(parsed) ? null : parsed
-}
-const base = (path: string) => path.replace(/\/+$/, '').split('/').pop() ?? path
-
-// Values that look like secrets, masked before a step reaches a state file: the same list as SECRETS in
-// scripts/fleet_state.py. Best effort.
-const SECRETS: [RegExp, string][] = [
-  [/(Authorization:\s*(?:Bearer|Basic|Token)\s+)[^\s"']+/gi, '$1***'],
-  [/\b(Bearer\s+)(?=[A-Za-z0-9._~+/=-]*\d)[A-Za-z0-9._~+/=-]{8,}/g, '$1***'],
-  [/\b(Basic\s+)(?=[A-Za-z0-9+/]*[0-9+/])[A-Za-z0-9+/]{8,}={0,2}/g, '$1***'],
-  [/(\b[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s/:@]+:)[^\s/@]+@/g, '$1***@'],
-  [/(\bcurl\b[^|;&\n]*?\s(?:-u|--user)(?:\s+|=)['"]?[^\s:'"]+:)[^\s'"]+/g, '$1***'],
-  [/(\b(?:mysql|mysqldump|mysqladmin|mariadb)\b[^|;&\n]*?\s-p)(?=\S)\S+/g, '$1***'],
-  [/(--?(?:password|passwd|token|secret|api[-_]?key)(?:=|\s+))("[^"]*"|'[^']*'|\S+)/gi, '$1***'],
-  [
-    /(\b[\w.-]*(?:password|passwd|token(?![a-z])|secret|api[-_]?key|access[-_]?key)[\w.-]*\s*=\s*)("[^"]*"|'[^']*'|[^\s"'&,;]+)/gi,
-    '$1***',
-  ],
-  [/("[\w.-]*(?:password|passwd|token(?![a-z])|secret|api[-_]?key|access[-_]?key)[\w.-]*"\s*:\s*)("[^"]*"|[^\s,}]+)/gi, '$1"***"'],
-  [
-    /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9_-]{20,}|xox[abposr]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})/g,
-    '***',
-  ],
-  [/=(?![/.~])(?=[A-Za-z0-9+/_-]*\d)[A-Za-z0-9+/_-]{32,}={0,2}/g, '=***'],
-]
-const oneLine = (value: string) => value.split(/\s+/).filter(Boolean).join(' ')
-const short = (value: string, limit = TEXT) => (value.length <= limit ? value : `${value.slice(0, limit - 1)}…`)
-// Text for a state file: one line, secrets masked, then cut to the limit.
-const safe = (value: string, limit = TEXT) =>
-  short(SECRETS.reduce((one, [pattern, mask]) => one.replace(pattern, mask), oneLine(value)), limit)
-
-// One line that says what a tool call does, as action() in fleet_state.py writes it.
-const STEP_KEYS = ['command', 'file_path', 'notebook_path', 'url', 'pattern', 'query', 'prompt', 'description']
-const action = (tool: string, data: Raw) => {
-  for (const key of STEP_KEYS) {
-    const value = data[key]
-    if (value) return safe(`${tool}: ${typeof value === 'string' ? value : JSON.stringify(value)}`)
-  }
-
-  return safe(Object.keys(data).length > 0 ? `${tool} ${JSON.stringify(data)}` : tool)
-}
 
 // Module variables start over on reload; a refresh fills them again.
 let fleetHome = ''
@@ -198,27 +142,6 @@ async function readJsonDir($: EngineInterface, dir: string): Promise<Raw[]> {
   }
 
   return rows
-}
-
-// Claude Code's record of a live session, ~/.claude/sessions/PID.json (Claude Code 2.1.221 and later; not a
-// documented format). Seen on 2.1.330 and 2.1.333: pid, sessionId, cwd, startedAt, procStart (field 22 of
-// /proc/PID/stat), version, kind, entrypoint, name, status (busy, idle, waiting), waitingFor (while waiting:
-// "permission prompt", "input needed", "dialog open"), updatedAt, statusUpdatedAt. A file of another shape is left out.
-const isRecord = (raw: unknown): raw is Raw => {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false
-  const row = raw as Raw
-  const pid = row.pid
-
-  return (
-    typeof pid === 'number' &&
-    Number.isInteger(pid) &&
-    pid > 0 &&
-    typeof row.sessionId === 'string' &&
-    row.sessionId !== '' &&
-    ['undefined', 'string'].includes(typeof row.status) &&
-    ['undefined', 'string'].includes(typeof row.cwd) &&
-    ['undefined', 'string'].includes(typeof row.waitingFor)
-  )
 }
 
 // Whether /proc can be read here (Linux); elsewhere a record's process is not checked.
@@ -277,600 +200,8 @@ async function readRegistry($: EngineInterface): Promise<Map<string, Raw> | null
   }
 }
 
-// What a record's `waitingFor` asks of the person: a permission prompt is an approval; anything else is input the
-// session itself shows (a question, a dialog).
-const recordWait = (waitingFor: string): { reason: string; request: Request } =>
-  /permission/i.test(waitingFor)
-    ? { reason: 'approval', request: { id: null, kind: 'approval', action: '', why: '', questions: [] } }
-    : {
-        reason: /dialog/i.test(waitingFor) ? 'dialog' : 'input',
-        request: { id: null, kind: 'input', action: waitingFor || S().inputFallback, why: '', questions: [] },
-      }
-
-const toRequest = (raw: unknown): Request | null => {
-  if (!raw || typeof raw !== 'object') return null
-  const row = raw as Raw
-  const kind = text(row.kind)
-  const questions = Array.isArray(row.questions)
-    ? (row.questions as Raw[]).map(one => ({
-        question: text(one.question),
-        options: Array.isArray(one.options) ? one.options.map(text) : [],
-      }))
-    : []
-
-  return {
-    id: text(row.id) || null,
-    kind: kind === 'question' || kind === 'plan' ? kind : 'approval',
-    action: text(row.action),
-    why: text(row.why),
-    questions,
-  }
-}
-
-// One Claude Code session from `claude agents --json`, with the hook's state when the session has the plugin.
-// `bootAt` is the machine's last boot (ms), or null where it is unknown.
-const toFailure = (raw: unknown): Failure | null => {
-  if (!raw || typeof raw !== 'object') return null
-  const row = raw as Raw
-  const kind = text(row.kind)
-
-  return {
-    kind: kind === 'auth' || kind === 'limit' ? kind : 'api',
-    error: text(row.error),
-    until: text(row.until),
-    text: text(row.text),
-  }
-}
-
-const pidOf = (value: unknown) => (typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : null)
-
-// A session's subagents as its mod records them; a finished one leaves after SUBAGENT_KEEP_MS.
-const toSubagents = (raw: unknown, now: number): Subagent[] =>
-  (Array.isArray(raw) ? (raw as Raw[]) : [])
-    .filter(one => one && typeof one === 'object' && typeof one.startedAt === 'number')
-    .map(one => ({
-      id: text(one.id),
-      description: text(one.description) || text(one.type),
-      type: text(one.type),
-      startedAt: one.startedAt as number,
-      doneAt: typeof one.doneAt === 'number' ? one.doneAt : null,
-      status: text(one.status),
-      needsDecision: one.needsDecision === true,
-      lastStep: text(one.lastStep),
-      lastStepAt: typeof one.lastStepAt === 'number' ? one.lastStepAt : null,
-      model: text(one.model),
-      background: one.background === true,
-      steps: Array.isArray(one.steps) ? (one.steps as unknown[]).map(text).filter(Boolean).slice(-SUBAGENT_STEPS) : [],
-      stepCount: typeof one.stepCount === 'number' && one.stepCount > 0 ? Math.floor(one.stepCount) : 0,
-    }))
-    .filter(one => one.doneAt === null || now - one.doneAt < SUBAGENT_KEEP_MS)
-
-const fromSession = (
-  agent: Raw,
-  state: Raw | undefined,
-  self: string,
-  bootAt: number | null = null,
-  subagents: Subagent[] = [],
-  record?: Raw,
-): Worker => {
-  const id = text(agent.sessionId)
-  const kind: Kind = agent.kind === 'background' ? 'background' : 'interactive'
-  const startedAt = time(agent.startedAt) ?? time(state?.started_at)
-  // Claude Code's own record is newer than a `claude agents` list kept between its calls.
-  const recorded = text(record?.status)
-  const listed = text(agent.status) || text(agent.state)
-  // A background session's job state (blocked, done, failed) is not the record's busy / idle: the record wins there
-  // only over a list that says busy or idle too.
-  const isRecordNewer = (recorded === 'busy' || recorded === 'idle') && (kind !== 'background' || ['busy', 'idle'].includes(listed))
-  const live = isRecordNewer ? recorded : listed
-  let request = toRequest(state?.request)
-  const heldUntil = ((state?.request ?? {}) as Raw).held_until
-  const hookStatus = text(state?.status)
-  const failure = hookStatus === 'error' ? toFailure(state?.failure) : null
-  let status: WorkerStatus = live === 'busy' || live === 'working' || live === 'running' ? 'running' : 'idle'
-  let waitingFor: Worker['waitingFor'] = null
-  let reason = ''
-  let since = time(state?.waiting_since)
-  // A background session's process does not survive a reboot, but its job record keeps it in `claude agents`
-  // with its last state (often "blocked"), so one that started before the boot is lost, not waiting.
-  if (kind === 'background' && bootAt !== null && startedAt !== null && startedAt < bootAt) {
-    status = 'lost'
-  } else if (hookStatus === 'waiting' && request) {
-    status = 'waiting'
-    waitingFor = 'user'
-    reason = request.kind
-  } else if (recorded === 'waiting') {
-    // Claude Code says the session waits for the person, and the hook has no request of it (no plugin there, or a
-    // dialog no hook sees): the reason comes from the record.
-    const wait = recordWait(text(record?.waitingFor))
-    status = 'waiting'
-    waitingFor = 'user'
-    reason = wait.reason
-    request = wait.request
-    since = time(record?.statusUpdatedAt) ?? since
-  } else if (failure) {
-    // The turn ended on an API error (StopFailure); the session waits for a new prompt.
-    status = 'failed'
-  } else if (live === 'blocked') {
-    status = 'waiting'
-    waitingFor = 'user'
-    reason = 'blocked'
-  } else if (['done', 'completed', 'finished'].includes(live)) {
-    status = 'done'
-  } else if (['failed', 'error'].includes(live)) {
-    status = 'failed'
-  } else if (['stopped', 'killed'].includes(live)) {
-    status = 'stopped'
-  }
-
-  return {
-    id,
-    ref: text(agent.id) || id.slice(0, 8),
-    name: text(agent.name) || id.slice(0, 8),
-    kind,
-    agent: 'claude',
-    project: text(state?.project) || base(text(agent.cwd)),
-    cwd: text(agent.cwd),
-    isSelf: id === self,
-    status,
-    waitingFor,
-    reason,
-    startedAt,
-    lastActivityAt: time(state?.last_activity_at),
-    waitingSince: status === 'waiting' ? since : null,
-    lastStep: text(state?.last_step),
-    steps: Array.isArray(state?.steps) ? (state.steps as unknown[]).map(text) : [],
-    request:
-      status === 'waiting'
-        ? (request ?? { id: null, kind: 'blocked', action: '', why: '', questions: [] })
-        : null,
-    hasHooks: state !== undefined,
-    panelMode: state?.panel_mode === true,
-    // fleet_state.py's settle() records the request whose wait ended without a decision.
-    panelTimedOut: Boolean(request?.id) && text(state?.panel_timeout) === request?.id,
-    // Set by the hook only on a request it waits on (fleet_state.py record()): when its wait ends.
-    heldUntil: typeof heldUntil === 'number' ? heldUntil : null,
-    failure: status === 'failed' ? failure : null,
-    subagents,
-    pid: pidOf(record?.pid) ?? pidOf(agent.pid),
-    procStart: text(record?.procStart),
-  }
-}
-
-// A session the hook knows but `claude agents` does not list: a headless `claude -p` run, recently active.
-const fromState = (state: Raw, now: number, self: string, subagents: Subagent[] = []): Worker | null => {
-  const last = time(state.last_activity_at)
-  if (last === null || now - last > KEEP_MS) return null
-  const worker = fromSession(
-    { sessionId: state.session_id, cwd: state.cwd, status: state.status === 'working' ? 'busy' : 'idle' },
-    state,
-    self,
-    null,
-    subagents,
-  )
-
-  return { ...worker, kind: 'headless' }
-}
-
-// A cross-check run, as cross_check.py copies it to ~/.claude-fleet/runs/.
-const fromRun = (run: Raw, now: number, processAlive = true): Worker | null => {
-  const raw = text(run.status)
-  const updated = time(run.updated)
-  const isLive = (raw === 'starting' || raw === 'running') && processAlive
-  if (!isLive && (updated === null || now - updated > KEEP_MS)) return null
-  const waiting = (run.waiting ?? {}) as Record<string, string>
-  const limited = Object.entries(waiting)
-  let status: WorkerStatus = raw === 'done' ? 'done' : raw === 'failed' ? 'failed' : isLive ? 'running' : 'stopped'
-  if (isLive && limited.length > 0) status = 'waiting'
-  const agents = Array.isArray(run.agents) ? run.agents.map(text) : []
-  const round = typeof run.current_round === 'number' ? S().round(run.current_round, String(run.rounds ?? '?')) : ''
-  const pid = typeof run.pid === 'number' && Number.isInteger(run.pid) && run.pid > 0 ? run.pid : null
-  const procStart =
-    typeof run.pid_started === 'number' && Number.isInteger(run.pid_started)
-      ? String(run.pid_started)
-      : text(run.pid_started)
-
-  return {
-    id: `run:${text(run.project)}:${text(run.run)}`,
-    ref: '',
-    name: text(run.run),
-    kind: 'run',
-    agent: agents.map(one => AGENT[one] ?? one).join(' + '),
-    project: text(run.project),
-    cwd: text(run.folder),
-    isSelf: false,
-    status,
-    waitingFor: status === 'waiting' ? 'process' : null,
-    reason: limited.map(([agent, until]) => S().usageLimitUntil(AGENT[agent] ?? agent, until)).join(', '),
-    startedAt: time(run.created),
-    lastActivityAt: updated,
-    waitingSince: null,
-    lastStep: [text(run.task), round, text(run.error)].filter(Boolean).join(' · '),
-    steps: [],
-    request: null,
-    hasHooks: false,
-    panelMode: false,
-    panelTimedOut: false,
-    heldUntil: null,
-    failure: null,
-    subagents: [],
-    pid,
-    procStart,
-  }
-}
-
-// An /ap-parallel or /ap-one-by-one run, as scripts/run_progress.py writes it to ~/.claude-fleet/runs/: told from a
-// cross-check run by its `kind`. Any field may be missing or of another type; such a field is left empty.
-const fromProgress = (raw: Raw, now: number): ProgressRun | null => {
-  const kind = PROGRESS_KINDS.find(one => one === raw.kind)
-  if (!kind) return null
-  const status = text(raw.status) || 'running'
-  const updatedAt = time(raw.updated)
-  const finishedAt = time(raw.finished)
-  const isOver = status === 'done' || status === 'stopped'
-  if (isOver && now - (finishedAt ?? updatedAt ?? 0) > PROGRESS_KEEP_MS) return null
-  if (!isOver && (updatedAt === null || now - updatedAt > PROGRESS_STALE_MS)) return null
-  const list = (value: unknown) => (Array.isArray(value) ? value.filter(isObject) : [])
-  const tasks: ProgressTask[] = list(raw.tasks)
-    .filter(one => text(one.id))
-    .map(one => ({
-      id: safe(text(one.id), 40),
-      line: safe(text(one.line), 40),
-      title: safe(text(one.title), 120),
-      status: text(one.status) || 'queued',
-      since: time(one.since),
-    }))
-  const total = typeof raw.total === 'number' && Number.isFinite(raw.total) ? Math.max(0, Math.floor(raw.total)) : 0
-
-  return {
-    id: text(raw.run) || `${text(raw.project)}-${kind}-${text(raw.created)}`,
-    kind,
-    project: safe(text(raw.project), 40),
-    session: text(raw.session),
-    title: safe(text(raw.title), 240),
-    status,
-    total: Math.max(total, tasks.length),
-    current: safe(text(raw.current), 40),
-    createdAt: time(raw.created),
-    updatedAt,
-    finishedAt,
-    tasks,
-    lines: list(raw.lines)
-      .filter(one => text(one.name))
-      .map(one => ({ name: safe(text(one.name), 40), title: safe(text(one.title), 60) })),
-    reviews: list(raw.reviews)
-      .filter(one => text(one.task))
-      .map(one => ({
-        task: text(one.task),
-        status: text(one.status),
-        findings: typeof one.findings === 'number' && one.findings > 0 ? one.findings : 0,
-      })),
-  }
-}
-
-const isObject = (value: unknown): value is Raw => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
-
-// What each task status counts as: 📋 all, ✅ done, 🔄 running, ⏳ queued (with the tasks not reported yet), ✋ waits
-// for the person's decision, ⏸️ held for the person's cross-check, ❌ failed; /ap-one-by-one also has later (⏳),
-// skipped (⏭️) and closed (☑️).
-const PROGRESS_GROUPS = {
-  done: ['done'],
-  running: ['running', 'fixup'],
-  queued: ['queued'],
-  asking: ['needs_decision', 'blocked', 'external'],
-  held: ['held'],
-  failed: ['failed'],
-  later: ['later'],
-  skipped: ['skipped'],
-  closed: ['closed'],
-} as const
-type ProgressGroup = keyof typeof PROGRESS_GROUPS
-
-const progressCounts = (run: ProgressRun) => {
-  const counts = Object.fromEntries(Object.keys(PROGRESS_GROUPS).map(key => [key, 0])) as Record<ProgressGroup, number>
-  for (const task of run.tasks) {
-    const group = (Object.keys(PROGRESS_GROUPS) as ProgressGroup[]).find(key =>
-      (PROGRESS_GROUPS[key] as readonly string[]).includes(task.status),
-    )
-    if (group) counts[group] += 1
-  }
-  counts.queued += Math.max(0, run.total - run.tasks.length)
-
-  return counts
-}
-
-const progressLabel = (kind: ProgressRun['kind']): string =>
-  kind === 'parallel-queue' ? S().parallelQueueMode : kind === 'parallel' ? 'ap-parallel' : 'ap-one-by-one'
-const isProgressOver = (run: ProgressRun) => run.status === 'done' || run.status === 'stopped'
-
-// isWhole: a row that is never cut (a title), so the client wraps it.
-type ProgressRow = { text: string; color: string; right?: string; isHeader?: boolean; isWhole?: boolean }
-
-// Whether anything works on a run now, told apart at a glance: its mark (the header's), a label and a colour.
-const progressState = (run: ProgressRun, counts: Record<ProgressGroup, number>, now: number) => {
-  const s = S()
-  if (run.status === 'stopped') return { mark: '■', label: s.runStopped, color: 'inactive' }
-  if (isProgressOver(run)) return { mark: '✓', label: s.runDone, color: 'success' }
-  if (run.kind === 'one-by-one' && run.current) return { mark: '▶', label: s.runOneByOneNow(run.current, run.total), color: 'suggestion' }
-  if (counts.running > 0) {
-    return { mark: '▶', label: s.runTasksNow(counts.running), color: 'suggestion' }
-  }
-  if (counts.asking > 0) return { mark: '✋', label: s.runWaitingYou(counts.asking), color: 'warning' }
-  if (run.updatedAt !== null && now - run.updatedAt > PROGRESS_QUIET_MS) {
-    return { mark: '⏸', label: s.runQuiet(span(now - run.updatedAt)), color: 'inactive' }
-  }
-
-  return { mark: '⏳', label: s.runBetweenTasks, color: 'subtle' }
-}
-
-// The rows of one run in the Runs block, each cut to `width`: a header (the right part: since when), the counts,
-// the reviews, one row per line; a finished run is one row after PROGRESS_FULL_MS.
-const progressRows = (run: ProgressRun, now: number, width: number): ProgressRow[] => {
-  const s = S()
-  const counts = progressCounts(run)
-  const isOver = isProgressOver(run)
-  const state = progressState(run, counts, now)
-  const { color } = state
-  const name = [`${state.mark} ${progressLabel(run.kind)}`, run.project].filter(Boolean).join(' · ')
-  const isOneByOne = run.kind === 'one-by-one'
-  const decided = counts.done + counts.later + counts.skipped + counts.closed
-  const tally = isOneByOne ? `${decided}/${run.total}` : `${counts.done}/${run.total}`
-  const ended = run.finishedAt ?? run.updatedAt
-  if (isOver && ended !== null && now - ended > PROGRESS_FULL_MS) {
-    const right = `${run.status === 'stopped' ? s.runStopped : s.runDone} ${started(ended, now)}`
-
-    return [
-      { text: `${name} · ${tally}`, color, right, isHeader: true, isWhole: true },
-      ...(run.title ? [{ text: `  ${run.title}`, color: '', isWhole: true }] : []),
-    ]
-  }
-  let right = run.createdAt === null ? '' : s.since(started(run.createdAt, now))
-  if (isOver && ended !== null) right = `${run.status === 'stopped' ? s.runStopped : s.runDone} ${started(ended, now)}`
-  const rows: ProgressRow[] = [{ text: name, color, right, isHeader: true, isWhole: true }]
-  const row = (line: string, tone = '') => rows.push({ text: short(`  ${line}`, width), color: tone })
-  if (run.title) rows.push({ text: `  ${run.title}`, color: '', isWhole: true })
-  if (!isOver) rows.push({ text: `  ${state.label}`, color, isWhole: true })
-
-  if (isOneByOne) {
-    const current = run.tasks.find(one => one.id === run.current)
-    const turn = run.current && !isOver ? `  🔄 ${run.current}/${run.total}${current?.title ? ` «${current.title}»` : ''}` : ''
-    row(`📋 ${run.total}${turn}`)
-    const parts = [
-      s.oneByOneDone(counts.done),
-      s.oneByOneLater(counts.later),
-      s.oneByOneSkipped(counts.skipped),
-      s.oneByOneClosed(counts.closed),
-      counts.failed > 0 ? s.oneByOneFailed(counts.failed) : '',
-    ]
-    row(parts.filter(Boolean).join(' · '))
-
-    return rows
-  }
-
-  row(
-    [
-      `📋 ${run.total}`,
-      `✅ ${counts.done}`,
-      `🔄 ${counts.running}`,
-      `⏳ ${counts.queued}`,
-      `✋ ${counts.asking}`,
-      `⏸️ ${counts.held}`,
-      `❌ ${counts.failed}`,
-    ].join('  '),
-  )
-  if (run.reviews.length > 0) {
-    const running = run.reviews.filter(one => one.status === 'running').length
-    const done = run.reviews.filter(one => one.status === 'done')
-    const found = done.filter(one => one.findings > 0).length
-    row(s.reviewsSummary(running, done.length, found), found > 0 ? 'warning' : '')
-  }
-  const names = [...new Set([...run.lines.map(one => one.name), ...run.tasks.map(one => one.line).filter(Boolean)])]
-  for (const lineName of names.slice(0, PROGRESS_LINES)) {
-    const title = run.lines.find(one => one.name === lineName)?.title ?? ''
-    const tasks = run.tasks.filter(one => one.line === lineName)
-    const finished = tasks.filter(one => ['done', 'held', 'skipped', 'closed'].includes(one.status)).length
-    const active = tasks.find(one => one.status === 'running' || one.status === 'fixup')
-    const asking = tasks.find(one => (PROGRESS_GROUPS.asking as readonly string[]).includes(one.status))
-    const failed = tasks.find(one => one.status === 'failed')
-    let state = '⏳'
-    if (active) state = `🔄 ${active.id}${active.since === null ? '' : `  ${span(now - active.since)}`}`
-    else if (asking) state = `✋ ${asking.id}`
-    else if (failed) state = `❌ ${failed.id}`
-    else if (tasks.length > 0 && finished === tasks.length) state = s.lineDone
-    row(`▸ ${[lineName, title].filter(Boolean).join(' ')}  ${finished}/${tasks.length}  ${state}`, failed && !active ? 'error' : '')
-  }
-  if (names.length > PROGRESS_LINES) row(s.moreLines(names.length - PROGRESS_LINES), 'subtle')
-
-  return rows
-}
-
-// The band's part for the runs still going: ` · parallel 17/31 🔄3 ✋2 · one-by-one 5/12`; empty without one.
-const progressBand = (runs: ProgressRun[]) => {
-  const active = runs.filter(one => !isProgressOver(one))
-  const parts = active.slice(0, 2).map(run => {
-    const counts = progressCounts(run)
-    if (run.kind === 'one-by-one') return `one-by-one ${run.current || counts.done + counts.later + counts.skipped + counts.closed}/${run.total}`
-    const extra = [counts.running > 0 ? `🔄${counts.running}` : '', counts.asking > 0 ? `✋${counts.asking}` : ''].filter(Boolean)
-
-    return [`parallel ${counts.done}/${run.total}`, ...extra].join(' ')
-  })
-  if (active.length > 2) parts.push(`+${active.length - 2}`)
-
-  return parts.length > 0 ? ` · ${parts.join(' · ')}` : ''
-}
-
-// The Runs block as text lines (for /fleet text): a heading, then each run's rows, a blank line between runs.
-const progressText = (runs: ProgressRun[], now: number, width = 100) => {
-  if (runs.length === 0) return []
-  const lines = [S().runsHeading]
-  runs.forEach((run, index) => {
-    if (index > 0) lines.push('')
-    for (const row of progressRows(run, now, width)) lines.push(row.right ? `${row.text}  ${row.right}` : row.text)
-  })
-
-  return lines
-}
-
-// rank: 0 waits for the person (not this session), the rest as before for the band's counts; group: where the card
-// is listed (stuck and failed sessions with the waiting ones, where they are seen first).
-type Look = { label: string; color: string; rank: number; isStuck: boolean; group: Group }
-
-// How long an idle session (not this one) has had no activity, once that is IDLE_OLD_MS or more; null otherwise. A
-// session without a hook record counts from its start.
-const idleFor = (worker: Worker, now: number) => {
-  const last = worker.lastActivityAt ?? worker.startedAt
-  if (worker.status !== 'idle' || worker.isSelf || last === null || now - last < IDLE_OLD_MS) return null
-
-  return now - last
-}
-
-const look = (worker: Worker, now: number): Look => {
-  const s = S()
-  const idle = worker.lastActivityAt === null ? 0 : now - worker.lastActivityAt
-  if (worker.status === 'running' && worker.lastActivityAt !== null && idle > STUCK_MS) {
-    return { label: s.stuck, color: 'error', rank: 1, isStuck: true, group: 'waiting' }
-  }
-  if (worker.status === 'failed' && worker.failure) {
-    const { kind, until } = worker.failure
-    const label = kind === 'limit' ? s.usageLimitLabel(until) : kind === 'auth' ? s.loggedOut : s.apiError
-
-    return { label, color: kind === 'limit' ? 'warning' : 'error', rank: 1, isStuck: false, group: 'waiting' }
-  }
-  if (worker.status === 'waiting' && worker.waitingFor === 'user') {
-    return {
-      label: s.waitingForYou(s.waitReasons[worker.reason] ?? worker.reason),
-      color: worker.reason === 'approval' ? 'permission' : 'warning',
-      rank: worker.isSelf ? 3 : 0,
-      isStuck: false,
-      // This session asks in its own dialog, in front of the person: not counted as waiting, as in the band.
-      group: worker.isSelf ? 'running' : 'waiting',
-    }
-  }
-  const inactive = idleFor(worker, now)
-  if (inactive !== null) {
-    return { label: s.inactive(span(inactive)), color: 'inactive', rank: 5, isStuck: false, group: 'inactive' }
-  }
-  // A session idle for less than IDLE_OLD_MS stays with the running ones: it does not change group at every turn.
-  const fixed: Record<WorkerStatus, Look> = {
-    running: { label: s.status.running, color: 'suggestion', rank: 2, isStuck: false, group: 'running' },
-    waiting: { label: s.status.waiting, color: 'subtle', rank: 4, isStuck: false, group: 'running' },
-    idle: { label: s.status.idle, color: 'subtle', rank: 5, isStuck: false, group: 'running' },
-    failed: { label: s.status.failed, color: 'error', rank: 1, isStuck: false, group: 'waiting' },
-    done: { label: s.status.done, color: 'success', rank: 6, isStuck: false, group: 'finished' },
-    stopped: { label: s.status.stopped, color: 'inactive', rank: 7, isStuck: false, group: 'finished' },
-    // Nothing runs and nothing waits; the card only says how to clean up.
-    lost: { label: s.status.lost, color: 'inactive', rank: 8, isStuck: false, group: 'finished' },
-  }
-
-  return fixed[worker.status]
-}
-
-// The cards in their groups (layout.ts): a card moves only when its group changes, never on activity alone.
-const inGroups = (workers: Worker[], now: number) => grouped(workers, one => look(one, now).group)
-
-// The cards hidden for good, by session id: activity never brings one back, only a request to the person, for as long
-// as it asks, so a request in panel mode is not missed.
-const isHidden = (worker: Worker, all: Record<string, number>, now: number) =>
-  all[worker.id] !== undefined && look(worker, now).rank !== 0
-
 // What a lost session's card says: its process ended with the reboot, and how to deal with what is left.
 const lostLines = (ref: string) => [S().lostLine1, S().lostLine2(ref, jobsDir)]
-
-// The shell line that opens a session's conversation in its own folder: `claude attach` for a background session,
-// `claude --resume` for one that has ended. None for this session, a run, or an id or folder a shell could misread.
-const quoted = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`
-const reopenArgs = (worker: Worker): string[] | null => {
-  if (worker.isSelf || worker.kind === 'run' || !worker.cwd || /[\x00-\x1f]/.test(worker.cwd)) return null
-  if (worker.kind === 'background') return /^[\w.-]+$/.test(worker.ref) ? ['claude', 'attach', worker.ref] : null
-  // A session stopped on an API error still runs: there is nothing to resume.
-  const isOver = ['done', 'stopped', 'failed', 'lost'].includes(worker.status) && !worker.failure
-
-  return isOver && /^[\w-]+$/.test(worker.id) ? ['claude', '--resume', worker.id] : null
-}
-const reopenLine = (worker: Worker, args: string[]) => `cd ${quoted(worker.cwd)} && ${args.join(' ')}`
-
-const clock = (ms: number) => new Date(ms).toTimeString().slice(0, 5)
-// A start more than a day ago also gets its date.
-const started = (ms: number, now: number) => {
-  if (now - ms < 86_400_000) return clock(ms)
-  const day = new Date(ms)
-
-  return `${String(day.getDate()).padStart(2, '0')}.${String(day.getMonth() + 1).padStart(2, '0')} ${clock(ms)}`
-}
-
-const span = (ms: number) => {
-  const s = S()
-  const minutes = Math.max(0, Math.round(ms / 60_000))
-  if (minutes < 60) return s.minutes(minutes)
-  if (minutes < 48 * 60) return s.hoursMinutes(Math.floor(minutes / 60), minutes % 60)
-
-  return s.days(Math.floor(minutes / 1440))
-}
-
-// While refreshes fail, the board keeps the last good workers and says since when they are old, and why.
-const staleNote = (state: Board) =>
-  state.staleSince === null ? '' : S().staleSince(clock(state.staleSince), state.error ?? '')
-
-// What a session stopped on an API error says beside its label.
-const failureLine = (failure: Failure) => S().errorLine([failure.error, failure.text].filter(Boolean).join(' · '))
-
-// What a card says of one subagent beside its line: type, model, background, how long it ran, when it ended and how
-// many tool calls it made.
-const subagentFacts = (one: Subagent, now: number) => {
-  const s = S()
-  const parts = [one.type === one.description ? '' : one.type, one.model, one.background ? s.backgroundTag : '']
-  if (one.doneAt === null) {
-    parts.push(...s.subagentRunning(clock(one.startedAt), span(now - one.startedAt)))
-  } else {
-    const verb = one.status === 'failed' ? s.subagentVerb.failed : one.status === 'stopped' ? s.subagentVerb.stopped : s.subagentVerb.done
-    parts.push(...s.subagentFinished(span(one.doneAt - one.startedAt), verb, clock(one.doneAt), span(now - one.doneAt)))
-  }
-  if (one.stepCount > 0) parts.push(s.stepsCount(one.stepCount))
-
-  return parts.filter(Boolean).join(' · ')
-}
-
-// A row of a session's subagents: depth 0 the count, 1 a subagent's line, 2 its facts and current step.
-type SubagentRow = { text: string; color: string; depth: 0 | 1 | 2 }
-
-// A session's subagents, all of them: a count line, then the running ones, those waiting for a decision and the
-// finished ones, newest first. Each has its line (the description, never cut), its facts and, while it runs, its
-// current step, cut to `width` less the facts' indent.
-const subagentLines = (list: Subagent[], now: number, width = 100): SubagentRow[] => {
-  if (list.length === 0) return []
-  const s = S()
-  const newest = (a: Subagent, b: Subagent) => (b.doneAt ?? b.startedAt) - (a.doneAt ?? a.startedAt)
-  const running = list.filter(one => one.doneAt === null && !one.needsDecision).sort(newest)
-  const asking = list.filter(one => one.needsDecision).sort(newest)
-  const done = list.filter(one => one.doneAt !== null && !one.needsDecision).sort(newest)
-  const rows: SubagentRow[] = []
-  const add = (one: Subagent, line: string, color: string) => {
-    rows.push({ text: line, color, depth: 1 }, { text: subagentFacts(one, now), color: '', depth: 2 })
-    if (one.doneAt === null && one.lastStep) rows.push({ text: short(s.nowStep(one.lastStep), Math.max(10, width - 2)), color: '', depth: 2 })
-  }
-  for (const one of running) add(one, `● ${one.description}`, 'suggestion')
-  for (const one of asking) add(one, s.subagentNeedsDecision(one.description), 'warning')
-  for (const one of done) {
-    const isBad = one.status === 'failed' || one.status === 'stopped'
-    add(one, `${isBad ? '✗' : '✓'} ${one.description}`, isBad ? 'error' : 'success')
-  }
-  const live = list.filter(one => one.doneAt === null).length
-
-  return [{ text: s.subagentsHeader(live, list.length - live), color: '', depth: 0 }, ...rows]
-}
-
-// The heading of a subagent's steps on an opened card: whose they are, and how many of all its calls they are.
-const subagentStepsTitle = (one: Subagent) => S().subagentStepsHeader(one.description, one.steps.length, one.stepCount)
-
-// The band's subagent count over the sessions it counts: running (●) and waiting for a decision (◐); empty without.
-const subagentBand = (workers: Worker[]) => {
-  const all = workers.flatMap(one => one.subagents)
-  const running = all.filter(one => one.doneAt === null && !one.needsDecision).length
-  const asking = all.filter(one => one.needsDecision).length
-  const parts = [running > 0 ? `${running}●` : '', asking > 0 ? `${asking}◐` : ''].filter(Boolean)
-
-  return parts.length > 0 ? ` · subagents ${parts.join(' ')}` : ''
-}
 
 // The panel as text, for a client that cannot show it (Claude Desktop over Remote Control shows the conversation
 // but not a remote session's plugin panels): per session the facts its card gives, what it waits for, and the
@@ -900,11 +231,6 @@ const asText = (
 
   return lines.join('\n')
 }
-
-// The panel's first line: `⏳1 ▶3 💤4 ✓2`, or that there are no sessions.
-const totalsLine = (groups: [Group, Worker[]][]) => totals(groups) || S().noSessions
-
-const groupHeading = (group: Group) => `${GROUP_MARK[group]} ${S().groupHeading[group]}`
 
 // One card of /fleet text: all an opened card in the pane shows but its buttons, with the command that answers its
 // request.
@@ -1288,330 +614,13 @@ const subagentNotice = (description: string, status: string, needsDecision: bool
   return `Subagent ${what}: ${description}`
 }
 
-// The git scan: each card's branch line and the collisions between worktrees of one repository. It runs every GIT_MS
-// beside the poll, after the board's own state, and writes its own atom, so a slow git or gh call never holds the
-// board. Read-only commands only (`--no-optional-locks`: `git status` does not even refresh the index); each one
-// time-boxed, and a repository whose command fails is left out of that scan.
-
-// One rule of the collision config (FLEET_HOME/collisions.json, a JSON array): `repo` is the main worktree's folder
-// name; `base` the ref a worktree's changes are counted from (default: the remote HEAD, such as origin/main);
-// `decision_file` with `decision_pattern` (its group 1 is the entry's number) flags one new number added in two
-// worktrees; `alembic_versions` flags two new Alembic revisions with one `down_revision`.
-type CollisionRule = {
-  repo: string
-  base?: string
-  decision_file?: string
-  decision_pattern?: string
-  alembic_versions?: string
-}
-
-type Repo = { top: string; common: string }
-
-// A worktree in one scan: its git state, the paths it changed against the base, and what the rules found in them.
-type Tree = {
-  top: string
-  label: string
-  workers: string[]
-  git: GitState
-  files: Set<string>
-  numbers: Set<string>
-  downs: Set<string>
-}
-
-const repos = new Map<string, Repo>()
-const bases = new Map<string, string | null>()
-const githubRepos = new Map<string, boolean>()
-const prs = new Map<string, { at: number; pr: Pr | null | undefined }>()
-let hasGh = true
+// The git scan (git.ts) over the board's sessions, into its own atom; one at a time.
 let scanning: Promise<void> | null = null
 
-async function git($: EngineInterface, cwd: string, args: string[]): Promise<string | null> {
-  try {
-    const done = await $.process.run(['git', '--no-optional-locks', '-C', cwd, ...args], { timeoutMs: GIT_TIMEOUT_MS })
-
-    return done.exitCode === 0 ? done.stdout : null
-  } catch {
-    return null
-  }
-}
-
-// The worktree's top and the repository's common git folder, kept per folder; a folder outside git is asked again
-// on the next scan.
-async function repoOf($: EngineInterface, cwd: string): Promise<Repo | null> {
-  const known = repos.get(cwd)
-  if (known) return known
-  const out = await git($, cwd, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'])
-  const [top = '', common = ''] = (out ?? '').split('\n').map(one => one.trim())
-  if (!top.startsWith('/') || !common.startsWith('/')) return null
-  const repo = { top, common: common.replace(/\/+$/, '') }
-  repos.set(cwd, repo)
-
-  return repo
-}
-
-// The repository's name for the rules: the main worktree's folder (the common folder's parent for `.git`).
-const repoName = (common: string) => base(common.endsWith('/.git') ? common.slice(0, -5) : common)
-
-// `git status --porcelain=v2 --branch -z`: the branch, ahead and behind, and the changed paths (new ones apart).
-const parseStatus = (out: string) => {
-  const state: GitState = { branch: '', dirty: 0, ahead: null, behind: null }
-  const paths: string[] = []
-  const olds: string[] = []
-  const added: string[] = []
-  const records = out.split('\0')
-  for (let i = 0; i < records.length; i++) {
-    const row = records[i] ?? ''
-    if (row.startsWith('# branch.head ')) state.branch = row.slice(14)
-    else if (row.startsWith('# branch.ab ')) {
-      const [, ahead, behind] = /^# branch\.ab \+(\d+) -(\d+)/.exec(row) ?? []
-      state.ahead = Number(ahead ?? 0)
-      state.behind = Number(behind ?? 0)
-    } else if (/^[12u?] /.test(row)) {
-      const fields = row.split(' ')
-      const skip = { '1': 8, '2': 9, u: 10, '?': 1 }[row[0] as '1' | '2' | 'u' | '?']
-      const path = fields.slice(skip).join(' ')
-      paths.push(path)
-      if (row[0] === '?' || (row[0] !== 'u' && fields[1]?.[0] === 'A')) added.push(path)
-      // A rename's record is followed by its old path, which the rename changes too.
-      if (row[0] === '2') {
-        i += 1
-        if (records[i]) olds.push(records[i] ?? '')
-      }
-    }
-  }
-  state.dirty = paths.length
-  paths.push(...olds)
-
-  return { state, paths, added }
-}
-
-// `git diff --name-status -z`: the changed paths and the added ones.
-const parseNameStatus = (out: string) => {
-  const records = out.split('\0').filter(Boolean)
-  const paths: string[] = []
-  const added: string[] = []
-  for (let i = 0; i < records.length; ) {
-    const code = records[i] ?? ''
-    const isPair = code.startsWith('R') || code.startsWith('C')
-    const path = records[i + (isPair ? 2 : 1)] ?? ''
-    if (path) paths.push(path)
-    // A rename or copy changes its old path too (a rename removes it).
-    const old = isPair ? (records[i + 1] ?? '') : ''
-    if (old) paths.push(old)
-    if (code === 'A' && path) added.push(path)
-    i += isPair ? 3 : 2
-  }
-
-  return { paths, added }
-}
-
-// A pull request's checks: a failure wins, then one still running, then success.
-const ciOf = (rollup: unknown): Pr['ci'] => {
-  const checks = Array.isArray(rollup) ? (rollup as Raw[]) : []
-  if (checks.length === 0) return ''
-  const value = (one: Raw) => (text(one.conclusion) || text(one.state)).toUpperCase()
-  if (checks.some(one => ['FAILURE', 'ERROR', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE'].includes(value(one)))) {
-    return 'failure'
-  }
-  const isRunning = (one: Raw) =>
-    (text(one.status) !== '' && text(one.status).toUpperCase() !== 'COMPLETED') || ['PENDING', 'EXPECTED'].includes(value(one))
-
-  return checks.some(isRunning) ? 'pending' : 'success'
-}
-
-// The branch's pull request through `gh`, kept PR_MS per branch: null for none, undefined where it cannot be known
-// (no gh, not logged in, no network). Only for a repository with a GitHub remote.
-async function prOf($: EngineInterface, repo: Repo, branch: string, now: number): Promise<Pr | null | undefined> {
-  if (!hasGh) return undefined
-  let isGithub = githubRepos.get(repo.common)
-  if (isGithub === undefined) {
-    const remotes = await git($, repo.top, ['remote', '-v'])
-    if (remotes === null) return undefined
-    isGithub = /github\.com[:/]/.test(remotes)
-    githubRepos.set(repo.common, isGithub)
-  }
-  if (!isGithub) return undefined
-  const key = `${repo.common}\0${branch}`
-  const kept = prs.get(key)
-  if (kept && now >= kept.at && now - kept.at < PR_MS) return kept.pr
-  let pr: Pr | null | undefined
-  try {
-    const done = await $.process.run(['gh', 'pr', 'view', branch, '--json', 'number,state,statusCheckRollup'], {
-      cwd: repo.top,
-      timeoutMs: GH_TIMEOUT_MS,
-    })
-    if (done.exitCode === 0) {
-      const row = JSON.parse(done.stdout) as Raw
-      pr = typeof row.number === 'number' ? { number: row.number, state: text(row.state), ci: ciOf(row.statusCheckRollup) } : undefined
-    } else {
-      pr = /no pull requests found/i.test(done.stderr) ? null : undefined
-    }
-  } catch (error) {
-    // gh is not installed: never asked again in this session.
-    if (/ENOENT|not found|cannot start|spawn/i.test(error instanceof Error ? error.message : String(error))) hasGh = false
-    pr = undefined
-  }
-  prs.set(key, { at: now, pr })
-
-  return pr
-}
-
-// The base a worktree's changes count from: the rule's `base`, else the remote HEAD (origin/main), kept per repository.
-async function baseOf($: EngineInterface, repo: Repo, rule: CollisionRule | undefined) {
-  if (rule?.base) return rule.base
-  if (!bases.has(repo.common)) {
-    const out = await git($, repo.top, ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'])
-    bases.set(repo.common, out?.trim() || null)
-  }
-
-  return bases.get(repo.common) ?? null
-}
-
-async function readRules($: EngineInterface, dir: string): Promise<CollisionRule[]> {
-  try {
-    if (!(await $.fs.exists(`${dir}/collisions.json`))) return []
-    const raw = JSON.parse(await $.fs.read(`${dir}/collisions.json`)) as unknown
-    const list = Array.isArray(raw) ? raw : []
-
-    return list.filter((one): one is CollisionRule => Boolean(one) && typeof one === 'object' && typeof (one as Raw).repo === 'string')
-  } catch {
-    return []
-  }
-}
-
-const DOWN_REVISION = /^down_revision\b[^=\n]*=\s*['"]([^'"]+)['"]/m
-
-// What a worktree changed against the base, for the collision checks: every path (committed since the merge base,
-// uncommitted and new), the new numbers in the decision file and the down_revision of each new Alembic revision.
-async function changesOf($: EngineInterface, tree: Tree, from: string | null, rule: CollisionRule | undefined, uncommitted: string[], untracked: string[]) {
-  for (const path of uncommitted) tree.files.add(path)
-  const mergeBase = from ? (await git($, tree.top, ['merge-base', from, 'HEAD']))?.trim() : undefined
-  // The base is not here (never fetched, or a rule names a branch this clone lacks): only uncommitted paths count.
-  if (from && !mergeBase) tree.git.noBase = true
-  const added = new Set(untracked)
-  if (mergeBase) {
-    const out = await git($, tree.top, ['diff', '--no-ext-diff', '--name-status', '-z', mergeBase])
-    if (out === null) throw new Error('git diff failed')
-    const changed = parseNameStatus(out)
-    for (const path of changed.paths) tree.files.add(path)
-    for (const path of changed.added) added.add(path)
-  }
-  if (rule?.decision_file && rule.decision_pattern && tree.files.has(rule.decision_file)) {
-    let pattern: RegExp | null = null
-    try {
-      pattern = new RegExp(rule.decision_pattern)
-    } catch {
-      pattern = null
-    }
-    let lines: string[] = []
-    if (added.has(rule.decision_file)) {
-      lines = (await $.fs.read(`${tree.top}/${rule.decision_file}`).catch(() => '')).split('\n')
-    } else {
-      const diff = await git($, tree.top, ['diff', '--no-color', '--no-ext-diff', '--no-textconv', '-U0', mergeBase || 'HEAD', '--', rule.decision_file])
-      lines = (diff ?? '')
-        .split('\n')
-        .filter(line => line.startsWith('+') && !line.startsWith('+++'))
-        .map(line => line.slice(1))
-    }
-    for (const line of lines) {
-      const found = pattern?.exec(line)
-      if (found) tree.numbers.add(found[1] ?? found[0])
-    }
-  }
-  const versions = rule?.alembic_versions?.replace(/\/+$/, '')
-  if (versions) {
-    for (const path of added) {
-      if (!path.startsWith(`${versions}/`) || !path.endsWith('.py')) continue
-      const body = await $.fs.read(`${tree.top}/${path}`).catch(() => '')
-      const down = DOWN_REVISION.exec(body)?.[1]
-      if (down) tree.downs.add(down)
-    }
-  }
-}
-
-// The collision lines of each worktree of one repository: a path changed in both, one new decision number in both,
-// two new Alembic revisions on one down_revision.
-const collide = (trees: Tree[], rule: CollisionRule | undefined) => {
-  const lines = new Map<string, string[]>(trees.map(one => [one.top, []]))
-  let count = 0
-  for (const [index, one] of trees.entries()) {
-    for (const other of trees.slice(index + 1)) {
-      // The rules' findings first: a shared path is often only a merge to do.
-      const s = S()
-      const found: string[] = [
-        ...[...one.numbers].filter(n => other.numbers.has(n)).map(n => s.decisionNewNumber(rule?.decision_file ?? '', n)),
-        ...[...one.downs].filter(rev => other.downs.has(rev)).map(rev => `Alembic down_revision ${rev}`),
-        ...[...one.files].filter(path => other.files.has(path)).sort(),
-      ]
-      count += found.length
-      for (const what of found) {
-        lines.get(one.top)?.push(s.collisionLine(what, other.label))
-        lines.get(other.top)?.push(s.collisionLine(what, one.label))
-      }
-    }
-  }
-
-  return { lines, count }
-}
-
-async function scanGit($: EngineInterface, now: number) {
+async function scanBoard($: EngineInterface, now: number) {
   const dir = await home($)
-  const rules = await readRules($, dir)
-  const workers = (await read($, board)).workers.filter(
-    one => one.kind !== 'run' && one.cwd && !['done', 'stopped', 'lost'].includes(one.status),
-  )
-  // Worktrees with a live session, by repository.
-  const byRepo = new Map<string, { repo: Repo; trees: Map<string, Worker[]> }>()
-  for (const worker of workers) {
-    const repo = await repoOf($, worker.cwd)
-    if (!repo) continue
-    const group = byRepo.get(repo.common) ?? { repo, trees: new Map<string, Worker[]>() }
-    group.trees.set(repo.top, [...(group.trees.get(repo.top) ?? []), worker])
-    byRepo.set(repo.common, group)
-  }
-  const byWorker: GitBoard['byWorker'] = {}
-  let count = 0
-  for (const { repo, trees: listed } of byRepo.values()) {
-    const rule = rules.find(one => one.repo === repoName(repo.common))
-    const trees: Tree[] = []
-    const changed = new Map<string, { paths: string[]; added: string[] }>()
-    for (const [top, inTree] of listed) {
-      const out = await git($, top, ['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all'])
-      if (out === null) continue
-      const status = parseStatus(out)
-      const label = `${inTree.map(one => one.name).join(', ')} (${base(top)})`
-      trees.push({ top, label, workers: inTree.map(one => one.id), git: status.state, files: new Set(), numbers: new Set(), downs: new Set() })
-      changed.set(top, { paths: status.paths, added: status.added })
-    }
-    const branchBase = await baseOf($, repo, rule)
-    const baseBranch = branchBase?.replace(/^[^/]+\//, '') ?? ''
-    for (const tree of trees) {
-      const { branch } = tree.git
-      if (branch && branch !== '(detached)' && branch !== baseBranch) {
-        const pr = await prOf($, { top: tree.top, common: repo.common }, branch, now)
-        if (pr !== undefined) tree.git.pr = pr
-      }
-    }
-    let lines = new Map<string, string[]>()
-    // Collisions need two worktrees with a live session; a repository fails as a whole.
-    if (trees.length > 1) {
-      try {
-        for (const tree of trees) {
-          const found = changed.get(tree.top) ?? { paths: [], added: [] }
-          await changesOf($, tree, branchBase, rule, found.paths, found.added)
-        }
-        const collided = collide(trees, rule)
-        lines = collided.lines
-        count += collided.count
-      } catch {
-        lines = new Map()
-      }
-    }
-    for (const tree of trees) {
-      for (const id of tree.workers) byWorker[id] = { git: tree.git, collisions: lines.get(tree.top) ?? [] }
-    }
-  }
-  await update($, gitBoard, () => ({ byWorker, count, scannedAt: now }))
+  const found = await scanGit($, now, dir, (await read($, board)).workers)
+  await update($, gitBoard, () => found)
 }
 
 // Starts a git scan when one is due and none runs; FLEET_GIT=off turns the scan off.
@@ -1625,7 +634,7 @@ async function maybeScanGit($: EngineInterface) {
   const now = await $.clock.now()
   const last = (await read($, gitBoard)).scannedAt
   if (last > 0 && now >= last && now - last < GIT_MS) return
-  scanning = scanGit($, now)
+  scanning = scanBoard($, now)
     .catch(async () => {
       // A scan that failed as a whole waits for its next turn like a good one.
       await update($, gitBoard, current => ({ ...current, scannedAt: now }))
@@ -1637,34 +646,6 @@ async function maybeScanGit($: EngineInterface) {
   return scanning
 }
 
-// A card's git line: `⎇ branch · 2 uncommitted · ↑3 ↓0 · PR #687 ✓ CI`.
-const gitLine = (state: GitState) => {
-  const s = S()
-  const parts = [`⎇ ${state.branch || '?'}`]
-  if (state.dirty > 0) parts.push(s.uncommitted(state.dirty))
-  parts.push(state.ahead === null ? s.noUpstream : state.ahead === 0 && state.behind === 0 ? s.inSync : `↑${state.ahead} ↓${state.behind ?? 0}`)
-  if (state.noBase) parts.push(s.noBase)
-  if (state.pr === null) parts.push(s.noPr)
-  else if (state.pr) {
-    const { number, state: prState, ci } = state.pr
-    const what = prState === 'MERGED' ? s.prMerged : prState === 'CLOSED' ? s.prClosed : ''
-    const checks = ci === 'success' ? ' ✓ CI' : ci === 'failure' ? ' ✗ CI' : ci === 'pending' ? ' … CI' : ''
-    parts.push(`PR #${number}${what}${checks}`)
-  }
-
-  return parts.join(' · ')
-}
-
-const collisionRows = (lines: string[]) =>
-  lines.length > COLLISIONS_SHOWN ? [...lines.slice(0, COLLISIONS_SHOWN), S().moreCollisions(lines.length - COLLISIONS_SHOWN)] : lines
-
-const collisionBand = (count: number) => S().collisionBand(count)
-
-type Decision = { kind: string; text?: string; category?: Category }
-
-// What a claim holds in `sent` while its decision is being written; the decision's kind replaces it once written.
-const WRITING = 'writing'
-
 // The decisions this mod wrote, by request: a claim left at WRITING because the update after the write failed still
 // counts as written for the views and for a second decision.
 const written = new Map<string, string>()
@@ -1674,13 +655,6 @@ const claimOf = (done: Record<string, string>, id: string | null | undefined) =>
   const claim = id ? done[id] : undefined
 
   return claim === WRITING && id ? (written.get(id) ?? WRITING) : claim
-}
-
-// The line a view shows for a claimed request: being written, or sent.
-const sentText = (claim: string) => {
-  const s = S()
-
-  return claim === WRITING ? s.beingWritten : s.sentPrefix(s.sentLabel[claim] ?? claim)
 }
 
 // The person's decision for a request, for the hook that waits on it, and a line in the panel's history. Every path
@@ -1754,9 +728,6 @@ async function decide($: EngineInterface, worker: Worker, decision: Decision): P
 
   return isHistoryMissing ? 'noHistory' : ''
 }
-
-// The warning a written decision carries when its history line is missing.
-const historyNote = (isMissing: boolean) => (isMissing ? ` ${S().historyMissing}` : '')
 
 async function setPanelMode($: EngineInterface, worker: Worker, isOn: boolean) {
   const dir = await home($)
@@ -1887,14 +858,6 @@ async function findRequest($: EngineInterface, id: string) {
   return state.workers.find(one => one.request?.id === id)
 }
 
-// Why decide() wrote nothing: the session no longer shows the request, its hook's wait timed out, its hook never
-// waited on it (not in panel mode when it was asked, no Fleet pane open, an invalid FLEET_WAIT_SECONDS), or a decision
-// for the request is being written or was written.
-type Refusal = 'changed' | 'timeout' | 'mode' | 'pending' | 'decided'
-
-// Whether a hook still waits on the worker's request, as the board's last refresh saw it.
-const isHeldNow = (worker: Worker, now: number) => !worker.panelTimedOut && worker.heldUntil !== null && worker.heldUntil > now
-
 // Why no hook waits for a decision on a worker's request ('' when one may), and the time of the check, from the
 // session's state as the hook left it now, not as the board's last refresh saw it: the hook may have recorded a timeout
 // (fleet_state.py settle()) or a new request since. Only a request the hook holds carries `held_until`, and the hold
@@ -1918,66 +881,12 @@ async function notWaited($: EngineInterface, worker: Worker): Promise<{ why: Ref
   return { why: '', now }
 }
 
-// What a slash command says when decide() wrote nothing.
-const refusalText = (why: Refusal, worker: Worker) => {
-  const id = worker.request?.id ?? ''
-  if (why === 'mode') return `${worker.name} did not hand request ${id} to the panel: decide in the session. Nothing was written.`
-  if (why === 'timeout') {
-    return `The panel's wait for request ${id} timed out: ${worker.name} asks in its own dialog. Nothing was written.`
-  }
-  if (why === 'pending') return `A decision for request ${id} is being written; nothing new was written.`
-  if (why === 'decided') return `A decision for request ${id} was already written; nothing new was written.`
-
-  return `Request ${id} of ${worker.name} is no longer open. Nothing was written.`
-}
-
-// The toast for a button or key whose decision decide() did not write.
-const refusalToast = (why: Refusal, worker: Worker) =>
-  why === 'timeout'
-    ? S().toastTimedOut(worker.name)
-    : why === 'mode'
-      ? S().toastNotHeld(worker.name)
-      : why === 'pending'
-        ? S().toastBeingWritten(worker.name)
-        : S().toastRequestChanged
-
-// The panel's control files, which the hook takes as the person's decision. Text that only names the folder (a
-// commit message, a doc) is not a write; a file tool's path (`file_path`, `notebook_path` or `path`, with `.`, `..` and
-// repeated slashes resolved), or a shell command that names a control file after a word that can write one, at any of
-// its mentions, is. A best effort: a command that builds the path elsewhere, or reaches it by a relative path after
-// `cd`, is not caught.
-const CONTROL = /[.]claude-fleet\/+(?:[.]\/+)*(decisions|panel)(\/|\b)/
-const WRITER = /(>|\b(tee|cp|mv|touch|ln|rm|dd|sed|python3?|node|perl|sh|bash)\b)/
-const resolved = (path: string) =>
-  path
-    .split('/')
-    .reduce<string[]>((parts, part) => (part === '..' ? parts.slice(0, -1) : part && part !== '.' ? [...parts, part] : parts), [])
-    .join('/')
-const writesControl = (input: unknown) => {
-  const row = (input ?? {}) as Raw
-  const path = text(row.file_path) || text(row.notebook_path) || text(row.path)
-  if (path) return CONTROL.test(resolved(path))
-  const command = text(row.command)
-  // A writing word before any mention is a writing word before the last one.
-  const last = [...command.matchAll(new RegExp(CONTROL.source, 'g'))].at(-1)
-
-  return last !== undefined && WRITER.test(command.slice(0, last.index))
-}
-
-const shown = (message: string) => ({ text: message, isTextDisplayOnly: true as const })
-
-// Decisions count only when a person typed them: Enter at the prompt here or
-// through Remote Control. A model, a plugin or another session cannot send them.
-const isPerson = (kind: string) => kind === 'composer' || kind === 'bridge'
-const refused = (kind: string) =>
-  shown(`Refused: fleet decisions are taken only from a person at the prompt (this came from "${kind}").`)
-
 export const register: Register = (on, options) => {
   const configured = NOTIFY_MODES.find(mode => mode === options?.subagentNotify) ?? 'off'
   const configuredLang = options?.lang
 
   on('session.start', async ($, e, next) => {
-    lang = resolveLang(await $.env.get('FLEET_LANG'), configuredLang)
+    setLang(resolveLang(await $.env.get('FLEET_LANG'), configuredLang))
     projectColors = {
       ...parseColors(typeof options?.projectColors === 'string' ? options.projectColors : ''),
       ...parseColors((await $.env.get('FLEET_PROJECT_COLORS')) ?? ''),

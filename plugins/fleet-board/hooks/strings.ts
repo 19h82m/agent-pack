@@ -393,3 +393,10 @@ const BG: Strings = {
 }
 
 export const STRINGS: Record<Lang, Strings> = { en: EN, bg: BG }
+
+// The language of the views, set at session start; S() is the table every module draws from.
+let lang: Lang = 'en'
+export const setLang = (value: Lang) => {
+  lang = value
+}
+export const S = () => STRINGS[lang]
