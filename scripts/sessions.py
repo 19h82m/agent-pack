@@ -349,7 +349,7 @@ def antigravity_sessions(root: Path) -> Iterator[Session]:
         if not isinstance(cid, str) or not in_project(r.get("workspace"), root) or info.get("is_internal"):
             continue
         try:
-            time = datetime.fromtimestamp(cast(int, r.get("timestamp")) / 1000, UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+            time = datetime.fromtimestamp(cast(float, r.get("timestamp")) / 1000, UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
         except (TypeError, ValueError, OverflowError):
             continue
         if typed(r.get("display")):
@@ -698,7 +698,7 @@ def main() -> int:
         parser.error("--limit must be 0 or more")
     if args.command == "handoffs":
         try:
-            topic = args.topic and re.compile(unicodedata.normalize("NFC", args.topic), re.I)
+            topic = re.compile(unicodedata.normalize("NFC", args.topic), re.I) if args.topic else None
         except re.error as error:
             parser.exit(2, f"sessions: invalid pattern: {error}\n")
         print_handoffs(args.root.absolute(), topic, args.raw)
