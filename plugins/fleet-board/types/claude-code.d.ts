@@ -1,7 +1,7 @@
 // Minimal ambient declarations for the Claude Code plugin runtime and its test harness.
 // Claude Code provides these virtual modules inside its own binary (not published as an npm package),
 // so CI and local_ci.py run `tsc --noEmit` against these declarations to catch type regressions in
-// hooks/register.tsx and tests/fleet-board.test.tsx.
+// hooks/*.ts, hooks/register.tsx and tests/fleet-board.test.tsx.
 
 type Shaped<T> = T
 

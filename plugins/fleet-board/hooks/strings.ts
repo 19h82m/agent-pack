@@ -82,13 +82,6 @@ const EN = {
   minutes: (n: number) => `${n} min`,
   hoursMinutes: (h: number, m: number) => `${h} h ${m} min`,
   days: (n: number) => `${n} d`,
-  summaryWaiting: 'waiting for you',
-  summaryStuck: 'stuck',
-  summaryFailed: 'failed',
-  summaryRunning: 'running',
-  summaryProcess: 'waiting for process',
-  summaryIdle: 'idle',
-  summaryInactive: 'inactive',
   noSessions: 'no sessions',
   staleSince: (at: string, err: string) => `stale since ${at} · ${err}`,
   errorLine: (detail: string) => `Error: ${detail}`,
@@ -145,7 +138,6 @@ const EN = {
   toastProcessGone: (name: string) => `${name}: process is gone or reused; nothing was closed.`,
   toastClosed: (name: string, id: string) => `${name}: closed. Resume: claude --resume ${id}`,
   toastKillFail: (name: string, err: string | number) => `${name}: kill failed: ${err}`,
-  toastHidden: (name: string) => `${name}: hidden; reappears if it asks for you or becomes active`,
   toastHiddenForever: (name: string) => `${name}: hidden for good; reappears only while it asks for you`,
   groupHeading: { waiting: 'Waiting for you', running: 'Running', inactive: 'Inactive', finished: 'Finished' } as Record<
     Group,
@@ -170,7 +162,6 @@ const EN = {
   beingWritten: 'Decision being written…',
   thisSession: 'this session',
   startedAgo: (at: string, dur: string) => `started ${at} (${dur})`,
-  hiddenTag: 'hidden',
   closingConfirm: (pid: number | null, id: string) =>
     `Closing: process (${pid}) receives SIGTERM. Conversation remains: claude --resume ${id}`,
   noActivityFor: (dur: string) => `No activity for ${dur}`,
@@ -202,8 +193,8 @@ const EN = {
   btnCopyCmd: 'Copy command',
   btnOpenWindow: 'Open ↗',
   btnUnhide: 'Show again',
-  btnHide: 'Hide',
-  btnMoreCollapse: '⋯ less',
+  btnDetails: 'Details',
+  btnDetailsLess: 'Less',
   btnHideHidden: 'Hide hidden',
   btnShowHidden: 'Show hidden',
   hotkeysHint: 'Keys (ctrl+x tab): 1–9 pick waiting card · o expand · a/d approve/deny, then y/n',
@@ -284,13 +275,6 @@ const BG: Strings = {
   minutes: (n: number) => `${n} мин`,
   hoursMinutes: (h: number, m: number) => `${h} ч ${m} мин`,
   days: (n: number) => `${n} дни`,
-  summaryWaiting: 'чакат теб',
-  summaryStuck: 'заседнали',
-  summaryFailed: 'с грешка',
-  summaryRunning: 'работят',
-  summaryProcess: 'чакат процес',
-  summaryIdle: 'свободни',
-  summaryInactive: 'неактивни',
   noSessions: 'няма сесии',
   staleSince: (at: string, err: string) => `остаряло от ${at} · ${err}`,
   errorLine: (detail: string) => `Грешка: ${detail}`,
@@ -347,7 +331,6 @@ const BG: Strings = {
   toastProcessGone: (name: string) => `${name}: процесът вече го няма или е друг; нищо не е затворено.`,
   toastClosed: (name: string, id: string) => `${name}: затворена. Разговорът: claude --resume ${id}`,
   toastKillFail: (name: string, err: string | number) => `${name}: kill не успя: ${err}`,
-  toastHidden: (name: string) => `${name}: скрита; връща се, ако поиска нещо от теб или стане активна`,
   toastHiddenForever: (name: string) => `${name}: скрита завинаги; връща се само докато чака теб`,
   groupHeading: { waiting: 'Чакат теб', running: 'Работят', inactive: 'Неактивни', finished: 'Приключили' },
   subagentRunningWord: 'работи',
@@ -369,7 +352,6 @@ const BG: Strings = {
   beingWritten: 'Решението се записва…',
   thisSession: 'тази сесия',
   startedAgo: (at: string, dur: string) => `започна ${at} (${dur})`,
-  hiddenTag: 'скрита',
   closingConfirm: (pid: number | null, id: string) =>
     `Затваряне: процесът (${pid}) получава SIGTERM. Разговорът остава: claude --resume ${id}`,
   noActivityFor: (dur: string) => `Няма активност ${dur}`,
@@ -401,8 +383,8 @@ const BG: Strings = {
   btnCopyCmd: 'Копирай командата',
   btnOpenWindow: 'Отвори ↗',
   btnUnhide: 'Покажи пак',
-  btnHide: 'Скрий',
-  btnMoreCollapse: '⋯ свий',
+  btnDetails: 'Подробности',
+  btnDetailsLess: 'По-малко',
   btnHideHidden: 'Скрий скритите',
   btnShowHidden: 'Покажи скритите',
   hotkeysHint: 'Клавиши (ctrl+x tab): 1–9 избира чакаща карта · o разгъва · a/d одобри/откажи, после y/n',
@@ -411,3 +393,10 @@ const BG: Strings = {
 }
 
 export const STRINGS: Record<Lang, Strings> = { en: EN, bg: BG }
+
+// The language of the views, set at session start; S() is the table every module draws from.
+let lang: Lang = 'en'
+export const setLang = (value: Lang) => {
+  lang = value
+}
+export const S = () => STRINGS[lang]
