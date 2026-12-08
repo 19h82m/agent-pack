@@ -64,6 +64,26 @@ class QueueStateTests(unittest.TestCase):
             self.assertIn('T-3 [blocked]', summary)
 
 
+    def test_init_refuses_a_dependency_graph_that_can_never_run(self):
+        # Before, these queues were written and next-runnable then listed nothing, with no error.
+        cases = {
+            'duplicate task id T-1': [{'id': 'T-1'}, {'id': 'T-1'}],
+            'T-1 needs unknown task T-9': [{'id': 'T-1', 'needs': ['T-9']}],
+            'T-1 needs itself': [{'id': 'T-1', 'needs': ['T-1']}],
+            'dependency cycle: T-1 -> T-2 -> T-3 -> T-1': [{'id': 'T-1', 'needs': ['T-2']},
+                                                           {'id': 'T-2', 'needs': ['T-3']},
+                                                           {'id': 'T-3', 'needs': ['T-1']}],
+        }
+        for message, tasks in cases.items():
+            with self.subTest(message), tempfile.TemporaryDirectory() as tmp:
+                q = Path(tmp) / 'queue.json'
+                with self.assertRaisesRegex(ValueError, message):
+                    queue_state.init_queue(q, tasks)
+                self.assertFalse(q.exists())
+        with tempfile.TemporaryDirectory() as tmp:  # a diamond is no cycle
+            self.make_queue(tmp, [{'id': 'A'}, {'id': 'B', 'needs': ['A']}, {'id': 'C', 'needs': ['A']},
+                                  {'id': 'D', 'needs': ['B', 'C']}])
+
     def make_queue(self, tmp, tasks, max_lines=6):
         q = Path(tmp) / 'queue.json'
         queue_state.init_queue(q, tasks, max_lines)
