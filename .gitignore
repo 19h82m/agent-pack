@@ -1,4 +1,6 @@
 **/__pycache__/
+# Build metadata that `uv run` and `pip install -e .` write from pyproject.toml
+*.egg-info/
 
 # Local per-run synchronization archives (Cursor-era archives under .cursor/)
 .agents/sync-backups/

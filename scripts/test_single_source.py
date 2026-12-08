@@ -5,6 +5,7 @@
 - .claude/settings.json hooks match bootstrap.HOOKS
 - agent-pack.json supports prompt_file for subagent prompts
 - pyproject.toml has the pack version of config/agent-pack.version
+- build metadata (*.egg-info) is ignored, not tracked
 - the ruff version is pinned only in local_ci.RUFF, and pack-ci.yml runs ruff through local_ci.py --lint
 """
 import json
@@ -62,6 +63,15 @@ class SingleSourceTests(unittest.TestCase):
     def test_pyproject_version_matches_pack_version(self):
         version = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))['project']['version']
         self.assertEqual(version, (ROOT / 'config/agent-pack.version').read_text(encoding='utf-8').strip())
+
+    def test_build_metadata_is_ignored_not_tracked(self):
+        # `uv run` and `pip install -e .` write *.egg-info from pyproject.toml; a tracked copy goes stale.
+        tracked = subprocess.run(['git', 'ls-files', '*.egg-info/*'], cwd=ROOT, capture_output=True, text=True,
+                                 check=True).stdout
+        self.assertEqual(tracked, '')
+        ignored = subprocess.run(['git', 'check-ignore', '--no-index', '-q', 'scripts/agent_pack.egg-info/PKG-INFO'],
+                                 cwd=ROOT)
+        self.assertEqual(ignored.returncode, 0)
 
     def test_ruff_is_pinned_once_and_ci_runs_it_through_local_ci(self):
         pin = re.compile(r'ruff@\d')
