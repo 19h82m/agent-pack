@@ -116,15 +116,15 @@ class MemoryTests(unittest.TestCase):
         for row in (ROW.replace('approved', 'candidate'), ROW.replace('2026-10-26', '2026-10-25')):
             with self.subTest(row=row):
                 self.index.write_text(INDEX + row)
-                self.assertIn('does not match note', self.errors())
+                self.assertIn('does not match note; copy it from the note into this row', self.errors())
         self.index.write_text(INDEX + ROW + ROW)
         self.assertIn('duplicate index entry', self.errors())
 
     def test_index_membership_and_invalid_links(self):
         self.index.write_text(INDEX)
-        self.assertIn('note missing from index', self.errors())
+        self.assertIn('note missing from index; add its row to the Index table in README.md', self.errors())
         self.index.write_text(INDEX + ROW.replace('deploy.md', 'missing.md'))
-        self.assertIn('indexed note does not exist', self.errors())
+        self.assertIn('indexed note does not exist: missing.md; remove the row or restore the note', self.errors())
         for target in ('../deploy.md', 'https://example.com/deploy.md', 'README.md', 'CONTRACT.md'):
             self.index.write_text(INDEX + ROW.replace('deploy.md', target))
             self.assertIn('Note must link', self.errors())

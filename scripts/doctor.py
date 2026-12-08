@@ -22,7 +22,7 @@ def checks(root, timeout=10):
     results = []
     try:
         drift = sync_pack(root, check=True)
-        results.append(('FAIL', 'sync', 'out of sync: ' + ', '.join(drift)) if drift else ('OK', 'sync', 'generated files match'))
+        results.append(('FAIL', 'sync', f"out of sync: {', '.join(drift)}; run python3 scripts/sync_agents.py") if drift else ('OK', 'sync', 'generated files match'))
     except (ValueError, OSError) as error:
         results.append(('FAIL', 'sync', str(error)))
     errors, warnings = inspect_memory(root / 'docs/agent-memory', root=root)
@@ -42,7 +42,8 @@ def checks(root, timeout=10):
             lock = load_lock(root)
             installed = lock.get('pack_version')
             results.append(('OK', 'lock', f'pack {version}') if installed == version
-                           else ('WARN', 'lock', f'lock records pack {installed}, config/agent-pack.version is {version}'))
+                           else ('WARN', 'lock', f'lock records pack {installed}, config/agent-pack.version is {version}; '
+                                                 + upgrade_hint(root, lock.get('source'))))
             newer = newer_source(root, lock.get('source'), version)
             if newer:
                 results.append(('WARN', 'lock', newer))
@@ -90,6 +91,13 @@ def checks(root, timeout=10):
         results.append(('WARN', 'worktrees', f"{len(removable)} merged clean worktree(s) can be removed "
                                              f"(run python3 -B scripts/worktrees.py --gc --yes): {', '.join(removable)}"))
     return results
+
+
+def upgrade_hint(root, source):
+    """The command that brings the lock and the project's pack files to one version."""
+    if not source:
+        return 'run bootstrap.py --upgrade from the pack checkout'
+    return f'run python3 {source}/scripts/bootstrap.py --target {root} --upgrade --preview, then without --preview'
 
 
 def release(version):

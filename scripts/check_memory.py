@@ -375,16 +375,16 @@ def inspect_memory(directory, *, today=None, root=None):
                           f'{max(validation_dates).isoformat()} is before Updated {dates["Updated"].isoformat()}); '
                           f'validate it again or return it to candidate')
         if path.name not in rows:
-            fail(path, 1, 'note missing from index')
+            fail(path, 1, 'note missing from index; add its row to the Index table in README.md')
         else:
             number, cells = rows[path.name]
             for key, cell in [('Status', cells[2]), ('Updated', cells[3])]:
                 if cell != metadata.get(key):
-                    fail(index, number, f'{path.name}: {key} does not match note')
+                    fail(index, number, f'{path.name}: {key} does not match note; copy it from the note into this row')
     names = {path.name for path in notes}
     for name, (number, _) in rows.items():
         if name not in names:
-            fail(index, number, f'indexed note does not exist: {name}')
+            fail(index, number, f'indexed note does not exist: {name}; remove the row or restore the note')
     conflict_pairs = set()
     for name, (metadata, locations, links) in records.items():
         path = directory / name
