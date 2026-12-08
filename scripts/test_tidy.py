@@ -165,7 +165,6 @@ class TidyTests(unittest.TestCase):
         _git(self.repo, 'switch', '-q', '--detach')
         plan = tidy.make_plan(self.repo)
         self.assertEqual(plan['main']['action'], 'ff')
-        _git(self.repo, 'branch', '-f', 'moved', 'main')
         old = _git(self.repo, 'rev-parse', 'main')
         _git(self.repo, 'switch', '-q', 'main')
         _commit(self.repo, 'late.txt')  # another session commits on main after the plan
@@ -224,6 +223,37 @@ class TidyTests(unittest.TestCase):
         shutil.rmtree(path)
         plan = tidy.make_plan(self.repo)
         self.assertIn((str(path.resolve()), 'folder missing, commits not merged'), plan['kept'])
+
+    def test_a_lock_or_new_ignored_files_after_the_plan_keep_the_worktree(self):
+        plan = tidy.make_plan(self.repo)
+        w = plan['worktrees'][0]
+        (Path(self.tmp.name) / 'ignore').write_text('.env\n')
+        _git(self.repo, 'config', 'core.excludesFile', str(Path(self.tmp.name) / 'ignore'))
+        (self.worktree / '.env').write_text('X=1\n')
+        self.assertEqual(tidy.remove_worktree(plan, w), 'new ignored files: .env')
+        sha = _git(self.repo, 'rev-parse', 'origin/done')
+        gone = Path(self.tmp.name) / 'demo-gone'
+        _git(self.repo, 'worktree', 'add', '-q', '--detach', str(gone), sha)
+        shutil.rmtree(gone)
+        plan = tidy.make_plan(self.repo)
+        missing = next(w for w in plan['worktrees'] if w['kind'] == 'prunable')
+        _git(self.repo, 'worktree', 'lock', str(gone))
+        self.assertEqual(tidy.remove_worktree(plan, missing), 'locked')
+
+    def test_main_being_rebased_in_a_worktree_is_not_fast_forwarded(self):
+        _git(self.repo, 'switch', '-q', '--detach')
+        rebasing = Path(self.tmp.name) / 'demo-rebase'
+        _git(self.repo, 'worktree', 'add', '-q', str(rebasing), 'main')
+        (rebasing / 'a.txt').write_text('edit\n')
+        _git(rebasing, 'commit', '-qam', 'edit')
+        # A failing --exec stops the rebase after its pick: HEAD is detached, the tree clean (portable, no editor).
+        subprocess.run(['git', '-C', str(rebasing), 'rebase', '-q', '--exec', 'false', 'HEAD~1'], capture_output=True)
+        self.assertTrue((Path(_git(rebasing, 'rev-parse', '--absolute-git-dir')) / 'rebase-merge').is_dir())
+        _git(rebasing, 'reset', '-q', '--hard', 'HEAD~1')  # main itself has no commits of its own
+        _git(self.repo, 'update-ref', 'refs/heads/main', _git(rebasing, 'rev-parse', 'HEAD'))
+        plan = tidy.make_plan(self.repo)
+        self.assertIsNone(plan['main']['action'])
+        self.assertIn('being rebased', plan['main']['reason'])
 
 
 if __name__ == '__main__':

@@ -81,7 +81,8 @@ def admin_dir(root: Path, path: str) -> Path | None:
     """The .git/worktrees/<id> folder of one worktree, so a missing worktree is pruned alone, not with all others."""
     common = Path(out(root, 'rev-parse', '--path-format=absolute', '--git-common-dir')) / 'worktrees'
     for gitdir in common.glob('*/gitdir') if common.is_dir() else ():
-        if Path(gitdir.read_text().strip()).parent == Path(path):
+        target = gitdir.parent / gitdir.read_text().strip()  # absolute, or relative with worktree.useRelativePaths
+        if target.resolve().parent == Path(path):
             return gitdir.parent
     return None
 
@@ -89,6 +90,11 @@ def admin_dir(root: Path, path: str) -> Path | None:
 def ignored(path: str) -> list[str]:
     lines = out(Path(path), 'status', '--porcelain', '--ignored').splitlines()
     return [line[3:] for line in lines if line.startswith('!! ')]
+
+
+def rebasing(path: str, branch: str) -> bool:
+    """True when the worktree holds the branch only as a rebase in progress (its HEAD is detached)."""
+    return out(Path(path), 'symbolic-ref', '-q', 'HEAD') != f'refs/heads/{branch}'
 
 
 def main_state(root: Path, base: str, base_sha: str) -> dict:
@@ -105,6 +111,8 @@ def main_state(root: Path, base: str, base_sha: str) -> dict:
         state['reason'] = f'{local} has {ahead} commit(s) not in {base}'
     elif not state['behind']:
         state['reason'] = 'up to date'
+    elif path and rebasing(path, local):
+        state['reason'] = f'being rebased in {path}'
     elif path and out(Path(path), 'status', '--porcelain', '--untracked-files=no'):
         state['reason'] = f'uncommitted changes in {path}'
     else:
@@ -218,6 +226,8 @@ def remove_worktree(plan: dict, w: dict) -> str:
         admin = admin_dir(root, w['path'])
         if admin is None:
             return 'no admin folder found'
+        if (admin / 'locked').exists():
+            return 'locked'
         shutil.rmtree(admin)
         return ''
     path = Path(w['path'])
@@ -225,6 +235,9 @@ def remove_worktree(plan: dict, w: dict) -> str:
         return 'it has new commits'
     if out(path, 'status', '--porcelain'):
         return 'it has changes'
+    new = sorted(set(ignored(w['path'])) - set(w['ignored']))
+    if new:
+        return f"new ignored files: {', '.join(new[:3])}"
     user = user_of(w['path'], processes_in()[0])
     if user:
         return f'in use by {user}'
@@ -238,6 +251,8 @@ def fast_forward(plan: dict) -> str:
         return f"{m['branch']} moved since the plan"
     path = holders(root).get(m['branch'])
     if path:
+        if rebasing(path, m['branch']):
+            return f'being rebased in {path}'
         if out(Path(path), 'status', '--porcelain', '--untracked-files=no'):
             return f'uncommitted changes in {path}'
         done = git(Path(path), 'merge', '--ff-only', '--quiet', target)
