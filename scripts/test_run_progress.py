@@ -53,6 +53,15 @@ class RunProgressTests(unittest.TestCase):
         self.assertTrue(data['created'] and data['updated'])
         self.assertEqual([p.name for p in (self.home / 'runs').glob('*.tmp')], [])
 
+    def test_a_second_start_with_the_same_id_gets_its_own_run(self):
+        """Two runs of one project and kind started in the same second had one id; the second overwrote the first."""
+        first = self.start(run='myapp-q1')
+        self.call('task', '--run', first, 'T1', '--status', 'running')
+        second, third = self.start(run='myapp-q1'), self.start(run='myapp-q1')
+        self.assertEqual((first, second, third), ('myapp-q1', 'myapp-q1-2', 'myapp-q1-3'))
+        self.assertEqual([t['id'] for t in self.data(first)['tasks']], ['T1'])
+        self.assertEqual(self.data(second)['tasks'], [])
+
     def test_tasks_lines_reviews_and_finish(self):
         run = self.start(run='myapp-q1')
         self.assertEqual(run, 'myapp-q1')

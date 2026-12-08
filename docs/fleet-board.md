@@ -71,7 +71,7 @@ The `Fleet:` line above the prompt adds the runs still going: ` · parallel 17/3
 
 | Call | What it records |
 |------|-----------------|
-| `P start --kind parallel\|parallel-queue\|one-by-one --project P --title T --total N [--session S] [--run ID]` | a new run (`status` running); prints its id, by default `PROJECT-KIND-YYYYMMDD-HHMMSS` |
+| `P start --kind parallel\|parallel-queue\|one-by-one --project P --title T --total N [--session S] [--run ID]` | a new run (`status` running); prints its id, by default `PROJECT-KIND-YYYYMMDD-HHMMSS`; an id already taken gets `-2`, `-3` … |
 | `P line --run ID NAME [--title T]` | a line (a queue line or a default-mode group) |
 | `P task --run ID TASK --status S [--line L] [--title T] [--note N]` | a task's status (and a short note, such as a precheck's GO or BLOCKED), one of `queued`, `running`, `fixup`, `done`, `held`, `needs_decision`, `blocked`, `external`, `failed`, `skipped`, `later`, `closed`; its `since` changes only with the status |
 | `P review --run ID TASK running\|done [--findings N]` | a review: `running` starts a new one, `done` ends the task's last running one (or adds a done one) |
