@@ -130,8 +130,10 @@ if name == 'agy' and step in ('refused-model', 'error0'):
 tmp = counter.with_name(f'{counter.name}.{os.getpid()}.tmp')
 tmp.write_text(str(turns))
 os.replace(tmp, counter)
-counts ={'ok': (1, 1, 0), 'agree': ([], [], ['C-04'])}.get(step)
+counts ={'ok': (1, 1, 0), 'secret': (1, 1, 0), 'agree': ([], [], ['C-04'])}.get(step)
 text = f'# {name} answer ({step})\n'
+if step == 'secret':
+    text += 'Found GITHUB_TOKEN=ghp_' + 'a' * 36 + ' in the env file.\n'
 if counts:
     text += '```cross-check-status\n' + json.dumps(dict(zip(('open', 'new', 'decisions'), counts))) + '\n```\n'
 if name == 'agy':
@@ -391,6 +393,14 @@ class RoundTests(CrossCheckTestCase):
         self.assertEqual(cc.config_errors(self.config), [])
         self.behave(claude=['limit', 'ok'], codex=['ok'])
         self.assertEqual(self.start(max_rounds=0)['status'], 'done')
+
+    def test_round_results_mask_credentials_an_agent_quotes(self):
+        self.behave(claude=['secret'], codex=['secret'])
+        folder = Path(self.start(max_rounds=0)['folder'])
+        for name in ('00-claude-result.md', '00-codex-result.md'):
+            text = (folder / name).read_text()
+            self.assertIn('Found GITHUB_TOKEN=', text)
+            self.assertNotIn('ghp_' + 'a' * 36, text)
 
     def test_effort_of_the_run_for_both_agents(self):
         status = self.start(max_rounds=0, efforts={'claude': 'xhigh', 'codex': 'xhigh'})
@@ -1872,6 +1882,15 @@ class ReviewTests(CrossCheckTestCase):
         self.assertEqual(self.calls('claude'), [])
         # The worktree is gone.
         self.assertFalse(any(p.name.startswith('review-') for p in cc.listed_worktrees(self.repo)))
+
+    def test_the_answer_masks_credentials_it_quotes(self):
+        self.agents()
+        self.behave(codex=['secret'])
+        code, out = self.main()
+        self.assertEqual(code, 0, out)
+        text = self.output.read_text()
+        self.assertIn('Found GITHUB_TOKEN=', text)
+        self.assertNotIn('ghp_' + 'a' * 36, text)
 
     def test_it_falls_back_along_the_chain_and_ends_in_the_subagent(self):
         self.agents()

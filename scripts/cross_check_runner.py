@@ -26,6 +26,7 @@ from cross_check_launch import changed_text, launch, over_budget
 from cross_check_prompts import prompt
 from cross_check_status import combine, duration, parse_block, process_started, result_name, write_status
 from cross_check_worktree import add_worktree, remove_worktree
+from redact import redact
 from sync_backups import atomic_bytes
 
 
@@ -295,7 +296,7 @@ def rounds(repo, folder, config, status, sleep=time.sleep):
                     raise
             for agent, answer, _, _, _ in answers:
                 atomic_bytes(folder / result_name(round_no, agent),
-                             (header(status, config, agent, round_no) + answer.strip() + '\n').encode(), 0o644)
+                             (header(status, config, agent, round_no) + redact(answer.strip()) + '\n').encode(), 0o644)
             blocks = {agent: block for agent, _, block, _, _ in answers}
             used = {}
             for _, _, _, by_agent, _ in answers:
