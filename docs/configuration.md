@@ -9,7 +9,7 @@ The detailed behaviour stays in the linked pages; this page is the map. After an
 | File | Owner | Sets | Details |
 |---|---|---|---|
 | `config/agent-pack.json` | project | MCP servers, the shared subagents and their models, Codex and OpenCode project settings, the context warning | [below](#configagent-packjson), [shared context](shared-agent-context.md#portable-configuration) |
-| `config/agents.json` | project | which external agent (Codex, Antigravity, OpenCode) each review or cross-check step runs, the fallbacks, and each client's model and effort there | [below](#configagentsjson), [cross-check](cross-check.md#agents-per-step-and-fallbacks) |
+| `config/agents.json` | project | which agents each review or cross-check step runs (a cross-check: any two of Claude Code, Codex, Antigravity, OpenCode), the fallbacks, and each client's model and effort there | [below](#configagentsjson), [cross-check](cross-check.md#agents-per-step-and-fallbacks) |
 | `config/cross-check.json` | project | rounds, folders, time and cost limits of `/ap-cross-check` | [below](#configcross-checkjson), [cross-check](cross-check.md) |
 | `config/parallel.json` | project | `/ap-parallel`: how many lines, what is risky, reviews, pushes, test resources | [below](#configparalleljson), `config/commands/ap-parallel/queue.md` section 7.1 |
 | `config/ci-checks.json` | project | the checks `/ap-preflight` runs before a push, the PR base | [below](#configci-checksjson) |
@@ -47,8 +47,8 @@ generates it for every client, and upgrades keep it.
 
 | Step (`config/agents.json`) | Used by | Template chain |
 |---|---|---|
-| `cross-check.second` | `/ap-cross-check`, the second agent | Codex, then Antigravity, then OpenCode |
-| `parallel.review` | `/ap-parallel`, review of normal and high tier groups | as `cross-check.second` |
+| `cross-check.second` (the name is historical) | `/ap-cross-check`, the two sides | Antigravity, then OpenCode, then Claude Code, against Codex, then OpenCode, then Claude Code |
+| `parallel.review` | `/ap-parallel`, review of normal and high tier groups | Codex, then Antigravity, then OpenCode |
 | `parallel.review-2` | `/ap-parallel`, second review of the high tier | Antigravity, then OpenCode |
 | `queue.task-review` | `/ap-parallel --queue`, review of each task | Codex, Antigravity, OpenCode, then the `ap-reviewer` subagent |
 | `queue.held-review` | the cross-check the end page offers for a held branch | as `cross-check.second` |
@@ -76,8 +76,8 @@ the order or drop an agent in `steps`.
 | Key | Default | Meaning |
 |---|---|---|
 | `clients` | Claude `claude-opus-5-5`, Codex `gpt-6.2-sol`, Antigravity `gemini-4-neon`, all `medium`; OpenCode `auto-free` | `model` and `effort` of each client when the pack starts it as an external agent (cross-check, reviews) |
-| `fallback_on` | `limit`, `not_ready`, `auth`, `model`, `timeout` | which failures of an agent hand its role to the next fallback; any other error stops the run |
-| `steps` | the five steps above | `{"agent": A, "fallbacks": [B, C]}` or `{"inherit": "other step"}`; `subagent:NAME` may end a review chain |
+| `fallback_on` | `limit`, `not_ready`, `auth`, `model`, `timeout` | which failures of an agent hand its side (or a review) to the next fallback; any other error stops the run |
+| `steps` | the five steps above | `{"sides": [{"agent": A, "fallbacks": [B]}, {"agent": C, "fallbacks": [D]}]}` (a cross-check of any two different agents of `claude`, `codex`, `antigravity`, `opencode`, each side with its own fallbacks; `review` refuses it), `{"agent": A, "fallbacks": [B, C]}` (A against Claude Code, or one review agent) or `{"inherit": "other step"}`; `subagent:NAME` may end a review chain |
 
 Without this file the steps use `second` and `fallback` of `config/cross-check.json`.
 

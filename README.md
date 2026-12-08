@@ -112,7 +112,7 @@ flowchart LR
 
 - **One source, four adapters.** Edit rules, skills, commands and `config/agent-pack.json` once. `scripts/sync_agents.py` generates each client's files, refuses to overwrite hand edits, previews diffs, backs up every changing run and rolls back on demand.
 - **Shared subagents.** `ap-reviewer`, `ap-security-reviewer` (security only, for risky changes), `ap-explorer` and `ap-docs-sync` (read-only), `ap-test-runner` (diagnoses failures) and `ap-task-implementer` (one task, one commit in a named worktree).
-- **Cross-check in rounds (`/ap-cross-check`).** Runs Claude Code and a second agent (Codex, Antigravity or OpenCode, with ordered fallbacks in `config/agents.json` or `config/cross-check.json`) independently in a temporary worktree for up to N rounds. Note: the model IDs in `config/cross-check.json` and `config/agents.json` are defaults — adjust them to the models available on your accounts. Details: [docs/cross-check.md](docs/cross-check.md).
+- **Cross-check in rounds (`/ap-cross-check`).** Runs two agents, any two of Claude Code, Codex, Antigravity and OpenCode (by default Antigravity against Codex, each side with ordered fallbacks in `config/agents.json`; without it Claude Code against the agent of `config/cross-check.json`), independently in a temporary worktree for up to N rounds. Note: the model IDs in `config/cross-check.json` and `config/agents.json` are defaults — adjust them to the models available on your accounts. Details: [docs/cross-check.md](docs/cross-check.md).
 - **Parallel work (`/ap-parallel` & `--queue`).** Splits a plan into waves of independent worktree groups or runs a long task list unattended on line branches with per-commit reviews and end-of-run questions. Settings live in `config/parallel.json`. Details: [docs/shared-agent-context.md](docs/shared-agent-context.md#parallel-work).
 - **Memory & handoffs in Git.** Status-tracked notes (`candidate`, `approved`, `deprecated`) with `scripts/check_memory.py`, plus `/ap-handoff`, `/ap-whats-left` and `/ap-one-by-one` to carry context across clients and models. Read-only native session lookup via `scripts/sessions.py` (with best-effort secret redaction).
 - **Fleet panel (`plugins/fleet-board/`).** Claude Code side panel showing every local session, cross-check run, and `/ap-parallel` / `/ap-one-by-one` progress (`Runs` block), with optional panel-mode approvals. English by default (`FLEET_LANG=bg` for Bulgarian). Details: [docs/fleet-board.md](docs/fleet-board.md).
@@ -124,7 +124,7 @@ Shared commands from `config/commands/`: `/NAME` in Claude Code, OpenCode and An
 
 | Command | Use it to |
 |---------|-----------|
-| `/ap-cross-check` | let Claude Code and a second agent analyse one task independently and check each other in rounds |
+| `/ap-cross-check` | let two agents (by default Antigravity and Codex) analyse one task independently and check each other in rounds |
 | `/ap-parallel` | run the groups of a plan in parallel worktrees; `--queue <source>` for a long task list |
 | `/ap-preflight` | run the project's declared CI checks (`config/ci-checks.json`) from this worktree before pushing |
 | `/ap-handoff` | write a handoff to `docs/agent-memory/sessions/` before switching client, model or session |
