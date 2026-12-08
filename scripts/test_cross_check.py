@@ -74,13 +74,18 @@ if resumed and lost:
 session = resumed or f"{name}-{len((here / 'calls.log').read_text().splitlines())}"
 # Claude Code's cost, Codex's and agy's usage are the session's totals: each answered turn of the session so far.
 counter = here / f'turns-{session}'
-turns = int(counter.read_text()) + 1 if counter.exists() else 1
+try:
+    turns = int(counter.read_text()) + 1
+except (FileNotFoundError, ValueError):  # left empty by a run stopped while writing
+    turns = 1
 # One file per client: both run at the same time.
 steps = json.loads((here / f'behavior-{name}.json').read_text())
 # The last step repeats; the file is left alone then, so runs at once never read it half written.
 if len(steps) > 1:
     step = steps.pop(0)
-    (here / f'behavior-{name}.json').write_text(json.dumps(steps))
+    tmp = here / f'behavior-{name}.json.{os.getpid()}.tmp'  # atomic, like the turn counter below
+    tmp.write_text(json.dumps(steps))
+    os.replace(tmp, here / f'behavior-{name}.json')
 else:
     step = steps[0]
 if step == 'limit':
@@ -117,7 +122,10 @@ if name == 'agy' and step in ('refused-model', 'error0'):
     print(json.dumps({'event': 'result', 'result': {'conversation_id': session, 'status': 'ERROR', 'response': '',
                       'error': error, 'num_turns': 0, 'usage': {'input_tokens': 0, 'output_tokens': 0,
                       'cache_read_tokens': 0, 'total_tokens': 0}}})); sys.exit(1)
-counter.write_text(str(turns))
+# Atomic, so a run stopped with SIGTERM never leaves the counter empty for the next one.
+tmp = counter.with_name(f'{counter.name}.{os.getpid()}.tmp')
+tmp.write_text(str(turns))
+os.replace(tmp, counter)
 counts ={'ok': (1, 1, 0), 'agree': ([], [], ['C-04'])}.get(step)
 text = f'# {name} answer ({step})\n'
 if counts:
@@ -584,6 +592,9 @@ class SessionTests(CrossCheckTestCase):
         status = self.start(max_rounds=2)
         self.assertEqual((status['status'], status['completed_round']), ('failed', 1))
         sessions = dict(status['sessions'])
+        # The failed round stops codex with SIGTERM without waiting (Runner.stop), so its turn counter can be left
+        # empty; under load that made this test flaky. Leave it empty on purpose: the fake must survive it.
+        (self.bin / f"turns-{sessions['codex']}").write_text('')
         with contextlib.redirect_stdout(io.StringIO()):
             status = cc.resume(self.repo, self.config, status['run'], sleep=self.slept.append)
         self.assertEqual(status['status'], 'done')
