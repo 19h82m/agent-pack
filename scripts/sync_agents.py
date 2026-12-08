@@ -300,16 +300,31 @@ def agent_models(name, models):
     return {client: {key: entry[key] for key in ("model", "effort") if key in entry} for client, entry in models.items()}
 
 
+DEFAULT_CONTEXT_WARN_PERCENT = 5
+
+
+def context_warn_percent(config):
+    """The share of the context window (percent) above which doctor warns about the always-on context."""
+    context = config.get("context", {})
+    if set(context) - {"always_on_warn_percent"}:
+        raise ValueError("context supports always_on_warn_percent only")
+    value = context.get("always_on_warn_percent", DEFAULT_CONTEXT_WARN_PERCENT)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value < 100:
+        raise ValueError("context.always_on_warn_percent is a number above 0 and below 100")
+    return value
+
+
 def desired(root, pack=None):
     """Generated files for root. With pack (bootstrap's check before copying), a prompt_file under config/subagents/
     that root lacks is read from pack, since the install or upgrade copies it there first."""
     config = json.loads((root / "config/agent-pack.json").read_text())
     if not isinstance(config, dict):
         raise ValueError("Agent-pack configuration must be an object")
-    if not all(isinstance(config.get(key, {}), dict) for key in ("mcpServers", "agents", "clients")):
-        raise ValueError("mcpServers, agents and clients must be objects")
-    if set(config) - {"mcpServers", "agents", "clients"}:
+    if not all(isinstance(config.get(key, {}), dict) for key in ("mcpServers", "agents", "clients", "context")):
+        raise ValueError("mcpServers, agents, clients and context must be objects")
+    if set(config) - {"mcpServers", "agents", "clients", "context"}:
         raise ValueError("Unknown agent-pack configuration keys")
+    context_warn_percent(config)
     clients = config.get("clients", {})
     if set(clients) - {"codex", "opencode"} or not all(isinstance(v, dict) for v in clients.values()):
         raise ValueError("clients supports codex and opencode objects only")

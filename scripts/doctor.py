@@ -10,10 +10,18 @@ from bootstrap import LOCK, integration_gaps, load_lock, local_hash, pack_versio
 from check_clients import readiness, too_old
 from check_memory import candidates, inspect_memory
 from clients import CLIENT_NAMES as CLIENTS
+from context_watch import window
 from preflight import workflow_drift
 from queue_state import parallel_errors
 from sessions import tracker_config
-from sync_agents import ROOT, sync_pack
+from sync_agents import (
+    DEFAULT_CONTEXT_WARN_PERCENT,
+    ROOT,
+    claude_imports_agents,
+    context_warn_percent,
+    load_rules,
+    sync_pack,
+)
 from worktrees import inspect_worktrees
 
 
@@ -34,6 +42,7 @@ def checks(root, timeout=10):
         if waiting:
             results.append(('OK', 'memory', f'{len(waiting)} candidate notes to confirm or deprecate with a checked '
                                            f'source or your decision: {", ".join(waiting)}'))
+    results.append(context_size(root))
     gaps = integration_gaps(root, root)
     results += [('WARN', 'integration', gap) for gap in gaps] or [('OK', 'integration', 'hooks, ignores and pre-commit')]
     version = pack_version(root)
@@ -91,6 +100,30 @@ def checks(root, timeout=10):
         results.append(('WARN', 'worktrees', f"{len(removable)} merged clean worktree(s) can be removed "
                                              f"(run python3 -B scripts/worktrees.py --gc --yes): {', '.join(removable)}"))
     return results
+
+
+def context_size(root):
+    """(level, 'context', detail): the estimated tokens every session loads before the first message, from the project's
+    files (CLAUDE.md, always-on rules, AGENTS.md; not the user's own files or skill lists), as a share of the window."""
+    def text(rel):
+        path = root / rel
+        return path.read_text(errors='replace') if path.is_file() else ''
+    try:
+        limit = context_warn_percent(json.loads(text('config/agent-pack.json') or '{}'))
+        always = [rel for rel, kind, *_ in load_rules(root) if kind == 'always']
+    except (ValueError, OSError):  # sync reports the broken config or rule
+        limit, always = DEFAULT_CONTEXT_WARN_PERCENT, []
+    agents = len(text('AGENTS.md')) // 4
+    claude = (len(text('CLAUDE.md')) + (len(text('AGENTS.md')) if claude_imports_agents(root)
+                                        else sum(len(text(rel)) for rel in always))) // 4
+    size = window()
+    detail = (f'always-on context: Claude Code ~{claude} tokens ({claude * 100 / size:.1f} % of {size}), '
+              f'AGENTS.md ~{agents} tokens ({agents * 100 / size:.1f} %) for Codex, OpenCode and Antigravity')
+    if max(claude, agents) * 100 / size <= limit:
+        return 'OK', 'context', detail
+    return 'WARN', 'context', (f'{detail}; above {limit:g} % of the window (context.always_on_warn_percent in '
+                               'config/agent-pack.json, window from AGENT_PACK_CONTEXT_WINDOW): make rules that not every '
+                               'session needs scoped or on-demand, and shorten CLAUDE.md and AGENTS.md')
 
 
 def upgrade_hint(root, source):

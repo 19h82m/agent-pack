@@ -93,7 +93,7 @@ flowchart LR
 - **Parallel work (`/ap-parallel` & `--queue`).** Splits a plan into waves of independent worktree groups or runs a long task list unattended on line branches with per-commit reviews and end-of-run questions. Settings live in `config/parallel.json`. Details: [docs/shared-agent-context.md](docs/shared-agent-context.md#parallel-work).
 - **Memory & handoffs in Git.** Status-tracked notes (`candidate`, `approved`, `deprecated`) with `scripts/check_memory.py`, plus `/ap-handoff`, `/ap-whats-left` and `/ap-one-by-one` to carry context across clients and models. Read-only native session lookup via `scripts/sessions.py` (with best-effort secret redaction).
 - **Fleet panel (`plugins/fleet-board/`).** Claude Code side panel showing every local session, cross-check run, and `/ap-parallel` / `/ap-one-by-one` progress (`Runs` block), with optional panel-mode approvals. English by default (`FLEET_LANG=bg` for Bulgarian). Details: [docs/fleet-board.md](docs/fleet-board.md).
-- **Health check & local CI.** `scripts/doctor.py` gives a read-only report of sync drift, memory notes, lock status and installed clients; `scripts/local_ci.py` mirrors GitHub Actions before every push.
+- **Health check & local CI.** `scripts/doctor.py` gives a read-only report of sync drift, memory notes, lock status, installed clients and the size of the always-on context; `scripts/local_ci.py` mirrors GitHub Actions before every push.
 
 ### Commands
 
