@@ -9,6 +9,8 @@ license: MIT
 
 Behavioral guidelines to reduce common LLM coding mistakes. Adapted from [multica-ai/andrej-karpathy-skills](https://github.com/multica-ai/andrej-karpathy-skills) (MIT). Merge with project-specific instructions as needed.
 
+Source: https://github.com/multica-ai/andrej-karpathy-skills at commit 4f6e050640cb6039c3320774b8a7521684e135f2 (2026-01-29), the last upstream change of `skills/karpathy-guidelines/SKILL.md` and `EXAMPLES.md` (unchanged through 2c606141936f1eeef17fa3043a72095b4765b9c2, checked 2026-12-08); this file and examples.md are adapted.
+
 The always-on rule `karpathy-guidelines` is the short version. It is `.agents/rules/karpathy-guidelines.md` here, but a project may keep its own copy under the same name in a subfolder (bootstrap then does not install the pack copy), so look for that name under `.agents/rules/`. This file is the full text. Read it, and [examples.md](examples.md), when reviewing a bloated, drive-by, or over-abstracted diff, or when applying the guidelines to a non-trivial change. Do not load it for trivial one-liners.
 
 **Tradeoff:** These guidelines bias toward caution over speed. For trivial tasks, use judgment.
