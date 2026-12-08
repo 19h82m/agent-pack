@@ -1914,6 +1914,15 @@ class BootstrapTests(CrossCheckTestCase):
             self.assertIn(rel, paths)
         self.assertIn('config/cross-check.json', bootstrap.PROJECT_OWNED)
 
+    def test_the_final_step_checks_every_task_in_the_sources(self):
+        """Two agents can agree on a wrong point; the session's final step is the independent check of every task,
+        not only of the points they still dispute (user decision 2026-12-08)."""
+        command = (cc.ROOT / 'config/commands/ap-cross-check.md').read_text()
+        template = (cc.ROOT / 'templates/cross-check/final.md').read_text()
+        for text in (command, template):
+            self.assertIn('every point that becomes a task', text)
+        self.assertNotIn('Where they still disagree on a point that matters, check it in the sources yourself', command)
+
     def test_gitignore_gap(self):
         (self.repo / 'scripts').mkdir()
         (self.repo / 'scripts/cross_check.py').write_text('')
