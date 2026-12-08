@@ -49,7 +49,7 @@ It checks out `HEAD` in temporary worktrees and runs Python 3.11 and 3.14 (via `
 
 - All repository content (code, comments, docs, rules, skills, commit messages, changelog) is written in English (see `.agents/rules/repository-language.md`).
 - Update existing docs and `docs/agent-pack-changelog.md` (`## [Unreleased]`) in the same change set when behavior or configuration changes.
-- Never commit secrets, tokens, personal e-mail addresses or private machine paths; `ci/check_public.py` enforces this in CI.
+- Never commit secrets, tokens, personal e-mail addresses or private machine paths; `ci/check_public.py` enforces this in CI. Its deny list of private words is the untracked `.private-words` locally and the `PRIVATE_WORDS` repository secret in GitHub CI (same format, one word per line; set it with `gh secret set PRIVATE_WORDS < .private-words`); CI passes `--hide-words`, so a finding names the word's line in the list, not the word.
 
 ## Commit messages
 
