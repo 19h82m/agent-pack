@@ -331,6 +331,18 @@ def pair_list(value):
     return names
 
 
+REVIEW_END = 'End of review.'
+
+
+def ended(answer):
+    """The answer without the end line templates/cross-check/review.md asks for, or None when it lacks that line (a
+    run cut off by a timeout or a broken stream can still exit 0). Markdown emphasis around the line is accepted."""
+    lines = answer.rstrip().splitlines()
+    if lines and lines[-1].strip().strip('*_`').strip() == REVIEW_END:
+        return '\n'.join(lines[:-1]).rstrip()
+    return None
+
+
 def review(repo, config, brief, output, ref=None, with_changes=False, now=None):
     """One read-only answer to brief from the first agent of the step's chain (config['chain']) whose client is ready,
     in a temporary worktree of ref (HEAD, with the uncommitted changes of tracked files when with_changes), written to
@@ -384,9 +396,15 @@ def review(repo, config, brief, output, ref=None, with_changes=False, now=None):
                 raise RunError(f'{entry}: the worktree changed during its run ({changed_text(changed)}); its answer is '
                                f'not used (log {log})')
             tried += [f"{entry} free model {skip['model']}: {skip['why']}" for skip in result.skipped]
-            if not result.error and not answer.strip():
-                tried.append(f'{entry}: an empty answer (log {log})')
-                continue
+            if not result.error:
+                body = ended(answer)
+                if body is None and answer.strip():
+                    tried.append(f'{entry}: an answer without its end line, likely cut off (log {log})')
+                    continue
+                if not (body or '').strip():
+                    tried.append(f'{entry}: an empty answer (log {log})')
+                    continue
+                answer = body
             if result.error:
                 tried.append(f'{entry}: {result.summary()} (log {log})')
                 if TRIGGER_OF.get(result.error) in triggers:
