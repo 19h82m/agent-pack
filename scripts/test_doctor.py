@@ -79,7 +79,9 @@ class DoctorTests(DoctorTestCase):
 
     def test_drift_and_legacy_codex_hook_fail(self):
         (self.root / 'AGENTS.md').write_text('# Project\n')
-        self.assertEqual(self.levels('sync')[0][0], 'FAIL')
+        level, detail = self.levels('sync')[0]
+        self.assertEqual(level, 'FAIL')
+        self.assertTrue(detail.endswith('; run python3 scripts/sync_agents.py'), detail)
         sa.sync_pack(self.root)
         (self.root / '.codex').mkdir(exist_ok=True)
         (self.root / '.codex/hooks.json').write_text('{"command": "${CLAUDE_PROJECT_DIR}/x"}')
@@ -140,7 +142,13 @@ class DoctorTests(DoctorTestCase):
     def test_lock_version_mismatch_warns_and_bad_lock_fails(self):
         lock = self.root / 'config/agent-pack.lock.json'
         lock.write_text(json.dumps({'version': 1, 'task_workflow': False, 'pack_version': '1.1.0', 'files': {}, 'project_owned': {}}))
-        self.assertEqual(self.levels('lock'), [('WARN', 'lock records pack 1.1.0, config/agent-pack.version is 1.2.0')])
+        self.assertEqual(self.levels('lock'), [('WARN', 'lock records pack 1.1.0, config/agent-pack.version is 1.2.0; '
+                                                         'run bootstrap.py --upgrade from the pack checkout')])
+        lock.write_text(json.dumps({'version': 1, 'task_workflow': False, 'pack_version': '1.1.0', 'source': '/opt/pack',
+                                    'files': {}, 'project_owned': {}}))
+        self.assertEqual(self.levels('lock'), [('WARN', 'lock records pack 1.1.0, config/agent-pack.version is 1.2.0; '
+                                                         f'run python3 /opt/pack/scripts/bootstrap.py --target {self.root} '
+                                                         '--upgrade --preview, then without --preview')])
         lock.write_text(json.dumps({'version': 2, 'files': {}}))
         self.assertEqual(self.levels('lock')[0][0], 'FAIL')
         lock.write_text(json.dumps({'version': 1, 'pack_version': '0.96.0', 'files': {}}))  # before 0.97.0

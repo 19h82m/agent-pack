@@ -46,6 +46,18 @@ class PackTests(unittest.TestCase):
         self.assertTrue(sa.sync_pack(self.root, check=True))
         self.assertEqual(before, sorted(str(p.relative_to(self.root)) for p in self.root.rglob('*')))
 
+    def test_check_names_the_command_that_fixes_drift(self):
+        with patch.object(sa, 'ROOT', self.root), patch('sys.argv', ['sync_agents.py', '--check']), \
+                contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(sa.main(), 1)
+        self.assertIn('out of sync: ', out.getvalue())
+        self.assertEqual(err.getvalue(), 'run python3 scripts/sync_agents.py to update them\n')
+        sa.sync_pack(self.root)
+        with patch.object(sa, 'ROOT', self.root), patch('sys.argv', ['sync_agents.py', '--check']), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(sa.main(), 0)
+        self.assertEqual(err.getvalue(), '')
+
     def test_mcp_environment_translation_without_reading_secrets(self):
         servers = {'local': {'command': 'example', 'args': ['serve'], 'env': {'TOKEN': {'env': 'TOKEN'}}},
                    'remote': {'url': 'https://example.invalid/mcp', 'headers': {'X-Key': {'env': 'API_KEY'}}}}

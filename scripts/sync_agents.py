@@ -720,6 +720,8 @@ def main():
         if not args.hook:
             for path in changes:
                 print(("restored: " if args.rollback else "out of sync: " if args.check else "synced: ") + path)
+            if changes and args.check:
+                print("run python3 scripts/sync_agents.py to update them", file=sys.stderr)
         return int(bool(changes) and (args.check or args.fail_on_change))
     except (ValueError, OSError, TypeError) as error:
         print(f"agent sync: {error}", file=sys.stderr)
