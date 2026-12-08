@@ -2062,6 +2062,7 @@ class SidesTests(CrossCheckTestCase):
         with patch.object(ccr, 'client_problems', problems), patch.object(ccr, 'write_status', written):
             status = self.start(max_rounds=0)
         self.assertTrue(taken.is_set())
+        self.assertEqual(asked, ['opencode', 'opencode'])  # both sides reached the patched check, so the race ran
         self.assertEqual((status['status'], sorted(status['agents'])), ('done', ['claude', 'opencode']))
         self.assertEqual(sorted(m['to'] for m in status['switch']), ['claude', 'opencode'])
 
