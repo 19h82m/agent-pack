@@ -43,6 +43,10 @@ python3 scripts/bootstrap.py --target /absolute/path/to/project
 
 Resolve any reported `CONFLICT` or `MANUAL MERGE` items (`.gitignore`, Claude Code hooks, pre-commit). Fill `templates/project-profile.md`, copy it into `.agents/rules/`, and sync.
 
+### Configure
+
+Every setting a project can change (each file under `config/`, which subagent and external agent does what on which model and why, the environment variables) is listed with its default in [docs/configuration.md](docs/configuration.md).
+
 ### 3. Upgrade an installed project
 
 ```bash
@@ -182,7 +186,7 @@ python3 -B scripts/sessions.py issues [--closed-since YYYY-MM-DD]
 
 Before pushing, run `python3 -B scripts/local_ci.py`: it runs the same checks as CI from a clean checkout of `HEAD`. The single steps are listed in [CONTRIBUTING.md](CONTRIBUTING.md#development-checks).
 
-For full bootstrap, migration, upgrade, hook and client details, see [docs/install-and-upgrade.md](docs/install-and-upgrade.md), [docs/shared-agent-context.md](docs/shared-agent-context.md), [docs/compatibility.md](docs/compatibility.md) and [docs/agent-pack-changelog.md](docs/agent-pack-changelog.md).
+For full bootstrap, migration, upgrade, hook and client details, see [docs/install-and-upgrade.md](docs/install-and-upgrade.md), [docs/configuration.md](docs/configuration.md), [docs/shared-agent-context.md](docs/shared-agent-context.md), [docs/compatibility.md](docs/compatibility.md) and [docs/agent-pack-changelog.md](docs/agent-pack-changelog.md).
 
 ## Limits
 

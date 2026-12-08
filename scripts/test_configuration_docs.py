@@ -1,0 +1,56 @@
+"""docs/configuration.md names every setting a project can change: each key of the config templates, the subagent
+fields of config/agent-pack.json and every AGENT_PACK_* environment variable the scripts read."""
+import json
+import re
+import unittest
+from pathlib import Path
+
+import bootstrap
+
+ROOT = Path(__file__).resolve().parent.parent
+DOC = ROOT / 'docs/configuration.md'
+AGENT_PACK_KEYS = ('mcpServers', 'agents', 'clients', 'context', 'always_on_warn_percent', 'description', 'prompt',
+                   'prompt_file', 'readonly', 'models', 'model', 'effort')
+
+
+def keys(value, prefix=''):
+    """Top-level keys and the keys of nested objects, except maps whose keys are names (steps, clients, risky)."""
+    found = set()
+    if isinstance(value, dict):
+        for key, inner in value.items():
+            found.add(key)
+            if key not in ('steps', 'clients', 'line_env'):
+                found |= keys(inner)
+    return found
+
+
+class ConfigurationDocsTests(unittest.TestCase):
+    def setUp(self):
+        self.text = DOC.read_text(encoding='utf-8')
+
+    def assert_named(self, names, source):
+        missing = sorted(name for name in names if f'`{name}`' not in self.text)
+        self.assertEqual(missing, [], f'docs/configuration.md does not name these keys of {source}')
+
+    def test_every_template_key_is_named(self):
+        for path in sorted((ROOT / 'templates').glob('*.json')):
+            with self.subTest(template=path.name):
+                self.assert_named(keys(json.loads(path.read_text(encoding='utf-8'))), path.name)
+
+    def test_agent_pack_json_fields_are_named(self):
+        self.assert_named(AGENT_PACK_KEYS, 'config/agent-pack.json')
+
+    def test_every_environment_variable_is_named(self):
+        names = set()
+        for path in [*(ROOT / 'scripts').glob('*.py'), *(ROOT / 'ci').glob('*.py')]:
+            if not path.name.startswith('test_'):
+                names |= set(re.findall(r'AGENT_PACK_[A-Z_]+', path.read_text(encoding='utf-8')))
+        self.assertTrue(names)
+        self.assert_named(names, 'scripts/ and ci/')
+
+    def test_projects_get_the_page(self):
+        self.assertIn('docs/configuration.md', bootstrap.PACK_FILES)
+
+
+if __name__ == '__main__':
+    unittest.main()

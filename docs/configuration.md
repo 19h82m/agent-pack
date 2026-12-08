@@ -1,0 +1,149 @@
+# Configuration
+
+Every setting a project can change, in one place: the file, what each key does, its default and when to change it.
+The detailed behaviour stays in the linked pages; this page is the map. After an edit of `config/agent-pack.json` run
+`python3 scripts/sync_agents.py` (the Claude Code hook does it after an edit); the other files are read when used.
+
+## Files
+
+| File | Owner | Sets | Details |
+|---|---|---|---|
+| `config/agent-pack.json` | project | MCP servers, the shared subagents and their models, Codex and OpenCode project settings, the context warning | [below](#configagent-packjson), [shared context](shared-agent-context.md#portable-configuration) |
+| `config/agents.json` | project | which external agent (Codex, Antigravity, OpenCode) each review or cross-check step runs, the fallbacks, and each client's model and effort there | [below](#configagentsjson), [cross-check](cross-check.md#agents-per-step-and-fallbacks) |
+| `config/cross-check.json` | project | rounds, folders, time and cost limits of `/ap-cross-check` | [below](#configcross-checkjson), [cross-check](cross-check.md) |
+| `config/parallel.json` | project | `/ap-parallel`: how many lines, what is risky, reviews, pushes, test resources | [below](#configparalleljson), `config/commands/ap-parallel/queue.md` section 7.1 |
+| `config/ci-checks.json` | project | the checks `/ap-preflight` runs before a push, the PR base | [below](#configci-checksjson) |
+| `config/tracker.json` | project | the issue tracker of handoffs and `/ap-one-by-one` | [below](#configtrackerjson) |
+| `.claude/settings.json` | project | Claude Code hooks (sync, notify, context watch, model guard) and permissions | [shared context](shared-agent-context.md) |
+| `config/subagents/*.md`, `config/commands/` | pack | the shipped subagent prompts and shared commands; replaced on upgrade | a project's own prompt goes inline (`prompt`) or in a file outside `config/subagents/` |
+| `config/agent-pack.version`, `config/agent-pack.lock.json` | pack, bootstrap | the pack version and the installed files | not settings |
+
+Project-owned files are copied from `templates/` when absent and never overwritten: an upgrade marks a pack change to
+them REVIEW and you merge it by hand. A missing key takes its default, so an older file keeps working.
+
+## Who does what, and why
+
+Two kinds of helpers run beside the main session. **Subagents** run inside the session's own client (Claude Code,
+Codex) and are set in `config/agent-pack.json`. **External agents** are other clients started by `scripts/cross_check.py`
+for a second opinion and are set in `config/agents.json`.
+
+| Subagent | Job | Claude model | Why that model |
+|---|---|---|---|
+| `ap-explorer` | find where or how something works; read-only | Haiku | lookups and search need little reasoning, so the cheapest model |
+| `ap-docs-sync` | list the docs a diff leaves stale; read-only | Sonnet | mechanical comparison with clear criteria |
+| `ap-test-runner` | run tests, find the root cause of a failure | Sonnet | checks and small fixes with a clear pass/fail |
+| `ap-reviewer` | review a diff for bugs and weak tests; read-only | Opus | a missed bug costs more than the tokens |
+| `ap-task-implementer` | implement one queue task as one commit | Opus | changes code without a person watching each step |
+
+The rule behind the choice is `.agents/rules/subagent-models.md`: the cheapest model that fits. Codex gets one model for
+all of them (`gpt-6.2-sol`). A session may pass a weaker `model` to a typed subagent, never a stronger one unless you
+asked; `scripts/agent_model_guard.py` enforces this in Claude Code (`AGENT_PACK_MODEL_GUARD=0` turns it off).
+
+| Step (`config/agents.json`) | Used by | Template chain |
+|---|---|---|
+| `cross-check.second` | `/ap-cross-check`, the second agent | Codex, then Antigravity, then OpenCode |
+| `parallel.review` | `/ap-parallel`, review of normal and high tier groups | as `cross-check.second` |
+| `parallel.review-2` | `/ap-parallel`, second review of the high tier | Antigravity, then OpenCode |
+| `queue.task-review` | `/ap-parallel --queue`, review of each task | Codex, Antigravity, OpenCode, then the `ap-reviewer` subagent |
+| `queue.held-review` | the cross-check the end page offers for a held branch | as `cross-check.second` |
+
+Why another client reviews: a model from another vendor tends to miss other things than the one that wrote the code.
+A fallback takes over when the agent before it fails on a reason in `fallback_on` (a usage limit, not installed or not
+logged in); OpenCode runs on free models (`auto-free`), so the chain ends with an agent that needs no paid plan. Change
+the order or drop an agent in `steps`.
+
+## config/agent-pack.json
+
+| Key | Default | Meaning |
+|---|---|---|
+| `mcpServers` | `{}` | MCP servers for every client; secrets only as `{"env": "NAME"}` references. A server reaches Antigravity only with `"antigravity": true` |
+| `agents` | the five `ap-*` subagents | shared subagents, generated for Claude Code, Codex, OpenCode and Antigravity |
+| `agents` → `description` | required | when the parent should use the subagent; the client shows it when choosing one |
+| `agents` → `prompt` / `prompt_file` | one of them | the instructions, inline or from a file |
+| `agents` → `readonly` | false | true: Claude Code, OpenCode and Antigravity get no writing tools (the Codex agent file has no such field) |
+| `agents` → `models` | none: the session's model | per client, `claude` and `codex` only: `{"model": ID, "effort": LEVEL}`; Claude effort `low`..`max`, Codex `minimal`..`xhigh`. Antigravity and OpenCode subagents use the session's model |
+| `clients` | none | `codex`: keys placed at the top of `.codex/config.toml`; `opencode`: merged into `opencode.json` (`permissions` as `{action, resource, effect}` rules) |
+| `context` → `always_on_warn_percent` | 5 | doctor and `projects` warn when the always-on rules and AGENTS.md take more than this share of `AGENT_PACK_CONTEXT_WINDOW` |
+
+## config/agents.json
+
+| Key | Default | Meaning |
+|---|---|---|
+| `clients` | Claude `claude-opus-5-5`, Codex `gpt-6.2-sol`, Antigravity `gemini-4-neon`, all `medium`; OpenCode `auto-free` | `model` and `effort` of each client when the pack starts it as an external agent (cross-check, reviews) |
+| `fallback_on` | `limit`, `not_ready`, `auth`, `model`, `timeout` | which failures of an agent hand its role to the next fallback; any other error stops the run |
+| `steps` | the five steps above | `{"agent": A, "fallbacks": [B, C]}` or `{"inherit": "other step"}`; `subagent:NAME` may end a review chain |
+
+Without this file the steps use `second` and `fallback` of `config/cross-check.json`.
+
+## config/cross-check.json
+
+| Key | Default | Meaning |
+|---|---|---|
+| `rounds` | 2 | cross rounds after the independent round 0 |
+| `reuse_sessions` | true | each agent continues its own session between rounds (fewer tokens) |
+| `reports_dir` | `reports/cross-check` | run folders; only `final-result.md` belongs in Git |
+| `worktrees_dir` | null: next to the project | where each run's read-only worktree goes |
+| `language` | null: English | language of the run's files |
+| `timeout_seconds` | 3600 | longest run of one agent in one round |
+| `max_limit_wait_seconds` | 7200 | longest total wait for usage limits to reset |
+| `max_budget_usd` | null: no cap | dollar cap per Claude Code round |
+| `second`, `fallback` | `codex`, null | read only without `config/agents.json` |
+| `claude`, `codex`, `antigravity` | `{"model", "effort"}` | models when `config/agents.json` has no `clients` section for them |
+| `extra_read_dirs` | `[]` | project folders Claude Code may also read (a virtual environment) |
+| `env_allowlist` | `PATH`, `HOME`, locale, XDG, `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `SSL_CERT_FILE` | the only environment variables passed to the external clients, so secrets in your shell do not reach them |
+
+## config/parallel.json
+
+Each key is described in `config/commands/ap-parallel/queue.md`, section 7.1.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `risky` (`paths`, `keywords`) | migrations, SQL, CI, Docker, deploy; security words | a matching task is RISKY: built on a held branch, never pushed until your cross-check |
+| `max_lines` | 6 | lines (worktrees) that run at once |
+| `max_task_starts`, `max_fixup_rounds` | 3, 2 | after that a task becomes `needs_decision` instead of looping |
+| `autostart` | `clear-and-held` | what starts without asking after the approval (`clear`, `off`) |
+| `fill_slots` | true | open a new line for a waiting independent task when a slot is free |
+| `review_each_task` | true | review every task commit by its risk tier |
+| `review_routing` | true | the reviewer's findings route themselves (fixup, note, question) |
+| `push` | `hold` | `hold` pushes nothing; `backup` pushes the clear branch; `pr` opens a PR when a line is done |
+| `pr_base` | null: the starting branch | base of PRs and compare links |
+| `worktrees_dir` | null: `../<project>-q-<line>` | where line worktrees go |
+| `test_lock` | null | command prefix for tests that use one shared database, port or service |
+| `line_setup`, `line_teardown`, `line_env` | null, null, `{}` | give each line its own test resource and its environment |
+| `checks` | `[]` | commands every task runs before its commit (linter, type checker) |
+| `prechecks` | `[]` | fast read-only checks after each commit, by paths or keywords |
+| `constraints` | `[]` | free-text rules every task brief carries |
+| `cross_check_command` | `/ap-cross-check --ref {branch} --step queue.held-review` | the line the end page gives for a held branch |
+| `wait_poll_minutes` | 3 | how often a waiting task's event is checked |
+| `max_groups_per_wave` | 3 | groups at once in the default mode (without `--queue`) |
+| `keep_days_done`, `keep_days_stale` | 7, 30 | when old run folders are removed |
+
+## config/ci-checks.json
+
+| Key | Default | Meaning |
+|---|---|---|
+| `pr_base` | null: `pr_base` of `config/parallel.json` | the branch PRs and `preflight.py --conflicts` compare against |
+| `workflow` | null | the CI workflow file whose commands the checks should match; doctor warns on a difference |
+| `checks` | `[]` | `{name, command, install, paths, timeout_seconds}`; `/ap-preflight` runs them, only those whose `paths` match the change |
+
+## config/tracker.json
+
+| Key | Default | Meaning |
+|---|---|---|
+| `kind` | `auto` | `auto` (from the origin URL), `github`, `gitlab` or `none` |
+| `create` | `ask` | `ask`: handoffs propose issues and create them on your yes; `never`: propose none |
+
+## Environment variables
+
+Set them in the shell or in the `env` of `~/.claude/settings.json` (all projects) or `.claude/settings.local.json` (one
+project, not in Git).
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `AGENT_PACK_CONTEXT_WINDOW` | 200000 | tokens of the model's context window, for the handoff hook and doctor's context share |
+| `AGENT_PACK_HANDOFF_AT` | `40,60` | context percentages at which the hook asks for a handoff |
+| `AGENT_PACK_CONTEXT_WATCH` | on | `0` turns the context hook off |
+| `AGENT_PACK_MODEL_GUARD` | on | `0` turns off the subagent model guard |
+| `AGENT_PACK_NOTIFY` | on | `0` turns off the terminal bell when Claude Code waits for you (Linux) |
+| `AGENT_PACK_NOTIFY_SOUND` | on | `0` keeps the bell but drops the sound |
+| `AGENT_PACK_PRIVATE_WORDS` | `.private-words` | file of words `ci/check_public.py` refuses in a public repository |

@@ -74,6 +74,8 @@ synchronize private chats or session histories, credentials, account settings or
 
 ## Portable configuration
 
+All settings with their defaults are listed in [configuration](configuration.md); this section covers the format.
+
 config/agent-pack.json is the single source for MCP, shared subagents and the project's own Codex and OpenCode settings.
 The template has no MCP servers or client settings. Example format:
 
