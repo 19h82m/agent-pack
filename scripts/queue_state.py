@@ -45,6 +45,10 @@ TRANSITIONS = {
 # from queued (a fixup claim is no new start) and review rounds that send it to fixup. 0 turns a limit off; a queue
 # made before the limits gets these defaults. Leaving needs_decision for queued or running gives a new budget.
 MAX_TASK_STARTS = 3
+# A running or reviewing task without a status change for this long probably lost its session (a crash, a reboot):
+# summary lists it as stale. Nothing releases it by itself, since a live session may just be slow.
+STALE_HOURS = 2
+STALE_STATES = ('running', REVIEWING)
 MAX_FIXUP_ROUNDS = 2
 VALID_AUTOSTART = ('off', 'clear', 'clear-and-held')
 VALID_PUSH = ('hold', 'backup', 'pr')
@@ -52,6 +56,12 @@ VALID_PUSH = ('hold', 'backup', 'pr')
 
 def now_iso() -> str:
     return datetime.now(UTC).isoformat(timespec='seconds')
+
+
+def set_status(task: dict, status: str) -> None:
+    """Change a task's status and stamp the time, so summary can tell a task a dead session left behind."""
+    task['status'] = status
+    task['changed_at'] = now_iso()
 
 
 def parallel_errors(config: dict, template: dict | None = None) -> list[str]:
@@ -298,14 +308,14 @@ def claim_task(path: Path, task_id: str, line: str | None = None) -> dict:
         if task['status'] == 'queued':
             limit = int(data.get('max_task_starts', MAX_TASK_STARTS))
             if limit and task.get('starts', 0) >= limit:
-                task['status'] = 'needs_decision'
+                set_status(task, 'needs_decision')
                 task['note'] = (f"started {task['starts']} times (max_task_starts); go on (release --status queued, "
                                 'a new budget), skip or close it')
                 write_queue(path, data)
                 raise ValueError(f"task {task_id} has started {task['starts']} times (max_task_starts); it waits for "
                                  'your decision (needs_decision)')
             task['starts'] = task.get('starts', 0) + 1
-        task['status'] = 'running'
+        set_status(task, 'running')
         write_queue(path, data)
         return task
 
@@ -360,14 +370,14 @@ def record_review(path: Path, task_id: str, blocking: int = 0, fix_before_deploy
         })
         if blocking > 0 or fix_before_deploy > 0:
             task['fixup_rounds'] = task.get('fixup_rounds', 0) + 1
-            task['status'] = 'fixup'
+            set_status(task, 'fixup')
         else:
-            task['status'] = 'held' if task.get('held') else 'done'
+            set_status(task, 'held' if task.get('held') else 'done')
         if note:
             task['note'] = note
         limit = int(data.get('max_fixup_rounds', MAX_FIXUP_ROUNDS))
         if task['status'] == 'fixup' and limit and task['fixup_rounds'] > limit:
-            task['status'] = 'needs_decision'
+            set_status(task, 'needs_decision')
             task['note'] = (f"review still finds blocking or fix-before-deploy issues after {limit} fixup rounds "
                             f"(max_fixup_rounds ({limit})); go on (release --status queued, a new budget), skip or "
                             'close it' + (f'; {note}' if note else ''))
@@ -390,15 +400,16 @@ def release_task(path: Path, task_id: str, status: str, note: str = '') -> dict:
         if task['status'] == 'needs_decision' and status in ('queued', 'running'):
             # The user decided to go on: a new budget of starts and fixup rounds.
             task['starts'] = task['fixup_rounds'] = 0
-        task['status'] = status
+        set_status(task, status)
         if note:
             task['note'] = note
         write_queue(path, data)
         return task
 
 
-def format_summary(data: dict) -> str:
+def format_summary(data: dict, stale_hours: float = STALE_HOURS) -> str:
     tasks = data.get('tasks', [])
+    now = datetime.now(UTC)
     counts: dict[str, int] = {}
     for task in tasks:
         counts[task['status']] = counts.get(task['status'], 0) + 1
@@ -406,6 +417,12 @@ def format_summary(data: dict) -> str:
     lines = [f"Queue ({len(tasks)} tasks): " + (', '.join(parts) if parts else 'empty')]
     by_id = {t['id']: t for t in tasks}
     for task in tasks:
+        changed = task.get('changed_at') or data.get('updated')    # a queue made before changed_at
+        if stale_hours > 0 and task['status'] in STALE_STATES and changed:
+            hours = (now - datetime.fromisoformat(changed)).total_seconds() / 3600
+            if hours >= stale_hours:
+                lines.append(f"  - {task['id']} [stale] {task['status']} with no change for {hours:.0f} h: if its "
+                             'session is gone, check its worktree, ask the user, then release it')
         if task['status'] in ('needs_decision', 'blocked', 'failed', 'fixup'):
             lines.append(f"  - {task['id']} [{task['status']}] {task.get('title', '')} {task.get('note', '')}".rstrip())
         elif task['status'] == 'queued':
@@ -464,6 +481,8 @@ def main(argv: list[str] | None = None) -> int:
 
     p_sum = sub.add_parser('summary', help='print queue status summary')
     p_sum.add_argument('--file', type=Path, required=True)
+    p_sum.add_argument('--stale-hours', type=float, default=STALE_HOURS,
+                       help=f'list running or reviewing tasks unchanged this long (default {STALE_HOURS}; 0: off)')
 
     p_val = sub.add_parser('validate-config', help='validate config/parallel.json against templates/parallel.json')
     p_val.add_argument('--root', type=Path, default=ROOT)
@@ -493,7 +512,7 @@ def main(argv: list[str] | None = None) -> int:
             task = release_task(args.file, args.task, args.status, args.note)
             print(f"released {task['id']} -> {task['status']}")
         elif args.command == 'summary':
-            print(format_summary(read_queue(args.file)))
+            print(format_summary(read_queue(args.file), args.stale_hours))
         elif args.command == 'validate-config':
             cfg_path = args.root.resolve() / 'config/parallel.json'
             if not cfg_path.is_file():

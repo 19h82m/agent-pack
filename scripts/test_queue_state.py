@@ -420,5 +420,35 @@ class DoneWhenTests(unittest.TestCase):
             self.assertEqual(queue_state.read_queue(q)['tasks'][-1]['done_when'], 'the review finds nothing blocking')
 
 
+
+class StaleTests(unittest.TestCase):
+    """A task a dead session left running or reviewing shows as stale, so it is not held forever unnoticed."""
+    def test_summary_names_running_and_reviewing_tasks_unchanged_for_hours(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            q, tasks = Path(tmp) / 'queue.json', Path(tmp) / 'tasks.json'
+            tasks.write_text(json.dumps([{'id': f'T-{n}', 'line': n, 'writes': [f'{n}.py']} for n in 'ABCD']))
+            queue_state.main(['init', '--file', str(q), '--tasks', str(tasks)])
+            for task_id in ('T-A', 'T-B', 'T-C'):
+                queue_state.claim_task(q, task_id)
+            queue_state.release_task(q, 'T-B', 'reviewing')
+            data = queue_state.read_queue(q)
+            self.assertTrue(all(t.get('changed_at') for t in data['tasks'][:3]))
+            data['tasks'][0]['changed_at'] = data['tasks'][1]['changed_at'] = '2026-01-01T00:00:00+00:00'
+            q.write_text(json.dumps(data))
+            summary = queue_state.format_summary(queue_state.read_queue(q))
+            self.assertIn('T-A [stale] running', summary)
+            self.assertIn('T-B [stale] reviewing', summary)
+            self.assertNotIn('T-C [stale]', summary)          # changed just now
+            self.assertNotIn('T-D [stale]', summary)          # queued, held by no session
+            self.assertNotIn('[stale]', queue_state.format_summary(queue_state.read_queue(q), stale_hours=0))
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                queue_state.main(['summary', '--file', str(q), '--stale-hours', '100000'])
+            self.assertNotIn('[stale]', out.getvalue())
+
+    def test_a_queue_without_changed_at_falls_back_to_its_update_time(self):
+        data = {'updated': '2026-01-01T00:00:00+00:00',
+                'tasks': [{'id': 'T-1', 'status': 'running', 'title': 'old', 'needs': []}]}
+        self.assertIn('T-1 [stale] running', queue_state.format_summary(data))
+
 if __name__ == '__main__':
     unittest.main()
