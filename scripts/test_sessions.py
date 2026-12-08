@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from sessions import claude_text, redact, section_items, typed
+from sessions import agy_id, claude_text, redact, section_items, typed
 
 SCRIPT = Path(__file__).with_name("sessions.py")
 
@@ -448,7 +448,7 @@ class SessionTests(unittest.TestCase):
             prompt("Other token work", "agy-3333", cwd + "-other"),
             prompt("Internal token probe", "agy-4444"),
             prompt("Token prompt without a workspace", "agy-5555", None),
-            {"display": "Old token prompt without a conversation", "timestamp": stamp, "workspace": cwd}])
+            {"display": "/compact token prompt without a conversation", "type": "slash_command", "timestamp": stamp, "workspace": cwd}])
         (home / "cache").mkdir()
         (home / "cache/conversation_metadata.json").write_text(json.dumps({"conversations": {
             "agy-1111": {"summary": {"ID": "agy-1111", "Title": "Agy title"}, "last_modified_time": "x", "is_internal": False},
@@ -486,6 +486,40 @@ class SessionTests(unittest.TestCase):
         (home / "history.jsonl").unlink()
         self.assertIn("antigravity 0 sessions", self.run_tool("search", "token"))
         self.run_tool("--client", "antigravity", "stats", code=2)
+
+    def test_antigravity_prompts_without_a_conversation_id(self):
+        """The first prompt of a conversation has no conversationId: it joins the one conversation whose Preview
+        begins it; another such prompt is a session of its own, and a slash command without one is left out."""
+        home, cwd, stamp = Path(self.tmp.name) / ".gemini/antigravity-cli", str(self.project), 1792000000000
+        bare = lambda text, offset, workspace=cwd, **extra: {
+            "display": text, "timestamp": stamp + offset, "workspace": workspace, **extra}
+        jsonl(home / "history.jsonl", [
+            bare("Start the audit\nof the token code", 0),
+            {**bare("Go on with tokens", 5000), "conversationId": "agy-a"},
+            bare("Single prompt about tokens", 10000),
+            bare("Ambiguous token start", 20000),
+            bare("Unknown token prompt", 30000),
+            bare("/exit", 40000, type="slash_command"),
+            bare("Other project token start", 50000, cwd + "-other"),
+            bare("Internal token start", 60000)])
+        preview = lambda text, internal=False: {
+            "summary": {"Title": "", "Preview": text}, "last_modified_time": "x", "is_internal": internal}
+        (home / "cache").mkdir()
+        (home / "cache/conversation_metadata.json").write_text(json.dumps({"conversations": {
+            "agy-a": preview("Start the audit"), "agy-b": preview("Single prompt about tokens"),
+            "agy-c1": preview("Ambiguous token start"), "agy-c2": preview("Ambiguous token start"),
+            "agy-f": preview("Other project token start"), "agy-i": preview("Internal token start", True),
+            "agy-e": preview("")}}))
+        lines = self.run_tool("--client", "antigravity", "list").splitlines()
+        self.assertEqual([line.split()[3] for line in lines],
+                         ["agy-a", "agy-b", agy_id(stamp + 20000), agy_id(stamp + 30000)], lines)
+        self.assertIn("2 turns  Start the audit of the token code", lines[0])
+        self.assertIn("1 turns  Single prompt about tokens", lines[1])
+        shown = self.run_tool("show", "agy-a")
+        self.assertLess(shown.index("Start the audit"), shown.index("Go on with tokens"))
+        found = self.run_tool("--client", "antigravity", "search", "token")
+        for absent in ("agy-c1", "agy-c2", "agy-f", "agy-i", "agy-e", "Other project", "Internal"):
+            self.assertNotIn(absent, found)
 
     def test_client_column_fits_every_client(self):
         """The id starts at one column in list, search and the ambiguous-show choices, whatever the client."""
