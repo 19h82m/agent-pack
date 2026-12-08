@@ -306,7 +306,16 @@ or its parent inside a project) that has config/agent-pack.version and scripts/s
 version (and `-> X` when this pack is newer), the result of the project's own `sync_agents.py --check` and
 `check_memory.py` (run with -B, so an older project is judged by its own pack and nothing is written) and the
 always-on context share; `--json` for scripts; exit 1 when a project has drift or memory errors. Git worktrees of a
-project are listed as projects of their own. The commit hook is optional and installed separately (pre-commit install or prek install). Its memory step,
+project are listed as projects of their own.
+
+The `--json` output of doctor and projects is a contract for scripts. `doctor --json` prints `{"version": 1, "root":
+path, "results": [{"level": "OK" | "WARN" | "FAIL", "area", "detail"}]}`; `projects --json` prints `{"version": 1,
+"projects": [{"project", "path", "pack", "sync", "memory", "context", "problem"}]}`, where `pack`, `sync`, `memory` and
+`context` are the strings of the table and `problem` is a boolean. Both keep their exit codes. A new field keeps the
+version; a removed or renamed field, or a changed meaning or type, raises it and is named in the changelog. The `--json`
+of the other scripts has no such promise.
+
+The commit hook is optional and installed separately (pre-commit install or prek install). Its memory step,
 `check_memory.py --staged`, also reads the added lines of the staged diff and refuses a private key or a known token
 shape (the two narrow patterns of scripts/redact.py; its key=value shape would match ordinary code); a line with
 `allow-secret` or a `<placeholder>` is skipped. Before a push, scripts/local_ci.py runs the unit tests, the memory

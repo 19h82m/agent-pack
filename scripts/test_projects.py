@@ -72,7 +72,10 @@ class ProjectsTests(unittest.TestCase):
         make_project(self.folder, 'stale', sync_code=1)
         with contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(projects.main(['--dir', str(self.folder), '--json']), 1)
-        self.assertEqual([r['project'] for r in json.loads(out.getvalue())], ['clean', 'stale'])
+        data = json.loads(out.getvalue())
+        self.assertEqual(data['version'], 1)
+        self.assertEqual([r['project'] for r in data['projects']], ['clean', 'stale'])
+        self.assertEqual(set(data['projects'][0]), {'project', 'path', 'pack', 'sync', 'memory', 'context', 'problem'})
 
     def test_a_missing_folder_or_no_project_is_said(self):
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:

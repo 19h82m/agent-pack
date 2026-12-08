@@ -18,7 +18,7 @@ uvx --from git+https://github.com/19h82m/agent-pack agent-pack upgrade /absolute
 uvx --from git+https://github.com/19h82m/agent-pack agent-pack doctor --root /absolute/path/to/project
 ```
 
-Other commands: `accept-review PATH... [--target DIR]`, `check-memory` (the project in the current folder), `sync`, `preflight`, `worktrees`; `doctor --json` prints the results for scripts; `projects [--dir DIR] [--json]` prints one read-only status line per agent-pack project in a folder (pack version, sync drift, memory notes, always-on context; default: the current folder, or its parent inside a project). An unknown or misspelt option stops with exit code 2 before anything is written; `agent-pack <command> --help` lists the options.
+Other commands: `accept-review PATH... [--target DIR]`, `check-memory` (the project in the current folder), `sync`, `preflight`, `worktrees`; `doctor --json` prints the results for scripts (fields and `version` in docs/shared-agent-context.md); `projects [--dir DIR] [--json]` prints one read-only status line per agent-pack project in a folder (pack version, sync drift, memory notes, always-on context; default: the current folder, or its parent inside a project). An unknown or misspelt option stops with exit code 2 before anything is written; `agent-pack <command> --help` lists the options.
 
 Or clone the pack once on your machine:
 

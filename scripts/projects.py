@@ -76,7 +76,7 @@ def main(argv=None):
     parser.add_argument('--dir', action='append', type=Path, metavar='DIR',
                         help='folder whose subfolders are projects (repeatable; default: the current folder, or its '
                              'parent inside a project)')
-    parser.add_argument('--json', action='store_true', help='print the rows as JSON for scripts')
+    parser.add_argument('--json', action='store_true', help='print {"version": 1, "projects": [rows]} for scripts')
     args = parser.parse_args(argv)
     dirs = [path.resolve() for path in args.dir] if args.dir else default_dirs(Path.cwd().resolve())
     missing = [str(path) for path in dirs if not path.is_dir()]
@@ -85,7 +85,7 @@ def main(argv=None):
         return 2
     rows = collect(dirs)
     if args.json:
-        print(json.dumps(rows, indent=2))
+        print(json.dumps({'version': 1, 'projects': rows}, indent=2))
     elif not rows:
         print(f"no agent-pack projects in {', '.join(map(str, dirs))}")
     else:
