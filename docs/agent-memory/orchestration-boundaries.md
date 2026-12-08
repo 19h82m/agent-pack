@@ -3,11 +3,12 @@
 Status: approved
 Created: 2026-12-06
 Updated: 2026-12-08
-Source: User decision 2026-12-06 on items 7-9 of the external analyses triage (sessions/2026-12-06-external-analyses.md); docs/cross-check.md (first role, issue 5)
+Source: User decision 2026-12-06 on items 7-9 of the external analyses triage (sessions/2026-12-06-external-analyses.md); docs/cross-check.md (first role, issue 5); user decision 2026-12-08 on the cross-check pair (any two agents, default Antigravity + Codex, the session checks every task; branch feat/cross-check-any-pair)
 Paths: `config/commands/ap-parallel.md`, `config/commands/ap-parallel/**`, `scripts/queue_state.py`, `scripts/cross_check.py`, `plugins/fleet-board/hooks/register.tsx`
 
 ## Validation
 
+- 2026-12-08: User replaced the "first role stays Claude Code" decision (see Decisions): `cross_check.py` sides, default Antigravity + Codex, the session's final step checks every task (#104). `cross_check.py` (about 1750 lines) was changed substantially without a split, to keep that diff reviewable; the split is proposed to the user as its own change.
 - 2026-12-07: Checked the #40 split: the normal and high review steps moved to `ap-parallel/review.md` and the queue state paragraph to `ap-parallel/queue.md`, word for word; this follows "split big files when touched", judgment stays in the command text and the decisions still hold.
 - 2026-12-06: User accepted the three proposals below after the 0.99.0 release; checked against main @ b646a2c (ap-parallel.md 14.8 KB plus ap-parallel/queue.md 26 KB, register.tsx 2384 lines, cross_check.py 1494 lines).
 - 2026-12-07: Checked after the review tiers of /ap-parallel and its queue mode, cross-check session reuse and `check --review`: judgment (tiers, routing) stays in the command text, deterministic checks in `scripts/cross_check.py`; no runtime added and the first role unchanged. cross_check.py grew to 1708 lines without a split; the decisions still hold.
@@ -25,5 +26,5 @@ Paths: `config/commands/ap-parallel.md`, `config/commands/ap-parallel/**`, `scri
 ## Decisions (why)
 
 - **No separate orchestration runtime.** Claude Code subagents are started by the session itself; an external Python runtime could only start them through `claude -p`, losing the session's context and costing more. Instead, deterministic parts of the commands (state, checks, claims) move into scripts when a bug shows they need to, as `scripts/queue_state.py` did in 0.99.0. Judgment stays in the command text.
-- **The first role stays Claude Code.** A symmetric first role (Codex, OpenCode or Antigravity coordinating) was rejected; it contradicts the issue 5 decision in [docs/cross-check.md](../cross-check.md), where writing workers are Claude Code subagents. Reopen only for a concrete need, such as running `/ap-cross-check` from Codex.
+- **The session coordinates; any two agents argue.** The Claude Code session that starts `/ap-cross-check` coordinates the run and is the independent third check: it confirms every point that becomes a task in the sources before `final-result.md`. The two agents that argue in the rounds are any two of Claude Code (`claude -p`), Codex, Antigravity and OpenCode, as equal sides, each with its own fallbacks (`sides` in `config/agents.json`); the default pair is Antigravity against Codex, each falling back to OpenCode, then Claude Code, so a run does not stop when OpenCode's tokens run out. Writing workers stay Claude Code subagents (issue 5 in [docs/cross-check.md](../cross-check.md)). This replaces the 2026-12-06 decision "the first role stays Claude Code" (user decision 2026-12-08). A coordinator other than the session (running `/ap-cross-check` from Codex) stays rejected until a concrete need.
 - **Split big files when touched, not in a mass refactor.** `ap-parallel.md` was already split into a core and `ap-parallel/queue.md` (0.99.0). `plugins/fleet-board/hooks/register.tsx` and `scripts/cross_check.py` are split into modules by the next change that touches them substantially.
