@@ -7,6 +7,10 @@ import sys
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
+if not (SCRIPTS.parent / 'config').is_dir() and (SCRIPTS / 'agent_pack_tree/scripts').is_dir():
+    # Installed from a wheel (setup.py): run the scripts of the pack tree beside this module, whose ROOT has the
+    # pack's config/, templates/ and .agents/, not the bare copies in site-packages.
+    SCRIPTS = SCRIPTS / 'agent_pack_tree/scripts'
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
