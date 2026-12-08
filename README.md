@@ -212,6 +212,8 @@ For full bootstrap, migration, upgrade, hook and client details, see [docs/insta
 
 Native chats and session histories, credentials, account settings and each client's own memory database are not synchronized; shared knowledge lives in Git as handoffs, memory notes and the optional wiki. `reports/` and `research_notes/` are ignored by Git, except `final-result.md` of each `/ap-cross-check` run under `reports/cross-check/`. Never store secrets in shared files.
 
+Not goals of the pack: Windows support, a distributed scheduler or remote workers (`/ap-parallel` and `/ap-cross-check` start agent CLIs on the local machine), a web dashboard (the Fleet panel and `run_progress.py show` cover monitoring), an account or credential pool shared between agents, and enterprise administration such as central policy, user management or audit. The pack stays a Git-based toolkit that runs on the developer's own machine; proposals in these directions are declined unless a real need changes that.
+
 ## Contributing & Security
 
 - Contributing guide: [CONTRIBUTING.md](CONTRIBUTING.md)
