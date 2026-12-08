@@ -96,7 +96,7 @@ Substitution table, flags and install: [ap-linux-cli-modern skill](.agents/skill
 # Subagent models
 
 - Pick the cheapest model that fits: Haiku for lookups, file and code search, fetching or summarising pages, listings; Sonnet for running tests and checks, docs sync, mechanical edits with clear acceptance criteria, normal-risk reviews; Opus only for design, risky or cross-cutting implementation, high-tier reviews, or when the user asks.
-- Typed agents carry their own model (config/agent-pack.json: ap-explorer Haiku, ap-docs-sync and ap-test-runner Sonnet, ap-reviewer and ap-task-implementer Opus). Never pass a stronger `model` than the agent's own unless the user asked; a weaker one is fine.
+- Typed agents carry their own model (config/agent-pack.json: ap-explorer Haiku, ap-docs-sync and ap-test-runner Sonnet, ap-reviewer, ap-security-reviewer and ap-task-implementer Opus). Never pass a stronger `model` than the agent's own unless the user asked; a weaker one is fine.
 - A general-purpose agent always gets an explicit `model`. In Claude Code, scripts/agent_model_guard.py denies calls that break these two bullets.
 - Every wait loop (`until`/`while` polling) has a deadline, such as `timeout`, and does not hide the polled command's errors with `2>/dev/null`: an unsupported flag then loops forever.
 

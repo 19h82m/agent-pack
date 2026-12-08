@@ -33,11 +33,17 @@ for a second opinion and are set in `config/agents.json`.
 | `ap-docs-sync` | list the docs a diff leaves stale; read-only | Sonnet | mechanical comparison with clear criteria |
 | `ap-test-runner` | run tests, find the root cause of a failure | Sonnet | checks and small fixes with a clear pass/fail |
 | `ap-reviewer` | review a diff for bugs and weak tests; read-only | Opus | a missed bug costs more than the tokens |
+| `ap-security-reviewer` | security review of a diff that touches auth, input, secrets, migrations or dependencies; read-only | Opus | a missed hole costs more than the tokens; run only on such changes |
 | `ap-task-implementer` | implement one queue task as one commit | Opus | changes code without a person watching each step |
 
 The rule behind the choice is `.agents/rules/subagent-models.md`: the cheapest model that fits. Codex gets one model for
 all of them (`gpt-6.2-sol`). A session may pass a weaker `model` to a typed subagent, never a stronger one unless you
 asked; `scripts/agent_model_guard.py` enforces this in Claude Code (`AGENT_PACK_MODEL_GUARD=0` turns it off).
+
+A project adds a role of its own (a database, DevOps or UI reviewer, say) as one more entry under `agents` in
+`config/agent-pack.json`: a `description` that says when to use it and what it is not for, `readonly` for a reviewer,
+`models`, and the prompt inline (`prompt`) or in a file outside `config/subagents/`, which upgrades replace. Sync then
+generates it for every client, and upgrades keep it.
 
 | Step (`config/agents.json`) | Used by | Template chain |
 |---|---|---|
