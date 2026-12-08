@@ -11,7 +11,7 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 
-COMMANDS = ('init', 'upgrade', 'accept-review', 'check-memory', 'doctor', 'sync', 'preflight', 'worktrees')
+COMMANDS = ('init', 'upgrade', 'accept-review', 'check-memory', 'doctor', 'projects', 'sync', 'preflight', 'worktrees')
 
 
 def bootstrap_parser(cmd):
@@ -57,6 +57,9 @@ def main(argv: list[str] | None = None) -> int:
     if cmd == 'doctor':
         import doctor
         return doctor.main(rest)
+    if cmd == 'projects':
+        import projects
+        return projects.main(rest)
     if cmd == 'sync':
         import sync_agents
         sys.argv = ['sync_agents.py', *rest]

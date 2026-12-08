@@ -301,7 +301,12 @@ OK up to `context.always_on_warn_percent` of config/agent-pack.json (default 5) 
 AGENT_PACK_CONTEXT_WINDOW (default 200000, as for the handoff hook) and WARN above, naming the fix (scoped or
 on-demand rules, shorter CLAUDE.md and AGENTS.md); sync refuses a value that is not a number above 0 and below 100.
 Errors are FAIL and exit 1; gaps, warnings and missing clients are
-WARN. The commit hook is optional and installed separately (pre-commit install or prek install). Its memory step,
+WARN. scripts/projects.py (`agent-pack projects`) gives the same view across projects, one line each: every subfolder of `--dir` (repeatable; default the current folder,
+or its parent inside a project) that has config/agent-pack.version and scripts/sync_agents.py, with the lock's pack
+version (and `-> X` when this pack is newer), the result of the project's own `sync_agents.py --check` and
+`check_memory.py` (run with -B, so an older project is judged by its own pack and nothing is written) and the
+always-on context share; `--json` for scripts; exit 1 when a project has drift or memory errors. Git worktrees of a
+project are listed as projects of their own. The commit hook is optional and installed separately (pre-commit install or prek install). Its memory step,
 `check_memory.py --staged`, also reads the added lines of the staged diff and refuses a private key or a known token
 shape (the two narrow patterns of scripts/redact.py; its key=value shape would match ordinary code); a line with
 `allow-secret` or a `<placeholder>` is skipped. Before a push, scripts/local_ci.py runs the unit tests, the memory
