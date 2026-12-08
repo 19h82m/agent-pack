@@ -4,6 +4,7 @@ import argparse
 import re
 import subprocess
 import sys
+from collections.abc import Iterator, Sequence
 from datetime import date
 from pathlib import Path
 
@@ -20,20 +21,23 @@ PLACEHOLDER = re.compile(r'<[^<>\s]+>')
 # Marks a deliberate fake credential, such as a test fixture, for --staged.
 ALLOW_SECRET = 'allow-secret'
 
+# (line number, text) pairs of a note without its fenced examples.
+Lines = list[tuple[int, str]]
 
-def parse_date(value):
+
+def parse_date(value: str) -> date:
     if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', value):
         raise ValueError('expected YYYY-MM-DD')
     return date.fromisoformat(value)
 
 
-def substantive(value):
+def substantive(value: str) -> bool:
     return bool(value.strip()) and not re.search(r'<[^>]*>|\b(?:TODO|TBD|YYYY-MM-DD)\b', value)
 
 
-def parse_paths(value):
+def parse_paths(value: str) -> list[str]:
     """Globs of a Paths line, relative to the repository: comma-separated, each optionally in backticks."""
-    globs = []
+    globs: list[str] = []
     for item in value.split(','):
         item = item.strip()
         if len(item) > 1 and item[0] == item[-1] == chr(96):
@@ -45,7 +49,7 @@ def parse_paths(value):
     return globs
 
 
-def glob_regex(glob):
+def glob_regex(glob: str) -> re.Pattern[str]:
     """* and ? stay within one path segment; ** spans any number of them."""
     out, index = '', 0
     while index < len(glob):
@@ -59,11 +63,11 @@ def glob_regex(glob):
     return re.compile(out)
 
 
-def matches(globs, rel):
+def matches(globs: Sequence[str], rel: str) -> bool:
     return any(glob_regex(glob).fullmatch(rel) for glob in globs)
 
 
-def git(root, *args):
+def git(root: Path | str, *args: str) -> str | None:
     """Output of a git command in root, or None when it fails."""
     try:
         result = subprocess.run(['git', '-C', str(root), '-c', 'core.quotepath=off', *args],
@@ -73,7 +77,7 @@ def git(root, *args):
     return result.stdout if result.returncode == 0 else None
 
 
-def path_changes(root, note, updated, globs):
+def path_changes(root: Path | str, note: str, updated: str, globs: Sequence[str]) -> str | None:
     """A review signal when files in Paths changed after the note was last validated, else None.
 
     The last validation is the newest commit that set the current Updated line or changed a Validation entry with that
@@ -91,14 +95,14 @@ def path_changes(root, note, updated, globs):
     if not commits and not pending:
         return None
 
-    def names(found):
+    def names(found: list[str]) -> str:
         return ', '.join(found[:3]) + (f' and {len(found) - 3} more' if len(found) > 3 else '')
     parts = [f'{len(commits)} commits since {base[:7]} changed {names(changed)}'] if commits else []
     parts += [f'uncommitted changes in {names(pending)}'] if pending else []
     return 'files in Paths changed after the note was last validated: ' + '; '.join(parts) + '; check the note again'
 
 
-def repository_files(root):
+def repository_files(root: Path | str) -> list[str] | None:
     """Tracked and untracked, not ignored files under root; None outside Git."""
     try:
         result = subprocess.run(['git', '-C', str(root), 'ls-files', '-co', '--exclude-standard', '-z'],
@@ -108,9 +112,11 @@ def repository_files(root):
     return [rel for rel in result.stdout.split('\0') if rel] if result.returncode == 0 else None
 
 
-def note_metadata(lines):
+def note_metadata(lines: Lines) -> tuple[dict[str, str], dict[str, int], list[tuple[int, str]]]:
     """Metadata between the title and the first section: values and line numbers by field, plus (line, problem)."""
-    metadata, locations, problems = {}, {}, []
+    metadata: dict[str, str] = {}
+    locations: dict[str, int] = {}
+    problems: list[tuple[int, str]] = []
     for number, line in lines[1:]:
         if line.startswith('## '):
             break
@@ -128,11 +134,11 @@ def note_metadata(lines):
     return metadata, locations, problems
 
 
-def scoped_notes(directory):
+def scoped_notes(directory: Path | str) -> list[tuple[str, str, str, list[str]]]:
     """Current notes (candidate or approved) that name files in Paths, as (file name, title, status, globs).
 
     Read leniently: a note the checker would reject for other reasons still counts when these fields parse."""
-    found = []
+    found: list[tuple[str, str, str, list[str]]] = []
     for path in sorted(Path(directory).glob('*.md')) if Path(directory).is_dir() else []:
         if path.name in RESERVED:
             continue
@@ -152,13 +158,13 @@ def scoped_notes(directory):
     return found
 
 
-def secret_lines(path):
+def secret_lines(path: Path) -> list[int]:
     """Line numbers that scripts/redact.py would mask; fenced blocks count too."""
     try:
         text = path.read_text(encoding='utf-8')
     except (OSError, UnicodeError):
         return []
-    found = []
+    found: list[int] = []
     for number, line in enumerate(text.splitlines(), 1):
         line = PLACEHOLDER.sub('', line)
         if redact(line) != line:
@@ -166,14 +172,16 @@ def secret_lines(path):
     return found
 
 
-def staged_secrets(root):
+def staged_secrets(root: Path | str) -> list[tuple[str, int]] | None:
     """(path, line) of each added line in the staged diff that holds a private key or a known token shape
     (scripts/redact.py PRIVATE_KEY, KNOWN_TOKEN); None outside Git. Narrower than the memory check, whose key=value
     shape matches ordinary code. Lines already committed are not read, and a line with allow-secret is skipped."""
     diff = git(root, 'diff', '--cached', '-U0', '--no-color', '--no-ext-diff', '--diff-filter=d')
     if diff is None:
         return None
-    found, path, number, header = [], None, 0, False
+    found: list[tuple[str, int]] = []
+    path: str | None = None
+    number, header = 0, False
     for line in diff.splitlines():
         if line.startswith('diff --git '):
             path, header = None, True
@@ -193,9 +201,9 @@ def staged_secrets(root):
     return found
 
 
-def prose_lines(text):
+def prose_lines(text: str) -> Iterator[tuple[int, str]]:
     """Ignore fenced examples; they cannot supply metadata or validation."""
-    fence = None
+    fence: str | None = None
     for number, line in enumerate(text.splitlines(), 1):
         marker = re.match(r'^\s*([' + chr(96) + r']{3,}|~{3,})', line)
         if marker:
@@ -209,20 +217,22 @@ def prose_lines(text):
             yield number, line if fence is None else ''
 
 
-def inspect_memory(directory, *, today=None, root=None):
+def inspect_memory(directory: Path | str, *, today: date | None = None,
+                   root: Path | str | None = None) -> tuple[list[str], list[str]]:
     """Errors and warnings; with root, also warn about Paths globs that match no file of that repository."""
     directory = Path(directory)
     today = today or date.today()
-    errors, warnings = [], []
-    records = {}
+    errors: list[str] = []
+    warnings: list[str] = []
+    records: dict[str, tuple[dict[str, str], dict[str, int], dict[str, list[str]]]] = {}
 
-    def fail(path, line, message):
+    def fail(path: Path, line: int, message: str) -> None:
         errors.append(f'{path}:{line}: {message}')
 
-    def warn(path, line, message):
+    def warn(path: Path, line: int, message: str) -> None:
         warnings.append(f'{path}:{line}: {message}')
 
-    def read(path):
+    def read(path: Path) -> Lines:
         try:
             return list(prose_lines(path.read_text(encoding='utf-8')))
         except (OSError, UnicodeError) as error:
@@ -231,7 +241,8 @@ def inspect_memory(directory, *, today=None, root=None):
 
     files = repository_files(root) if root is not None else None
     try:
-        note_prefix = directory.resolve().relative_to(Path(root).resolve()).as_posix() + '/' if files is not None else None
+        note_prefix = (directory.resolve().relative_to(Path(root).resolve()).as_posix() + '/'
+                       if files is not None and root is not None else None)
     except ValueError:
         note_prefix = None  # notes outside the repository have no history there
     for path in sorted(directory.rglob('*.md')):
@@ -240,7 +251,7 @@ def inspect_memory(directory, *, today=None, root=None):
                                'or write a <placeholder>')
 
     index = directory / 'README.md'
-    rows = {}
+    rows: dict[str, tuple[int, list[str]]] = {}
     in_index = False
     header = False
     for number, line in read(index):
@@ -288,7 +299,7 @@ def inspect_memory(directory, *, today=None, root=None):
                 fail(path, 1, f'{key} is required and must not be a placeholder')
         if metadata.get('Status') not in STATUSES:
             fail(path, 1, 'Status must be candidate, approved or deprecated')
-        dates = {}
+        dates: dict[str, date] = {}
         for key in ('Created', 'Updated'):
             try:
                 dates[key] = parse_date(metadata.get(key, ''))
@@ -319,11 +330,11 @@ def inspect_memory(directory, *, today=None, root=None):
                     for glob in globs:
                         if not any(glob_regex(glob).fullmatch(rel) for rel in files):
                             warn(path, number, f'Paths glob matches no file: {glob}')
-                    if 'Updated' in dates and note_prefix is not None:
+                    if 'Updated' in dates and note_prefix is not None and root is not None:
                         signal = path_changes(root, note_prefix + path.name, metadata['Updated'], globs)
                         if signal:
                             warn(path, number, signal)
-        links = {}
+        links: dict[str, list[str]] = {}
         for field in LINK_FIELDS:
             if field not in metadata:
                 links[field] = []
@@ -351,7 +362,7 @@ def inspect_memory(directory, *, today=None, root=None):
         records[path.name] = (metadata, locations, links)
 
         in_validation = False
-        validation_dates = []
+        validation_dates: list[date] = []
         for number, line in lines:
             if line.startswith('## '):
                 in_validation = line == '## Validation'
@@ -366,8 +377,8 @@ def inspect_memory(directory, *, today=None, root=None):
                     fail(path, number, 'invalid Validation date')
         if not validation_dates:
             fail(path, 1, 'Validation needs at least one dated evidence or reason entry')
-        for value in validation_dates:
-            if ('Created' in dates and value < dates['Created']) or ('Updated' in dates and value > dates['Updated']):
+        for validated in validation_dates:
+            if ('Created' in dates and validated < dates['Created']) or ('Updated' in dates and validated > dates['Updated']):
                 fail(path, 1, 'Validation date must be between Created and Updated')
         if metadata.get('Status') == 'approved' and validation_dates and 'Updated' in dates \
                 and max(validation_dates) < dates['Updated']:
@@ -385,7 +396,7 @@ def inspect_memory(directory, *, today=None, root=None):
     for name, (number, _) in rows.items():
         if name not in names:
             fail(index, number, f'indexed note does not exist: {name}; remove the row or restore the note')
-    conflict_pairs = set()
+    conflict_pairs: set[tuple[str, ...]] = set()
     for name, (metadata, locations, links) in records.items():
         path = directory / name
         for field, targets in links.items():
@@ -408,15 +419,16 @@ def inspect_memory(directory, *, today=None, root=None):
                         warn(path, number, f'unresolved declared conflict: {pair[0]} <-> {pair[1]} (statuses unchanged)')
 
     # Each note has at most one successor; walk the chains without recursion.
-    reported_cycles = set()
+    reported_cycles: set[frozenset[str]] = set()
     for start in sorted(records):
-        chain, current = [], start
+        chain: list[str] = []
+        current = start
         while current in records:
             if current in chain:
                 cycle = chain[chain.index(current):]
-                key = frozenset(cycle)
-                if key not in reported_cycles:
-                    reported_cycles.add(key)
+                cycle_key = frozenset(cycle)
+                if cycle_key not in reported_cycles:
+                    reported_cycles.add(cycle_key)
                     fail(directory / current, 1, 'replacement cycle: ' + ' -> '.join(cycle + [current]))
                 break
             chain.append(current)
@@ -427,9 +439,9 @@ def inspect_memory(directory, *, today=None, root=None):
     return errors, warnings
 
 
-def candidates(directory):
+def candidates(directory: Path | str) -> list[str]:
     """Names of the notes whose Status is candidate: unverified until a checked source or a user decision approves them."""
-    found = []
+    found: list[str] = []
     for path in sorted(Path(directory).glob('*.md')):
         if path.name in RESERVED:
             continue
@@ -442,12 +454,12 @@ def candidates(directory):
     return found
 
 
-def check_memory(directory):
+def check_memory(directory: Path | str) -> list[str]:
     """Compatibility helper: schema errors only; CLI also reports warnings."""
     return inspect_memory(directory)[0]
 
 
-def main(argv=None):
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--directory', type=Path, default=ROOT / 'docs/agent-memory')
     parser.add_argument('--root', type=Path, default=ROOT, help='repository whose files Paths globs must match (default: this one)')
