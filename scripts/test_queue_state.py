@@ -450,8 +450,8 @@ class StaleTests(unittest.TestCase):
         data = {'updated': '2026-01-01T00:00:00+00:00',
                 'tasks': [{'id': 'T-1', 'status': 'running', 'title': 'old', 'needs': []}]}
         self.assertIn('T-1 [stale] running', queue_state.format_summary(data))
-class VerifyTests(unittest.TestCase):
-    """verify checks a worker's branch instead of trusting its report: base, commits, write set, clean tree."""
+class GitRepoCase(unittest.TestCase):
+    """A temporary repository: main with a.py and docs/x.md, and the branch work checked out at the same commit."""
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.repo = Path(self._tmp.name) / 'repo'
@@ -475,6 +475,9 @@ class VerifyTests(unittest.TestCase):
         self.git('add', '-A')
         self.git('commit', '-q', '-m', message)
 
+
+class VerifyTests(GitRepoCase):
+    """verify checks a worker's branch instead of trusting its report: base, commits, write set, clean tree."""
     def verify(self, *extra):
         with contextlib.redirect_stdout(io.StringIO()) as out:
             code = queue_state.main(['verify', '--repo', str(self.repo), '--base', self.base, '--branch', 'work',
@@ -524,6 +527,46 @@ class VerifyTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn('outside the write set: a.py', out)
 
+
+
+class WaveCheckTests(GitRepoCase):
+    """wave-check: after a wave's merges every group branch is in HEAD, the tree is committed and the checks pass."""
+    def wave_check(self, *extra):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = queue_state.main(['wave-check', '--repo', str(self.repo), *extra])
+        return code, out.getvalue()
+
+    def test_merged_branches_a_clean_tree_and_passing_checks_pass(self):
+        (self.repo / 'a.py').write_text('a2\n')
+        self.commit('group work')
+        self.git('switch', '-q', 'main')
+        self.git('merge', '-q', '--no-ff', '-m', 'merge work', 'work')
+        code, out = self.wave_check('--branch', 'work', '--check', 'test -f a.py')
+        self.assertEqual(code, 0, out)
+        self.assertIn('PASS test -f a.py', out)
+        self.assertTrue(out.rstrip().endswith('OK: 1 branch(es) in HEAD, 1 check(s) passed'))
+
+    def test_each_problem_is_named_and_checks_from_ci_checks_json_run(self):
+        (self.repo / 'b.py').write_text('b\n')
+        self.commit('not merged')
+        self.git('switch', '-q', 'main')
+        (self.repo / 'config').mkdir()
+        (self.repo / 'config/ci-checks.json').write_text(json.dumps({'checks': [
+            {'name': 'declared', 'command': 'echo declared-ran; exit 3'}]}))
+        self.commit('declare checks')
+        (self.repo / 'a.py').write_text('uncommitted\n')
+        code, out = self.wave_check('--branch', 'work', '--check', 'true')
+        self.assertEqual(code, 1)
+        self.assertIn('work is not merged into HEAD', out)
+        self.assertIn('uncommitted changes of tracked files:  M a.py', out)
+        self.assertIn('FAIL declared', out)
+        self.assertIn('declared-ran', out)
+        self.assertIn('PASS true', out)
+
+    def test_no_checks_at_all_is_a_problem(self):
+        code, out = self.wave_check('--branch', 'main')
+        self.assertEqual(code, 1)
+        self.assertIn('no checks: declare them in config/ci-checks.json or give --check', out)
 
 if __name__ == '__main__':
     unittest.main()
