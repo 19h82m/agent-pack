@@ -20,6 +20,9 @@ from unittest.mock import patch
 
 import bootstrap
 import cross_check as cc
+import cross_check_prompts as ccp
+import cross_check_runner as ccr
+import cross_check_worktree as ccw
 
 # Runs in these tests must not reach the real Fleet panel's folder; the stand-in goes when the tests end.
 os.environ['FLEET_HOME'] = tempfile.mkdtemp(prefix='fleet-')
@@ -805,7 +808,7 @@ class WorktreeTests(CrossCheckTestCase):
         thread.start()
         held.wait(10)
         try:
-            with patch.object(cc, 'WORKTREE_LOCK_WAIT', 0.2), self.assertRaisesRegex(cc.RunError, 'stayed locked'):
+            with patch.object(ccw, 'WORKTREE_LOCK_WAIT', 0.2), self.assertRaisesRegex(cc.RunError, 'stayed locked'):
                 cc.add_worktree(self.repo, self.base(), 'r', self.sha)
         finally:
             release.set()
@@ -1123,7 +1126,7 @@ class SecondAgentTests(CrossCheckTestCase):
 
     def test_the_file_list_is_cut(self):
         path = cc.add_worktree(self.repo, self.base(), 'r', self.sha)
-        with patch.object(cc, 'FILES_LIMIT', 12):
+        with patch.object(ccp, 'FILES_LIMIT', 12):
             self.assertIn('<files>\n.gitignore\n(the list is cut here)\n</files>', cc.access(path))
         cc.remove_worktree(self.repo, self.base(), path)
 
@@ -2056,9 +2059,10 @@ class SidesTests(CrossCheckTestCase):
             if 'opencode' in (status.get('agents') or []):
                 taken.set()
 
-        with patch.object(cc, 'client_problems', problems), patch.object(cc, 'write_status', written):
+        with patch.object(ccr, 'client_problems', problems), patch.object(ccr, 'write_status', written):
             status = self.start(max_rounds=0)
         self.assertTrue(taken.is_set())
+        self.assertEqual(asked, ['opencode', 'opencode'])  # both sides reached the patched check, so the race ran
         self.assertEqual((status['status'], sorted(status['agents'])), ('done', ['claude', 'opencode']))
         self.assertEqual(sorted(m['to'] for m in status['switch']), ['claude', 'opencode'])
 
@@ -2222,6 +2226,15 @@ class BootstrapTests(CrossCheckTestCase):
                     'scripts/agent_runners.py'):
             self.assertIn(rel, paths)
         self.assertIn('config/cross-check.json', bootstrap.PROJECT_OWNED)
+        # cross_check.py is split into modules: each ships to projects and is installed by `uvx … agent-pack`.
+        import tomllib
+        installed = tomllib.loads((cc.ROOT / 'pyproject.toml').read_text())['tool']['setuptools']['py-modules']
+        modules = sorted(path.stem for path in (cc.ROOT / 'scripts').glob('cross_check_*.py'))
+        self.assertEqual(modules, [f'cross_check_{m}' for m in ('common', 'config', 'launch', 'prompts', 'runner',
+                                                                 'status', 'worktree')])
+        for module in modules:
+            self.assertIn(f'scripts/{module}.py', paths)
+            self.assertIn(module, installed)
 
     def test_the_final_step_checks_every_task_in_the_sources(self):
         """Two agents can agree on a wrong point; the session's final step is the independent check of every task,
