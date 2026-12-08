@@ -62,7 +62,7 @@ const RUN = {
   project: 'myapp',
   folder: '/work/myapp/reports/cross-check/2026-11-30-1200-review',
   status: 'running',
-  agents: ['claude', 'antigravity'],
+  agents: ['opencode', 'antigravity'],
   current_round: 1,
   rounds: 2,
   task: 'Review the CSV export',
@@ -151,6 +151,8 @@ test('the panel shows real sessions and runs and sends decisions for sessions in
   for (const id of ['cccc3333-bg', 'run:myapp:2026-11-30-1200-review', 'eeee5555-stuck']) await opened.press({ key: `${id}:more` })
   expect(await opened.find({ type: 'Text', text: /започна 27\.11 12:45 \(3 дни\)/ })).toBeDefined()
   expect(await opened.find({ type: 'Text', text: /Antigravity: usage limit до 13:10/ })).toBeDefined()
+  // Each agent of a run by its name; a cross-check pair may now be any two agents, OpenCode included.
+  expect(await opened.find({ type: 'Text', text: /OpenCode \+ Antigravity/ })).toBeDefined()
   expect(await opened.find({ type: 'Text', text: /Няма активност 23 мин/ })).toBeDefined()
   for (const id of ['cccc3333-bg', 'run:myapp:2026-11-30-1200-review', 'eeee5555-stuck']) await opened.press({ key: `${id}:more` })
   await opened.unmount()
