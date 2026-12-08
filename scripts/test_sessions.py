@@ -1,4 +1,4 @@
-"""Native session reading against fixture Claude Code and Codex homes."""
+"""Native session reading against fixture Claude Code, Codex, OpenCode and Antigravity homes."""
 import contextlib
 import json
 import os
@@ -88,7 +88,7 @@ class SessionTests(unittest.TestCase):
 
     def run_tool(self, *args, code=0, root=None):
         env = {"CLAUDE_CONFIG_DIR": str(self.claude), "CODEX_HOME": str(self.codex), "XDG_DATA_HOME": str(self.data),
-               "TZ": "UTC", "PATH": "/usr/bin:/bin"}
+               "HOME": self.tmp.name, "TZ": "UTC", "PATH": "/usr/bin:/bin"}
         result = subprocess.run([sys.executable, "-B", str(SCRIPT), "--root", str(root or self.project), *args],
                                 capture_output=True, text=True, env=env)
         self.assertEqual(result.returncode, code, result.stderr)
@@ -287,7 +287,8 @@ class SessionTests(unittest.TestCase):
         output = self.run_tool("search", "token", "--limit", "2")
         self.assertEqual([line.split()[2] for line in results(output)], ["codex", "claude"])
         self.assertIn("# 3 matches in 3 sessions or documents; showing 2 newest (--limit 2).", output)
-        self.assertIn("# Searched: claude 1 sessions; codex 1 sessions; opencode 1 sessions.", output)
+        self.assertIn("# Searched: claude 1 sessions; codex 1 sessions; opencode 1 sessions; antigravity no history folder.",
+                      output)
         self.assertIn("malformed records skipped", output)
         self.assertEqual(len(results(self.run_tool("search", "token", "--limit", "0"))), 3)
         self.run_tool("search", "token", "--limit", "-1", code=2)
@@ -303,8 +304,9 @@ class SessionTests(unittest.TestCase):
         result = subprocess.run([sys.executable, "-B", str(SCRIPT), "--root", str(self.project), "search", "x"],
                                 capture_output=True, text=True,
                                 env={"CLAUDE_CONFIG_DIR": absent, "CODEX_HOME": absent, "XDG_DATA_HOME": absent,
-                                     "PATH": "/usr/bin:/bin"})
-        self.assertIn("claude no history folder; codex no history folder; opencode no database", result.stdout)
+                                     "HOME": absent, "PATH": "/usr/bin:/bin"})
+        self.assertIn("claude no history folder; codex no history folder; opencode no database; antigravity no history folder",
+                      result.stdout)
 
     def test_memory_notes_and_handoffs_are_searched_and_shown(self):
         memory = self.project / "docs/agent-memory"
@@ -427,12 +429,63 @@ class SessionTests(unittest.TestCase):
         (folder / "aaaa1111b.jsonl").write_text((folder / "aaaa1111.jsonl").read_text())
         self.assertIn("claude aaaa1111\n", self.run_tool("show", "aaaa1111"))
         env = {"CLAUDE_CONFIG_DIR": str(self.claude), "CODEX_HOME": str(self.codex), "XDG_DATA_HOME": str(self.data),
-               "PATH": "/usr/bin:/bin"}
+               "HOME": self.tmp.name, "PATH": "/usr/bin:/bin"}
         result = subprocess.run([sys.executable, "-B", str(SCRIPT), "--root", str(self.project), "show", "aaaa"],
                                 capture_output=True, text=True, env=env)
         self.assertEqual(result.returncode, 1)
         self.assertIn("2 sessions match 'aaaa'", result.stderr)
         self.assertIn("aaaa1111b", result.stderr)
+
+    def antigravity(self):
+        """Antigravity CLI's JSON files under HOME: prompts in history.jsonl, titles and is_internal in the cache."""
+        home, cwd, stamp = Path(self.tmp.name) / ".gemini/antigravity-cli", str(self.project), 1792000000000
+        prompt = lambda text, conversation, workspace=cwd, offset=0, **extra: {
+            "display": text, "timestamp": stamp + offset, "workspace": workspace, "conversationId": conversation, **extra}
+        jsonl(home / "history.jsonl", [
+            prompt("Plan the token cache", "agy-1111"),
+            prompt("/model", "agy-1111", offset=1000, type="slash_command"),
+            prompt("Refine the token flow", "agy-2222", cwd + "/src", offset=2000),
+            prompt("Other token work", "agy-3333", cwd + "-other"),
+            prompt("Internal token probe", "agy-4444"),
+            prompt("Token prompt without a workspace", "agy-5555", None),
+            {"display": "Old token prompt without a conversation", "timestamp": stamp, "workspace": cwd}])
+        (home / "cache").mkdir()
+        (home / "cache/conversation_metadata.json").write_text(json.dumps({"conversations": {
+            "agy-1111": {"summary": {"ID": "agy-1111", "Title": "Agy title"}, "last_modified_time": "x", "is_internal": False},
+            "agy-4444": {"summary": None, "last_modified_time": "x", "is_internal": True}}}))
+        return home
+
+    def test_antigravity_prompts_of_this_project_are_listed_shown_and_searched(self):
+        home = self.antigravity()
+        before = self.snapshot()
+        lines = self.run_tool("--client", "antigravity", "list").splitlines()
+        self.assertEqual(len(lines), 2, lines)
+        self.assertIn("antigravity  agy-1111        2 turns  Agy title", lines[0])
+        self.assertIn("antigravity  agy-2222        1 turns  Refine the token flow", lines[1])
+        everything = self.run_tool("list")
+        self.assertEqual(len(everything.splitlines()), 5, everything)
+        self.assertIn("agy-1111", everything)
+        shown = self.run_tool("show", "agy-1111")
+        self.assertIn("# antigravity agy-1111", shown)
+        self.assertIn("Plan the token cache\n\n/model", shown)
+        self.assertIn("Agent replies are not available", shown)
+        self.assertNotIn("## assistant", shown)
+        output = self.run_tool("--client", "antigravity", "search", "token")
+        self.assertEqual([line.split()[3] for line in results(output)], ["agy-1111", "agy-2222"])
+        self.assertIn("# Searched: antigravity 2 sessions.", output)
+        self.assertIn("1 malformed records skipped", output)
+        self.assertIn("antigravity", [line.split()[2] for line in results(self.run_tool("search", "token"))])
+        for absent in ("agy-3333", "agy-4444", "agy-5555", "without a conversation"):
+            self.assertNotIn(absent, self.run_tool("--client", "antigravity", "search", "token|agy"))
+        self.assertEqual(self.snapshot(), before)
+        (home / "cache/conversation_metadata.json").write_text("not json")
+        lines = self.run_tool("--client", "antigravity", "list").splitlines()
+        self.assertIn("Plan the token cache", lines[0])
+        (home / "cache/conversation_metadata.json").unlink()
+        self.assertEqual(len(self.run_tool("--client", "antigravity", "list").splitlines()), 3)
+        (home / "history.jsonl").unlink()
+        self.assertIn("antigravity 0 sessions", self.run_tool("search", "token"))
+        self.run_tool("--client", "antigravity", "stats", code=2)
 
 
 if __name__ == "__main__":

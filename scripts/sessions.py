@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""List, show and search this project's native Claude Code, Codex and OpenCode sessions, and with --memory its
-memory notes and handoffs. Read-only; prints to stdout."""
+"""List, show and search this project's native Claude Code, Codex, OpenCode and Antigravity sessions (Antigravity: the
+user's prompts only), and with --memory its memory notes and handoffs. Read-only; prints to stdout."""
 from __future__ import annotations
 
 import argparse
@@ -288,6 +288,47 @@ def opencode_sessions(root, all_threads=False):
     yield from (s for s in found.values() if s.messages)
 
 
+AGY_NO_REPLIES = "Agent replies are not available: Antigravity stores them in an undocumented binary format."
+
+
+def antigravity_sessions(root):
+    """Antigravity CLI conversations of this project from its plain JSON files: the prompts in history.jsonl and the
+    titles in cache/conversation_metadata.json. Replies live in protobuf blobs and are not read. Prompts without a
+    conversationId (older lines) and internal conversations are left out."""
+    home = Path.home() / ".gemini/antigravity-cli"
+    if not home.is_dir():
+        STATUS["searched"]["antigravity"] = "no history folder"
+        return
+    path, meta = home / "history.jsonl", home / "cache/conversation_metadata.json"
+    conversations = {}
+    if meta.is_file():
+        try:
+            conversations = json.loads(meta.read_text(encoding="utf-8")).get("conversations") or {}
+        except (OSError, ValueError, AttributeError) as error:
+            STATUS["unreadable"].append(str(meta))
+            print(f"sessions: skipped {meta}: {error}", file=sys.stderr)
+    conversations = conversations if isinstance(conversations, dict) else {}
+    found = {}
+    for r in records(path) if path.is_file() else []:
+        cid, info = r.get("conversationId"), conversations.get(r.get("conversationId"))
+        info = info if isinstance(info, dict) else {}
+        if not isinstance(cid, str) or not in_project(r.get("workspace"), root) or info.get("is_internal"):
+            continue
+        try:
+            time = datetime.fromtimestamp(r.get("timestamp") / 1000, UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if typed(r.get("display")):
+            summary = info.get("summary") if isinstance(info.get("summary"), dict) else {}
+            title = summary.get("Title") if isinstance(summary.get("Title"), str) else ""
+            session = found.setdefault(cid, Session("antigravity", cid, path, title))
+            session.messages.append((time, "user", r["display"].strip()))
+    for session in found.values():
+        session.messages.sort(key=lambda m: m[0])
+        session.title = session.title or session.messages[0][2]
+        yield session
+
+
 def memory_documents(root):
     """Memory notes (note:NAME, role = their Status) and handoffs (handoff:NAME) as sessions of one line per message."""
     folder = root / MEMORY
@@ -527,7 +568,8 @@ def load(root, client, all_threads, memory=False):
     STATUS.update(unreadable=[], malformed=0, searched={})
     found = []
     for name, reader in (("claude", lambda: claude_sessions(root)), ("codex", lambda: codex_sessions(root, all_threads)),
-                         ("opencode", lambda: opencode_sessions(root, all_threads))):
+                         ("opencode", lambda: opencode_sessions(root, all_threads)),
+                         ("antigravity", lambda: antigravity_sessions(root))):
         if client in ("all", name):
             sessions = list(reader())
             STATUS["searched"].setdefault(name, f"{len(sessions)} sessions")
@@ -565,6 +607,8 @@ def show(session, tools):
     if session.client in ("note", "handoff"):
         print("\n".join(text for _, _, text in session.messages))
         return
+    if session.client == "antigravity":
+        print(AGY_NO_REPLIES + "\n")
     events = [(t, role, text) for t, role, text in session.messages]
     if tools:
         events += [(t, "tool", name) for t, name in session.tools]
@@ -579,7 +623,7 @@ def show(session, tools):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=ROOT, help="project root (default: this repository)")
-    parser.add_argument("--client", choices=["all", "claude", "codex", "opencode"], default="all")
+    parser.add_argument("--client", choices=["all", "claude", "codex", "opencode", "antigravity"], default="all")
     parser.add_argument("--all-threads", action="store_true", help="include Codex and OpenCode subagent and review threads")
     parser.add_argument("--raw", action="store_true", help="do not mask likely secrets (masking is best-effort)")
     commands = parser.add_subparsers(dest="command", required=True)
