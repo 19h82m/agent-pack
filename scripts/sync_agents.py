@@ -362,7 +362,8 @@ def desired(root, pack=None):
                 raise ValueError(f"{name}: prompt_file is empty: {agent['prompt_file']}")
         else:
             prompt = agent["prompt"]
-        # Codex agent files cannot set a sandbox (subagents inherit the parent's), so it stays prompt-only.
+        # Codex agent files cannot set a sandbox: Codex ignores sandbox_mode there and subagents inherit the parent's
+        # (developers.openai.com/codex/subagents, checked 2026-12-09), so it stays prompt-only.
         native = "permissionMode: plan\ndisallowedTools: Write, Edit, NotebookEdit\n" if agent.get("readonly") else ""
         chosen = "".join(f"{key}: {json.dumps(value)}\n" for key, value in models.get("claude", {}).items())
         md = ("---\nname: " + name + "\ndescription: " + json.dumps(description) + "\n" + chosen + native + "---\n\n"

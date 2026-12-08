@@ -70,7 +70,7 @@ synchronize private chats or session histories, credentials, account settings or
   |--------|--------------------|-----------------------------|
   | Claude Code | permissionMode: plan and disallowedTools: Write, Edit, NotebookEdit | plan is ignored when the main session runs in acceptEdits, auto or bypassPermissions; Bash then follows the session's permissions |
   | OpenCode | permissions: edit deny; shell "*" ask, then allow for git status/diff/log/show and sync_agents.py --check, then ask for a redirection (>) and git's --output (last match wins) | Allowed commands match as prefixes. OpenCode 2.3.2 splits && ; and a pipe and asks for each part; it also asks for $(...), backticks, <(...) and an environment prefix and for a newline and & (tested 2026-11-25 as a primary and as a delegated agent, in non-interactive runs, which reject what they would ask) |
-  | Codex | Nothing: agent files cannot set a sandbox (subagents inherit the parent's) | Anything the parent session allows; choose a read-only mode before delegating |
+  | Codex | Nothing: Codex ignores `sandbox_mode` and `approval_policy` in an agent file, and subagents inherit the parent turn's sandbox and approvals ([Codex subagents](https://developers.openai.com/codex/subagents), checked 2026-12-09) | Anything the parent session allows; choose a read-only mode before delegating |
   | Antigravity | tools: read_file, run_command, manage_task (no writing tools) and inheritMcp: false | Shell commands, as the session's permissions allow; without run_command an agent could not search |
 
 ## Portable configuration

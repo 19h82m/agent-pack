@@ -66,7 +66,7 @@ the order or drop an agent in `steps`.
 | `agents` | the five `ap-*` subagents | shared subagents, generated for Claude Code, Codex, OpenCode and Antigravity |
 | `agents` → `description` | required | when the parent should use the subagent; the client shows it when choosing one |
 | `agents` → `prompt` / `prompt_file` | one of them | the instructions, inline or from a file |
-| `agents` → `readonly` | false | true: Claude Code, OpenCode and Antigravity get no writing tools (the Codex agent file has no such field) |
+| `agents` → `readonly` | false | true: Claude Code, OpenCode and Antigravity get no writing tools; Antigravity keeps `run_command` to search, and Codex has no per-agent sandbox (a subagent inherits the parent's), so there it is the prompt only ([details](shared-agent-context.md#sources-and-adapters)) |
 | `agents` → `models` | none: the session's model | per client, `claude` and `codex` only: `{"model": ID, "effort": LEVEL}`; Claude effort `low`..`max`, Codex `minimal`..`xhigh`. Antigravity and OpenCode subagents use the session's model |
 | `clients` | none | `codex`: keys placed at the top of `.codex/config.toml`; `opencode`: merged into `opencode.json` (`permissions` as `{action, resource, effect}` rules) |
 | `context` → `always_on_warn_percent` | 5 | doctor and `projects` warn when the always-on rules and AGENTS.md take more than this share of `AGENT_PACK_CONTEXT_WINDOW` |
