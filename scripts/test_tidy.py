@@ -1,7 +1,9 @@
 """Tests for scripts/tidy.py: the plan it shows, the user's choices, and that nothing changes without a choice."""
 import contextlib
 import io
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -81,9 +83,10 @@ class TidyTests(unittest.TestCase):
         _git(self.repo, 'worktree', 'add', '-q', '-b', 'fresh-wt', str(fresh), 'main')
         plan = tidy.make_plan(self.repo)
         self.assertEqual(plan['worktrees'], [])
-        self.assertEqual(sorted(Path(p).name for p in plan['kept']), ['demo-fresh', 'demo-wt'])
+        self.assertEqual(sorted((Path(p).name, why) for p, why in plan['kept']),
+                         [('demo-fresh', 'no commits of its own'), ('demo-wt', 'locked')])
 
-    def test_without_a_terminal_or_yes_it_only_shows(self):
+    def test_without_a_terminal_it_only_shows(self):
         before = (self.branches(), _git(self.repo, 'rev-parse', 'main'))
         code, out = self.run_tidy()
         self.assertEqual(code, 0)
@@ -97,7 +100,7 @@ class TidyTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertTrue(self.worktree.exists())
         self.assertEqual(self.branches(), {'main', 'wip', 'fresh', 'wt-done'})  # wt-done is checked out in demo-wt
-        self.assertIn('wt-done: checked out in', out)
+        self.assertIn('kept branch wt-done: checked out in', out)
         self.assertEqual(_git(self.repo, 'rev-parse', 'main'), _git(self.repo, 'rev-parse', 'origin/main'))
         remote = _git(self.repo, 'ls-remote', '--heads', str(self.origin))
         self.assertIn('refs/heads/done', remote)  # remote branches are only listed, never deleted
@@ -115,12 +118,112 @@ class TidyTests(unittest.TestCase):
         self.assertNotEqual(plan['main']['action'], 'ff')
         self.assertIn('uncommitted', plan['main']['reason'])
 
-    def test_yes_applies_everything(self):
-        code, _ = self.run_tidy('--yes')
+    def test_yes_to_every_question_applies_everything(self):
+        code, _ = self.run_tidy(answers=['y', 'y', 'y'])
         self.assertEqual(code, 0)
         self.assertFalse(self.worktree.exists())
         self.assertEqual(self.branches(), {'main', 'wip', 'fresh'})
         self.assertEqual(_git(self.repo, 'rev-parse', 'main'), _git(self.repo, 'rev-parse', 'origin/main'))
+
+    def test_there_is_no_option_to_delete_without_asking(self):
+        for option in ('--yes', '--dry-run'):
+            with self.subTest(option), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                tidy.main(['--root', str(self.repo), option])
+
+    def test_without_origin_nothing_is_planned(self):
+        # Before, the base fell back to HEAD and every clean worktree looked merged.
+        _git(self.repo, 'remote', 'remove', 'origin')
+        code, out = self.run_tidy(answers=['y', 'y', 'y'])
+        self.assertEqual(code, 1)
+        self.assertIn('no origin default branch', out)
+        self.assertTrue(self.worktree.exists())
+        self.assertIn('done', self.branches())
+
+    def test_a_failed_fetch_warns_and_uses_the_last_fetched_state(self):
+        tidy.make_plan(self.repo)  # fetch the merge once
+        _git(self.repo, 'remote', 'set-url', 'origin', str(Path(self.tmp.name) / 'gone.git'))
+        _, out = self.run_tidy()
+        self.assertIn('WARN fetch failed', out)
+        self.assertIn('demo-wt', out)
+
+    def test_a_branch_whose_upstream_was_pruned_is_still_deleted(self):
+        # GitHub deletes the head branch after the merge; fetch --prune then removes origin/done.
+        _git(self.repo, 'push', '-q', 'origin', '--delete', 'done')
+        code, out = self.run_tidy(answers=['n', '1', 'n'])  # main stays behind, so `git branch -d` would refuse
+        self.assertEqual(code, 0, out)
+        self.assertNotIn('done', self.branches())
+
+    def test_a_branch_that_moved_after_the_plan_is_kept(self):
+        plan = tidy.make_plan(self.repo)
+        _git(self.repo, 'switch', '-q', 'done')
+        _commit(self.repo, 'late.txt')
+        _git(self.repo, 'switch', '-q', 'main')
+        self.assertEqual(tidy.delete_branch(plan, plan['branches'][0]), 'it moved since the plan')
+        self.assertIn('done', self.branches())
+
+    def test_main_not_checked_out_is_fast_forwarded_only_if_it_did_not_move(self):
+        _git(self.repo, 'switch', '-q', '--detach')
+        plan = tidy.make_plan(self.repo)
+        self.assertEqual(plan['main']['action'], 'ff')
+        _git(self.repo, 'branch', '-f', 'moved', 'main')
+        old = _git(self.repo, 'rev-parse', 'main')
+        _git(self.repo, 'switch', '-q', 'main')
+        _commit(self.repo, 'late.txt')  # another session commits on main after the plan
+        self.assertEqual(tidy.fast_forward(plan), 'main moved since the plan')
+        _git(self.repo, 'reset', '-q', '--hard', old)
+        _git(self.repo, 'switch', '-q', '--detach')
+        self.assertEqual(tidy.fast_forward(plan), '')  # through update-ref, with the planned old value
+        self.assertEqual(_git(self.repo, 'rev-parse', 'main'), _git(self.repo, 'rev-parse', 'origin/main'))
+
+    def test_a_main_with_commits_of_its_own_is_not_fast_forwarded(self):
+        _commit(self.repo, 'local.txt')
+        plan = tidy.make_plan(self.repo)
+        self.assertIsNone(plan['main']['action'])
+        self.assertIn('not in origin/main', plan['main']['reason'])
+
+    def test_run_from_a_linked_worktree_keeps_it_and_works_from_the_main_checkout(self):
+        plan = tidy.make_plan(self.worktree)
+        self.assertEqual(plan['root'], self.repo.resolve())
+        self.assertEqual(plan['worktrees'], [])
+        self.assertEqual(plan['kept'], [(str(self.worktree.resolve()), 'you are in it')])
+
+    @unittest.skipUnless(Path('/proc/self/cwd').exists() or shutil.which('lsof'), 'needs /proc or lsof')
+    def test_a_worktree_a_process_works_in_is_kept(self):
+        agent = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], cwd=self.worktree)
+        try:
+            plan = tidy.make_plan(self.repo)
+        finally:
+            agent.kill()
+            agent.wait()
+        self.assertEqual(plan['worktrees'], [])
+        self.assertIn(f'(pid {agent.pid})', plan['kept'][0][1])
+
+    def test_ignored_files_are_shown_before_removal(self):
+        (Path(self.tmp.name) / 'ignore').write_text('.env\n')
+        _git(self.repo, 'config', 'core.excludesFile', str(Path(self.tmp.name) / 'ignore'))
+        (self.worktree / '.env').write_text('X=1\n')
+        _, out = self.run_tidy()
+        self.assertIn('ignored files go with it: .env', out)
+
+    def test_choosing_one_missing_worktree_prunes_only_that_one(self):
+        sha = _git(self.repo, 'rev-parse', 'origin/done')
+        gone = [Path(self.tmp.name) / name for name in ('demo-gone1', 'demo-gone2')]
+        for path in gone:
+            _git(self.repo, 'worktree', 'add', '-q', '--detach', str(path), sha)
+            shutil.rmtree(path)
+        plan = tidy.make_plan(self.repo)
+        missing = [w for w in plan['worktrees'] if w['kind'] == 'prunable']
+        self.assertEqual(len(missing), 2)
+        self.assertEqual(tidy.remove_worktree(plan, missing[0]), '')
+        listed = _git(self.repo, 'worktree', 'list', '--porcelain')
+        self.assertEqual(listed.count('prunable'), 1)
+
+    def test_a_missing_detached_worktree_with_unmerged_commits_is_kept(self):
+        path = Path(self.tmp.name) / 'demo-lost'
+        _git(self.repo, 'worktree', 'add', '-q', '--detach', str(path), 'wip')
+        shutil.rmtree(path)
+        plan = tidy.make_plan(self.repo)
+        self.assertIn((str(path.resolve()), 'folder missing, commits not merged'), plan['kept'])
 
 
 if __name__ == '__main__':

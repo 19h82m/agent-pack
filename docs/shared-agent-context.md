@@ -311,14 +311,19 @@ version (and `-> X` when this pack is newer), the result of the project's own `s
 always-on context share; `--json` for scripts; exit 1 when a project has drift or memory errors. Git worktrees of a
 project are listed as projects of their own.
 
-scripts/tidy.py (`agent-pack tidy`, for the project in the current folder) is the start-of-work clean-up, run by the
-user without an agent: `git fetch --prune origin`, then a numbered plan of worktrees to remove (clean, merged and
-pushed, as `worktrees.py --gc` decides), local branches to delete with `git branch -d`, and whether the main branch
-can be fast-forwarded (only with no local commits and, where it is checked out, no uncommitted changes). In a terminal
-it asks per group (`y`, `n` or item numbers); without one it changes nothing unless `--yes`; `--dry-run` only shows.
-Merged means reached from `origin/main` through a merge, so a branch or worktree with no commits of its own (new
-work) and a locked worktree (Claude Code locks those of its running sessions) stay; squash- or rebase-merged branches
-are not detected. Remote branches merged into `origin/main` are only listed.
+scripts/tidy.py (`agent-pack tidy`) is the start-of-work clean-up, run by the user in a terminal without an agent.
+It works from the main checkout, also when started in a linked worktree: `git fetch --prune origin`, then a numbered
+plan of worktrees to remove (clean, merged and pushed, as `worktrees.py --gc` decides, with the ignored files that go
+with each), merged local branches to delete, and whether the main branch can be fast-forwarded (only without local
+commits and, where it is checked out, without uncommitted changes). It asks per group (`y`, `n` or item numbers) and
+has no option to skip the questions; without a terminal it only shows the plan. Merged means reached from
+`origin/HEAD` (else `origin/main`) through a merge; without an origin default branch it plans nothing. Kept: a
+branch or worktree with no commits of its own (new work), a locked worktree (Claude Code locks the worktrees it
+creates), a worktree that a process has as its current folder (any agent, shell or editor; `/proc` on Linux, else
+`lsof`, else a warning), the worktree tidy runs in, and a missing detached worktree with unmerged commits.
+Squash- or rebase-merged branches are not detected. Each action checks its item again just before it runs (a branch
+is deleted with `git update-ref -d` and its planned commit, so it stays if it moved). Remote branches merged into
+the default branch are only listed.
 
 The `--json` output of doctor and projects is a contract for scripts. `doctor --json` prints `{"version": 1, "root":
 path, "results": [{"level": "OK" | "WARN" | "FAIL", "area", "detail"}]}`; `projects --json` prints `{"version": 1,
