@@ -118,6 +118,26 @@ Each key is described in `config/commands/ap-parallel/queue.md`, section 7.1.
 | `max_groups_per_wave` | 3 | groups at once in the default mode (without `--queue`) |
 | `keep_days_done`, `keep_days_stale` | 7, 30 | when old run folders are removed |
 
+### Example: a project with Postgres and pytest
+
+All test isolation settings are off by default, since the pack cannot know a project's resources. For a project whose tests use one local Postgres (such as a FastAPI app with Alembic), the settings below give each line its own database, let only the tests that still share a resource take the lock, and check every task with ruff and mypy. Replace `myapp`, the database user and the paths with the project's own; the test configuration must read the database name from `POSTGRES_DB`.
+
+```json
+{
+  "test_lock": "flock -w 600 -E 75 \"$(git rev-parse --git-common-dir)/myapp-tests.lock\"",
+  "line_setup": "createdb -h localhost -U postgres myapp_test_{line_id}",
+  "line_teardown": "dropdb --if-exists -h localhost -U postgres myapp_test_{line_id}",
+  "line_env": {"POSTGRES_DB": "myapp_test_{line_id}"},
+  "checks": ["uv run ruff check .", "uv run mypy app"],
+  "prechecks": [
+    {"paths": ["**/alembic/versions/*.py"], "command": "uv run alembic check", "timeout_seconds": 60,
+     "note": "models and migrations agree"}
+  ]
+}
+```
+
+Merge these keys into the project's `config/parallel.json`; `python3 -B scripts/queue_state.py validate-config` checks the result. A line whose `createdb` fails runs its tests under `test_lock` instead.
+
 ## config/ci-checks.json
 
 | Key | Default | Meaning |

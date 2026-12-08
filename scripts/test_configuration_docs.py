@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 import bootstrap
+import queue_state
 
 ROOT = Path(__file__).resolve().parent.parent
 DOC = ROOT / 'docs/configuration.md'
@@ -50,6 +51,14 @@ class ConfigurationDocsTests(unittest.TestCase):
 
     def test_projects_get_the_page(self):
         self.assertIn('docs/configuration.md', bootstrap.PACK_FILES)
+
+
+    def test_the_parallel_test_isolation_example_is_a_valid_config(self):
+        section = self.text.split('### Example: a project with Postgres and pytest', 1)[1]
+        example = json.loads(re.search(r'```json\n(.*?)\n```', section, re.S)[1])
+        self.assertEqual(queue_state.parallel_errors(example), [])
+        for key in ('test_lock', 'line_setup', 'line_teardown', 'line_env', 'checks', 'prechecks'):
+            self.assertIn(key, example)
 
 
 if __name__ == '__main__':
