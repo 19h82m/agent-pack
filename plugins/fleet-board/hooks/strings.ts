@@ -2,6 +2,7 @@
 // English is the default; Bulgarian stays available via FLEET_LANG=bg or plugin option `lang: "bg"`.
 
 import type { Category, Kind } from '../types'
+import type { Group } from './layout'
 
 export type Lang = 'en' | 'bg'
 
@@ -145,6 +146,15 @@ const EN = {
   toastClosed: (name: string, id: string) => `${name}: closed. Resume: claude --resume ${id}`,
   toastKillFail: (name: string, err: string | number) => `${name}: kill failed: ${err}`,
   toastHidden: (name: string) => `${name}: hidden; reappears if it asks for you or becomes active`,
+  toastHiddenForever: (name: string) => `${name}: hidden for good; reappears only while it asks for you`,
+  groupHeading: { waiting: 'Waiting for you', running: 'Running', inactive: 'Inactive', finished: 'Finished' } as Record<
+    Group,
+    string
+  >,
+  subagentRunningWord: 'running',
+  hiddenForeverTag: 'hidden for good',
+  toastHiddenBroken: (path: string) => `${path} cannot be read as JSON; nothing was changed. Fix or remove it.`,
+  btnHideForever: 'Hide forever',
   toastCopied: (line: string) => `Copied: ${line}`,
   toastCopyManual: (line: string) => `Copy manually: ${line}`,
   toastCannotOpenWindow: (line: string) => `Cannot open a new window here; copy: ${line}`,
@@ -338,6 +348,12 @@ const BG: Strings = {
   toastClosed: (name: string, id: string) => `${name}: затворена. Разговорът: claude --resume ${id}`,
   toastKillFail: (name: string, err: string | number) => `${name}: kill не успя: ${err}`,
   toastHidden: (name: string) => `${name}: скрита; връща се, ако поиска нещо от теб или стане активна`,
+  toastHiddenForever: (name: string) => `${name}: скрита завинаги; връща се само докато чака теб`,
+  groupHeading: { waiting: 'Чакат теб', running: 'Работят', inactive: 'Неактивни', finished: 'Приключили' },
+  subagentRunningWord: 'работи',
+  hiddenForeverTag: 'скрита завинаги',
+  toastHiddenBroken: (path: string) => `${path} не се чете като JSON; нищо не е променено. Поправи или изтрий файла.`,
+  btnHideForever: 'Скрий завинаги',
   toastCopied: (line: string) => `Копирано: ${line}`,
   toastCopyManual: (line: string) => `Копирай сам: ${line}`,
   toastCannotOpenWindow: (line: string) => `Няма как да отворя нов прозорец тук; копирай: ${line}`,

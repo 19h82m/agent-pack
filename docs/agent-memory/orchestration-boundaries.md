@@ -2,7 +2,7 @@
 
 Status: approved
 Created: 2026-12-06
-Updated: 2026-12-07
+Updated: 2026-12-08
 Source: User decision 2026-12-06 on items 7-9 of the external analyses triage (sessions/2026-12-06-external-analyses.md); docs/cross-check.md (first role, issue 5)
 Paths: `config/commands/ap-parallel.md`, `config/commands/ap-parallel/**`, `scripts/queue_state.py`, `scripts/cross_check.py`, `plugins/fleet-board/hooks/register.tsx`
 
@@ -19,6 +19,7 @@ Paths: `config/commands/ap-parallel.md`, `config/commands/ap-parallel/**`, `scri
 - 2026-12-07: Checked after #52 item 1 (branch fix/fleet-guard-first-match, about 15 changed lines in register.tsx's `writesControl`): a small fix of the guard's text match, so no split is due. The decisions still hold.
 - 2026-12-07: Checked after #52 item 2 (branch fix/fleet-card-binding, a few lines in register.tsx's `decide()` and in fleet_state.py's `decision()`): the decision carries the shown card and the hook compares it; a small fix, no split due. The decisions still hold.
 - 2026-12-07: Checked after #52 item 5 (branch fix/fleet-hook-panel-lock, about 25 changed lines in register.tsx's `decide()`, 50 in fleet_state.py): the hook/panel races are closed with one claim file per request (`decisions/REQUEST.claim`, created exclusively by the panel or the hook), not a shared lock, which the panel cannot take (user decision 2026-12-07: the better design over less code). A fix inside existing paths, so no split is due. The decisions still hold.
+- 2026-12-08: Checked after the Fleet panel layout change (branch feat/fleet-board-layout, fleet-board 0.11.0, a substantial change of register.tsx's views): the new layout logic (groups, their order, project colours, counters) went into its own module, `plugins/fleet-board/hooks/layout.ts`, rather than into register.tsx. The rest of register.tsx (git scan, decisions, subagent records) was not split in this change, to keep the diff to the layout; whether to split it next is open for the user. No runtime added. The decisions still hold.
 
 ## Decisions (why)
 

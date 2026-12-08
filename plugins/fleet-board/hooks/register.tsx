@@ -1,5 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
+import { GROUP_MARK, grouped, parseColors, projectColor, subagentCounts, totals } from './layout'
+import type { Group } from './layout'
 import { STRINGS, resolveLang } from './strings'
 import type { Lang } from './strings'
 
@@ -80,6 +82,7 @@ const categories = atom({ plugin: 'fleet-board', key: 'categories' } as const, {
 const sent = atom({ plugin: 'fleet-board', key: 'sent' } as const, {})
 const logs = atom({ plugin: 'fleet-board', key: 'logs' } as const, {})
 const hidden = atom({ plugin: 'fleet-board', key: 'hidden' } as const, {})
+const hiddenForever = atom({ plugin: 'fleet-board', key: 'hiddenForever' } as const, {})
 const showHidden = atom({ plugin: 'fleet-board', key: 'showHidden' } as const, false)
 // The person closed the panel in this session: it is not opened again by itself.
 const closedByPerson = atom({ plugin: 'fleet-board', key: 'closedByPerson' } as const, false)
@@ -93,8 +96,8 @@ let lang: Lang = 'en'
 const S = () => STRINGS[lang]
 
 const AGENT: Record<string, string> = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity', agy: 'Antigravity' }
-// Project colours: assigned in name order, so one project keeps its colour.
-const PROJECT_COLORS = ['merged', 'autoAccept', 'planMode', 'ide', 'remember', 'claude']
+// The person's project colours (userConfig `projectColors`, FLEET_PROJECT_COLORS wins per project), set at start.
+let projectColors: Record<string, string> = {}
 
 const CATEGORY_NEXT: Record<Category, Category> = { task: 'rule', rule: 'decision', decision: 'task' }
 
@@ -708,7 +711,9 @@ const progressText = (runs: ProgressRun[], now: number, width = 100) => {
   return lines
 }
 
-type Look = { label: string; color: string; rank: number; isStuck: boolean }
+// rank: 0 waits for the person (not this session), the rest as before for the band's counts; group: where the card
+// is listed (stuck and failed sessions with the waiting ones, where they are seen first).
+type Look = { label: string; color: string; rank: number; isStuck: boolean; group: Group }
 
 // How long an idle session (not this one) has had no activity, once that is IDLE_OLD_MS or more; null otherwise. A
 // session without a hook record counts from its start.
@@ -723,13 +728,13 @@ const look = (worker: Worker, now: number): Look => {
   const s = S()
   const idle = worker.lastActivityAt === null ? 0 : now - worker.lastActivityAt
   if (worker.status === 'running' && worker.lastActivityAt !== null && idle > STUCK_MS) {
-    return { label: s.stuck, color: 'error', rank: 1, isStuck: true }
+    return { label: s.stuck, color: 'error', rank: 1, isStuck: true, group: 'waiting' }
   }
   if (worker.status === 'failed' && worker.failure) {
     const { kind, until } = worker.failure
     const label = kind === 'limit' ? s.usageLimitLabel(until) : kind === 'auth' ? s.loggedOut : s.apiError
 
-    return { label, color: kind === 'limit' ? 'warning' : 'error', rank: 1, isStuck: false }
+    return { label, color: kind === 'limit' ? 'warning' : 'error', rank: 1, isStuck: false, group: 'waiting' }
   }
   if (worker.status === 'waiting' && worker.waitingFor === 'user') {
     return {
@@ -737,41 +742,47 @@ const look = (worker: Worker, now: number): Look => {
       color: worker.reason === 'approval' ? 'permission' : 'warning',
       rank: worker.isSelf ? 3 : 0,
       isStuck: false,
+      // This session asks in its own dialog, in front of the person: not counted as waiting, as in the band.
+      group: worker.isSelf ? 'running' : 'waiting',
     }
   }
   const inactive = idleFor(worker, now)
-  if (inactive !== null) return { label: s.inactive(span(inactive)), color: 'inactive', rank: 5, isStuck: false }
+  if (inactive !== null) {
+    return { label: s.inactive(span(inactive)), color: 'inactive', rank: 5, isStuck: false, group: 'inactive' }
+  }
+  // A session idle for less than IDLE_OLD_MS stays with the running ones: it does not change group at every turn.
   const fixed: Record<WorkerStatus, Look> = {
-    running: { label: s.status.running, color: 'suggestion', rank: 2, isStuck: false },
-    waiting: { label: s.status.waiting, color: 'subtle', rank: 4, isStuck: false },
-    idle: { label: s.status.idle, color: 'subtle', rank: 5, isStuck: false },
-    failed: { label: s.status.failed, color: 'error', rank: 1, isStuck: false },
-    done: { label: s.status.done, color: 'success', rank: 6, isStuck: false },
-    stopped: { label: s.status.stopped, color: 'inactive', rank: 7, isStuck: false },
-    // Last: nothing runs and nothing waits; the card only says how to clean up.
-    lost: { label: s.status.lost, color: 'inactive', rank: 8, isStuck: false },
+    running: { label: s.status.running, color: 'suggestion', rank: 2, isStuck: false, group: 'running' },
+    waiting: { label: s.status.waiting, color: 'subtle', rank: 4, isStuck: false, group: 'running' },
+    idle: { label: s.status.idle, color: 'subtle', rank: 5, isStuck: false, group: 'running' },
+    failed: { label: s.status.failed, color: 'error', rank: 1, isStuck: false, group: 'waiting' },
+    done: { label: s.status.done, color: 'success', rank: 6, isStuck: false, group: 'finished' },
+    stopped: { label: s.status.stopped, color: 'inactive', rank: 7, isStuck: false, group: 'finished' },
+    // Nothing runs and nothing waits; the card only says how to clean up.
+    lost: { label: s.status.lost, color: 'inactive', rank: 8, isStuck: false, group: 'finished' },
   }
 
   return fixed[worker.status]
 }
 
-// Order of the cards: those waiting for the person first (longest wait on top), then the rest by last activity,
-// newest first; a session without a hook record counts from its start.
-const byActivity = (workers: Worker[], now: number) =>
-  [...workers].sort((a, b) => {
-    const isAsking = (one: Worker) => look(one, now).rank === 0
-    if (isAsking(a) !== isAsking(b)) return isAsking(a) ? -1 : 1
-    if (isAsking(a)) return (a.waitingSince ?? now) - (b.waitingSince ?? now)
+// The cards in their groups (layout.ts): a card moves only when its group changes, never on activity alone.
+const inGroups = (workers: Worker[], now: number) => grouped(workers, one => look(one, now).group)
 
-    return (b.lastActivityAt ?? b.startedAt ?? 0) - (a.lastActivityAt ?? a.startedAt ?? 0)
-  })
+// The hidden cards by session id: `temporary` (Hide) and `forever` (Hide forever). Every hidden card comes back while
+// its session asks the person something; one hidden by Hide also when it is active after the hiding.
+type HiddenSets = { temporary: Record<string, number>; forever: Record<string, number> }
 
-// A hidden card comes back by itself when its session asks the person something or is active after the hiding.
-const isHidden = (worker: Worker, all: Record<string, number>, now: number) => {
-  const at = all[worker.id]
-  if (at === undefined || look(worker, now).rank === 0) return false
+const isHidden = (worker: Worker, all: HiddenSets, now: number) => {
+  const isForever = all.forever[worker.id] !== undefined
+  const at = all.temporary[worker.id]
+  if ((!isForever && at === undefined) || look(worker, now).rank === 0) return false
+  if (isForever) return true
 
-  return worker.lastActivityAt === null || worker.lastActivityAt <= at
+  return worker.lastActivityAt === null || worker.lastActivityAt <= (at ?? 0)
+}
+
+async function readHiddenSets($: EngineInterface): Promise<HiddenSets> {
+  return { temporary: await read($, hidden), forever: await read($, hiddenForever) }
 }
 
 // What a lost session's card says: its process ended with the reboot, and how to deal with what is left.
@@ -903,54 +914,76 @@ const asText = (
   progress: ProgressRun[] = [],
 ) => {
   const s = S()
-  const sorted = byActivity(workers, now)
-  const lines = [`Fleet: ${summary(workers, now)}${collisionBand(gits.count)} (${stale || s.updatedAt(clock(now))})`]
+  const groups = inGroups(workers, now)
+  const lines = [`Fleet: ${totalsLine(groups)}${collisionBand(gits.count)} (${stale || s.updatedAt(clock(now))})`]
   const runs = progressText(progress, now)
   if (runs.length > 0) lines.push('', ...runs)
-  for (const worker of sorted) {
-    const status = look(worker, now)
-    const when = [
-      worker.waitingSince === null ? '' : s.waitingForDuration(span(now - worker.waitingSince)),
-      worker.lastActivityAt === null ? '' : s.activityAgo(span(now - worker.lastActivityAt)),
-    ].filter(Boolean)
-    lines.push('', `${status.label}  [${worker.project}] ${worker.name}${when.length ? ` · ${when.join(' · ')}` : ''}`)
-    const found = gits.byWorker[worker.id]
-    if (found?.git) lines.push(`  ${gitLine(found.git)}`)
-    lines.push(...collisionRows(found?.collisions ?? []).map(line => `  ${line}`))
-    if (worker.reason && worker.waitingFor === 'process') lines.push(`  ${s.waitingPrefix(worker.reason)}`)
-    if (worker.failure) lines.push(`  ${failureLine(worker.failure)}`)
-    if (worker.lastStep) lines.push(`  ${s.lastStepPrefix(worker.lastStep)}`)
-    lines.push(...subagentLines(worker.subagents, now).map(row => `${'  '.repeat(row.depth + 1)}${row.text}`))
-    if (worker.status === 'lost') lines.push(...lostLines(worker.ref).map(line => `  ${line}`))
-    const request = worker.request
-    if (!request) continue
-    if (request.kind === 'approval') {
-      lines.push(`  ${s.asksPrefix(request.action || s.permissionWord)}`)
-      if (request.why) lines.push(`  ${s.whyPrefix(request.why)}`)
-    }
-    for (const one of request.kind === 'question' ? request.questions : []) {
-      lines.push(`  ${one.question}`, ...one.options.map((option, index) => `    ${index + 1}) ${option}`))
-    }
-    if (request.kind === 'plan') lines.push(`  ${s.planWaitingText}`)
-    if (request.kind === 'blocked') lines.push(`  ${s.blockedWaitingText(worker.ref)}`)
-    if (request.kind === 'input') lines.push(`  ${s.inputWaiting(request.action)}`)
-    const decided = claimOf(done, request.id)
-    if (decided) lines.push(`  ${sentText(decided)}`)
-    const command =
-      request.kind === 'approval'
-        ? s.denyCmd(request.id ?? '')
-        : request.kind === 'question'
-          ? s.answerCmd(request.id ?? '')
-          : ''
-    const isHeld = isHeldNow(worker, now)
-    if (isHeld && request.id && command && !decided) lines.push(`  ${s.requestCmd(request.id, command)}`)
-    if (!isHeld && command) {
-      lines.push(`  ${s.decideInSessionText(worker.kind === 'background' ? worker.ref : '')}`)
-    }
+  for (const [group, members] of groups) {
+    lines.push('', groupHeading(group))
+    members.forEach((worker, index) => {
+      if (index > 0) lines.push('')
+      lines.push(...cardText(worker, now, done, gits))
+    })
   }
   if (hiddenCount > 0) lines.push('', s.hiddenCount(hiddenCount))
 
   return lines.join('\n')
+}
+
+// The panel's first line: `⏳1 ▶3 💤4 ✓2`, or that there are no sessions.
+const totalsLine = (groups: [Group, Worker[]][]) => totals(groups) || S().noSessions
+
+const groupHeading = (group: Group) => `${GROUP_MARK[group]} ${S().groupHeading[group]}`
+
+// One card of /fleet text: all an opened card in the pane shows but its buttons, with the command that answers its
+// request.
+const cardText = (worker: Worker, now: number, done: Record<string, string>, gits: GitBoard) => {
+  const s = S()
+  const lines: string[] = []
+  const status = look(worker, now)
+  const when = [
+    worker.waitingSince === null ? '' : s.waitingForDuration(span(now - worker.waitingSince)),
+    worker.lastActivityAt === null ? '' : s.activityAgo(span(now - worker.lastActivityAt)),
+  ].filter(Boolean)
+  const counts = subagentCounts(worker.subagents)
+  lines.push(
+    `${status.label}  [${worker.project}] ${worker.name}${when.length ? ` · ${when.join(' · ')}` : ''}${counts ? `  ${counts}` : ''}`,
+  )
+  const found = gits.byWorker[worker.id]
+  if (found?.git) lines.push(`  ${gitLine(found.git)}`)
+  lines.push(...collisionRows(found?.collisions ?? []).map(line => `  ${line}`))
+  if (worker.reason && worker.waitingFor === 'process') lines.push(`  ${s.waitingPrefix(worker.reason)}`)
+  if (worker.failure) lines.push(`  ${failureLine(worker.failure)}`)
+  if (worker.lastStep) lines.push(`  ${s.lastStepPrefix(worker.lastStep)}`)
+  lines.push(...subagentLines(worker.subagents, now).map(row => `${'  '.repeat(row.depth + 1)}${row.text}`))
+  if (worker.status === 'lost') lines.push(...lostLines(worker.ref).map(line => `  ${line}`))
+  const request = worker.request
+  if (!request) return lines
+  if (request.kind === 'approval') {
+    lines.push(`  ${s.asksPrefix(request.action || s.permissionWord)}`)
+    if (request.why) lines.push(`  ${s.whyPrefix(request.why)}`)
+  }
+  for (const one of request.kind === 'question' ? request.questions : []) {
+    lines.push(`  ${one.question}`, ...one.options.map((option, index) => `    ${index + 1}) ${option}`))
+  }
+  if (request.kind === 'plan') lines.push(`  ${s.planWaitingText}`)
+  if (request.kind === 'blocked') lines.push(`  ${s.blockedWaitingText(worker.ref)}`)
+  if (request.kind === 'input') lines.push(`  ${s.inputWaiting(request.action)}`)
+  const decided = claimOf(done, request.id)
+  if (decided) lines.push(`  ${sentText(decided)}`)
+  const command =
+    request.kind === 'approval'
+      ? s.denyCmd(request.id ?? '')
+      : request.kind === 'question'
+        ? s.answerCmd(request.id ?? '')
+        : ''
+  const isHeld = isHeldNow(worker, now)
+  if (isHeld && request.id && command && !decided) lines.push(`  ${s.requestCmd(request.id, command)}`)
+  if (!isHeld && command) {
+    lines.push(`  ${s.decideInSessionText(worker.kind === 'background' ? worker.ref : '')}`)
+  }
+
+  return lines
 }
 
 let lastKey = ''
@@ -992,9 +1025,13 @@ async function dropOrphanSubagents($: EngineInterface, dir: string, sessions: Se
   }
 }
 
-async function readHidden($: EngineInterface, dir: string): Promise<Record<string, number>> {
+// hidden.json: the cards hidden until their session is active again; hidden-forever.json: those hidden for good.
+const HIDDEN_FILE = 'hidden.json'
+const FOREVER_FILE = 'hidden-forever.json'
+
+async function readHidden($: EngineInterface, dir: string, file = HIDDEN_FILE): Promise<Record<string, number>> {
   try {
-    const raw = (await $.fs.exists(`${dir}/hidden.json`)) ? JSON.parse(await $.fs.read(`${dir}/hidden.json`)) : {}
+    const raw = (await $.fs.exists(`${dir}/${file}`)) ? JSON.parse(await $.fs.read(`${dir}/${file}`)) : {}
 
     return Object.fromEntries(Object.entries(raw as Raw).filter(([, at]) => typeof at === 'number')) as Record<string, number>
   } catch {
@@ -1078,6 +1115,9 @@ async function load($: EngineInterface) {
       await $.fs.write(`${dir}/hidden.json`, JSON.stringify(kept))
     }
     if (JSON.stringify(kept) !== JSON.stringify(await read($, hidden))) await update($, hidden, () => kept)
+    // Hidden for good stays listed after its session is gone: the id is the session's own, never a new session's.
+    const forever = await readHidden($, dir, FOREVER_FILE)
+    if (JSON.stringify(forever) !== JSON.stringify(await read($, hiddenForever))) await update($, hiddenForever, () => forever)
     next = { workers, progress, refreshedAt: now, error: null, staleSince: null }
   } catch (error) {
     failed = error instanceof Error ? error.message : String(error)
@@ -1797,14 +1837,36 @@ async function closeSession($: EngineInterface, worker: Worker) {
   await refresh($)
 }
 
-async function setHidden($: EngineInterface, worker: Worker, isHiding: boolean) {
+// Hide (until active again), Hide forever, or Show again, which takes the card off both lists.
+async function setHidden($: EngineInterface, worker: Worker, how: 'hide' | 'forever' | 'show') {
   const dir = await home($)
-  const all = await readHidden($, dir)
-  if (isHiding) all[worker.id] = await $.clock.now()
-  else delete all[worker.id]
-  await $.fs.write(`${dir}/hidden.json`, JSON.stringify(all))
-  await update($, hidden, () => all)
-  if (isHiding) $.ui.toast(S().toastHidden(worker.name))
+  const now = await $.clock.now()
+  // The file's new list, or null when it does not change.
+  const change = async (file: string, isOn: boolean) => {
+    const path = `${dir}/${file}`
+    // A file that does not parse is left as it is: writing over it would lose every id in it.
+    if (await $.fs.exists(path)) {
+      try {
+        JSON.parse(await $.fs.read(path))
+      } catch {
+        $.ui.toast(S().toastHiddenBroken(path))
+        return null
+      }
+    }
+    const all = await readHidden($, dir, file)
+    if (!isOn && all[worker.id] === undefined) return null
+    if (isOn) all[worker.id] = now
+    else delete all[worker.id]
+    await $.fs.write(`${dir}/${file}`, JSON.stringify(all))
+
+    return all
+  }
+  const temporary = await change(HIDDEN_FILE, how === 'hide')
+  if (temporary) await update($, hidden, () => temporary)
+  const forever = await change(FOREVER_FILE, how === 'forever')
+  if (forever) await update($, hiddenForever, () => forever)
+  if (how === 'hide') $.ui.toast(S().toastHidden(worker.name))
+  if (how === 'forever') $.ui.toast(S().toastHiddenForever(worker.name))
 }
 
 // The panel opens by itself only where it is a sidebar beside the conversation, never inline over it: where
@@ -1956,6 +2018,10 @@ export const register: Register = (on, options) => {
 
   on('session.start', async ($, e, next) => {
     lang = resolveLang(await $.env.get('FLEET_LANG'), configuredLang)
+    projectColors = {
+      ...parseColors(typeof options?.projectColors === 'string' ? options.projectColors : ''),
+      ...parseColors((await $.env.get('FLEET_PROJECT_COLORS')) ?? ''),
+    }
     await $.command.register({
       name: 'fleet',
       description: 'Open the Fleet panel: every session and what waits for you (/fleet text: the same as text)',
@@ -2089,7 +2155,7 @@ export const register: Register = (on, options) => {
     const opened = await $.ui.open({ id: PANE, title: TITLE })
     if (opened.isPlaced && e.args.trim() !== 'text') return { text: 'Fleet panel opened.' }
     const state = await read($, board)
-    const hiddenAt = await read($, hidden)
+    const hiddenAt = await readHiddenSets($)
     const now = state.refreshedAt || (await $.clock.now())
     const visible = state.workers.filter(one => !isHidden(one, hiddenAt, now))
 
@@ -2139,7 +2205,7 @@ export const register: Register = (on, options) => {
     const chosen = await read($, categories)
     const done = await read($, sent)
     const logLines = await read($, logs)
-    const hiddenAt = await read($, hidden)
+    const hiddenAt = await readHiddenSets($)
     const isShowingHidden = await read($, showHidden)
     const gits = await read($, gitBoard)
     const picked = await read($, selected)
@@ -2154,10 +2220,6 @@ export const register: Register = (on, options) => {
     const hiddenCount = state.workers.length - visible.length
     // A subagent row: inside the card's border and padding (4 columns where drawn), after its 2-space indent.
     const rowWidth = Math.max(20, (e.props.bodyColumns || 40) - (isFramed ? 6 : 2))
-
-    const projects = [...new Set(state.workers.map(one => one.project))].sort()
-    const projectColor = (project: string) =>
-      PROJECT_COLORS[projects.indexOf(project) % PROJECT_COLORS.length] ?? 'subtle'
 
     const toggle = (id: string) =>
       update($, expanded, list => (list.includes(id) ? list.filter(one => one !== id) : [...list, id]))
@@ -2190,7 +2252,7 @@ export const register: Register = (on, options) => {
     const s = S()
     const card = (worker: Worker) => {
       const status = look(worker, now)
-      const color = projectColor(worker.project)
+      const color = projectColor(worker.project, projectColors)
       const isOpen = open.includes(worker.id)
       const request = worker.request
       const requestId = request?.id ?? ''
@@ -2213,15 +2275,25 @@ export const register: Register = (on, options) => {
       // A lost session has no process: stop, respawn and logs would only fail.
       const isControllable = isBackground && worker.status !== 'lost'
       // Another interactive or headless session with a live process: the panel can end it (SIGTERM), after a second
-      // press. Offered on an opened card, an inactive one and a stuck one.
+      // press. Offered on an opened card.
       const canClose = !worker.isSelf && !isBackground && worker.kind !== 'run' && worker.pid !== null && !isOver
-      const isIdle = idleFor(worker, now) !== null
       const reopen = reopenArgs(worker)
       const number = numbers.get(worker.id)
       const isPicked = picked === worker.id
       // y / n only while the session still shows the request they were asked for, and it can still be decided.
       const asked = pending?.id === worker.id && pending.requestId === requestId && canDecide ? pending.kind : null
       const found = gits.byWorker[worker.id]
+      const counts = subagentCounts(worker.subagents)
+      // The header's time: how long it waits, else since its last activity, else since its start (an inactive card's
+      // label already says how long).
+      const since = worker.waitingSince ?? worker.lastActivityAt ?? worker.startedAt
+      const when = status.group === 'inactive' || since === null ? '' : span(now - since)
+      const isForever = hiddenAt.forever[worker.id] !== undefined
+      // A collapsed card: its header, its running subagents and, while it asks the person, the request with its
+      // buttons; an opened one (⋯) shows all the rest.
+      const running = worker.subagents.filter(one => one.doneAt === null && !one.needsDecision)
+      const canPanelOn = worker.hasHooks && !worker.panelMode && request !== null && !['plan', 'input'].includes(request.kind)
+      const hasButtons = isOpen || canDecide || canPanelOn || isCardHidden || (reopen !== null && request?.kind === 'blocked')
 
       return (
         <Box
@@ -2238,34 +2310,49 @@ export const register: Register = (on, options) => {
               )}
               <Text>
                 <Text color={color}>[{worker.project}]</Text> <Text bold>{worker.name}</Text>
+                {counts ? <Text dimColor> {counts}</Text> : null}
+                {isCardHidden ? <Text dimColor> · {isForever ? s.hiddenForeverTag : s.hiddenTag}</Text> : null}
               </Text>
             </Box>
-            <Text color={status.color}>{status.label}</Text>
+            <Box gap={1}>
+              <Text color={status.color}>{status.label}</Text>
+              {when ? <Text dimColor>{when}</Text> : null}
+              <Button key={`${worker.id}:more`} plain label={isOpen ? s.btnMoreCollapse : '⋯'} onPress={() => toggle(worker.id)} />
+            </Box>
           </Box>
-          <Text dimColor>{meta}</Text>
-          {isCardHidden && <Text dimColor>{s.hiddenTag}</Text>}
-          {toClose === worker.id && canClose && (
+          {!isOpen &&
+            running.map(one => (
+              <Text dimColor>
+                {short(`  ▸ ${[one.description, one.lastStep || s.subagentRunningWord, span(now - one.startedAt)].join(' · ')}`, rowWidth)}
+              </Text>
+            ))}
+          {isOpen && <Text dimColor>{meta}</Text>}
+          {isOpen && toClose === worker.id && canClose && (
             <Text color="warning">{s.closingConfirm(worker.pid, worker.id)}</Text>
           )}
-          {times.length > 0 && <Text dimColor>{times.join(' · ')}</Text>}
-          {found?.git && <Text dimColor>{gitLine(found.git)}</Text>}
-          {collisionRows(found?.collisions ?? []).map(line => (
-            <Text color="warning">{line}</Text>
-          ))}
-          {status.isStuck && worker.lastActivityAt !== null && (
-            <Text color="error">{s.noActivityFor(span(now - worker.lastActivityAt))}</Text>
-          )}
-          {worker.reason && worker.waitingFor === 'process' && <Text dimColor>{s.waitingPrefix(worker.reason)}</Text>}
-          {worker.failure && <Text color="error">{failureLine(worker.failure)}</Text>}
-          {worker.lastStep && <Text dimColor>{s.lastStepPrefix(worker.lastStep)}</Text>}
-          {subagentLines(worker.subagents, now, rowWidth).map(row =>
-            row.depth === 0 ? (
-              <Text dimColor>{row.text}</Text>
-            ) : row.depth === 1 ? (
-              <Text color={row.color}>  {row.text}</Text>
-            ) : (
-              <Text dimColor>    {row.text}</Text>
-            ),
+          {isOpen && (
+            <Box flexDirection="column">
+              {times.length > 0 && <Text dimColor>{times.join(' · ')}</Text>}
+              {found?.git && <Text dimColor>{gitLine(found.git)}</Text>}
+              {collisionRows(found?.collisions ?? []).map(line => (
+                <Text color="warning">{line}</Text>
+              ))}
+              {status.isStuck && worker.lastActivityAt !== null && (
+                <Text color="error">{s.noActivityFor(span(now - worker.lastActivityAt))}</Text>
+              )}
+              {worker.reason && worker.waitingFor === 'process' && <Text dimColor>{s.waitingPrefix(worker.reason)}</Text>}
+              {worker.failure && <Text color="error">{failureLine(worker.failure)}</Text>}
+              {worker.lastStep && <Text dimColor>{s.lastStepPrefix(worker.lastStep)}</Text>}
+              {subagentLines(worker.subagents, now, rowWidth).map(row =>
+                row.depth === 0 ? (
+                  <Text dimColor>{row.text}</Text>
+                ) : row.depth === 1 ? (
+                  <Text color={row.color}>  {row.text}</Text>
+                ) : (
+                  <Text dimColor>    {row.text}</Text>
+                ),
+              )}
+            </Box>
           )}
 
           {request?.kind === 'approval' && (
@@ -2285,7 +2372,7 @@ export const register: Register = (on, options) => {
           {request?.kind === 'plan' && <Text color="warning">{s.planWaitingPane}</Text>}
           {request?.kind === 'input' && <Text color="warning">{s.inputWaiting(request.action)}</Text>}
           {request?.kind === 'blocked' && <Text color="warning">{s.blockedWaitingPane(worker.ref)}</Text>}
-          {worker.status === 'lost' && lostLines(worker.ref).map(line => <Text color="warning">{line}</Text>)}
+          {isOpen && worker.status === 'lost' && lostLines(worker.ref).map(line => <Text color="warning">{line}</Text>)}
           {decided && <Text color={decided === WRITING ? 'warning' : 'success'}>{sentText(decided)}</Text>}
           {request && !['plan', 'blocked', 'input'].includes(request.kind) && !isHeld && (
             <Text dimColor>{s.decideInSessionPane(isBackground ? worker.ref : '')}</Text>
@@ -2347,6 +2434,7 @@ export const register: Register = (on, options) => {
             </Box>
           )}
 
+          {hasButtons && (
           <Box gap={1} marginTop={1} flexWrap="wrap">
             {canDecide && request?.kind === 'approval' && (
               <Button
@@ -2405,14 +2493,14 @@ export const register: Register = (on, options) => {
                 }
               />
             )}
-            {worker.hasHooks && !worker.panelMode && request && !['plan', 'input'].includes(request.kind) && (
+            {canPanelOn && (
               <Button
                 key={`${worker.id}:panel-on`}
                 label={s.btnPanelModeOn}
                 onPress={() => setPanelMode($, worker, true)}
               />
             )}
-            {isControllable && status.isStuck && (
+            {isOpen && isControllable && status.isStuck && (
               <Button key={`${worker.id}:respawn`} label={s.btnRespawn} onPress={() => control($, worker, 'respawn')} />
             )}
             {isOpen && worker.hasHooks && (
@@ -2425,40 +2513,44 @@ export const register: Register = (on, options) => {
             {isOpen && isControllable && (
               <Button key={`${worker.id}:log`} label={s.btnViewLog} onPress={() => showLog($, worker)} />
             )}
-            {(isOpen || status.isStuck) && isControllable && (
+            {isOpen && isControllable && (
               <Button key={`${worker.id}:stop`} label={s.btnStopAgent} onPress={() => control($, worker, 'stop')} />
             )}
-            {canClose && toClose !== worker.id && (isOpen || isIdle || status.isStuck) && (
+            {isOpen && canClose && toClose !== worker.id && (
               <Button key={`${worker.id}:close`} label={s.btnCloseSession} onPress={() => update($, closing, () => worker.id)} />
             )}
-            {canClose && toClose === worker.id && (
+            {isOpen && canClose && toClose === worker.id && (
               <Button key={`${worker.id}:close-yes`} label={s.btnCloseYes} onPress={() => closeSession($, worker)} />
             )}
-            {canClose && toClose === worker.id && (
+            {isOpen && canClose && toClose === worker.id && (
               <Button key={`${worker.id}:close-no`} label={s.btnCloseNo} onPress={() => update($, closing, () => null)} />
             )}
-            {reopen && (isOpen || isOver || request?.kind === 'blocked') && (
+            {reopen && (isOpen || request?.kind === 'blocked') && (
               <Button key={`${worker.id}:copy`} label={s.btnCopyCmd} onPress={press => copyReopen($, worker, reopen, press.surface)} />
             )}
-            {reopen && e.surface === 'terminal' && (isOpen || isOver || request?.kind === 'blocked') && (
+            {reopen && e.surface === 'terminal' && (isOpen || request?.kind === 'blocked') && (
               <Button key={`${worker.id}:open`} label={s.btnOpenWindow} onPress={() => openReopen($, worker, reopen)} />
             )}
             {isCardHidden && (
-              <Button key={`${worker.id}:unhide`} label={s.btnUnhide} onPress={() => setHidden($, worker, false)} />
+              <Button key={`${worker.id}:unhide`} label={s.btnUnhide} onPress={() => setHidden($, worker, 'show')} />
             )}
-            {!isCardHidden && status.rank !== 0 && (isOpen || isOver) && (
-              <Button key={`${worker.id}:hide`} label={s.btnHide} onPress={() => setHidden($, worker, true)} />
+            {isOpen && !isCardHidden && status.rank !== 0 && (
+              <Button key={`${worker.id}:hide`} label={s.btnHide} onPress={() => setHidden($, worker, 'hide')} />
             )}
-            <Button key={`${worker.id}:more`} label={isOpen ? s.btnMoreCollapse : '⋯'} onPress={() => toggle(worker.id)} />
+            {isOpen && !isForever && status.rank !== 0 && (
+              <Button key={`${worker.id}:hide-forever`} label={s.btnHideForever} onPress={() => setHidden($, worker, 'forever')} />
+            )}
           </Box>
+          )}
         </Box>
       )
     }
 
-    const sorted = byActivity(isShowingHidden ? state.workers : visible, now)
+    const groups = inGroups(isShowingHidden ? state.workers : visible, now)
     // The cards that wait for the person get the keys 1–9, in their order.
     const numbers = new Map(
-      sorted
+      groups
+        .flatMap(([, members]) => members)
         .filter(one => look(one, now).rank === 0)
         .slice(0, 9)
         .map((one, index) => [one.id, index + 1] as const),
@@ -2467,7 +2559,7 @@ export const register: Register = (on, options) => {
     return (
       <Box flexDirection="column" width={e.props.bodyColumns}>
         <Text bold>
-          {summary(visible, now)}
+          {totalsLine(inGroups(visible, now))}
           {collisionBand(gits.count)}
         </Text>
         <Text dimColor>{s.updatedAt(state.refreshedAt ? clock(state.staleSince ?? state.refreshedAt) : '—')}</Text>
@@ -2504,7 +2596,12 @@ export const register: Register = (on, options) => {
           </Box>
         )}
         <Box flexDirection="column" marginTop={1}>
-          {sorted.map(card)}
+          {groups.map(([group, members]) => (
+            <Box key={`group:${group}`} flexDirection="column">
+              <Text bold>{groupHeading(group)}</Text>
+              {members.map(card)}
+            </Box>
+          ))}
         </Box>
         {e.surface === 'terminal' && <Text dimColor>{s.hotkeysHint}</Text>}
         <Text dimColor>{s.clientPrefix(e.surface)}</Text>
@@ -2514,7 +2611,7 @@ export const register: Register = (on, options) => {
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const state = await read($, board)
-    const hiddenAt = await read($, hidden)
+    const hiddenAt = await readHiddenSets($)
     const now = state.refreshedAt || (await $.clock.now())
     const workers = state.workers.filter(one => !isHidden(one, hiddenAt, now))
     if (!isDockSeen && e.surface !== 'terminal' && e.viewport?.isFullscreen === true) {
