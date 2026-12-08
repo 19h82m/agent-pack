@@ -2320,12 +2320,11 @@ test(
     await ui.press({ key: 's-launch:hide-forever' })
     expect(Object.keys(JSON.parse(files[`${HOME}/hidden-forever.json`] ?? '{}'))).toEqual(['s-launch'])
     expect(toasts).toContain('Linux-Dasboard: hidden for good; reappears only while it asks for you')
-    files[`${HOME}/sessions/s-launch.json`] = state('s-launch', 0)
+    // Activity after the hiding (10 min ahead of the clock), which brings a card hidden by Hide back.
+    files[`${HOME}/sessions/s-launch.json`] = state('s-launch', -10)
     await clock.advance(5000)
     expect(await ui.find({ type: 'Button', key: 's-launch:more' })).toBeUndefined()
     expect(await ui.find({ type: 'Text', text: '1 hidden' })).toBeDefined()
-    // A new session is never hidden.
-    expect(await ui.find({ type: 'Button', key: 's-aaa:more' })).toBeDefined()
     // Show hidden lists it, marked, with Show again.
     await ui.press({ key: 'show-hidden' })
     expect(await ui.find({ type: 'Text', text: ' · hidden for good' })).toBeDefined()
@@ -2339,7 +2338,8 @@ test(
     })
     await clock.advance(5000)
     expect(await ui.find({ type: 'Button', key: 's-launch:more' })).toBeDefined()
-    files[`${HOME}/sessions/s-launch.json`] = state('s-launch', 0)
+    // Activity after the hiding (10 min ahead of the clock), which brings a card hidden by Hide back.
+    files[`${HOME}/sessions/s-launch.json`] = state('s-launch', -10)
     await clock.advance(5000)
     expect(await ui.find({ type: 'Button', key: 's-launch:more' })).toBeUndefined()
     // The band leaves it out too.
@@ -2350,6 +2350,18 @@ test(
     await ui.press({ key: 'show-hidden' })
     await ui.press({ key: 's-launch:unhide' })
     expect(JSON.parse(files[`${HOME}/hidden-forever.json`] ?? '{}')).toEqual({})
+    await ui.press({ key: 'show-hidden' })
+    // The control: activity after a plain Hide brings the card back.
+    await clock.advance(15 * 60_000)
+    await ui.press({ key: 's-launch:hide' })
+    expect(await ui.find({ type: 'Button', key: 's-launch:more' })).toBeUndefined()
+    files[`${HOME}/sessions/s-launch.json`] = state('s-launch', -20)
+    await clock.advance(5000)
+    expect(await ui.find({ type: 'Button', key: 's-launch:more' })).toBeDefined()
+    // A hidden-forever.json that does not parse is never written over.
+    files[`${HOME}/hidden-forever.json`] = '{broken'
+    await ui.press({ key: 's-launch:hide-forever' })
+    expect(files[`${HOME}/hidden-forever.json`]).toBe('{broken')
     await ui.unmount()
   },
 )

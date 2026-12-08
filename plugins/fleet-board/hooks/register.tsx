@@ -742,7 +742,8 @@ const look = (worker: Worker, now: number): Look => {
       color: worker.reason === 'approval' ? 'permission' : 'warning',
       rank: worker.isSelf ? 3 : 0,
       isStuck: false,
-      group: 'waiting',
+      // This session asks in its own dialog, in front of the person: not counted as waiting, as in the band.
+      group: worker.isSelf ? 'running' : 'waiting',
     }
   }
   const inactive = idleFor(worker, now)
@@ -1842,6 +1843,16 @@ async function setHidden($: EngineInterface, worker: Worker, how: 'hide' | 'fore
   const now = await $.clock.now()
   // The file's new list, or null when it does not change.
   const change = async (file: string, isOn: boolean) => {
+    const path = `${dir}/${file}`
+    // A file that does not parse is left as it is: writing over it would lose every id in it.
+    if (await $.fs.exists(path)) {
+      try {
+        JSON.parse(await $.fs.read(path))
+      } catch {
+        $.ui.toast(S().toastHiddenBroken(path))
+        return null
+      }
+    }
     const all = await readHidden($, dir, file)
     if (!isOn && all[worker.id] === undefined) return null
     if (isOn) all[worker.id] = now
