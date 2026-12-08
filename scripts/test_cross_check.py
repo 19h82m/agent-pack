@@ -136,6 +136,8 @@ if step == 'secret':
     text += 'Found GITHUB_TOKEN=ghp_' + 'a' * 36 + ' in the env file.\n'
 if counts:
     text += '```cross-check-status\n' + json.dumps(dict(zip(('open', 'new', 'decisions'), counts))) + '\n```\n'
+if 'End of review.' in stdin and step != 'unfinished':
+    text += '\nEnd of review.\n'  # a review that ran to its end
 if name == 'agy':
     rule = json.loads(sys.argv[sys.argv.index('--settings') + 1])['permissions']['allow'][0]
     if step == 'write':
@@ -1891,6 +1893,18 @@ class ReviewTests(CrossCheckTestCase):
         text = self.output.read_text()
         self.assertIn('Found GITHUB_TOKEN=', text)
         self.assertNotIn('ghp_' + 'a' * 36, text)
+
+    def test_an_answer_without_the_end_line_is_cut_off_and_the_next_agent_answers(self):
+        self.agents()
+        self.behave(codex=['unfinished'])
+        code, out = self.main()
+        self.assertEqual(code, 0, out)
+        self.assertIn('codex: an answer without its end line', out)
+        self.assertIn('review: antigravity (Antigravity) answered', out)
+        text = self.output.read_text()
+        self.assertIn('# agy answer', text)
+        self.assertNotIn('End of review.', text)
+        self.assertIn('End your answer with the line `End of review.`', self.calls('codex')[0]['stdin'])
 
     def test_it_falls_back_along_the_chain_and_ends_in_the_subagent(self):
         self.agents()

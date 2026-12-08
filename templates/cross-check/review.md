@@ -8,6 +8,8 @@ The brief below says what to review (the commit range, the task, its acceptance 
 
 Write in {{LANGUAGE}}. Keep technical terms, identifiers, file names, commands and IDs as they are, untranslated. When the brief names no format, rank each finding blocking, fix before deploy or low, with its evidence (file:line), and end with the findings that need a decision of the person and what you could not check. In any format, mark each finding confirmed (traced in the code or run) or plausible (inferred); rank a problem the change did not introduce or make worse low and mark it pre-existing with the rank it would have on its own; and report where the change breaks a project rule (AGENTS.md, CLAUDE.md, .agents/rules/) that covers the changed files.
 
+End your answer with the line `End of review.` alone, after everything else: an answer without it counts as cut off.
+
 <brief>
 {{TASK}}
 </brief>
