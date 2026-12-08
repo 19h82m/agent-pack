@@ -343,12 +343,13 @@ def ended(answer):
     return None
 
 
-def review(repo, config, brief, output, ref=None, with_changes=False, now=None):
+def review(repo, config, brief, output, ref=None, with_changes=False, now=None, author=None):
     """One read-only answer to brief from the first agent of the step's chain (config['chain']) whose client is ready,
     in a temporary worktree of ref (HEAD, with the uncommitted changes of tracked files when with_changes), written to
     output; logs go to the folder <output stem>-logs next to it. An agent whose run ends on a trigger of fallback_on
     hands over to the next; no usage limit is waited for. Returns {'agent', 'answered', 'tried', 'usage'}: answered
-    False when the chain reached a `subagent:NAME` entry (agent), which the session then runs."""
+    False when the chain reached a `subagent:NAME` entry (agent), which the session then runs. With author, the agent
+    that wrote the work, an answer by that same agent is marked not independent in output's header."""
     if not brief.strip():
         raise RunError('the brief is empty')
     if with_changes and ref:
@@ -415,7 +416,8 @@ def review(repo, config, brief, output, ref=None, with_changes=False, now=None):
             model = f"{section['model']}, reported {reported or 'unknown'}"
             atomic_bytes(output, (f"<!-- review by {entry}, model {model}, effort "
                                   f"{section.get('effort') or 'default'}, commit {sha}"
-                                  f"{', with uncommitted changes' if with_changes else ''} -->\n\n"
+                                  f"{', with uncommitted changes' if with_changes else ''}"
+                                  f"{f', not independent: the author is also {entry}' if entry == author else ''} -->\n\n"
                                   + redact(answer.strip()) + '\n').encode(), 0o644)
             return {'agent': entry, 'answered': True, 'tried': tried, 'usage': used,
                     'warning': ar.model_mismatch(section['model'], reported)}
@@ -474,6 +476,9 @@ def main(argv=None):
     one.add_argument('--task-file')
     one.add_argument('--ref')
     one.add_argument('--with-changes', action='store_true')
+    one.add_argument('--author', choices=AGENTS,
+                     help='the agent that wrote the work (/ap-parallel: claude); a review by it is marked not '
+                          'independent')
     for command in (begin, ready, one):  # noqa: F402 - shadows command() only here
         command.add_argument('--step', help=f'the step of {AGENTS_CONFIG} that names the agents and their fallbacks '
                                             f'(default {DEFAULT_STEP}, for review {REVIEW_STEP})')
@@ -492,15 +497,24 @@ def main(argv=None):
         if args.command == 'review':
             config = load_config(repo, args.second, args.fallback, args.step, review=True)
             brief = Path(args.task_file).read_text() if args.task_file else sys.stdin.read()
-            found = review(repo, config, brief, args.output, args.ref, args.with_changes)
+            found = review(repo, config, brief, args.output, args.ref, args.with_changes, author=args.author)
             print('\n'.join(f'skipped {line}' for line in found['tried']))
             if not found['answered']:
                 print(f"review: no external agent of step {config['step']} answered; run the subagent {found['agent']}")
+                if args.author == 'claude':   # every subagent runs in Claude Code
+                    print(f"review: not independent: the subagent {found['agent']} runs in Claude Code, which wrote "
+                          'the work; say so with its findings')
+                elif args.author:             # another client has no subagent: the session reads the diff itself
+                    print(f'review: not independent: without an external agent this session reviews the work of '
+                          f'{NAMES[args.author]} itself; say so with its findings')
                 return USE_SUBAGENT
             print(f"review: {found['agent']} ({NAMES[found['agent']]}) answered in {Path(args.output).resolve()}; "
                   f"{describe(found['usage'])}")
             if found.get('warning'):
                 print(f"warning: {found['agent']} {found['warning']}")
+            if found['agent'] == args.author:
+                print(f"review: not independent: {NAMES[args.author]} reviewed work written by {NAMES[args.author]}; "
+                      'say so with its findings')
             return 0
         if args.command == 'check' and args.review:
             config = load_config(repo, args.second, args.fallback, args.step, review=True, pair=args.pair)

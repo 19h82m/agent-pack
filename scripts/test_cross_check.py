@@ -1955,6 +1955,25 @@ class ReviewTests(CrossCheckTestCase):
         self.assertIn('run the subagent ap-reviewer', out)
         self.assertFalse(self.output.exists())
 
+    def test_a_review_by_the_author_s_own_agent_is_marked_not_independent(self):
+        self.agents()
+        self.behave(codex=['limit'])
+        code, out = self.main('--author', 'antigravity')
+        self.assertEqual(code, 0, out)
+        self.assertIn('review: antigravity (Antigravity) answered', out)
+        self.assertIn('not independent: Antigravity reviewed work written by Antigravity', out)
+        self.assertIn(', not independent: the author is also antigravity -->', self.output.read_text().splitlines()[0])
+        self.behave(codex=['limit'], agy=['limit'], opencode=['limit'])
+        code, out = self.main('--author', 'claude')
+        self.assertEqual(code, cc.USE_SUBAGENT, out)
+        self.assertIn('not independent: the subagent ap-reviewer runs in Claude Code, which wrote the work', out)
+        code, out = self.main('--author', 'codex')
+        self.assertIn('not independent: without an external agent this session reviews the work of Codex itself', out)
+        self.behave()
+        code, out = self.main('--author', 'claude')
+        self.assertEqual(code, 0, out)
+        self.assertNotIn('not independent', out + self.output.read_text())   # codex reviews Claude's work
+
     def test_without_agents_json_the_reviewer_subagent_reviews_as_before(self):
         code, out = self.main()
         self.assertEqual((code, self.calls()), (cc.USE_SUBAGENT, []))
