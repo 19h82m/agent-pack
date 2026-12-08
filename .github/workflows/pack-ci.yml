@@ -11,6 +11,20 @@ on:
 permissions:
   contents: read
 jobs:
+  changelog:
+    # A pull request that changes pack code also changes docs/agent-pack-changelog.md, or a commit says why not
+    # ("Changelog: none (reason)"); ci/check_changelog.py, which scripts/local_ci.py also runs.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Changelog check
+        env:
+          BASE: ${{ github.base_ref }}
+        run: python3 -B ci/check_changelog.py --base "origin/$BASE"
   checks:
     runs-on: ubuntu-latest
     strategy:
