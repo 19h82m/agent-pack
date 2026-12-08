@@ -130,22 +130,34 @@ test('the panel shows real sessions and runs and sends decisions for sessions in
 
   for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
-    expect(await ui.find({ type: 'Text', text: /^3 чакат теб · 1 заседнали · 1 работят · 1 чакат процес$/ })).toBeDefined()
+    // The stuck session waits with those that ask; the cross-check run waiting for its usage limit runs.
+    expect(await ui.find({ type: 'Text', text: /^⏳4 ▶2$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: '⏳ Чакат теб' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: '▶ Работят' })).toBeDefined()
+    // A collapsed card still shows the request it asks, with its buttons.
     expect(await ui.find({ type: 'Text', text: /Иска: Bash: uv add python-dateutil/ })).toBeDefined()
+    expect(await ui.find({ type: 'Button', key: 'bbbb2222-app:approve' })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /claude attach cccc3333/ })).toBeDefined()
     // No boot time here (/proc/stat reads empty, as where it cannot be read): a background session blocked for 3 days
     // still waits for the person.
     expect(await ui.find({ type: 'Text', text: '◐ чака ТЕБ · вход' })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /започна 27\.11 12:45 \(3 дни\)/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /Antigravity: usage limit до 13:10/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /Няма активност 23 мин/ })).toBeDefined()
+    // The rest only on an opened card.
+    expect(await ui.find({ type: 'Text', text: /започна 27\.11 12:45 \(3 дни\)/ })).toBeUndefined()
+    expect(await ui.find({ type: 'Text', text: /Няма активност 23 мин/ })).toBeUndefined()
     expect(await ui.find({ type: 'Text', text: /^─+$/ })).toBeUndefined()
     await ui.unmount()
   }
+  const opened = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  for (const id of ['cccc3333-bg', 'run:myapp:2026-11-30-1200-review', 'eeee5555-stuck']) await opened.press({ key: `${id}:more` })
+  expect(await opened.find({ type: 'Text', text: /започна 27\.11 12:45 \(3 дни\)/ })).toBeDefined()
+  expect(await opened.find({ type: 'Text', text: /Antigravity: usage limit до 13:10/ })).toBeDefined()
+  expect(await opened.find({ type: 'Text', text: /Няма активност 23 мин/ })).toBeDefined()
+  for (const id of ['cccc3333-bg', 'run:myapp:2026-11-30-1200-review', 'eeee5555-stuck']) await opened.press({ key: `${id}:more` })
+  await opened.unmount()
 
   // A client that may not draw borders (the mobile app, claude.ai over Remote Control) gets a rule per card.
   const phone = await $.ui.mount({ ...PANE, surface: 'mobile' })
-  expect(await phone.find({ type: 'Text', text: /^3 чакат теб · 1 заседнали · 1 работят · 1 чакат процес$/ })).toBeDefined()
+  expect(await phone.find({ type: 'Text', text: /^⏳4 ▶2$/ })).toBeDefined()
   expect(await phone.find({ type: 'Text', text: /^─+$/ })).toBeDefined()
   expect(await phone.find({ type: 'Text', text: 'клиент: mobile' })).toBeDefined()
   expect(await phone.find({ type: 'Button', key: 'bbbb2222-app:approve' })).toBeDefined()
@@ -191,7 +203,11 @@ test('the panel shows real sessions and runs and sends decisions for sessions in
   isPlaced = false
   const listed = await $.command.run({ command: 'fleet', args: '', origin: { kind: 'bridge' }, presentation })
   expect(listed.isTextDisplayOnly).toBe(true)
-  expect(listed.text).toMatch(/^Fleet: 3 чакат теб · 1 заседнали · 1 работят · 1 чакат процес \(обновено \d\d:\d\d\)/)
+  expect(listed.text).toMatch(/^Fleet: ⏳4 ▶2 \(обновено \d\d:\d\d\)/)
+  // The groups in their fixed order; the oldest wait first, a wait of unknown start last.
+  const order = ['⏳ Чакат теб', '[myapp] app-explore', '[otherapp] otherapp-tests', '[myapp] app-40', '[myapp] upgrade-pack', '▶ Работят']
+  const at = order.map(part => listed.text?.indexOf(part) ?? -1)
+  expect(at.every((one, index) => one >= 0 && (index === 0 || one > (at[index - 1] ?? 0)))).toBe(true)
   expect(listed.text).toContain('[myapp] app-40 · чака 4 мин')
   expect(listed.text).toContain('  Иска: Bash: uv add python-dateutil')
   expect(listed.text).toContain('    2) no')
@@ -214,7 +230,7 @@ test('the panel shows real sessions and runs and sends decisions for sessions in
   await ui.press({ key: 'eeee5555-stuck:more' })
   await ui.press({ key: 'eeee5555-stuck:hide' })
   expect(Object.keys(JSON.parse(files[`${HOME}/hidden.json`] ?? '{}'))).toEqual(['eeee5555-stuck'])
-  expect(await ui.find({ type: 'Text', text: /^3 чакат теб · 1 работят · 1 чакат процес$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^⏳3 ▶2$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: '1 скрити' })).toBeDefined()
   expect(await ui.find({ type: 'Button', key: 'eeee5555-stuck:more' })).toBeUndefined()
   await ui.press({ key: 'show-hidden' })
@@ -426,12 +442,14 @@ test('background sessions: the CLI gets the short id, and one started before the
 
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /^1 чакат теб$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^⏳1 ✓1$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '✓ Приключили' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: '◐ чака ТЕБ · вход' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /Отвори я с: claude attach a01cc191$/ })).toBeDefined()
 
   // The lost session: its own label, how to deal with it, no stop or log, and it can be hidden.
   expect(await ui.find({ type: 'Text', text: '✗ изгубена' })).toBeDefined()
+  await ui.press({ key: 'b02dd292-5254-468e-93a5-11223c2fc5fb:more' })
   // CLAUDE_CONFIG_DIR moves the job records; under HOME the card writes it with `~`.
   expect(await ui.find({ type: 'Text', text: /claude attach b02dd292 · записът: ~\/\.config\/claude\/jobs\/b02dd292/ })).toBeDefined()
   // Its conversation: the command to copy, and a new Ghostty window on Linux that outlives the call.
@@ -439,7 +457,6 @@ test('background sessions: the CLI gets the short id, and one started before the
   expect(copied).toEqual(["cd '/work/myapp' && claude attach b02dd292"])
   await ui.press({ key: 'b02dd292-5254-468e-93a5-11223c2fc5fb:open' })
   expect(ran).toContain('setsid -f ghostty --working-directory=/work/myapp -e claude attach b02dd292')
-  await ui.press({ key: 'b02dd292-5254-468e-93a5-11223c2fc5fb:more' })
   expect(await ui.find({ type: 'Button', key: 'b02dd292-5254-468e-93a5-11223c2fc5fb:stop' })).toBeUndefined()
   expect(await ui.find({ type: 'Button', key: 'b02dd292-5254-468e-93a5-11223c2fc5fb:log' })).toBeUndefined()
   await ui.press({ key: 'b02dd292-5254-468e-93a5-11223c2fc5fb:hide' })
@@ -536,6 +553,11 @@ const world = (
 const BAND = { plugin: 'fleet-board', component: 'AbovePrompt', requestId: 'band' } as const
 const BAND_PROPS = { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 3, bodyColumns: 120, scroll: { offset: 0, bodyRows: 3 }, view: {} }
 const presentation = { isFullscreen: false, columns: 80 }
+// Opens the cards of these sessions in a mounted pane (⋯): the details below the header are on opened cards only.
+const openCards = async (ui: { press(target: { key: string }): Promise<void> }, ids: string[]) => {
+  for (const id of ids) await ui.press({ key: `${id}:more` })
+}
+const GIT_IDS = ['aaaa1111-self', 'g-a', 'g-b', 'g-x']
 
 test('a failed read keeps the last good board, marked stale, and never shows fewer sessions waiting', async ($, on) => {
   const files: Record<string, string> = {}
@@ -548,7 +570,7 @@ test('a failed read keeps the last good board, marked stale, and never shows few
     return fails === 'exit' ? { exitCode: 1, stdout: '', stderr: 'agents: daemon not reachable' } : { exitCode: 0, stdout: JSON.stringify(AGENTS), stderr: '' }
   })
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  const good = /^3 чакат теб · 1 заседнали · 1 работят$/
+  const good = /^⏳4 ▶1$/
 
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: good })).toBeDefined()
@@ -568,7 +590,7 @@ test('a failed read keeps the last good board, marked stale, and never shows few
   // A refresh that throws does the same, and the time stays that of the last good read.
   fails = 'throw'
   const listed = await $.command.run({ command: 'fleet', args: 'text', origin: { kind: 'composer' }, presentation })
-  expect(listed.text).toMatch(/^Fleet: 3 чакат теб · 1 заседнали · 1 работят \(остаряло от 12:45 · .+\)\n/)
+  expect(listed.text).toMatch(/^Fleet: ⏳4 ▶1 \(остаряло от 12:45 · .+\)\n/)
   expect(listed.text).toContain('[myapp] app-40')
 
   // The next good read clears it.
@@ -783,10 +805,13 @@ test('a session stopped on an API error shows why, ranked with the failed ones',
   world(on, files, async () => ({ exitCode: 0, stdout: JSON.stringify(agents), stderr: '' }))
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /^3 с грешка$/ })).toBeDefined()
+  // Listed with those waiting for the person, where they are seen first; the error itself on the opened card.
+  expect(await ui.find({ type: 'Text', text: /^⏳3$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: '⏸ usage limit до 15:00' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: '✗ logged out' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: '✗ API грешка' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Грешка: server_error · API Error: 500' })).toBeUndefined()
+  await ui.press({ key: 'e3-api:more' })
   expect(await ui.find({ type: 'Text', text: 'Грешка: server_error · API Error: 500' })).toBeDefined()
   // The session still runs: no command to resume it.
   expect(await ui.find({ type: 'Button', key: 'e3-api:copy' })).toBeUndefined()
@@ -828,6 +853,12 @@ test("a session's subagents: recorded from spawn and report, shown on its card a
   expect(record.agents.map((one: { id: string }) => one.id)).toEqual(['ag-1', 'ag-2', 'ag-3'])
 
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  // Collapsed: the counters beside the name and only the running subagent, with its status and time.
+  expect(await ui.find({ type: 'Text', text: ' ▶1 ✋1 ✓1' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '  ▸ Review the diff · работи · 12 мин' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Subagents: 1 работят · 2 готови' })).toBeUndefined()
+  await ui.press({ key: 'aaaa1111-self:more' })
+  expect(await ui.find({ type: 'Text', text: /▸ Review the diff/ })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: 'Subagents: 1 работят · 2 готови' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: '  ● Review the diff' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: '    reviewer · от 12:45 · работи 12 мин' })).toBeDefined()
@@ -838,6 +869,7 @@ test("a session's subagents: recorded from spawn and report, shown on its card a
   await ui.unmount()
   const listed = await $.command.run({ command: 'fleet', args: 'text', origin: { kind: 'composer' }, presentation })
   // Running first, then those waiting for a decision, then the finished ones.
+  expect(listed.text).toContain('[temp] manager · активност преди 12 мин  ▶1 ✋1 ✓1')
   expect(listed.text).toContain(
     [
       '  Subagents: 1 работят · 2 готови',
@@ -883,11 +915,15 @@ test('an idle session with no activity for 2 h is inactive, and the panel closes
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
 
   const listed = await $.command.run({ command: 'fleet', args: 'text', origin: { kind: 'composer' }, presentation })
-  expect(listed.text).toContain('1 неактивни')
+  expect(listed.text).toMatch(/^Fleet: ▶1 💤1 /)
+  expect(listed.text).toContain('💤 Неактивни')
   expect(listed.text).toContain('○ неактивна 3 ч 0 мин  [myapp] app-6c')
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  // This session is never offered.
+  // This session is never offered; another one on its opened card.
+  await ui.press({ key: 'aaaa1111-self:more' })
   expect(await ui.find({ type: 'Button', key: 'aaaa1111-self:close' })).toBeUndefined()
+  expect(await ui.find({ type: 'Button', key: 'ffff6666-old:close' })).toBeUndefined()
+  await ui.press({ key: 'ffff6666-old:more' })
   await ui.press({ key: 'ffff6666-old:close' })
   expect(await ui.find({ type: 'Text', text: /^Затваряне: процесът \(4242\) получава SIGTERM\. Разговорът остава: claude --resume ffff6666-old$/ })).toBeDefined()
   expect(calls.some(argv => argv[0] === 'kill')).toBe(false)
@@ -960,6 +996,12 @@ test("a subagent's rows show its current step, written at most every few seconds
   await $.tool.call({ tool: 'Bash', command: `pytest ${'backend/app/tests/test_long_module_name.py '.repeat(4)}`, agentId: 'ag-1' })
   await clock.advance(18 * 60_000)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  // Collapsed: each running subagent on one line with its current step, cut to the card.
+  const mini = await ui.find({ type: 'Text', text: /^ {2}▸ Line A: optimizer P-5 · Bash: pytest/ })
+  expect(mini?.text).toMatch(/…$/)
+  expect(mini?.text.length).toBe(80 - 6)
+  expect(await ui.find({ type: 'Text', text: '  ▸ Line B: docs · Read: /work/b.py · 18 мин' })).toBeDefined()
+  await ui.press({ key: 'aaaa1111-self:more' })
   expect(await ui.find({ type: 'Text', text: '  ● Line A: optimizer P-5' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: '    general-purpose · фон · от 12:45 · работи 18 мин · 3 стъпки' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^ {4}сега: Bash: pytest backend\/app\/tests\/.*…$/ })).toBeDefined()
@@ -979,7 +1021,6 @@ test("a subagent's rows show its current step, written at most every few seconds
   // the main conversation's.
   expect(record()[0]).toMatchObject({ stepCount: 3, steps: ['Bash: flock /tmp/x uv run pytest -q --token=***', 'Read: /work/a.py', expect.stringMatching(/^Bash: pytest /)] })
   const opened = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  await opened.press({ key: 'aaaa1111-self:more' })
   expect(await opened.find({ type: 'Text', text: 'стъпки на subagent «Line A: optimizer P-5»:' })).toBeDefined()
   expect(await opened.find({ type: 'Text', text: 'стъпки на subagent «Line B: docs»:' })).toBeDefined()
   expect(await opened.find({ type: 'Text', text: '  – Read: /work/a.py' })).toBeDefined()
@@ -1022,8 +1063,11 @@ test('a card lists every subagent: running, then waiting, then finished, each wi
       '    ✓ d1',
     ].join('\n'),
   )
+  // The counters: running, waiting for a decision, done, failed or stopped.
+  expect(listed.text).toContain('▶1 ✋1 ✓4 ✗1')
   for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
+    if (surface === 'terminal') await ui.press({ key: 'aaaa1111-self:more' })
     expect(await ui.find({ type: 'Text', text: '  ✓ d1' })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /^\+\d+ готови$/ })).toBeUndefined()
     await ui.unmount()
@@ -1171,7 +1215,7 @@ test("Claude Code's session records: a wait the hook does not know, sessions `cl
   const agentsCalls = () => calls.filter(argv => argv[1] === 'agents').length
 
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /^3 чакат теб · 1 работят · 1 свободни$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^⏳3 ▶2$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /Иска: Bash: uv add python-dateutil/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /registry-only/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: '◐ чака ТЕБ · отговор' })).toBeDefined()
@@ -1282,7 +1326,9 @@ test('git line and collisions: same file, same new decision number, same Alembic
   await clock.advance(5000)
 
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: '4 работят · ⚠ 4 сблъсъка' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '▶4 · ⚠ 4 сблъсъка' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^⎇ / })).toBeUndefined()
+  await openCards(ui, GIT_IDS)
   expect(await ui.find({ type: 'Text', text: '⎇ feat/a · 2 некомитнати · ↑3 ↓0 · PR #687 ✓ CI' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: '⎇ feat/b · 1 некомитнати · без upstream · няма PR' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: '⎇ staging · синхрон с upstream' })).toBeDefined()
@@ -1295,7 +1341,7 @@ test('git line and collisions: same file, same new decision number, same Alembic
   expect(await ui.find({ type: 'Text', text: '+1 сблъсъка' })).toBeDefined()
   await ui.unmount()
   const listed = await $.command.run({ command: 'fleet', args: 'text', origin: { kind: 'composer' }, presentation })
-  expect(listed.text).toMatch(/^Fleet: 4 работят · ⚠ 4 сблъсъка \(/)
+  expect(listed.text).toMatch(/^Fleet: ▶4 · ⚠ 4 сблъсъка \(/)
   expect(listed.text).toContain('  ⚠ сблъсък: Alembic down_revision head1 и в line-a (myapp-a)\n  ⚠ сблъсък: DECISIONS.md и в line-a (myapp-a)\n  +1 сблъсъка')
   expect(listed.text).toContain('  ⎇ feat/a · 2 некомитнати · ↑3 ↓0 · PR #687 ✓ CI')
   const band = await $.ui.mount({ ...BAND, surface: 'terminal', props: BAND_PROPS })
@@ -1334,6 +1380,7 @@ test('collisions: a repository whose git fails is left out, and without a rule o
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await clock.advance(5000)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await openCards(ui, GIT_IDS)
   // myapp-b fails: its card has no git line, and myapp and myapp-a share nothing. No rule: base from the remote HEAD
   // (answered with an error here), so only uncommitted paths count.
   expect(await ui.find({ type: 'Text', text: /^⎇ feat\/b/ })).toBeUndefined()
@@ -2201,6 +2248,111 @@ test('a running cross-check run whose pid_started no longer matches /proc/PID/st
   expect(listed).toContain('reused-pid')
   expect(listed).not.toContain('работи')
 })
+
+test(
+  'groups in a fixed order, a stable order inside them, Hide forever, and project colours from the map or the name',
+  { options: { projectColors: 'TSH=orange, alpha=red' } },
+  async ($, on) => {
+    const session = (sessionId: string, name: string, cwd: string, minutes: number, status = 'busy') => ({
+      kind: 'interactive',
+      sessionId,
+      name,
+      cwd,
+      status,
+      startedAt: NOW - minutes * 60_000,
+    })
+    const agents = [
+      session('s-new', 'newer', '/work/beta', 20),
+      session('s-old', 'older', '/work/TSH', 50),
+      session('s-alpha', 'alpha-1', '/work/alpha', 30),
+      session('s-launch', 'Linux-Dasboard', '/work/home', 90, 'idle'),
+    ]
+    const state = (id: string, minutes: number, extra: Record<string, unknown> = {}) =>
+      JSON.stringify({ session_id: id, status: 'working', last_activity_at: ago(minutes), ...extra })
+    const files: Record<string, string> = {
+      [`${HOME}/sessions/s-new.json`]: state('s-new', 1),
+      [`${HOME}/sessions/s-old.json`]: state('s-old', 10),
+      [`${HOME}/sessions/s-launch.json`]: state('s-launch', 1, { status: 'idle' }),
+    }
+    const clock = mock.clock(on, { now: NOW })
+    const { toasts } = world(on, files, async () => ({ exitCode: 0, stdout: JSON.stringify(agents), stderr: '' }), {
+      FLEET_PROJECT_COLORS: 'alpha=#123456',
+      FLEET_LANG: '',
+    })
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    const text = async () => (await $.command.run({ command: 'fleet', args: 'text', origin: { kind: 'composer' }, presentation })).text ?? ''
+    const order = (listed: string) =>
+      listed
+        .split('\n')
+        .map(line => /\] (\S+)/.exec(line)?.[1] ?? '')
+        .filter(Boolean)
+
+    // Running: by the session's start, oldest first, whatever the last activity says.
+    expect(order(await text())).toEqual(['Linux-Dasboard', 'older', 'alpha-1', 'newer'])
+    files[`${HOME}/sessions/s-old.json`] = state('s-old', 0)
+    await clock.advance(5000)
+    expect(order(await text())).toEqual(['Linux-Dasboard', 'older', 'alpha-1', 'newer'])
+    // Only a change of group moves a card: a session that asks goes to the top.
+    files[`${HOME}/sessions/s-alpha.json`] = state('s-alpha', 0, {
+      status: 'waiting',
+      waiting_since: ago(0),
+      request: { id: 'req-a', kind: 'approval', action: 'Bash: ls' },
+    })
+    await clock.advance(5000)
+    const asked = await text()
+    expect(asked.indexOf('⏳ Waiting for you')).toBeLessThan(asked.indexOf('▶ Running'))
+    expect(order(asked)).toEqual(['alpha-1', 'Linux-Dasboard', 'older', 'newer'])
+
+    // The border is the project's: the person's map (FLEET_PROJECT_COLORS wins per project, a name becomes hex),
+    // else a colour from the name's hash, which a new project on the board does not change.
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    const border = async (id: string) => (await ui.find({ type: 'Box', key: id }))?.props?.borderColor
+    expect(await border('s-old')).toBe('#ff8700')
+    expect(await border('s-alpha')).toBe('#123456')
+    const beta = await border('s-new')
+    expect(['merged', 'autoAccept', 'planMode', 'ide', 'remember', 'claude']).toContain(beta)
+    agents.push(session('s-aaa', 'first-name', '/work/aaa', 5))
+    await clock.advance(5000)
+    expect(await border('s-new')).toBe(beta)
+
+    // Hide forever: by session id, never back on activity, shared through hidden-forever.json.
+    await ui.press({ key: 's-launch:more' })
+    await ui.press({ key: 's-launch:hide-forever' })
+    expect(Object.keys(JSON.parse(files[`${HOME}/hidden-forever.json`] ?? '{}'))).toEqual(['s-launch'])
+    expect(toasts).toContain('Linux-Dasboard: hidden for good; reappears only while it asks for you')
+    files[`${HOME}/sessions/s-launch.json`] = state('s-launch', 0)
+    await clock.advance(5000)
+    expect(await ui.find({ type: 'Button', key: 's-launch:more' })).toBeUndefined()
+    expect(await ui.find({ type: 'Text', text: '1 hidden' })).toBeDefined()
+    // A new session is never hidden.
+    expect(await ui.find({ type: 'Button', key: 's-aaa:more' })).toBeDefined()
+    // Show hidden lists it, marked, with Show again.
+    await ui.press({ key: 'show-hidden' })
+    expect(await ui.find({ type: 'Text', text: ' · hidden for good' })).toBeDefined()
+    expect(await ui.find({ type: 'Button', key: 's-launch:unhide' })).toBeDefined()
+    await ui.press({ key: 'show-hidden' })
+    // It comes back only while it asks the person something.
+    files[`${HOME}/sessions/s-launch.json`] = state('s-launch', 0, {
+      status: 'waiting',
+      waiting_since: ago(0),
+      request: { id: 'req-l', kind: 'approval', action: 'Bash: ls' },
+    })
+    await clock.advance(5000)
+    expect(await ui.find({ type: 'Button', key: 's-launch:more' })).toBeDefined()
+    files[`${HOME}/sessions/s-launch.json`] = state('s-launch', 0)
+    await clock.advance(5000)
+    expect(await ui.find({ type: 'Button', key: 's-launch:more' })).toBeUndefined()
+    // The band leaves it out too.
+    const band = await $.ui.mount({ ...BAND, surface: 'terminal', props: BAND_PROPS })
+    expect(await band.find({ type: 'Text', text: /^Fleet: 1 waiting for you · 3 running$/ })).toBeDefined()
+    await band.unmount()
+    // Show again takes it off the list.
+    await ui.press({ key: 'show-hidden' })
+    await ui.press({ key: 's-launch:unhide' })
+    expect(JSON.parse(files[`${HOME}/hidden-forever.json`] ?? '{}')).toEqual({})
+    await ui.unmount()
+  },
+)
 
 test('English is the default UI language when FLEET_LANG is unset', async ($, on) => {
   const files: Record<string, string> = {

@@ -1,6 +1,6 @@
 {
   "name": "fleet-board",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "description": "Fleet panel: every Claude Code session, Codex and Antigravity run on this machine, what waits for you and why, branch and PR per card, collisions between worktrees, progress of /ap-parallel and /ap-one-by-one runs, and panel decisions for sessions in panel mode",
   "types": "./types/index.d.ts",
   "userConfig": {
@@ -10,6 +10,12 @@
       "description": "Tell the person when one of this session's subagents finishes or reports NEEDS_DECISION: off, toast (a line in the session) or push (a notification through the person's notification channel). FLEET_SUBAGENT_NOTIFY in the environment wins.",
       "default": "off",
       "options": ["off", "toast", "push"]
+    },
+    "projectColors": {
+      "type": "string",
+      "title": "Project colours",
+      "description": "Card border colour per project, as PROJECT=COLOUR pairs separated by commas, e.g. TSH=orange, myapp=#5f87ff. A colour is a theme key (merged, ide, …), a hex colour or a name (orange, purple, pink, brown and teal become hex). Other projects get a colour from a hash of their name. FLEET_PROJECT_COLORS in the environment, same format, wins per project.",
+      "default": ""
     },
     "lang": {
       "type": "string",

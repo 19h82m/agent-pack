@@ -189,6 +189,8 @@ declare module 'claude-code' {
       logs: Record<string, string[]>
       // Card ids the person hid, with when; shared through hidden.json in the fleet folder.
       hidden: Record<string, number>
+      // Session ids the person hid for good, with when; shared through hidden-forever.json in the fleet folder.
+      hiddenForever: Record<string, number>
       showHidden: boolean
       closedByPerson: boolean
       git: Shaped<GitBoard>
