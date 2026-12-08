@@ -61,6 +61,7 @@ class CliTests(unittest.TestCase):
         with patch.object(doctor, 'checks', return_value=results), contextlib.redirect_stdout(out):
             self.assertEqual(cli.main(['doctor', '--root', '/p', '--json']), 1)
         data = json.loads(out.getvalue())
+        self.assertEqual(data['version'], 1)
         self.assertEqual(data['root'], str(Path('/p').resolve()))
         self.assertEqual(data['results'], [{'level': 'OK', 'area': 'sync', 'detail': 'generated files match'},
                                            {'level': 'FAIL', 'area': 'lock', 'detail': 'broken'}])
