@@ -12,6 +12,8 @@
     "keywords": ["migration", "schema", "deploy", "security", "permission", "secret", "authentication"]
   },
   "max_lines": 6,
+  "max_task_starts": 3,
+  "max_fixup_rounds": 2,
   "autostart": "clear-and-held",
   "fill_slots": true,
   "review_each_task": true,

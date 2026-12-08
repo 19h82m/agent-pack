@@ -41,6 +41,11 @@ TRANSITIONS = {
     'skipped': set(),
     'closed': set(),
 }
+# A task that keeps failing or keeps coming back from review stops for the user's decision instead of looping: claims
+# from queued (a fixup claim is no new start) and review rounds that send it to fixup. 0 turns a limit off; a queue
+# made before the limits gets these defaults. Leaving needs_decision for queued or running gives a new budget.
+MAX_TASK_STARTS = 3
+MAX_FIXUP_ROUNDS = 2
 VALID_AUTOSTART = ('off', 'clear', 'clear-and-held')
 VALID_PUSH = ('hold', 'backup', 'pr')
 
@@ -116,7 +121,8 @@ def write_queue(path: Path, data: dict) -> None:
     os.replace(tmp, path)
 
 
-def init_queue(path: Path, tasks: list[dict], max_lines: int = 6) -> dict:
+def init_queue(path: Path, tasks: list[dict], max_lines: int = 6, max_task_starts: int = MAX_TASK_STARTS,
+               max_fixup_rounds: int = MAX_FIXUP_ROUNDS) -> dict:
     normalized = []
     for raw in tasks:
         normalized.append({
@@ -135,7 +141,10 @@ def init_queue(path: Path, tasks: list[dict], max_lines: int = 6) -> dict:
     for line in {t['line'] for t in normalized if t['line']}:
         if len({t['held'] for t in normalized if t['line'] == line}) > 1:
             raise ValueError(f'line {line} mixes held and not held tasks; a held line holds only held tasks')
-    data = {'version': 1, 'created': now_iso(), 'updated': now_iso(), 'max_lines': max_lines, 'tasks': normalized}
+    if max_task_starts < 0 or max_fixup_rounds < 0:
+        raise ValueError('max_task_starts and max_fixup_rounds are whole numbers from 0 (0: no limit)')
+    data = {'version': 1, 'created': now_iso(), 'updated': now_iso(), 'max_lines': max_lines,
+            'max_task_starts': max_task_starts, 'max_fixup_rounds': max_fixup_rounds, 'tasks': normalized}
     with locked_queue(path):
         write_queue(path, data)
     return data
@@ -247,6 +256,16 @@ def claim_task(path: Path, task_id: str, line: str | None = None) -> dict:
         reasons = _blockers(data, task, int(data.get('max_lines', 6)))
         if reasons:
             raise ValueError(f"task {task_id} cannot run now: {'; '.join(reasons)}")
+        if task['status'] == 'queued':
+            limit = int(data.get('max_task_starts', MAX_TASK_STARTS))
+            if limit and task.get('starts', 0) >= limit:
+                task['status'] = 'needs_decision'
+                task['note'] = (f"started {task['starts']} times (max_task_starts); go on (release --status queued, "
+                                'a new budget), skip or close it')
+                write_queue(path, data)
+                raise ValueError(f"task {task_id} has started {task['starts']} times (max_task_starts); it waits for "
+                                 'your decision (needs_decision)')
+            task['starts'] = task.get('starts', 0) + 1
         task['status'] = 'running'
         write_queue(path, data)
         return task
@@ -299,11 +318,18 @@ def record_review(path: Path, task_id: str, blocking: int = 0, fix_before_deploy
             'at': now_iso(), 'blocking': blocking, 'fix_before_deploy': fix_before_deploy, 'low': low, 'note': note,
         })
         if blocking > 0 or fix_before_deploy > 0:
+            task['fixup_rounds'] = task.get('fixup_rounds', 0) + 1
             task['status'] = 'fixup'
         else:
             task['status'] = 'held' if task.get('held') else 'done'
         if note:
             task['note'] = note
+        limit = int(data.get('max_fixup_rounds', MAX_FIXUP_ROUNDS))
+        if task['status'] == 'fixup' and limit and task['fixup_rounds'] > limit:
+            task['status'] = 'needs_decision'
+            task['note'] = (f"review still finds blocking or fix-before-deploy issues after {limit} fixup rounds "
+                            f"(max_fixup_rounds ({limit})); go on (release --status queued, a new budget), skip or "
+                            'close it' + (f'; {note}' if note else ''))
         write_queue(path, data)
         return task
 
@@ -320,6 +346,9 @@ def release_task(path: Path, task_id: str, status: str, note: str = '') -> dict:
             raise ValueError(f"task {task_id} has no commit under review (it was not '{REVIEWING}')")
         if status == REVIEWING:
             task['committed'] = True
+        if task['status'] == 'needs_decision' and status in ('queued', 'running'):
+            # The user decided to go on: a new budget of starts and fixup rounds.
+            task['starts'] = task['fixup_rounds'] = 0
         task['status'] = status
         if note:
             task['note'] = note
@@ -357,6 +386,8 @@ def main(argv: list[str] | None = None) -> int:
     p_init.add_argument('--file', type=Path, required=True)
     p_init.add_argument('--tasks', type=Path, required=True)
     p_init.add_argument('--max-lines', type=int, default=6)
+    p_init.add_argument('--max-task-starts', type=int, default=MAX_TASK_STARTS, help='0: no limit')
+    p_init.add_argument('--max-fixup-rounds', type=int, default=MAX_FIXUP_ROUNDS, help='0: no limit')
 
     p_next = sub.add_parser('next-runnable', help='list runnable queued task IDs')
     p_next.add_argument('--file', type=Path, required=True)
@@ -399,7 +430,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == 'init':
             raw = json.loads(args.tasks.read_text(encoding='utf-8'))
-            init_queue(args.file, raw, args.max_lines)
+            init_queue(args.file, raw, args.max_lines, args.max_task_starts, args.max_fixup_rounds)
             print(f'initialized {len(raw)} task(s) in {args.file}')
         elif args.command == 'next-runnable':
             for task in next_runnable(read_queue(args.file), args.max_lines):

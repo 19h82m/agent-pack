@@ -546,7 +546,8 @@ unfinished runs idle more than `keep_days_stale` (30) days, never a run being wr
 per line, review and precheck results, test resources per line, what started automatically, compare or pull request
 links, held branches with their cross-check lines, waiting tasks and every question. Settings are in
 `config/parallel.json` (project-owned, copied from `templates/parallel.json` when absent; without it, or without a key,
-the defaults apply, so an older project file keeps working and an upgrade marks it REVIEW): `risky` (`paths` globs and `keywords`), `max_lines`, `autostart`,
+the defaults apply, so an older project file keeps working and an upgrade marks it REVIEW): `risky` (`paths` globs and `keywords`), `max_lines`, `max_task_starts` (3) and `max_fixup_rounds` (2) (a task that
+reaches either becomes `needs_decision` instead of looping; 0 turns it off), `autostart`,
 `fill_slots`, `review_each_task`, `review_routing`, `push` (`hold`; `backup` to push the clear branch as a backup;
 `pr` to push it once its line is done, every task `done`, every review and fixup finished and every precheck GO,
 checked when the line's last event ends, and only after a successful push open its pull request to `pr_base`, which

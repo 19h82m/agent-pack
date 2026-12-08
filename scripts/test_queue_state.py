@@ -308,5 +308,73 @@ class QueueStateTests(unittest.TestCase):
 
 
 
+class AttemptLimitTests(unittest.TestCase):
+    """A task stops for the user's decision after max_task_starts claims from queued or max_fixup_rounds fixups."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.q = Path(self.tmp.name) / 'queue.json'
+        tasks = Path(self.tmp.name) / 'tasks.json'
+        tasks.write_text(json.dumps([{'id': 'T-1', 'line': 'A', 'title': 'First', 'writes': ['a.py']}]))
+        self.assertEqual(queue_state.main(['init', '--file', str(self.q), '--tasks', str(tasks)]), 0)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def task(self):
+        return queue_state.read_queue(self.q)['tasks'][0]
+
+    def test_defaults_are_three_starts_and_two_fixup_rounds(self):
+        data = queue_state.read_queue(self.q)
+        self.assertEqual((data['max_task_starts'], data['max_fixup_rounds']), (3, 2))
+
+    def test_the_fourth_start_waits_for_a_decision_which_gives_a_new_budget(self):
+        for _ in range(3):
+            queue_state.claim_task(self.q, 'T-1', 'A')
+            queue_state.release_task(self.q, 'T-1', 'failed')
+            queue_state.release_task(self.q, 'T-1', 'queued')
+        with self.assertRaisesRegex(ValueError, r'T-1 has started 3 times \(max_task_starts\); it waits for your decision'):
+            queue_state.claim_task(self.q, 'T-1', 'A')
+        self.assertEqual(self.task()['status'], 'needs_decision')
+        self.assertIn('max_task_starts', self.task()['note'])
+        # The user decides to go on: the task gets a new budget.
+        queue_state.release_task(self.q, 'T-1', 'queued')
+        self.assertEqual(queue_state.claim_task(self.q, 'T-1', 'A')['starts'], 1)
+
+    def test_a_third_fixup_round_waits_for_a_decision(self):
+        queue_state.claim_task(self.q, 'T-1', 'A')
+        for _ in range(2):
+            self.assertEqual(queue_state.record_review(self.q, 'T-1', blocking=1)['status'], 'fixup')
+            queue_state.claim_task(self.q, 'T-1')  # a fixup claim is not a new start
+        task = queue_state.record_review(self.q, 'T-1', blocking=1)
+        self.assertEqual(task['status'], 'needs_decision')
+        self.assertIn('max_fixup_rounds (2)', task['note'])
+        self.assertEqual(task['starts'], 1)
+        # Findings that need no fixup still end the task.
+        queue_state.release_task(self.q, 'T-1', 'queued')
+        queue_state.claim_task(self.q, 'T-1', 'A')
+        self.assertEqual(queue_state.record_review(self.q, 'T-1', low=2)['status'], 'done')
+
+    def test_zero_turns_a_limit_off_and_older_queues_get_the_defaults(self):
+        data = queue_state.read_queue(self.q)
+        data['max_task_starts'] = 0
+        del data['max_fixup_rounds']  # a queue made before the limits
+        queue_state.write_queue(self.q, data)
+        for _ in range(5):
+            queue_state.claim_task(self.q, 'T-1', 'A')
+            queue_state.release_task(self.q, 'T-1', 'queued')
+        queue_state.claim_task(self.q, 'T-1', 'A')
+        for _ in range(2):
+            queue_state.record_review(self.q, 'T-1', blocking=1)
+            queue_state.claim_task(self.q, 'T-1')
+        self.assertEqual(queue_state.record_review(self.q, 'T-1', blocking=1)['status'], 'needs_decision')
+
+    def test_init_takes_the_limits_from_the_command_line(self):
+        tasks = Path(self.tmp.name) / 'tasks.json'
+        self.assertEqual(queue_state.main(['init', '--file', str(self.q), '--tasks', str(tasks),
+                                           '--max-task-starts', '5', '--max-fixup-rounds', '0']), 0)
+        data = queue_state.read_queue(self.q)
+        self.assertEqual((data['max_task_starts'], data['max_fixup_rounds']), (5, 0))
+
+
 if __name__ == '__main__':
     unittest.main()
