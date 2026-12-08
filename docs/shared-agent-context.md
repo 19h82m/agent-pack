@@ -99,7 +99,8 @@ The template has no MCP servers or client settings. Example format:
       "clients": {
         "codex": {"approval_policy": "on-request"},
         "opencode": {"permissions": [{"action": "shell", "resource": "*", "effect": "ask"}]}
-      }
+      },
+      "context": {"always_on_warn_percent": 5}
     }
 
 Outputs: .mcp.json, .codex/config.toml, opencode.json, .agents/mcp_config.json and the agent files. Env references
@@ -293,7 +294,13 @@ section in its changelog and the upgrade preview command), the --version and log
 call), and a WARN that lists the commands your own ~/.codex/rules (or $CODEX_HOME/rules) allow, since Codex runs them
 outside its sandbox in your sessions (each "always allow" adds one; /ap-cross-check ignores them), and a WARN for an agy
 below 1.5.17 or an OpenCode below 2.3.2, for a .agents/hooks.json (agy runs its commands, also in a project that is not
-trusted) and for a left config/task-workflow.json. Errors are FAIL and exit 1; gaps, warnings and missing clients are
+trusted) and for a left config/task-workflow.json. It also estimates the always-on context every session loads before
+the first message (about four characters per token): for Claude Code CLAUDE.md plus the always-on rules, or AGENTS.md
+when CLAUDE.md imports it; for Codex, OpenCode and Antigravity AGENTS.md; not the user's own files or skill lists. It is
+OK up to `context.always_on_warn_percent` of config/agent-pack.json (default 5) of the window of
+AGENT_PACK_CONTEXT_WINDOW (default 200000, as for the handoff hook) and WARN above, naming the fix (scoped or
+on-demand rules, shorter CLAUDE.md and AGENTS.md); sync refuses a value that is not a number above 0 and below 100.
+Errors are FAIL and exit 1; gaps, warnings and missing clients are
 WARN. The commit hook is optional and installed separately (pre-commit install or prek install). Its memory step,
 `check_memory.py --staged`, also reads the added lines of the staged diff and refuses a private key or a known token
 shape (the two narrow patterns of scripts/redact.py; its key=value shape would match ordinary code); a line with

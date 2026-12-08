@@ -10,6 +10,7 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ### Added
 
+- doctor reports the always-on context (`context` line): the estimated tokens every session loads before the first message, for Claude Code (CLAUDE.md plus the always-on rules, or AGENTS.md when CLAUDE.md imports it) and for Codex, OpenCode and Antigravity (AGENTS.md), as a share of `AGENT_PACK_CONTEXT_WINDOW` (default 200000, the handoff hook's window). Above `context.always_on_warn_percent` in config/agent-pack.json (default 5, user decision 2026-12-08) it is a WARN that names the fix; it never fails. Sync accepts the new `context` key and refuses an unknown key under it or a value outside 0-100. Measured read-only on the user's projects with a 400000 window: 0.5-4.5 %. Found by an outside review of 1.0.0. Tests: 2 new (doctor).
 - README *Languages*: one table of the pack's language settings (the always-on English rule for everything in Git, commands answering in the user's language, cross-check `language`, the Fleet panel's `FLEET_LANG` / `lang`), and that the pack sets no conversation language, so a user's own instructions decide it.
 - `cross_check.py pending` (`/ap-cross-check --pending`, #20): lists, read-only, this project's cross-check runs that ended without `final-result.md` (run name, start time, last finished round, state), so they are not forgotten; a run whose process still lives is left out, and a run folder whose `status.json` cannot be read is named on its own line instead of hiding the other runs.
 

@@ -139,6 +139,39 @@ class DoctorTests(DoctorTestCase):
         self.assertEqual(level, 'WARN')
         self.assertIn('delete it', detail)
 
+    def test_always_on_context_is_reported_and_warns_over_the_configured_share(self):
+        (self.root / 'CLAUDE.md').write_text('c' * 400)
+        with patch.dict('os.environ', {'AGENT_PACK_CONTEXT_WINDOW': '10000'}):
+            [(level, detail)] = self.levels('context')
+            self.assertEqual(level, 'OK')
+            # Claude Code: CLAUDE.md and the linked always-on rule; Codex, OpenCode and Antigravity: AGENTS.md.
+            claude = (400 + len((self.root / '.agents/rules/demo.md').read_text())) // 4
+            agents = len((self.root / 'AGENTS.md').read_text()) // 4
+            self.assertIn(f'Claude Code ~{claude} tokens ({claude / 100:.1f} % of 10000)', detail)
+            self.assertIn(f'AGENTS.md ~{agents} tokens', detail)
+            (self.root / 'CLAUDE.md').write_text('c' * 2400)
+            [(level, detail)] = self.levels('context')
+            self.assertEqual(level, 'WARN')
+            self.assertIn('above 5 %', detail)
+            self.assertIn('scoped or on-demand', detail)
+            (self.root / 'config/agent-pack.json').write_text('{"context": {"always_on_warn_percent": 20}}')
+            self.assertEqual(self.levels('context')[0][0], 'OK')
+            # CLAUDE.md that imports AGENTS.md: the rules come once, inside AGENTS.md.
+            (self.root / 'CLAUDE.md').write_text('@AGENTS.md\n')
+            sa.sync_pack(self.root)
+            claude = (len('@AGENTS.md\n') + len((self.root / 'AGENTS.md').read_text())) // 4
+            self.assertIn(f'Claude Code ~{claude} tokens', self.levels('context')[0][1])
+
+    def test_a_bad_context_threshold_fails_sync(self):
+        for value in ('0', '100', '"5"', 'true'):
+            with self.subTest(value=value):
+                (self.root / 'config/agent-pack.json').write_text(f'{{"context": {{"always_on_warn_percent": {value}}}}}')
+                with self.assertRaisesRegex(ValueError, 'always_on_warn_percent'):
+                    sa.sync_pack(self.root, check=True)
+        (self.root / 'config/agent-pack.json').write_text('{"context": {"other": 1}}')
+        with self.assertRaisesRegex(ValueError, 'context supports always_on_warn_percent only'):
+            sa.sync_pack(self.root, check=True)
+
     def test_lock_version_mismatch_warns_and_bad_lock_fails(self):
         lock = self.root / 'config/agent-pack.lock.json'
         lock.write_text(json.dumps({'version': 1, 'task_workflow': False, 'pack_version': '1.1.0', 'files': {}, 'project_owned': {}}))
