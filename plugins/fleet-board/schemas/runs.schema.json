@@ -95,6 +95,22 @@
               "since": { "type": ["string", "null"] }
             }
           }
+        },
+        "events": {
+          "description": "The run's timeline, oldest first (run_progress.py show prints it); absent in runs written before it.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["at", "event"],
+            "properties": {
+              "at": { "type": "string", "minLength": 1 },
+              "event": { "type": "string", "enum": ["start", "task", "review", "finish"] },
+              "task": { "type": "string" },
+              "status": { "type": "string" },
+              "findings": { "type": "integer", "minimum": 0 },
+              "note": { "type": "string" }
+            }
+          }
         }
       },
       "additionalProperties": true
