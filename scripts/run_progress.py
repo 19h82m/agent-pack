@@ -174,15 +174,21 @@ def line_of(data: dict, name: str) -> dict:
 
 def start(args) -> str:
     project = clean(args.project) or Path.cwd().name
-    run = run_id(args.run or f"{project}-{args.kind}-{datetime.now().strftime('%Y%m%d-%H%M%S')}")
-    path = path_of(run)
-    with locked(run):
-        stamp = now()
-        write(path, {'kind': args.kind, 'run': run, 'project': project, 'session': clean(args.session),
-                     'title': clean(args.title), 'status': 'running', 'total': max(0, args.total),
-                     'current': None, 'created': stamp, 'finished': None, 'tasks': [], 'lines': [], 'reviews': [],
-                     'events': [{'at': stamp, 'event': 'start'}]})
-    return run
+    base = run_id(args.run or f"{project}-{args.kind}-{datetime.now().strftime('%Y%m%d-%H%M%S')}")
+    number = 1
+    while True:
+        # Two runs started in the same second (or with one --run) must not share a file: the later gets -2, -3 …
+        run = base if number == 1 else run_id(f'{base[:116]}-{number}')
+        path = path_of(run)
+        with locked(run):
+            if not path.exists():
+                stamp = now()
+                write(path, {'kind': args.kind, 'run': run, 'project': project, 'session': clean(args.session),
+                             'title': clean(args.title), 'status': 'running', 'total': max(0, args.total),
+                             'current': None, 'created': stamp, 'finished': None, 'tasks': [], 'lines': [],
+                             'reviews': [], 'events': [{'at': stamp, 'event': 'start'}]})
+                return run
+        number += 1
 
 
 def change(args) -> None:
@@ -367,7 +373,7 @@ def parser() -> argparse.ArgumentParser:
     one.add_argument('--session', default='')
     one.add_argument('--title', default='')
     one.add_argument('--total', type=int, default=0)
-    one.add_argument('--run', default='', help='the run id (default: PROJECT-KIND-YYYYMMDD-HHMMSS)')
+    one.add_argument('--run', default='', help='the run id (default: PROJECT-KIND-YYYYMMDD-HHMMSS; a taken id gets -2, -3 …)')
     one = sub.add_parser('clean', help='remove the folders of old runs')
     one.add_argument('--days', type=int, default=KEEP_DAYS_DONE, help='finished runs older than this (default 7)')
     one.add_argument('--stale-days', type=int, default=KEEP_DAYS_STALE,
