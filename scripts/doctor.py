@@ -102,9 +102,10 @@ def checks(root, timeout=10):
     return results
 
 
-def context_size(root):
-    """(level, 'context', detail): the estimated tokens every session loads before the first message, from the project's
-    files (CLAUDE.md, always-on rules, AGENTS.md; not the user's own files or skill lists), as a share of the window."""
+def context_tokens(root):
+    """(Claude Code tokens, AGENTS.md tokens, window, warn percent): the estimated tokens every session loads before the
+    first message, from the project's files (CLAUDE.md, always-on rules, AGENTS.md; not the user's own files or skill
+    lists), about four characters per token."""
     def text(rel):
         path = root / rel
         return path.read_text(errors='replace') if path.is_file() else ''
@@ -116,7 +117,12 @@ def context_size(root):
     agents = len(text('AGENTS.md')) // 4
     claude = (len(text('CLAUDE.md')) + (len(text('AGENTS.md')) if claude_imports_agents(root)
                                         else sum(len(text(rel)) for rel in always))) // 4
-    size = window()
+    return claude, agents, window(), limit
+
+
+def context_size(root):
+    """(level, 'context', detail) for the always-on context, WARN above its share of the window."""
+    claude, agents, size, limit = context_tokens(root)
     detail = (f'always-on context: Claude Code ~{claude} tokens ({claude * 100 / size:.1f} % of {size}), '
               f'AGENTS.md ~{agents} tokens ({agents * 100 / size:.1f} %) for Codex, OpenCode and Antigravity')
     if max(claude, agents) * 100 / size <= limit:

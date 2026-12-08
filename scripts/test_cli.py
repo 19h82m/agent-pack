@@ -10,6 +10,7 @@ import bootstrap
 import check_memory
 import cli
 import doctor
+import projects
 
 
 class CliTests(unittest.TestCase):
@@ -48,6 +49,11 @@ class CliTests(unittest.TestCase):
         with contextlib.redirect_stderr(err):
             self.assertEqual(cli.main(['upgrad']), 2)
         self.assertIn('accept-review', err.getvalue())
+
+    def test_projects_passes_its_options(self):
+        with patch.object(projects, 'main', return_value=1) as run:
+            self.assertEqual(cli.main(['projects', '--dir', '/p', '--json']), 1)
+        self.assertEqual(run.call_args.args[0], ['--dir', '/p', '--json'])
 
     def test_doctor_json_prints_every_result_and_keeps_the_exit_code(self):
         results = [('OK', 'sync', 'generated files match'), ('FAIL', 'lock', 'broken')]
