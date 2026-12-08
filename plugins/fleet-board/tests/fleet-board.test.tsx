@@ -225,11 +225,10 @@ test('the panel shows real sessions and runs and sends decisions for sessions in
   // A session outside panel mode offers the switch, not the decision.
   expect(await ui.find({ type: 'Button', key: 'eeee5555-stuck:approve' })).toBeUndefined()
 
-  // A card that waits for the person cannot be hidden; another one can, until its session is active again.
-  expect(await ui.find({ type: 'Button', key: 'bbbb2222-app:hide' })).toBeUndefined()
-  await ui.press({ key: 'eeee5555-stuck:more' })
-  await ui.press({ key: 'eeee5555-stuck:hide' })
-  expect(Object.keys(JSON.parse(files[`${HOME}/hidden.json`] ?? '{}'))).toEqual(['eeee5555-stuck'])
+  // A card that waits for the person cannot be hidden; another one can, for good: activity does not bring it back.
+  expect(await ui.find({ type: 'Button', key: 'bbbb2222-app:hide-forever' })).toBeUndefined()
+  await ui.press({ key: 'eeee5555-stuck:hide-forever' })
+  expect(Object.keys(JSON.parse(files[`${HOME}/hidden-forever.json`] ?? '{}'))).toEqual(['eeee5555-stuck'])
   expect(await ui.find({ type: 'Text', text: /^⏳3 ▶2$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: '1 скрити' })).toBeDefined()
   expect(await ui.find({ type: 'Button', key: 'eeee5555-stuck:more' })).toBeUndefined()
@@ -239,7 +238,7 @@ test('the panel shows real sessions and runs and sends decisions for sessions in
   const stuck = SESSIONS['eeee5555-stuck.json'] as Record<string, unknown>
   files[`${HOME}/sessions/eeee5555-stuck.json`] = JSON.stringify({ ...stuck, last_activity_at: new Date(NOW + 60_000).toISOString() })
   await $.command.run({ command: 'fleet', args: '', origin: { kind: 'composer' }, presentation })
-  expect(await ui.find({ type: 'Button', key: 'eeee5555-stuck:more' })).toBeDefined()
+  expect(await ui.find({ type: 'Button', key: 'eeee5555-stuck:more' })).toBeUndefined()
   await ui.unmount()
   expect(ran.some(argv => argv.join(' ') === 'claude agents --json')).toBe(true)
 })
@@ -459,7 +458,7 @@ test('background sessions: the CLI gets the short id, and one started before the
   expect(ran).toContain('setsid -f ghostty --working-directory=/work/myapp -e claude attach b02dd292')
   expect(await ui.find({ type: 'Button', key: 'b02dd292-5254-468e-93a5-11223c2fc5fb:stop' })).toBeUndefined()
   expect(await ui.find({ type: 'Button', key: 'b02dd292-5254-468e-93a5-11223c2fc5fb:log' })).toBeUndefined()
-  await ui.press({ key: 'b02dd292-5254-468e-93a5-11223c2fc5fb:hide' })
+  await ui.press({ key: 'b02dd292-5254-468e-93a5-11223c2fc5fb:hide-forever' })
   expect(await ui.find({ type: 'Text', text: '1 скрити' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: '✗ изгубена' })).toBeUndefined()
 
@@ -584,7 +583,7 @@ test('a failed read keeps the last good board, marked stale, and never shows few
   expect(await pane.find({ type: 'Text', text: 'обновено 12:45' })).toBeDefined()
   await pane.unmount()
   const band = await $.ui.mount({ ...BAND, surface: 'terminal', props: BAND_PROPS })
-  expect(await band.find({ type: 'Text', text: /^Fleet: 3 чакат теб · 1 заседнали · 1 работят · остаряло от 12:45 · claude agents/ })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: /^Fleet: ⏳4 ▶1 · остаряло от 12:45 · claude agents/ })).toBeDefined()
   await band.unmount()
 
   // A refresh that throws does the same, and the time stays that of the last good read.
@@ -903,10 +902,10 @@ test("a session's subagents: recorded from spawn and report, shown on its card a
   expect(files[`${HOME}/subagents/gone-session.json`]).toBeUndefined()
 })
 
-test('an idle session with no activity for 2 h is inactive, and the panel closes it only after a second press', async ($, on) => {
+test('an idle session with no activity for 1 h is inactive, and the panel closes it only after a second press', async ($, on) => {
   const old = { kind: 'interactive', sessionId: 'ffff6666-old', name: 'app-6c', cwd: '/work/myapp', status: 'idle', pid: 4242, startedAt: NOW - 5 * 60 * 60_000 }
   const files: Record<string, string> = {
-    [`${HOME}/sessions/ffff6666-old.json`]: JSON.stringify({ session_id: 'ffff6666-old', project: 'myapp', status: 'idle', last_activity_at: ago(180) }),
+    [`${HOME}/sessions/ffff6666-old.json`]: JSON.stringify({ session_id: 'ffff6666-old', project: 'myapp', status: 'idle', last_activity_at: ago(70) }),
     '/proc/4242/cmdline': 'claude\0--resume',
   }
   on('clock.now', () => ({ value: NOW }))
@@ -917,13 +916,10 @@ test('an idle session with no activity for 2 h is inactive, and the panel closes
   const listed = await $.command.run({ command: 'fleet', args: 'text', origin: { kind: 'composer' }, presentation })
   expect(listed.text).toMatch(/^Fleet: ▶1 💤1 /)
   expect(listed.text).toContain('💤 Неактивни')
-  expect(listed.text).toContain('○ неактивна 3 ч 0 мин  [myapp] app-6c')
+  expect(listed.text).toContain('○ неактивна 1 ч 10 мин  [myapp] app-6c')
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  // This session is never offered; another one on its opened card.
-  await ui.press({ key: 'aaaa1111-self:more' })
+  // This session is never offered.
   expect(await ui.find({ type: 'Button', key: 'aaaa1111-self:close' })).toBeUndefined()
-  expect(await ui.find({ type: 'Button', key: 'ffff6666-old:close' })).toBeUndefined()
-  await ui.press({ key: 'ffff6666-old:more' })
   await ui.press({ key: 'ffff6666-old:close' })
   expect(await ui.find({ type: 'Text', text: /^Затваряне: процесът \(4242\) получава SIGTERM\. Разговорът остава: claude --resume ffff6666-old$/ })).toBeDefined()
   expect(calls.some(argv => argv[0] === 'kill')).toBe(false)
@@ -1091,7 +1087,7 @@ test('the band counts running and waiting subagents of the sessions on the board
   world(on, files, async () => ({ exitCode: 0, stdout: JSON.stringify(AGENTS), stderr: '' }))
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   const band = await $.ui.mount({ ...BAND, surface: 'terminal', props: BAND_PROPS })
-  expect(await band.find({ type: 'Text', text: /^Fleet: .* работят · subagents 3● 1◐$/ })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: /^Fleet: .+ · subagents 3● 1◐$/ })).toBeDefined()
   await band.unmount()
 
   // Only running ones: no ◐ part; none running or waiting: no subagents part at all.
@@ -1345,7 +1341,7 @@ test('git line and collisions: same file, same new decision number, same Alembic
   expect(listed.text).toContain('  ⚠ сблъсък: Alembic down_revision head1 и в line-a (myapp-a)\n  ⚠ сблъсък: DECISIONS.md и в line-a (myapp-a)\n  +1 сблъсъка')
   expect(listed.text).toContain('  ⎇ feat/a · 2 некомитнати · ↑3 ↓0 · PR #687 ✓ CI')
   const band = await $.ui.mount({ ...BAND, surface: 'terminal', props: BAND_PROPS })
-  expect(await band.find({ type: 'Text', text: /^Fleet: 4 работят · ⚠ 4 сблъсъка$/ })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: /^Fleet: ▶4 · ⚠ 4 сблъсъка$/ })).toBeDefined()
   await band.unmount()
 
   // Only read-only commands: no git verb that writes, and git status without optional locks.
@@ -2320,7 +2316,7 @@ test(
     await ui.press({ key: 's-launch:hide-forever' })
     expect(Object.keys(JSON.parse(files[`${HOME}/hidden-forever.json`] ?? '{}'))).toEqual(['s-launch'])
     expect(toasts).toContain('Linux-Dasboard: hidden for good; reappears only while it asks for you')
-    // Activity after the hiding (10 min ahead of the clock), which brings a card hidden by Hide back.
+    // Activity after the hiding (10 min ahead of the clock) does not bring it back.
     files[`${HOME}/sessions/s-launch.json`] = state('s-launch', -10)
     await clock.advance(5000)
     expect(await ui.find({ type: 'Button', key: 's-launch:more' })).toBeUndefined()
@@ -2338,25 +2334,19 @@ test(
     })
     await clock.advance(5000)
     expect(await ui.find({ type: 'Button', key: 's-launch:more' })).toBeDefined()
-    // Activity after the hiding (10 min ahead of the clock), which brings a card hidden by Hide back.
+    // Activity after the hiding (10 min ahead of the clock) does not bring it back.
     files[`${HOME}/sessions/s-launch.json`] = state('s-launch', -10)
     await clock.advance(5000)
     expect(await ui.find({ type: 'Button', key: 's-launch:more' })).toBeUndefined()
     // The band leaves it out too.
     const band = await $.ui.mount({ ...BAND, surface: 'terminal', props: BAND_PROPS })
-    expect(await band.find({ type: 'Text', text: /^Fleet: 1 waiting for you · 3 running$/ })).toBeDefined()
+    expect(await band.find({ type: 'Text', text: /^Fleet: ⏳1 ▶3$/ })).toBeDefined()
     await band.unmount()
     // Show again takes it off the list.
     await ui.press({ key: 'show-hidden' })
     await ui.press({ key: 's-launch:unhide' })
     expect(JSON.parse(files[`${HOME}/hidden-forever.json`] ?? '{}')).toEqual({})
     await ui.press({ key: 'show-hidden' })
-    // The control: activity after a plain Hide brings the card back.
-    await clock.advance(15 * 60_000)
-    await ui.press({ key: 's-launch:hide' })
-    expect(await ui.find({ type: 'Button', key: 's-launch:more' })).toBeUndefined()
-    files[`${HOME}/sessions/s-launch.json`] = state('s-launch', -20)
-    await clock.advance(5000)
     expect(await ui.find({ type: 'Button', key: 's-launch:more' })).toBeDefined()
     // A hidden-forever.json that does not parse is never written over.
     files[`${HOME}/hidden-forever.json`] = '{broken'

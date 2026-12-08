@@ -54,8 +54,9 @@ const SUBAGENT_KEEP_MS = 3 * 60 * 60_000
 const SUBAGENT_STEP_MS = 2500
 // A subagent record keeps its last this many tool calls, for the steps of an opened card.
 const SUBAGENT_STEPS = 5
-// An idle session with no activity for this long is shown as inactive, with a way to close it.
-const IDLE_OLD_MS = 2 * 60 * 60_000
+// An idle session with no activity for this long is shown as inactive (user decision 2026-12-08: an hour; a pause of
+// half an hour is no old session).
+const IDLE_OLD_MS = 60 * 60_000
 // How a session tells the person that its subagent finished or wants a decision (userConfig `subagentNotify`, or
 // FLEET_SUBAGENT_NOTIFY in its environment, which wins).
 const NOTIFY_MODES = ['off', 'toast', 'push'] as const
@@ -81,7 +82,6 @@ const expanded = atom({ plugin: 'fleet-board', key: 'expanded' } as const, [])
 const categories = atom({ plugin: 'fleet-board', key: 'categories' } as const, {})
 const sent = atom({ plugin: 'fleet-board', key: 'sent' } as const, {})
 const logs = atom({ plugin: 'fleet-board', key: 'logs' } as const, {})
-const hidden = atom({ plugin: 'fleet-board', key: 'hidden' } as const, {})
 const hiddenForever = atom({ plugin: 'fleet-board', key: 'hiddenForever' } as const, {})
 const showHidden = atom({ plugin: 'fleet-board', key: 'showHidden' } as const, false)
 // The person closed the panel in this session: it is not opened again by itself.
@@ -768,22 +768,10 @@ const look = (worker: Worker, now: number): Look => {
 // The cards in their groups (layout.ts): a card moves only when its group changes, never on activity alone.
 const inGroups = (workers: Worker[], now: number) => grouped(workers, one => look(one, now).group)
 
-// The hidden cards by session id: `temporary` (Hide) and `forever` (Hide forever). Every hidden card comes back while
-// its session asks the person something; one hidden by Hide also when it is active after the hiding.
-type HiddenSets = { temporary: Record<string, number>; forever: Record<string, number> }
-
-const isHidden = (worker: Worker, all: HiddenSets, now: number) => {
-  const isForever = all.forever[worker.id] !== undefined
-  const at = all.temporary[worker.id]
-  if ((!isForever && at === undefined) || look(worker, now).rank === 0) return false
-  if (isForever) return true
-
-  return worker.lastActivityAt === null || worker.lastActivityAt <= (at ?? 0)
-}
-
-async function readHiddenSets($: EngineInterface): Promise<HiddenSets> {
-  return { temporary: await read($, hidden), forever: await read($, hiddenForever) }
-}
+// The cards hidden for good, by session id: activity never brings one back, only a request to the person, for as long
+// as it asks, so a request in panel mode is not missed.
+const isHidden = (worker: Worker, all: Record<string, number>, now: number) =>
+  all[worker.id] !== undefined && look(worker, now).rank !== 0
 
 // What a lost session's card says: its process ended with the reboot, and how to deal with what is left.
 const lostLines = (ref: string) => [S().lostLine1, S().lostLine2(ref, jobsDir)]
@@ -817,23 +805,6 @@ const span = (ms: number) => {
   if (minutes < 48 * 60) return s.hoursMinutes(Math.floor(minutes / 60), minutes % 60)
 
   return s.days(Math.floor(minutes / 1440))
-}
-
-const summary = (workers: Worker[], now: number) => {
-  const s = S()
-  const looks = workers.map(one => look(one, now))
-  const counts: [string, number][] = [
-    [s.summaryWaiting, looks.filter(one => one.rank === 0).length],
-    [s.summaryStuck, looks.filter(one => one.isStuck).length],
-    [s.summaryFailed, workers.filter(one => one.status === 'failed').length],
-    [s.summaryRunning, looks.filter(one => one.rank === 2).length],
-    [s.summaryProcess, looks.filter(one => one.rank === 4).length],
-    [s.summaryIdle, workers.filter(one => one.status === 'idle' && idleFor(one, now) === null).length],
-    [s.summaryInactive, workers.filter(one => idleFor(one, now) !== null).length],
-  ]
-  const parts = counts.filter(([, n]) => n > 0).map(([label, n]) => `${n} ${label}`)
-
-  return parts.length > 0 ? parts.join(' · ') : s.noSessions
 }
 
 // While refreshes fail, the board keeps the last good workers and says since when they are old, and why.
@@ -1025,11 +996,10 @@ async function dropOrphanSubagents($: EngineInterface, dir: string, sessions: Se
   }
 }
 
-// hidden.json: the cards hidden until their session is active again; hidden-forever.json: those hidden for good.
-const HIDDEN_FILE = 'hidden.json'
+// The sessions hidden for good. (hidden.json, of the Hide of fleet-board 0.10 and earlier, is no longer read.)
 const FOREVER_FILE = 'hidden-forever.json'
 
-async function readHidden($: EngineInterface, dir: string, file = HIDDEN_FILE): Promise<Record<string, number>> {
+async function readHidden($: EngineInterface, dir: string, file = FOREVER_FILE): Promise<Record<string, number>> {
   try {
     const raw = (await $.fs.exists(`${dir}/${file}`)) ? JSON.parse(await $.fs.read(`${dir}/${file}`)) : {}
 
@@ -1107,16 +1077,9 @@ async function load($: EngineInterface) {
     progress.sort(
       (a, b) => Number(isProgressOver(a)) - Number(isProgressOver(b)) || (b.createdAt ?? 0) - (a.createdAt ?? 0),
     )
-    // Hidden cards are shared by the panel in every session; a session that is gone leaves the list.
-    const stored = await readHidden($, dir)
-    const ids = new Set(workers.map(one => one.id))
-    const kept = Object.fromEntries(Object.entries(stored).filter(([id]) => ids.has(id)))
-    if (Object.keys(kept).length !== Object.keys(stored).length) {
-      await $.fs.write(`${dir}/hidden.json`, JSON.stringify(kept))
-    }
-    if (JSON.stringify(kept) !== JSON.stringify(await read($, hidden))) await update($, hidden, () => kept)
-    // Hidden for good stays listed after its session is gone: the id is the session's own, never a new session's.
-    const forever = await readHidden($, dir, FOREVER_FILE)
+    // Hidden cards are shared by the panel in every session, and stay listed after their session is gone: the id is
+    // the session's own, never a new session's.
+    const forever = await readHidden($, dir)
     if (JSON.stringify(forever) !== JSON.stringify(await read($, hiddenForever))) await update($, hiddenForever, () => forever)
     next = { workers, progress, refreshedAt: now, error: null, staleSince: null }
   } catch (error) {
@@ -1837,8 +1800,8 @@ async function closeSession($: EngineInterface, worker: Worker) {
   await refresh($)
 }
 
-// Hide (until active again), Hide forever, or Show again, which takes the card off both lists.
-async function setHidden($: EngineInterface, worker: Worker, how: 'hide' | 'forever' | 'show') {
+// Hide forever, or Show again.
+async function setHidden($: EngineInterface, worker: Worker, how: 'forever' | 'show') {
   const dir = await home($)
   const now = await $.clock.now()
   // The file's new list, or null when it does not change.
@@ -1861,11 +1824,8 @@ async function setHidden($: EngineInterface, worker: Worker, how: 'hide' | 'fore
 
     return all
   }
-  const temporary = await change(HIDDEN_FILE, how === 'hide')
-  if (temporary) await update($, hidden, () => temporary)
   const forever = await change(FOREVER_FILE, how === 'forever')
   if (forever) await update($, hiddenForever, () => forever)
-  if (how === 'hide') $.ui.toast(S().toastHidden(worker.name))
   if (how === 'forever') $.ui.toast(S().toastHiddenForever(worker.name))
 }
 
@@ -2155,7 +2115,7 @@ export const register: Register = (on, options) => {
     const opened = await $.ui.open({ id: PANE, title: TITLE })
     if (opened.isPlaced && e.args.trim() !== 'text') return { text: 'Fleet panel opened.' }
     const state = await read($, board)
-    const hiddenAt = await readHiddenSets($)
+    const hiddenAt = await read($, hiddenForever)
     const now = state.refreshedAt || (await $.clock.now())
     const visible = state.workers.filter(one => !isHidden(one, hiddenAt, now))
 
@@ -2205,7 +2165,7 @@ export const register: Register = (on, options) => {
     const chosen = await read($, categories)
     const done = await read($, sent)
     const logLines = await read($, logs)
-    const hiddenAt = await readHiddenSets($)
+    const hiddenAt = await read($, hiddenForever)
     const isShowingHidden = await read($, showHidden)
     const gits = await read($, gitBoard)
     const picked = await read($, selected)
@@ -2288,12 +2248,11 @@ export const register: Register = (on, options) => {
       // label already says how long).
       const since = worker.waitingSince ?? worker.lastActivityAt ?? worker.startedAt
       const when = status.group === 'inactive' || since === null ? '' : span(now - since)
-      const isForever = hiddenAt.forever[worker.id] !== undefined
+      const isForever = hiddenAt[worker.id] !== undefined
       // A collapsed card: its header, its running subagents and, while it asks the person, the request with its
       // buttons; an opened one (⋯) shows all the rest.
       const running = worker.subagents.filter(one => one.doneAt === null && !one.needsDecision)
       const canPanelOn = worker.hasHooks && !worker.panelMode && request !== null && !['plan', 'input'].includes(request.kind)
-      const hasButtons = isOpen || canDecide || canPanelOn || isCardHidden || (reopen !== null && request?.kind === 'blocked')
 
       return (
         <Box
@@ -2311,13 +2270,12 @@ export const register: Register = (on, options) => {
               <Text>
                 <Text color={color}>[{worker.project}]</Text> <Text bold>{worker.name}</Text>
                 {counts ? <Text dimColor> {counts}</Text> : null}
-                {isCardHidden ? <Text dimColor> · {isForever ? s.hiddenForeverTag : s.hiddenTag}</Text> : null}
+                {isCardHidden ? <Text dimColor> · {s.hiddenForeverTag}</Text> : null}
               </Text>
             </Box>
             <Box gap={1}>
               <Text color={status.color}>{status.label}</Text>
               {when ? <Text dimColor>{when}</Text> : null}
-              <Button key={`${worker.id}:more`} plain label={isOpen ? s.btnMoreCollapse : '⋯'} onPress={() => toggle(worker.id)} />
             </Box>
           </Box>
           {!isOpen &&
@@ -2327,7 +2285,7 @@ export const register: Register = (on, options) => {
               </Text>
             ))}
           {isOpen && <Text dimColor>{meta}</Text>}
-          {isOpen && toClose === worker.id && canClose && (
+          {toClose === worker.id && canClose && (
             <Text color="warning">{s.closingConfirm(worker.pid, worker.id)}</Text>
           )}
           {isOpen && (
@@ -2434,7 +2392,6 @@ export const register: Register = (on, options) => {
             </Box>
           )}
 
-          {hasButtons && (
           <Box gap={1} marginTop={1} flexWrap="wrap">
             {canDecide && request?.kind === 'approval' && (
               <Button
@@ -2500,48 +2457,45 @@ export const register: Register = (on, options) => {
                 onPress={() => setPanelMode($, worker, true)}
               />
             )}
-            {isOpen && isControllable && status.isStuck && (
+            {isControllable && status.isStuck && (
               <Button key={`${worker.id}:respawn`} label={s.btnRespawn} onPress={() => control($, worker, 'respawn')} />
             )}
-            {isOpen && worker.hasHooks && (
+            {worker.hasHooks && !canPanelOn && (
               <Button
                 key={`${worker.id}:panel-toggle`}
                 label={worker.panelMode ? s.btnPanelModeOff : s.btnPanelModeOn}
                 onPress={() => setPanelMode($, worker, !worker.panelMode)}
               />
             )}
-            {isOpen && isControllable && (
+            {isControllable && (
               <Button key={`${worker.id}:log`} label={s.btnViewLog} onPress={() => showLog($, worker)} />
             )}
-            {isOpen && isControllable && (
+            {isControllable && (
               <Button key={`${worker.id}:stop`} label={s.btnStopAgent} onPress={() => control($, worker, 'stop')} />
             )}
-            {isOpen && canClose && toClose !== worker.id && (
+            {canClose && toClose !== worker.id && (
               <Button key={`${worker.id}:close`} label={s.btnCloseSession} onPress={() => update($, closing, () => worker.id)} />
             )}
-            {isOpen && canClose && toClose === worker.id && (
+            {canClose && toClose === worker.id && (
               <Button key={`${worker.id}:close-yes`} label={s.btnCloseYes} onPress={() => closeSession($, worker)} />
             )}
-            {isOpen && canClose && toClose === worker.id && (
+            {canClose && toClose === worker.id && (
               <Button key={`${worker.id}:close-no`} label={s.btnCloseNo} onPress={() => update($, closing, () => null)} />
             )}
-            {reopen && (isOpen || request?.kind === 'blocked') && (
+            {reopen && (
               <Button key={`${worker.id}:copy`} label={s.btnCopyCmd} onPress={press => copyReopen($, worker, reopen, press.surface)} />
             )}
-            {reopen && e.surface === 'terminal' && (isOpen || request?.kind === 'blocked') && (
+            {reopen && e.surface === 'terminal' && (
               <Button key={`${worker.id}:open`} label={s.btnOpenWindow} onPress={() => openReopen($, worker, reopen)} />
             )}
             {isCardHidden && (
               <Button key={`${worker.id}:unhide`} label={s.btnUnhide} onPress={() => setHidden($, worker, 'show')} />
             )}
-            {isOpen && !isCardHidden && status.rank !== 0 && (
-              <Button key={`${worker.id}:hide`} label={s.btnHide} onPress={() => setHidden($, worker, 'hide')} />
-            )}
-            {isOpen && !isForever && status.rank !== 0 && (
+            {!isForever && status.rank !== 0 && (
               <Button key={`${worker.id}:hide-forever`} label={s.btnHideForever} onPress={() => setHidden($, worker, 'forever')} />
             )}
+            <Button key={`${worker.id}:more`} label={isOpen ? s.btnDetailsLess : s.btnDetails} onPress={() => toggle(worker.id)} />
           </Box>
-          )}
         </Box>
       )
     }
@@ -2611,7 +2565,7 @@ export const register: Register = (on, options) => {
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const state = await read($, board)
-    const hiddenAt = await readHiddenSets($)
+    const hiddenAt = await read($, hiddenForever)
     const now = state.refreshedAt || (await $.clock.now())
     const workers = state.workers.filter(one => !isHidden(one, hiddenAt, now))
     if (!isDockSeen && e.surface !== 'terminal' && e.viewport?.isFullscreen === true) {
@@ -2631,7 +2585,7 @@ export const register: Register = (on, options) => {
     return (
       <Box gap={1}>
         <Text color={isLoud ? 'warning' : undefined} dimColor={!isLoud}>
-          Fleet: {summary(workers, now)}
+          Fleet: {totalsLine(inGroups(workers, now))}
           {subagentBand(workers)}
           {runs}
           {collisionBand(gits.count)}
