@@ -469,7 +469,14 @@ found and how many are shown, every source searched with its session count or "n
 when something could not be read, "Incomplete:" with the unreadable files or databases and the malformed records
 skipped, so a missing source is not mistaken for no match. --memory adds docs/agent-memory: notes as note:NAME (role:
 their Status, time: Updated) and handoffs in sessions/ as handoff:NAME (Date line or file name); show note:NAME or
-handoff:NAME prints the file as it is, without --memory. README.md and CONTRACT.md are not searched. handoffs reads only
+handoff:NAME prints the file as it is, without --memory. README.md and CONTRACT.md are not searched. stats
+[--since YYYY-MM-DD] [--until YYYY-MM-DD] (days in local time, both inclusive) reads Claude Code only (another --client
+is refused) and prints a Markdown table of tokens per who and model: who is main for the session itself, else the
+subagent's agentType from <session>/subagents/agent-*.meta.json (subagent without one); columns replies, input
+(without the cached part), cache read, cache write, output and share, every kind counted alike, so cache reads, which
+cost far less, dominate the share. A reply is written once per content block with one message id and counts once;
+<synthetic> replies (limits, errors) are skipped; Codex and OpenCode record usage in other forms and are not counted.
+handoffs reads only
 the dated handoffs (sessions/YYYY-MM-DD-*.md, never native histories) and prints each one's file, date, branch and
 commit, title, Goal, the items of Open, Unverified, Done and Decisions (None. is left out) and Next step; --topic REGEX
 (case-insensitive, NFC) keeps those whose file name, title or Goal match, and the last line counts them. issues
