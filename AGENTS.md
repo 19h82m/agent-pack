@@ -114,7 +114,7 @@ Before changing a file that matches a note's paths, read that note. Candidate no
 
 - docs/agent-memory/codex-claude-import.md (approved): Codex import from Claude. Paths: `.codex/**`.
 - docs/agent-memory/native-history-boundary.md (approved): Native history boundary. Paths: `scripts/sessions.py`.
-- docs/agent-memory/orchestration-boundaries.md (approved): Orchestration boundaries. Paths: `config/commands/ap-parallel.md`, `config/commands/ap-parallel/**`, `scripts/queue_state.py`, `scripts/cross_check.py`, `plugins/fleet-board/hooks/register.tsx`.
+- docs/agent-memory/orchestration-boundaries.md (approved): Orchestration boundaries. Paths: `config/commands/ap-parallel.md`, `config/commands/ap-parallel/**`, `scripts/queue_state.py`, `scripts/cross_check*.py`, `plugins/fleet-board/hooks/register.tsx`.
 - docs/agent-memory/pack-file-ownership.md (approved): Pack file ownership. Paths: `scripts/bootstrap.py`.
 - docs/agent-memory/session-handoffs.md (approved): Session handoffs. Paths: `config/commands/ap-handoff.md`.
 

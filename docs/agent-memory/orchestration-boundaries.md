@@ -4,11 +4,12 @@ Status: approved
 Created: 2026-12-06
 Updated: 2026-12-08
 Source: User decision 2026-12-06 on items 7-9 of the external analyses triage (sessions/2026-12-06-external-analyses.md); docs/cross-check.md (first role, issue 5); user decision 2026-12-08 on the cross-check pair (any two agents, default Antigravity + Codex, the session checks every task; branch feat/cross-check-any-pair)
-Paths: `config/commands/ap-parallel.md`, `config/commands/ap-parallel/**`, `scripts/queue_state.py`, `scripts/cross_check.py`, `plugins/fleet-board/hooks/register.tsx`
+Paths: `config/commands/ap-parallel.md`, `config/commands/ap-parallel/**`, `scripts/queue_state.py`, `scripts/cross_check*.py`, `plugins/fleet-board/hooks/register.tsx`
 
 ## Validation
 
 - 2026-12-08: User replaced the "first role stays Claude Code" decision (see Decisions): `cross_check.py` sides, default Antigravity + Codex, the session's final step checks every task (#104). `cross_check.py` (about 1750 lines) was changed substantially without a split, to keep that diff reviewable; the split is proposed to the user as its own change.
+- 2026-12-08: Split `scripts/cross_check.py` (1910 lines) into seven modules on branch refactor/split-cross-check, behaviour unchanged (every top-level definition compared by `ast.dump`; user decision 2026-12-08): `cross_check_common`, `_config`, `_status`, `_worktree`, `_prompts`, `_launch`, `_runner`; `cross_check.py` stays the entry point (559 lines). Paths now `scripts/cross_check*.py`. The decisions still hold.
 - 2026-12-07: Checked the #40 split: the normal and high review steps moved to `ap-parallel/review.md` and the queue state paragraph to `ap-parallel/queue.md`, word for word; this follows "split big files when touched", judgment stays in the command text and the decisions still hold.
 - 2026-12-06: User accepted the three proposals below after the 0.99.0 release; checked against main @ b646a2c (ap-parallel.md 14.8 KB plus ap-parallel/queue.md 26 KB, register.tsx 2384 lines, cross_check.py 1494 lines).
 - 2026-12-07: Checked after the review tiers of /ap-parallel and its queue mode, cross-check session reuse and `check --review`: judgment (tiers, routing) stays in the command text, deterministic checks in `scripts/cross_check.py`; no runtime added and the first role unchanged. cross_check.py grew to 1708 lines without a split; the decisions still hold.
