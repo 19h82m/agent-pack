@@ -686,11 +686,11 @@ def main():
     if args.command == "list":
         for s in sessions:
             users = sum(role == "user" for _, role, _ in s.messages)
-            print(f"{when(s.start)}  {s.client:<8}  {s.id[:12]:<12}  {users:>3} turns  {one_line(s.title, 70)}")
+            print(f"{when(s.start)}  {s.client:<11}  {s.id[:12]:<12}  {users:>3} turns  {one_line(s.title, 70)}")
     elif args.command == "show":
         found = resolve(sessions, args.id)
         if isinstance(found, list):
-            choices = "".join(f"\n  {s.client:<8}  {s.id}  {one_line(s.title, 60)}" for s in found)
+            choices = "".join(f"\n  {s.client:<11}  {s.id}  {one_line(s.title, 60)}" for s in found)
             parser.exit(1, f"sessions: {len(found)} sessions match {args.id!r}{choices}\n")
         show(found, args.tools)
     else:
@@ -710,7 +710,7 @@ def main():
         hits.sort(key=lambda hit: hit[0])
         shown = hits[-args.limit:] if args.limit else hits
         for time, s, role, snippet in shown:
-            print(f"{when(time)}  {s.client:<8}  {s.id if ':' in s.id else s.id[:12]:<12}  {role:<9}  {snippet}")
+            print(f"{when(time)}  {s.client:<11}  {s.id if ':' in s.id else s.id[:12]:<12}  {role:<9}  {snippet}")
         print(search_summary(hits, shown, args.limit))
     return 0
 
