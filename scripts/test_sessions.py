@@ -325,6 +325,30 @@ class SessionTests(unittest.TestCase):
         self.assertIn("# Deploy\n\nStatus: candidate\nUpdated: 2026-10-20\n\n## Open", shown)
         self.assertIn("Следваща стъпка", self.run_tool("show", "handoff:2026-11"))
 
+    def test_resume_prints_the_resume_text_of_the_newest_or_named_handoff(self):
+        folder = self.project / "docs/agent-memory/sessions"
+        folder.mkdir(parents=True)
+        def handoff(name, resume, mtime):
+            path = folder / name
+            path.write_text(f"# T\n\n## Next step\n\nGo.\n\n## Resume\n\n{resume}\n\n## Suggested memory notes\n\nNone.\n")
+            os.utime(path, (mtime, mtime))
+        handoff("2026-11-02-fix-3.md", "Project x. Read the third.\nThen ask me.", 300)
+        handoff("2026-11-02-fix.md", "Project x. Read the first.", 100)  # sorts last by name, but is older
+        handoff("2026-11-01-old.md", "Old one.", 900)
+        self.assertEqual(self.run_tool("resume"), "Project x. Read the third.\nThen ask me.\n")
+        self.assertEqual(self.run_tool("resume", "2026-11-01-old.md"), "Old one.\n")
+        self.assertEqual(self.run_tool("resume", str(folder / "2026-11-02-fix.md")), "Project x. Read the first.\n")
+        (folder / "2026-11-03-none.md").write_text("# T\n\n## Next step\n\nGo.\n")
+        self.run_tool("resume", code=1)
+
+    def test_the_handoff_command_ends_with_the_printed_resume_text(self):
+        # The user pastes it after /clear; an agent that retypes or forgets it loses the next session's start.
+        command = (SCRIPT.parent.parent / "config/commands/ap-handoff.md").read_text(encoding="utf-8")
+        step = re.search(r"^9\. (.*)$", command, re.M).group(1)
+        self.assertIn("python3 -B scripts/sessions.py resume", step)
+        self.assertIn("nothing after it", step)
+        self.assertIn("scripts/tidy.py", step)
+
     def test_handoffs_lists_items_and_matches_topic_by_name_title_or_goal(self):
         folder = self.project / "docs/agent-memory/sessions"
         folder.mkdir(parents=True)
