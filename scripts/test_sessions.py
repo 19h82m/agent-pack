@@ -120,6 +120,38 @@ class SessionTests(unittest.TestCase):
         self.assertNotIn("ses_gggg7777", threads)
         self.assertEqual(self.snapshot(), before)
 
+    def test_stats_sums_claude_tokens_by_main_session_and_subagent_type(self):
+        folder = self.claude / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(self.project))
+        cwd = str(self.project)
+        def reply(msg_id, model, day, i, read, write, out, **extra):
+            return {"type": "assistant", "cwd": cwd, "timestamp": f"2026-11-{day}T10:00:00Z", **extra,
+                    "message": {"id": msg_id, "model": model, "content": [], "usage": {
+                        "input_tokens": i, "cache_read_input_tokens": read, "cache_creation_input_tokens": write,
+                        "output_tokens": out}}}
+        first = reply("msg_1", "claude-opus-5-5", "01", 10, 100, 20, 5)
+        jsonl(folder / "s1.jsonl", [first, first, reply("msg_2", "claude-opus-5-5", "03", 1, 1, 1, 1),
+                                    reply("msg_s", "<synthetic>", "03", 0, 0, 0, 0)])
+        jsonl(folder / "s1/subagents/agent-x.jsonl", [reply("msg_3", "claude-haiku-5-5", "01", 2, 30, 4, 6, isSidechain=True)])
+        (folder / "s1/subagents/agent-x.meta.json").write_text('{"agentType": "ap-explorer"}')
+        jsonl(folder / "s1/subagents/agent-y.jsonl", [reply("msg_4", "claude-sonnet-5-5", "02", 0, 10, 0, 0, isSidechain=True)])
+        jsonl(folder / "s2.jsonl", [{**reply("msg_5", "claude-opus-5-5", "01", 9, 9, 9, 9), "cwd": cwd + "-other"}])
+        before = self.snapshot()
+        rows = [[cell.strip() for cell in line.strip("|").split("|")]
+                for line in self.run_tool("stats").splitlines() if line.startswith("| ") and "---" not in line]
+        self.assertEqual(rows[0], ["who", "model", "replies", "input", "cache read", "cache write", "output", "share"])
+        self.assertEqual(rows[1:], [
+            ["main", "claude-opus-5-5", "2", "11", "101", "21", "6", "72.8 %"],
+            ["ap-explorer", "claude-haiku-5-5", "1", "2", "30", "4", "6", "22.0 %"],
+            ["subagent", "claude-sonnet-5-5", "1", "0", "10", "0", "0", "5.2 %"],
+            ["total", "", "4", "13", "141", "25", "12", "100.0 %"]])
+        since = self.run_tool("stats", "--since", "2026-11-02", "--until", "2026-11-02")
+        self.assertIn("| subagent | claude-sonnet-5-5 | 1 |", since)
+        self.assertNotIn("claude-opus-5-5", since)
+        self.assertIn("no Claude Code replies with usage", self.run_tool("stats", "--since", "2027-01-01"))
+        self.run_tool("--client", "codex", "stats", code=2)
+        self.run_tool("stats", "--since", "11/02", code=2)
+        self.assertEqual(self.snapshot(), before)
+
     def test_show_prints_claude_questions_and_answers(self):
         cwd = str(self.project)
         def row(kind, second, content, **extra):

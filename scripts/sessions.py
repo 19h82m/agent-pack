@@ -117,13 +117,17 @@ def in_project(cwd, root):
     return isinstance(cwd, str) and any(cwd == form or cwd.startswith(form + "/") for form in root_forms(root))
 
 
-def claude_sessions(root):
+def claude_folders(root):
+    """Claude Code's history folders of the root and of its worktrees (named with a "-" suffix)."""
     home = claude_projects_dir()
     if not home.is_dir():
         STATUS["searched"]["claude"] = "no history folder"
-    folders = sorted({p for slug in map(project_slug, map(Path, root_forms(root))) for p in home.glob(slug + "*")
-                      if p.is_dir() and (p.name == slug or p.name.startswith(slug + "-"))})
-    for path in sorted(f for folder in folders for f in folder.glob("*.jsonl")):
+    return sorted({p for slug in map(project_slug, map(Path, root_forms(root))) for p in home.glob(slug + "*")
+                   if p.is_dir() and (p.name == slug or p.name.startswith(slug + "-"))})
+
+
+def claude_sessions(root):
+    for path in sorted(f for folder in claude_folders(root) for f in folder.glob("*.jsonl")):
         session = Session("claude", path.stem, path)
         matched = False
         asked = set()  # ids of AskUserQuestion calls, the only tool whose input and result are kept
@@ -153,6 +157,61 @@ def claude_sessions(root):
                         session.messages.append((time, "user", text))
         if matched and session.messages:
             yield session
+
+
+USAGE_KINDS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens")
+
+
+def claude_usage(root, since=None, until=None):
+    """Token usage of Claude Code replies in this project, {(who, model): [replies, input, cache read, cache write,
+    output]}. who is "main" for the session itself, else the subagent's agentType from its .meta.json ("subagent"
+    without one). A reply is written once per content block with the same message id, so each id counts once."""
+    seen, totals = set(), {}
+    for folder in claude_folders(root):
+        for path in [*sorted(folder.glob("*.jsonl")), *sorted(folder.glob("*/subagents/*.jsonl"))]:
+            who = "main"
+            if path.parent.name == "subagents":
+                try:
+                    who = json.loads(path.with_name(path.stem + ".meta.json").read_text(encoding="utf-8"))["agentType"]
+                except (OSError, ValueError, KeyError, TypeError):
+                    who = "subagent"
+            rows = list(records(path))
+            if not any(in_project(r.get("cwd"), root) for r in rows):
+                continue
+            for r in rows:
+                message = r.get("message") if r.get("type") == "assistant" else None
+                usage, model = (message or {}).get("usage"), (message or {}).get("model")
+                if not isinstance(usage, dict) or not isinstance(model, str) or model.startswith("<"):
+                    continue  # <synthetic>: Claude Code's own replies (limits, errors) used no tokens
+                try:
+                    day = datetime.fromisoformat(r.get("timestamp")).astimezone().date().isoformat()
+                except (TypeError, ValueError):
+                    continue
+                if (since and day < since) or (until and day > until) or message.get("id") in seen:
+                    continue
+                if message.get("id"):
+                    seen.add(message["id"])
+                row = totals.setdefault((str(who), model), [0] * (1 + len(USAGE_KINDS)))
+                row[0] += 1
+                for i, kind in enumerate(USAGE_KINDS, 1):
+                    value = usage.get(kind)
+                    row[i] += value if isinstance(value, int) else 0
+    return totals
+
+
+def print_stats(totals, since, until):
+    if not totals:
+        span = f" from {since or 'the start'} to {until or 'today'}" if since or until else ""
+        print(f"no Claude Code replies with usage in this project{span}")
+        return
+    grand = sum(sum(row[1:]) for row in totals.values())
+    print("| who | model | replies | input | cache read | cache write | output | share |")
+    print("|---|---|---:|---:|---:|---:|---:|---:|")
+    order = sorted(totals.items(), key=lambda item: (item[0][0] != "main", item[0][0], item[0][1]))
+    total = [sum(column) for column in zip(*totals.values(), strict=True)]
+    for (who, model), row in [*order, (("total", ""), total)]:
+        share = 100 * sum(row[1:]) / grand if grand else 0
+        print(f"| {who} | {model} | " + " | ".join(f"{n:,}" for n in row) + f" | {share:.1f} % |")
 
 
 def codex_sessions(root, all_threads=False):
@@ -520,6 +579,9 @@ def main():
     issues_parser = commands.add_parser("issues", help="the open issues of the project's GitHub or GitLab tracker")
     issues_parser.add_argument("--closed-since", metavar="YYYY-MM-DD",
                                help="instead, the issues closed on or after this date")
+    stats_parser = commands.add_parser("stats", help="Claude Code tokens per model, main session and subagent type")
+    stats_parser.add_argument("--since", metavar="YYYY-MM-DD", help="first day to count (local time)")
+    stats_parser.add_argument("--until", metavar="YYYY-MM-DD", help="last day to count (local time)")
     parser.add_argument("--memory", action="store_true",
                         help="also list and search docs/agent-memory notes (note:NAME) and handoffs (handoff:NAME)")
     args = parser.parse_args()
@@ -536,6 +598,14 @@ def main():
         if args.closed_since and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", args.closed_since):
             parser.error("--closed-since must be YYYY-MM-DD")
         return print_issues(args.root.absolute(), args.closed_since, args.raw)
+    if args.command == "stats":
+        if args.client not in ("all", "claude"):
+            parser.error("stats reads Claude Code only")
+        for value in (args.since, args.until):
+            if value and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+                parser.error("--since and --until must be YYYY-MM-DD")
+        print_stats(claude_usage(args.root.absolute(), args.since, args.until), args.since, args.until)
+        return 0
     memory = args.memory or (args.command == "show" and args.id.startswith(("note:", "handoff:")))
     sessions = load(args.root.absolute(), args.client, args.all_threads, memory)
     if not args.raw:
