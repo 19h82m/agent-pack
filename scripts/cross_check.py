@@ -171,6 +171,7 @@ from cross_check_worktree import (  # noqa: F401 - re-exported for `import cross
     unlocked_remove_worktree,
     worktree_lock,
 )
+from redact import redact
 from sync_backups import atomic_bytes
 
 # Commands
@@ -396,7 +397,7 @@ def review(repo, config, brief, output, ref=None, with_changes=False, now=None):
             atomic_bytes(output, (f"<!-- review by {entry}, model {model}, effort "
                                   f"{section.get('effort') or 'default'}, commit {sha}"
                                   f"{', with uncommitted changes' if with_changes else ''} -->\n\n"
-                                  + answer.strip() + '\n').encode(), 0o644)
+                                  + redact(answer.strip()) + '\n').encode(), 0o644)
             return {'agent': entry, 'answered': True, 'tried': tried, 'usage': used}
         raise RunError(f"no agent of step {config.get('step')} answered: " + ('; '.join(tried) or 'none is named'))
     finally:
