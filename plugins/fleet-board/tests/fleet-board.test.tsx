@@ -2247,7 +2247,7 @@ test('a running cross-check run whose pid_started no longer matches /proc/PID/st
 
 test(
   'groups in a fixed order, a stable order inside them, Hide forever, and project colours from the map or the name',
-  { options: { projectColors: 'TSH=orange, alpha=red' } },
+  { options: { projectColors: 'SHOP=orange, alpha=red' } },
   async ($, on) => {
     const session = (sessionId: string, name: string, cwd: string, minutes: number, status = 'busy') => ({
       kind: 'interactive',
@@ -2259,7 +2259,7 @@ test(
     })
     const agents = [
       session('s-new', 'newer', '/work/beta', 20),
-      session('s-old', 'older', '/work/TSH', 50),
+      session('s-old', 'older', '/work/SHOP', 50),
       session('s-alpha', 'alpha-1', '/work/alpha', 30),
       session('s-launch', 'Linux-Dasboard', '/work/home', 90, 'idle'),
     ]
