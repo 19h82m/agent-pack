@@ -180,6 +180,41 @@ def session_id(cli, stdout):
     return found if isinstance(found, str) and found else None
 
 
+def reported_model(result):
+    """The model a run really used, where its client says so, else None: Claude Code's JSON result names each model in
+    modelUsage, agy's init event its model, and Codex writes turn_context events with the model to the rollout file of
+    its thread under $CODEX_HOME/sessions (default ~/.codex); OpenCode's events name none
+    (scripts/fixtures/client-output/*-session.json)."""
+    cli, out = result.argv[0], result.stdout
+    if cli == 'claude':
+        found = (claude_result(out) or {}).get('modelUsage')
+        return ', '.join(sorted(found)) if isinstance(found, dict) and found else None
+    if cli == 'agy':
+        found = next((event.get('init') for event in map(json_event, out.splitlines()) if event.get('event') == 'init'),
+                     None)
+        model = found.get('model') if isinstance(found, dict) else None
+        return model if isinstance(model, str) and model else None
+    if cli == 'codex' and (thread := session_id('codex', out)) and re.fullmatch(r'[\w-]+', thread):
+        home = Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex')
+        model = None
+        for path in sorted((home / 'sessions').glob(f'*/*/*/rollout-*-{thread}.jsonl'))[-1:]:
+            with contextlib.suppress(OSError):
+                for event in map(json_event, path.read_text(encoding='utf-8', errors='replace').splitlines()):
+                    payload = event.get('payload')
+                    if event.get('type') == 'turn_context' and isinstance(payload, dict) and payload.get('model'):
+                        model = str(payload['model'])
+        return model
+    return None
+
+
+def model_mismatch(requested, reported):
+    """A warning when the reported model does not name the requested one (an alias such as opus names part of it), else
+    None; nothing to compare without a report or with OpenCode's auto-free."""
+    if not reported or not requested or requested == AUTO_FREE or requested.lower() in reported.lower():
+        return None
+    return f'reported model {reported}, not {requested}'
+
+
 def session_lost(result):
     """Whether a run that continued a session failed because the client no longer has it: from stderr and the client's
     own error events or result, never from the agent's work in the stream (a file it read may quote these words)."""

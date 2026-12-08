@@ -115,6 +115,9 @@ def launch(repo, config, agent, worktree, text, log, on_start=None, session=None
         answer = (output.read_text() if agent == 'codex' and output.is_file() else
                   str(ar.antigravity_result(result.stdout).get('response') or '') if agent == 'antigravity' else
                   ar.opencode_text(result.stdout) if agent == 'opencode' else claude_answer(result.stdout))
+        if used is not None:
+            # The model the run really used where the client says so; with auto-free, the free model that ran.
+            used['model'] = result.model or ar.reported_model(result)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
     after = tree_state(worktree) if before is not None else None
