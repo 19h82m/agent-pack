@@ -20,11 +20,14 @@
   "fallback_on": ["limit", "not_ready", "auth", "model", "timeout"],
   "steps": {
     "cross-check.second": {
-      "agent": "codex",
-      "fallbacks": ["antigravity", "opencode"]
+      "sides": [
+        {"agent": "antigravity", "fallbacks": ["opencode", "claude"]},
+        {"agent": "codex", "fallbacks": ["opencode", "claude"]}
+      ]
     },
     "parallel.review": {
-      "inherit": "cross-check.second"
+      "agent": "codex",
+      "fallbacks": ["antigravity", "opencode"]
     },
     "queue.held-review": {
       "inherit": "cross-check.second"
