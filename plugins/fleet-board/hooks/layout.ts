@@ -77,7 +77,7 @@ const hash = (value: string) => {
   return h
 }
 
-// `TSH=orange, myapp=#5f87ff` (commas or semicolons between entries): project names in lower case to colours. A
+// `SHOP=orange, myapp=#5f87ff` (commas or semicolons between entries): project names in lower case to colours. A
 // malformed entry is left out.
 export const parseColors = (raw: string): Record<string, string> => {
   const map: Record<string, string> = {}

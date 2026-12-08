@@ -14,7 +14,7 @@
     "projectColors": {
       "type": "string",
       "title": "Project colours",
-      "description": "Card border colour per project, as PROJECT=COLOUR pairs separated by commas, e.g. TSH=orange, myapp=#5f87ff. A colour is a theme key (merged, ide, …), a hex colour or a name (orange, purple, pink, brown and teal become hex). Other projects get a colour from a hash of their name. FLEET_PROJECT_COLORS in the environment, same format, wins per project.",
+      "description": "Card border colour per project, as PROJECT=COLOUR pairs separated by commas, e.g. SHOP=orange, myapp=#5f87ff. A colour is a theme key (merged, ide, …), a hex colour or a name (orange, purple, pink, brown and teal become hex). Other projects get a colour from a hash of their name. FLEET_PROJECT_COLORS in the environment, same format, wins per project.",
       "default": ""
     },
     "lang": {
