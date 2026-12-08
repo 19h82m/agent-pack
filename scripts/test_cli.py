@@ -2,6 +2,9 @@
 import contextlib
 import io
 import json
+import os
+import shutil
+import sys
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -60,6 +63,37 @@ class CliTests(unittest.TestCase):
         with patch.object(tidy, 'main', return_value=0) as run:
             self.assertEqual(cli.main(['tidy', '--dry-run']), 0)
         self.assertEqual(run.call_args.args[0], ['--dry-run'])
+
+    @unittest.skipUnless(shutil.which('uv'), 'uv builds the wheel that uvx installs')
+    def test_the_built_wheel_inits_a_project_and_doctor_knows_its_config(self):
+        """`uvx --from git+… agent-pack` runs from a wheel, not a checkout: the wheel must carry the pack's files."""
+        import subprocess
+        import tempfile
+        import zipfile
+        repo = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            tracked = subprocess.run(['git', 'ls-files', '-z'], cwd=repo, capture_output=True, check=True).stdout
+            for rel in filter(None, tracked.decode().split('\0')):
+                source, copy = repo / rel, tmp / 'src' / rel
+                if source.is_file() and not source.is_symlink():
+                    copy.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(source, copy)
+            build = subprocess.run(['uv', 'build', '--wheel', '--out-dir', str(tmp / 'dist'), str(tmp / 'src')],
+                                   capture_output=True, text=True)
+            self.assertEqual(build.returncode, 0, build.stderr[-2000:])
+            with zipfile.ZipFile(next((tmp / 'dist').glob('*.whl'))) as wheel:
+                wheel.extractall(tmp / 'site')
+            env = {**os.environ, 'HOME': str(tmp / 'home')}
+            cli_py = str(tmp / 'site/cli.py')
+            init = subprocess.run([sys.executable, '-B', cli_py, 'init', str(tmp / 'project')],
+                                  capture_output=True, text=True, env=env)
+            self.assertEqual(init.returncode, 0, init.stdout[-1500:] + init.stderr[-1500:])
+            self.assertTrue((tmp / 'project/config/agent-pack.json').is_file())
+            doctor = subprocess.run([sys.executable, '-B', cli_py, 'doctor', '--root', str(tmp / 'project')],
+                                    capture_output=True, text=True, env=env)
+            self.assertNotIn('unknown key', doctor.stdout + doctor.stderr)
+            self.assertIn('OK', doctor.stdout)
 
     def test_every_module_the_cli_imports_is_installed(self):
         # uvx installs only pyproject's py-modules; a command whose module is missing there fails on import.
