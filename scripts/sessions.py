@@ -291,10 +291,24 @@ def opencode_sessions(root, all_threads=False):
 AGY_NO_REPLIES = "Agent replies are not available: Antigravity stores them in an undocumented binary format."
 
 
+def agy_id(stamp):
+    """agy- and the prompt's millisecond timestamp in base 36: unique per prompt and short enough for list's id column."""
+    if not isinstance(stamp, int) or stamp < 0:
+        return None
+    digits = ""
+    while True:
+        stamp, rest = divmod(stamp, 36)
+        digits = "0123456789abcdefghijklmnopqrstuvwxyz"[rest] + digits
+        if not stamp:
+            return "agy-" + digits
+
+
 def antigravity_sessions(root):
     """Antigravity CLI conversations of this project from its plain JSON files: the prompts in history.jsonl and the
-    titles in cache/conversation_metadata.json. Replies live in protobuf blobs and are not read. Prompts without a
-    conversationId (older lines) and internal conversations are left out."""
+    titles in cache/conversation_metadata.json. Replies live in protobuf blobs and are not read. Antigravity writes the
+    first prompt of a conversation without a conversationId: it joins the one conversation whose Preview (the prompt,
+    sometimes only its first line) begins it; any other prompt without one is a session of its own (agy_id),
+    except slash commands. Internal conversations are left out."""
     home = Path.home() / ".gemini/antigravity-cli"
     if not home.is_dir():
         STATUS["searched"]["antigravity"] = "no history folder"
@@ -308,9 +322,18 @@ def antigravity_sessions(root):
             STATUS["unreadable"].append(str(meta))
             print(f"sessions: skipped {meta}: {error}", file=sys.stderr)
     conversations = conversations if isinstance(conversations, dict) else {}
+    def preview(info):
+        summary = info.get("summary") if isinstance(info, dict) and isinstance(info.get("summary"), dict) else {}
+        return " ".join(summary["Preview"].split()) if isinstance(summary.get("Preview"), str) else ""
+    previews = {cid: preview(info) for cid, info in conversations.items() if preview(info)}
     found = {}
     for r in records(path) if path.is_file() else []:
-        cid, info = r.get("conversationId"), conversations.get(r.get("conversationId"))
+        cid = r.get("conversationId")
+        if cid is None and typed(r.get("display")) and r.get("type") != "slash_command":
+            text = " ".join(r["display"].split())
+            matches = [c for c, start in previews.items() if text.startswith(start)]
+            cid = matches[0] if len(matches) == 1 else agy_id(r.get("timestamp"))
+        info = conversations.get(cid)
         info = info if isinstance(info, dict) else {}
         if not isinstance(cid, str) or not in_project(r.get("workspace"), root) or info.get("is_internal"):
             continue

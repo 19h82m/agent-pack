@@ -478,8 +478,10 @@ sessions come from session_v2 and session_message, ordered by message sequence; 
 is reported as unreadable. Antigravity CLI sessions come from two plain JSON files under ~/.gemini/antigravity-cli/
 (HOME selects another folder): history.jsonl gives the user's prompts (display, timestamp, workspace, conversationId),
 one session per conversationId, and cache/conversation_metadata.json the title (summary.Title; without one, the first
-prompt) and is_internal, whose conversations are left out; prompt lines without a conversationId (an older format)
-are left out too. Agent replies are not available: Antigravity stores them in an undocumented binary format (protobuf
+prompt) and is_internal, whose conversations are left out. Antigravity writes the first prompt of a conversation
+without a conversationId: it joins the one conversation whose summary.Preview (the prompt, sometimes only its first
+line) begins it; any other such prompt is a session of its own, agy- and its millisecond timestamp in base 36, and a
+slash command without one is left out. Agent replies are not available: Antigravity stores them in an undocumented binary format (protobuf
 in conversations/*.db), which the reader does not open; show says so in one line. --client all (the default) reads all
 four clients; --client claude, codex, opencode or antigravity reads one. It keeps sessions whose cwd is the project root or below it, with the root spelled as given
 or with symlinks resolved (macOS temp paths read /var but resolve to /private/var; --root selects another project) and
