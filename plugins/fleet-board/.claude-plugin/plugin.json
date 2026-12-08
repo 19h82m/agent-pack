@@ -1,6 +1,6 @@
 {
   "name": "fleet-board",
-  "version": "0.11.0",
+  "version": "0.11.1",
   "description": "Fleet panel: every Claude Code session, Codex and Antigravity run on this machine, what waits for you and why, branch and PR per card, collisions between worktrees, progress of /ap-parallel and /ap-one-by-one runs, and panel decisions for sessions in panel mode",
   "types": "./types/index.d.ts",
   "userConfig": {

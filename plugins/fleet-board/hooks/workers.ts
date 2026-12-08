@@ -14,7 +14,7 @@ const SUBAGENT_KEEP_MS = 3 * 60 * 60_000
 // A subagent record keeps its last this many tool calls, for the steps of an opened card.
 export const SUBAGENT_STEPS = 5
 
-export const AGENT: Record<string, string> = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity', agy: 'Antigravity' }
+export const AGENT: Record<string, string> = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity', agy: 'Antigravity', opencode: 'OpenCode' }
 
 // Claude Code's record of a live session, ~/.claude/sessions/PID.json (Claude Code 2.1.221 and later; not a
 // documented format). Seen on 2.1.330 and 2.1.333: pid, sessionId, cwd, startedAt, procStart (field 22 of
