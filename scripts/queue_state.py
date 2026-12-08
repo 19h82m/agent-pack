@@ -121,6 +121,42 @@ def write_queue(path: Path, data: dict) -> None:
     os.replace(tmp, path)
 
 
+def check_dependency_graph(tasks: list[dict]) -> None:
+    """Refuse task lists whose `needs` can never be met: next-runnable would list nothing and say nothing."""
+    ids = set()
+    for task in tasks:
+        if task['id'] in ids:
+            raise ValueError(f"duplicate task id {task['id']}")
+        ids.add(task['id'])
+    needs = {t['id']: t['needs'] for t in tasks}
+    for task in tasks:
+        for dep in task['needs']:
+            if dep == task['id']:
+                raise ValueError(f"{dep} needs itself")
+            if dep not in ids:
+                raise ValueError(f"{task['id']} needs unknown task {dep}")
+    done: set[str] = set()
+    for start in needs:
+        path, stack = [], [(start, iter(needs[start]))]
+        on_path = {start}
+        path.append(start)
+        while stack:
+            node, deps = stack[-1]
+            dep = next(deps, None)
+            if dep is None:
+                stack.pop()
+                path.pop()
+                on_path.discard(node)
+                done.add(node)
+            elif dep in on_path:
+                cycle = path[path.index(dep):] + [dep]
+                raise ValueError(f"dependency cycle: {' -> '.join(cycle)}")
+            elif dep not in done:
+                stack.append((dep, iter(needs[dep])))
+                path.append(dep)
+                on_path.add(dep)
+
+
 def init_queue(path: Path, tasks: list[dict], max_lines: int = 6, max_task_starts: int = MAX_TASK_STARTS,
                max_fixup_rounds: int = MAX_FIXUP_ROUNDS) -> dict:
     normalized = []
@@ -139,6 +175,7 @@ def init_queue(path: Path, tasks: list[dict], max_lines: int = 6, max_task_start
             # The acceptance criteria settled before the approval, for the brief and for a later session.
             'done_when': str(raw.get('done_when', '')),
         })
+    check_dependency_graph(normalized)
     # A line is one branch: a task after a held one carries its unpushed commit, so it cannot be done on its own.
     for line in {t['line'] for t in normalized if t['line']}:
         if len({t['held'] for t in normalized if t['line'] == line}) > 1:
