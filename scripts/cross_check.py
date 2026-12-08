@@ -81,6 +81,8 @@ WHEN = {'limit': 'hits its usage limit', 'not_ready': 'cannot run', 'auth': 'is 
 DEFAULT_STEP = 'cross-check.second'
 REVIEW_STEP = 'queue.task-review'
 STEPS = (DEFAULT_STEP, 'parallel.review', 'queue.held-review', REVIEW_STEP)
+# The steps the pack's commands run `review` on.
+REVIEW_STEPS = ('parallel.review', 'parallel.review-2', REVIEW_STEP)
 SUBAGENT = re.compile(r'subagent:[a-z0-9][a-z0-9-]*')
 STEP_NAME = re.compile(r'[a-z0-9][a-z0-9.-]*')
 # The worktree of a review (review_name): its time, the pid and the start time of its process, the thread.
@@ -301,6 +303,11 @@ def agents_errors(agents):
                 step_chain(agents, name)
             except RunError as error:
                 errors.append(str(error))
+    if not errors:
+        # The pack's commands run `review` on these steps, which needs one agent: a step that inherits a step of two
+        # sides would refuse every review.
+        errors += [f'steps.{name}: review runs it, so it is {{"agent", "fallbacks"}}, not two sides (directly or '
+                   'through inherit)' for name in REVIEW_STEPS if name in steps and 'sides' in step_of(agents, name)]
     return errors
 
 
@@ -996,16 +1003,22 @@ class Runner:
                 skipped.append('; '.join(problems))
                 continue
             with self.lock:
-                agents = list(agents_of(self.status))
-                agents[side] = candidate
-                self.status.update(agents=agents, switch=[*switches(self.status), {
-                    'from': agent, 'to': candidate, 'round': round_no, 'on': trigger, 'why': result.summary(),
-                    'side': side}])
-                if skipped:
-                    self.status['fallback_skipped'] = f'round {round_no}: ' + '; '.join(skipped)
-                if version and version not in (known := self.status.get('agy_versions') or []):
-                    self.status['agy_versions'] = [*known, version]
-                write_status(self.folder, self.status)
+                # The other side's run may have taken this agent while its readiness was checked: both sides fail
+                # in the same round at once, each in its own thread.
+                taken = candidate in members(self.status)
+                if not taken:
+                    agents = list(agents_of(self.status))
+                    agents[side] = candidate
+                    self.status.update(agents=agents, switch=[*switches(self.status), {
+                        'from': agent, 'to': candidate, 'round': round_no, 'on': trigger, 'why': result.summary(),
+                        'side': side}])
+                    if skipped:
+                        self.status['fallback_skipped'] = f'round {round_no}: ' + '; '.join(skipped)
+                    if version and version not in (known := self.status.get('agy_versions') or []):
+                        self.status['agy_versions'] = [*known, version]
+                    write_status(self.folder, self.status)
+            if taken:
+                continue
             return candidate
         if skipped:
             self.save(fallback_skipped=f'round {round_no}: ' + '; '.join(skipped))
@@ -1419,24 +1432,9 @@ def start(repo, config, task, name=None, max_rounds=None, with_changes=False, re
     errors = [f'{a} effort: {why}' for a, e in efforts.items() if (why := ar.effort_error(a, config[a]['model'], e))]
     if errors:
         raise RunError('; '.join(errors))
-    moves = []
-    for index, side in enumerate(sides):
-        # A side's client cannot run here (not installed, not logged in, too old): with not_ready in fallback_on the
-        # first fallback of that side whose client can answers from round 0; otherwise the run does not start. Claude
-        # Code as a side's agent is not checked here, as before sides: its own round fails if it cannot run.
-        if side['agent'] == 'claude' or not (problems := client_problems(repo, side['agent'])):
-            continue
-        for candidate in side['fallbacks'] if 'not_ready' in triggers_of(config) else ():
-            if candidate in agents or candidate in (move['from'] for move in moves):
-                continue
-            if not (found := client_problems(repo, candidate)):
-                moves.append({'from': side['agent'], 'to': candidate, 'round': 0, 'on': 'not_ready',
-                              'why': '; '.join(problems), 'side': index})
-                agents[index] = candidate
-                break
-            problems += found
-        else:
-            raise RunError('; '.join(problems))
+    agents, moves, problems = opening(repo, sides, triggers_of(config))
+    if problems:
+        raise RunError('; '.join(problems))
     version = antigravity_version(repo, agents)
     sha = git(repo, 'rev-parse', '--verify', f'{ref or "HEAD"}^{{commit}}')
     reports = reports_dir(repo, config)
@@ -1478,6 +1476,29 @@ def start(repo, config, task, name=None, max_rounds=None, with_changes=False, re
     for move in moves:
         print(f"fallback: {move['to']} from round 0 in place of {move['from']}, because {move['why']}", flush=True)
     return rounds(repo, folder, config, status, sleep=sleep)
+
+
+def opening(repo, sides, triggers):
+    """The agents that answer for the sides from round 0, the switches that takes, and why a side cannot start, as
+    start and check see it: a side whose agent's client cannot run here (not installed, not logged in, too old) starts
+    with its first fallback whose client can, when not_ready is in fallback_on, never an agent another side starts
+    with; a side left without one gives its problems."""
+    agents, moves, problems = [side['agent'] for side in sides], [], []
+    for index, side in enumerate(sides):
+        if not (found := client_problems(repo, side['agent'])):
+            continue
+        for candidate in side['fallbacks'] if 'not_ready' in triggers else ():
+            if candidate in agents or candidate in (move['from'] for move in moves):
+                continue
+            if not (more := client_problems(repo, candidate)):
+                moves.append({'from': side['agent'], 'to': candidate, 'round': 0, 'on': 'not_ready',
+                              'why': '; '.join(found), 'side': index})
+                agents[index] = candidate
+                break
+            found = [*found, *more]
+        else:
+            problems += found
+    return agents, moves, problems
 
 
 def antigravity_version(repo, agents):
@@ -1613,14 +1634,11 @@ def check(repo, second=None, fallback=None, step=None, pair=None):
         config = load_config(repo, second, fallback, step, pair=pair)
     except RunError as error:
         problems.append(str(error))
+    if not problems:
+        return opening(repo, apart(sides_of(config)), triggers_of(config))[2]
     # With unreadable settings and no choice, the agents of the sides are not known.
-    readable = not problems
-    for side in sides_of(config) if readable or second or pair else [{'agent': 'claude', 'fallbacks': []}]:
-        found = client_problems(repo, side['agent'])
-        if (found and readable and 'not_ready' in triggers_of(config)
-                and any(not client_problems(repo, spare) for spare in side['fallbacks'])):
-            continue
-        problems += found
+    for side in sides_of(config) if second or pair else [{'agent': 'claude', 'fallbacks': []}]:
+        problems += client_problems(repo, side['agent'])
     return problems
 
 
@@ -1648,10 +1666,10 @@ def review_check(repo, config):
 
 
 def fallback_list(value):
-    """--fallback: 'none' or a comma list of agents, checked by load_config."""
+    """--fallback: 'none' or a comma list of agents, checked by load_config (a step of one agent refuses claude)."""
     names = [name.strip() for name in value.split(',') if name.strip()]
-    if value != 'none' and (not names or any(name not in SECONDS for name in names)):
-        raise argparse.ArgumentTypeError(f"'none' or a comma list of {', '.join(SECONDS)}")
+    if value != 'none' and (not names or any(name not in AGENTS for name in names)):
+        raise argparse.ArgumentTypeError(f"'none' or a comma list of {', '.join(AGENTS)}")
     return value
 
 
@@ -1837,18 +1855,19 @@ def main(argv=None):
                         free, failed = ar.opencode_models(config['env_allowlist'])
                         print(f'  free models: could not list them: {failed.summary()}' if failed else
                               f"  free models, in this order: {', '.join(free)}" if free else f'  {NO_FREE_MODEL}')
-            for side in sides:
+            moves = {move['side']: move for move in opening(repo, sides, triggers_of(config))[1]}
+            for index, side in enumerate(sides):
                 fallbacks = side['fallbacks']
-                spare = next((name for name in fallbacks if not client_problems(repo, name)), None)
-                if fallbacks and client_problems(repo, side['agent']) and 'not_ready' in triggers_of(config) and spare:
-                    print(f"start uses the fallback {spare} from round 0 in place of {side['agent']}")
+                if index in moves:
+                    print(f"start uses the fallback {moves[index]['to']} from round 0 in place of {side['agent']}")
                 elif fallbacks:
                     print(f"fallback: {', then '.join(fallbacks)} take{'s' if len(fallbacks) == 1 else ''} over at once, "
                           f"in this order, if {side['agent']} {when_text(triggers_of(config))}")
             if 'claude' in run_agents(config):
                 print("note: when Claude Code takes part, the session's final check is not independent of one side")
             print(f"step: {config['step']} of {AGENTS_CONFIG if (repo / AGENTS_CONFIG).is_file() else CONFIG}")
-            if (warning := login_warning(repo, config)):
+            # Claude Code's sign-in matters only when it may run.
+            if 'claude' in run_agents(config) and (warning := login_warning(repo, config)):
                 print(warning)
             return 0
         # resume, status, pending and clean take the agents of each run from its status.json, not from the current step.

@@ -12,6 +12,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from datetime import UTC, datetime
 from pathlib import Path
@@ -1327,7 +1328,9 @@ class FallbackTests(CrossCheckTestCase):
                          ('done', ['claude', 'antigravity'], 'codex is not installed or not on PATH'))
         self.assertEqual(status['antigravity']['effort'], 'high')
         (self.bin / 'agy').unlink()
-        self.assertEqual(cc.check(self.repo), ['codex is not installed or not on PATH'])
+        # As start says it: the side's agent, then each fallback that could not stand in.
+        self.assertEqual(cc.check(self.repo), ['codex is not installed or not on PATH',
+                                               'antigravity is not installed or not on PATH'])
 
     def test_settings_and_the_command_choose_the_fallback(self):
         self.assertEqual(cc.config_errors(self.config), [])
@@ -1414,11 +1417,11 @@ class AgentsConfigTests(CrossCheckTestCase):
         with self.assertRaisesRegex(cc.RunError, 'no step nope'):
             load(step='nope')
         self.assertEqual(cc.fallback_list('codex, opencode'), 'codex, opencode')
-        for wrong in ('claude', 'codex,cursor', ''):
+        for wrong in ('cursor', 'codex,cursor', ''):
             with self.assertRaises(argparse.ArgumentTypeError):
                 cc.fallback_list(wrong)
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-            cc.main(['check', '--fallback', 'codex,claude'])
+            cc.main(['check', '--fallback', 'codex,cursor'])
 
     def test_a_subagent_stays_last_after_the_command_line(self):
         # Without agents.json the review step is the reviewer subagent alone.
@@ -2022,6 +2025,104 @@ class SidesTests(CrossCheckTestCase):
         status = self.start(max_rounds=0)
         self.assertEqual((status['status'], self.slept, status['agents']), ('done', [120], ['codex', 'antigravity']))
         self.assertNotIn('switch', status)
+        # Mid-run: side 1 passes to OpenCode in round 0; in round 1 side 0's only fallback is that agent, so it waits.
+        self.slept.clear()
+        self.config.update(sides=[{'agent': 'codex', 'fallbacks': ['opencode']},
+                                  {'agent': 'antigravity', 'fallbacks': ['opencode']}])
+        self.behave(codex=['ok', 'limit', 'ok'], agy=['limit'])
+        status = self.start(max_rounds=1)
+        self.assertEqual((status['status'], self.slept, status['agents']), ('done', [120], ['codex', 'opencode']))
+        self.assertEqual([(m['side'], m['to']) for m in status['switch']], [(1, 'opencode')])
+
+    def test_two_sides_failing_at_once_never_take_the_same_fallback(self):
+        # Both sides hit a limit in round 0 and both chains name OpenCode next. The readiness check of the side that
+        # asks first is held until the other side has taken OpenCode, so the first must see it taken.
+        self.config = cc.load_config(self.repo)
+        self.behave(agy=['limit'], codex=['limit'])
+        real, write, asked, taken = cc.client_problems, cc.write_status, [], threading.Event()
+        guard = threading.Lock()
+
+        def problems(repo, name):
+            if name == 'opencode':
+                with guard:
+                    asked.append(name)
+                    first = len(asked) == 1
+                if first:
+                    taken.wait(10)
+            return real(repo, name)
+
+        def written(folder, status):
+            write(folder, status)
+            if 'opencode' in (status.get('agents') or []):
+                taken.set()
+
+        with patch.object(cc, 'client_problems', problems), patch.object(cc, 'write_status', written):
+            status = self.start(max_rounds=0)
+        self.assertTrue(taken.is_set())
+        self.assertEqual((status['status'], sorted(status['agents'])), ('done', ['claude', 'opencode']))
+        self.assertEqual(sorted(m['to'] for m in status['switch']), ['claude', 'opencode'])
+
+    def test_claude_over_budget_on_a_side_with_fallbacks_fails_the_run(self):
+        self.config = cc.load_config(self.repo, pair=['claude', 'codex'])
+        self.assertEqual(cc.sides_of(self.config)[0], {'agent': 'claude', 'fallbacks': ['opencode']})
+        self.config['max_budget_usd'] = 1.5
+        self.behave(claude=['budget'])
+        status = self.start(max_rounds=0)
+        self.assertEqual(status['status'], 'failed')
+        self.assertIn('reached max_budget_usd', status['error'])
+        self.assertNotIn('switch', status)
+        self.assertEqual(self.calls('opencode'), [])
+
+    def test_the_other_side_reads_the_replaced_agents_answer_then_the_fallbacks(self):
+        self.config = cc.load_config(self.repo)
+        self.behave(agy=['ok', 'limit'])
+        status = self.start(max_rounds=2)
+        self.assertEqual(status['status'], 'done')
+        self.assertEqual([(m['side'], m['from'], m['to'], m['round']) for m in status['switch']],
+                         [(0, 'antigravity', 'opencode', 1)])
+        round1, round2 = self.calls('codex')[1]['stdin'], self.calls('codex')[2]['stdin']
+        self.assertRegex(round1, r'(?s)<other-answer agent="Antigravity">.*# agy answer')
+        self.assertRegex(round2, r'(?s)<other-answer agent="OpenCode">.*# opencode answer')
+        self.assertIn("written by Antigravity: check it like your own", self.calls('opencode')[0]['stdin'])
+
+    def test_fallback_takes_any_agent_and_an_old_form_step_refuses_claude(self):
+        self.assertEqual(cc.fallback_list('opencode,claude'), 'opencode,claude')
+        self.assertEqual(cc.sides_of(cc.load_config(self.repo, fallback='claude'))[1]['fallbacks'], ['claude'])
+        with self.assertRaisesRegex(cc.RunError, 'fallback is'):
+            cc.load_config(self.repo, fallback='claude', step='parallel.review')
+        self.assertEqual(self.main('check', '--fallback', 'opencode,claude')[0], 0)
+
+    def test_check_warns_of_claudes_sign_in_only_when_claude_takes_part(self):
+        out = io.StringIO()
+        with patch.object(cc, 'ROOT', self.repo), patch.object(cc, 'login_warning', return_value='warning: sign-in'), \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(cc.main(['check', '--fallback', 'none']), 0)
+            self.assertNotIn('warning: sign-in', out.getvalue())
+            self.assertEqual(cc.main(['check']), 0)
+        self.assertIn('warning: sign-in', out.getvalue())
+
+    def test_check_gives_a_spare_to_one_side_only_as_start_does(self):
+        self.write({**self.template, 'steps': {**self.template['steps'], cc.DEFAULT_STEP: {'sides': [
+            {'agent': 'codex', 'fallbacks': ['opencode']}, {'agent': 'antigravity', 'fallbacks': ['opencode']}]}}})
+        (self.bin / 'codex').unlink()
+        (self.bin / 'agy').unlink()
+        self.assertTrue(any('agy' in p or 'antigravity' in p for p in cc.check(self.repo)), cc.check(self.repo))
+        with self.assertRaisesRegex(cc.RunError, 'not installed'):
+            self.start(max_rounds=0)
+
+    def test_a_claude_side_that_cannot_run_starts_with_its_fallback(self):
+        self.config = cc.load_config(self.repo, pair=['claude', 'antigravity'])
+        (self.bin / 'logged-out').write_text('')
+        self.assertEqual(cc.check(self.repo, pair=['claude', 'antigravity']), [])
+        status = self.start(max_rounds=0)
+        self.assertEqual((status['status'], status['agents']), ('done', ['opencode', 'antigravity']))
+        self.assertEqual((status['switch'][0]['side'], status['switch'][0]['from']), (0, 'claude'))
+        self.assertEqual(self.calls('claude'), [])
+
+    def test_a_review_step_that_resolves_to_sides_is_refused(self):
+        self.write({**self.template, 'steps': {**self.template['steps'], 'parallel.review': {'inherit': cc.DEFAULT_STEP}}})
+        with self.assertRaisesRegex(cc.RunError, 'steps.parallel.review: review runs it'):
+            cc.load_config(self.repo)
 
     def test_a_side_that_cannot_run_starts_with_its_fallback(self):
         (self.bin / 'agy').unlink()
