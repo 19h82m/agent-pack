@@ -111,9 +111,9 @@ class SessionTests(unittest.TestCase):
         before = self.snapshot()
         lines = self.run_tool("list").splitlines()
         self.assertEqual(len(lines), 3, lines)
-        self.assertIn("opencode  ses_eeee5555    1 turns  OpenCode title", lines[0])
-        self.assertIn("codex     bbbb2222        1 turns  Analyze the token flow", lines[1])
-        self.assertIn("claude    aaaa1111        3 turns  Fixture title", lines[2])
+        self.assertIn("opencode     ses_eeee5555    1 turns  OpenCode title", lines[0])
+        self.assertIn("codex        bbbb2222        1 turns  Analyze the token flow", lines[1])
+        self.assertIn("claude       aaaa1111        3 turns  Fixture title", lines[2])
         threads = self.run_tool("--all-threads", "list")
         self.assertIn("cccc3333", threads)
         self.assertIn("ses_ffff6666", threads)
@@ -318,7 +318,7 @@ class SessionTests(unittest.TestCase):
         self.assertNotIn("note:", self.run_tool("search", "деплоя"))
         output = self.run_tool("--memory", "search", "СЛЕДВАЩА")
         self.assertEqual(len(results(output)), 1)
-        self.assertIn("handoff   handoff:2026-11-01-deploy  handoff", output)
+        self.assertIn("handoff      handoff:2026-11-01-deploy  handoff", output)
         self.assertIn("memory 2 notes and handoffs", output)
         self.assertIn("note:deploy   candidate  Провери деплоя.", self.run_tool("--memory", "search", "деплоя"))
         self.assertEqual(len(results(self.run_tool("--memory", "search", "\u0439"))), 1)  # NFC: й matches и + breve
@@ -486,6 +486,26 @@ class SessionTests(unittest.TestCase):
         (home / "history.jsonl").unlink()
         self.assertIn("antigravity 0 sessions", self.run_tool("search", "token"))
         self.run_tool("--client", "antigravity", "stats", code=2)
+
+    def test_client_column_fits_every_client(self):
+        """The id starts at one column in list, search and the ambiguous-show choices, whatever the client."""
+        self.antigravity()
+        folder = next((self.claude / "projects").iterdir())
+        (folder / "agy-0000.jsonl").write_text((folder / "aaaa1111.jsonl").read_text())
+        ids = ("aaaa1111", "bbbb2222", "ses_eeee", "agy-0000", "agy-1111", "agy-2222")
+        def offsets(lines):
+            return {line.index(i) for line in lines for i in ids if i in line}
+        listed = self.run_tool("list").splitlines()
+        self.assertEqual(len(offsets(listed)), 1, listed)
+        found = results(self.run_tool("search", "token|title"))
+        self.assertEqual(len(offsets(found)), 1, found)
+        env = {"CLAUDE_CONFIG_DIR": str(self.claude), "CODEX_HOME": str(self.codex), "XDG_DATA_HOME": str(self.data),
+               "HOME": self.tmp.name, "PATH": "/usr/bin:/bin"}
+        result = subprocess.run([sys.executable, "-B", str(SCRIPT), "--root", str(self.project), "show", "agy-"],
+                                capture_output=True, text=True, env=env)
+        choices = [line for line in result.stderr.splitlines() if line.startswith("  ")]
+        self.assertGreater(len({line.split()[0] for line in choices}), 1, result.stderr)
+        self.assertEqual(len(offsets(choices)), 1, result.stderr)
 
 
 if __name__ == "__main__":
