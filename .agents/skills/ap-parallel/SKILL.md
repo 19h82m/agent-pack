@@ -93,7 +93,8 @@ Progress: whenever a group's state changes, run `P task --run ID <item ID> --sta
 **Review and integration.** A worker's report is a claim, not proof. When a group is ready_for_review:
 
 - check that its BASE is the recorded base, or stop that group;
-- read its diff (`git diff <base>..<branch>`) against its write set;
+- check the branch, not the report: when `scripts/queue_state.py` exists, run `python3 -B scripts/queue_state.py verify --base <base> --branch <branch> --write <entry>` (one `--write` per write-set entry; add `--worktree <path>` when the worktree is known). It checks that the base is an ancestor of the branch, that the branch has at least one commit on it, that every changed file is in the write set and that the worktree has no uncommitted changes; exit 1 names each problem, and the group stops there for the user's decision. Without the script, check the same with git;
+- read its diff (`git diff <base>..<branch>`);
 - rerun its checks;
 - review by the group's tier, in the background: low has none; for normal and high read `config/commands/ap-parallel/review.md` and follow it.
 
