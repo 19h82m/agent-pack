@@ -194,7 +194,7 @@ Handoffs belong in Git, so they move with the project. This pack's own repositor
 Look up earlier native sessions directly (read-only, secrets masked; `--raw` turns masking off):
 
 ```bash
-python3 -B scripts/sessions.py list
+python3 -B scripts/sessions.py [--client all|claude|codex|opencode|antigravity] list
 python3 -B scripts/sessions.py show ID [--tools]
 python3 -B scripts/sessions.py [--memory] search PATTERN [--limit N]
 python3 -B scripts/sessions.py handoffs [--topic REGEX]
