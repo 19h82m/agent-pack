@@ -198,6 +198,7 @@ python3 -B scripts/sessions.py list
 python3 -B scripts/sessions.py show ID [--tools]
 python3 -B scripts/sessions.py [--memory] search PATTERN [--limit N]
 python3 -B scripts/sessions.py handoffs [--topic REGEX]
+python3 -B scripts/sessions.py resume [FILE]   # the Resume text of the newest (or named) handoff, to paste after /clear
 python3 -B scripts/sessions.py issues [--closed-since YYYY-MM-DD]
 python3 -B scripts/sessions.py stats [--since YYYY-MM-DD] [--until YYYY-MM-DD]   # Claude Code tokens per model and subagent
 ```

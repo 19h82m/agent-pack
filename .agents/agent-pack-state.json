@@ -28,7 +28,7 @@
   ".codex/agents/ap-task-implementer.toml": "14d92f156391ef28cde120ea7c1c9589428cf0d970893ab90ac18e47e6fc844f",
   ".agents/skills/ap-cross-check/SKILL.md": "f3aaea5e49bcfd300b7f69fc695adbc6a83e812efa7f325550be158c1a4615be",
   ".agents/skills/ap-cross-check/agents/openai.yaml": "a1499d95abd8447558c535fe5554adcc3c9b988a0a39264a6283d430effe1e94",
-  ".agents/skills/ap-handoff/SKILL.md": "9290e3efefa486df99d6f0aef51ffe22fa283c5d5054944f81385a98eec3c826",
+  ".agents/skills/ap-handoff/SKILL.md": "5376a36647bd54e792e6ffc5da6f21c0ca045f3addcddb06fa8baad0801ba74e",
   ".agents/skills/ap-handoff/agents/openai.yaml": "a1499d95abd8447558c535fe5554adcc3c9b988a0a39264a6283d430effe1e94",
   ".agents/skills/ap-one-by-one/SKILL.md": "63415aa23eeb603110b63e29383a6a15d389256b446d0682cb1215b8ac876207",
   ".agents/skills/ap-one-by-one/agents/openai.yaml": "a1499d95abd8447558c535fe5554adcc3c9b988a0a39264a6283d430effe1e94",
@@ -38,5 +38,5 @@
   ".agents/skills/ap-preflight/agents/openai.yaml": "a1499d95abd8447558c535fe5554adcc3c9b988a0a39264a6283d430effe1e94",
   ".agents/skills/ap-whats-left/SKILL.md": "f3871d87b517a706f6f83bf355989f27846f63858a48b43a8c882bf940e0195f",
   ".agents/skills/ap-whats-left/agents/openai.yaml": "a1499d95abd8447558c535fe5554adcc3c9b988a0a39264a6283d430effe1e94",
-  "opencode.json": "e7996915c4c78bd506faa637dd50f4ed267c6b4bf22333b461d6d69cf3c804ee"
+  "opencode.json": "6b273acb8c4a0eb86eba95cff60911e0abfa244361d2ea08eb297f49e3203dd6"
 }

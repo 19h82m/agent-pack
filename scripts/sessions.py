@@ -402,6 +402,24 @@ def print_handoffs(root, topic, raw):
     print(f"# {len(matches)} of {len(every)} handoffs match {topic.pattern!r}." if topic else f"# {len(every)} handoffs.")
 
 
+def resume_text(root, name=None):
+    """The Resume section of a handoff: the named one (a file name in sessions/ or a path), else the newest dated one by
+    date, then modification time (handoffs are often git-ignored, and `-2` sorts before the unnumbered name)."""
+    folder = root / MEMORY / "sessions"
+    if name:
+        path = Path(name) if Path(name).is_file() else folder / name
+    else:
+        dated = [p for p in folder.glob("*.md") if re.fullmatch(r"\d{4}-\d{2}-\d{2}-.+\.md", p.name)] \
+            if folder.is_dir() else []
+        path = max(dated, key=lambda p: (p.name[:10], p.stat().st_mtime), default=None)
+    if path is None or not path.is_file():
+        return None, f"no handoff {name or 'in ' + str(folder)}"
+    match = re.search(r"^## Resume[ \t]*\n(.*?)(?=^## |\Z)", path.read_text(encoding="utf-8"), re.M | re.S)
+    if not match or not match.group(1).strip():
+        return None, f"{path.name} has no Resume section"
+    return match.group(1).strip(), path.name
+
+
 TRACKER = "config/tracker.json"
 TRACKER_KINDS = ("auto", "github", "gitlab", "none")
 TRACKER_CREATE = ("ask", "never")
@@ -579,6 +597,8 @@ def main():
     issues_parser = commands.add_parser("issues", help="the open issues of the project's GitHub or GitLab tracker")
     issues_parser.add_argument("--closed-since", metavar="YYYY-MM-DD",
                                help="instead, the issues closed on or after this date")
+    resume_parser = commands.add_parser("resume", help="print the Resume text of the newest or a named handoff")
+    resume_parser.add_argument("file", nargs="?", help="handoff file name in docs/agent-memory/sessions/ or a path")
     stats_parser = commands.add_parser("stats", help="Claude Code tokens per model, main session and subagent type")
     stats_parser.add_argument("--since", metavar="YYYY-MM-DD", help="first day to count (local time)")
     stats_parser.add_argument("--until", metavar="YYYY-MM-DD", help="last day to count (local time)")
@@ -593,6 +613,13 @@ def main():
         except re.error as error:
             parser.exit(2, f"sessions: invalid pattern: {error}\n")
         print_handoffs(args.root.absolute(), topic, args.raw)
+        return 0
+    if args.command == "resume":
+        text, detail = resume_text(args.root.absolute(), args.file)
+        if text is None:
+            print(f"sessions: {detail}", file=sys.stderr)
+            return 1
+        print(text if args.raw else redact(text))
         return 0
     if args.command == "issues":
         if args.closed_since and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", args.closed_since):
