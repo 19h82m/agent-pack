@@ -11,7 +11,7 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 
-COMMANDS = ('init', 'upgrade', 'accept-review', 'check-memory', 'doctor', 'projects', 'sync', 'preflight', 'worktrees')
+COMMANDS = ('init', 'upgrade', 'accept-review', 'check-memory', 'doctor', 'projects', 'sync', 'preflight', 'worktrees', 'tidy')
 
 
 def bootstrap_parser(cmd):
@@ -70,6 +70,9 @@ def main(argv: list[str] | None = None) -> int:
     if cmd == 'worktrees':
         import worktrees
         return worktrees.main(rest)
+    if cmd == 'tidy':
+        import tidy
+        return tidy.main(rest)
     print(f'agent-pack: unknown command {cmd!r}; one of: {", ".join(COMMANDS)}', file=sys.stderr)
     return 2
 

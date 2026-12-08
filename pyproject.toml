@@ -31,12 +31,14 @@ py-modules = [
   "note_context",
   "notify",
   "preflight",
+  "projects",
   "queue_state",
   "redact",
   "run_progress",
   "sessions",
   "sync_agents",
   "sync_backups",
+  "tidy",
   "worktrees",
 ]
 package-dir = { "" = "scripts" }

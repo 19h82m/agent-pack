@@ -11,6 +11,7 @@ import check_memory
 import cli
 import doctor
 import projects
+import tidy
 
 
 class CliTests(unittest.TestCase):
@@ -54,6 +55,30 @@ class CliTests(unittest.TestCase):
         with patch.object(projects, 'main', return_value=1) as run:
             self.assertEqual(cli.main(['projects', '--dir', '/p', '--json']), 1)
         self.assertEqual(run.call_args.args[0], ['--dir', '/p', '--json'])
+
+    def test_tidy_passes_its_options(self):
+        with patch.object(tidy, 'main', return_value=0) as run:
+            self.assertEqual(cli.main(['tidy', '--dry-run']), 0)
+        self.assertEqual(run.call_args.args[0], ['--dry-run'])
+
+    def test_every_module_the_cli_imports_is_installed(self):
+        # uvx installs only pyproject's py-modules; a command whose module is missing there fails on import.
+        import re
+        import tomllib
+        scripts = Path(__file__).resolve().parent
+        installed = set(tomllib.loads((scripts.parent / 'pyproject.toml').read_text(encoding='utf-8'))
+                        ['tool']['setuptools']['py-modules'])
+        local = {path.stem for path in scripts.glob('*.py')}
+        seen, todo = set(), ['cli']
+        while todo:
+            module = todo.pop()
+            if module not in seen:
+                seen.add(module)
+                text = (scripts / f'{module}.py').read_text(encoding='utf-8')
+                todo += [a or b for a, b in re.findall(r'^[ ]*(?:from (\w+) import|import (\w+))', text, re.M)
+                         if (a or b) in local]
+        self.assertIn('tidy', seen)
+        self.assertEqual(seen - installed, set())
 
     def test_doctor_json_prints_every_result_and_keeps_the_exit_code(self):
         results = [('OK', 'sync', 'generated files match'), ('FAIL', 'lock', 'broken')]
