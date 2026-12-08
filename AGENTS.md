@@ -13,6 +13,7 @@ At session start read docs/agent-memory/README.md, then only notes relevant to t
 | Language of repository content | repository-language (always on) | — |
 | Subagent models and wait loops | subagent-models (always on; Claude Code hook scripts/agent_model_guard.py) | — |
 | Agent pack sources and sync | agent-pack-sync (scoped) | ap-docs-sync-before-push |
+| Accepting a new skill or command | skill-acceptance (scoped: `.agents/skills/**`, `config/commands/**`) | — |
 | Shared memory | agent-memory (always on) | — |
 | Session handoff | agent-memory (always on) | ap-handoff (shared command) |
 | Open items | agent-memory (always on) | ap-whats-left (what handoffs left open), ap-one-by-one (walk through a list one item at a time); shared commands |
@@ -105,6 +106,7 @@ Before a task that matches a rule's paths or description, read that rule.
 
 - .agents/rules/agent-pack-sync.md: Agent pack sources, generated adapters and synchronization for Claude Code, Codex, OpenCode and Antigravity. Paths: `.agents/**`, `.claude/**`, `.codex/**`, `.opencode/**`, `config/**`, `scripts/sync_*.py`, `scripts/bootstrap.py`, `docs/shared-agent-context.md`, `AGENTS.md`, `CLAUDE.md`, `opencode.json`, `.mcp.json`.
 - .agents/rules/llm-wiki.md: LLM wiki under llm-wiki/ — ingest/query/lint via ap-karpathy-llm-wiki skill; not product docs. Paths: `llm-wiki/**`.
+- .agents/rules/skill-acceptance.md: Before adding a skill or command, check the need, overlap, form and context cost; vet third-party skills. Paths: `.agents/skills/**`, `config/commands/**`.
 
 ### Memory notes for files
 
