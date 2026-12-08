@@ -311,6 +311,15 @@ version (and `-> X` when this pack is newer), the result of the project's own `s
 always-on context share; `--json` for scripts; exit 1 when a project has drift or memory errors. Git worktrees of a
 project are listed as projects of their own.
 
+scripts/tidy.py (`agent-pack tidy`, for the project in the current folder) is the start-of-work clean-up, run by the
+user without an agent: `git fetch --prune origin`, then a numbered plan of worktrees to remove (clean, merged and
+pushed, as `worktrees.py --gc` decides), local branches to delete with `git branch -d`, and whether the main branch
+can be fast-forwarded (only with no local commits and, where it is checked out, no uncommitted changes). In a terminal
+it asks per group (`y`, `n` or item numbers); without one it changes nothing unless `--yes`; `--dry-run` only shows.
+Merged means reached from `origin/main` through a merge, so a branch or worktree with no commits of its own (new
+work) and a locked worktree (Claude Code locks those of its running sessions) stay; squash- or rebase-merged branches
+are not detected. Remote branches merged into `origin/main` are only listed.
+
 The `--json` output of doctor and projects is a contract for scripts. `doctor --json` prints `{"version": 1, "root":
 path, "results": [{"level": "OK" | "WARN" | "FAIL", "area", "detail"}]}`; `projects --json` prints `{"version": 1,
 "projects": [{"project", "path", "pack", "sync", "memory", "context", "problem"}]}`, where `pack`, `sync`, `memory` and
