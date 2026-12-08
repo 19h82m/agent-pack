@@ -122,11 +122,13 @@ def result_name(round_no, agent):
 
 
 def combine(total, used):
-    """Two usage records added up; a value only one of them has is kept as it is."""
+    """Two usage records added up; a value only one of them has is kept as it is, and a text (the reported model)
+    is the newer one."""
     if total is None:
         return dict(used)
-    return {key: total.get(key) if used.get(key) is None else used[key] if total.get(key) is None
-            else round(total[key] + used[key], 6) for key in {*total, *used}}
+    return {key: total.get(key) if used.get(key) is None else used[key]
+            if total.get(key) is None or isinstance(used[key], str) else round(total[key] + used[key], 6)
+            for key in {*total, *used}}
 
 
 def duration(seconds):

@@ -399,5 +399,36 @@ class OutputTests(unittest.TestCase):
         self.assertIsNone(ar.LIMIT.search('Implemented rate limiting; 2 tests failed'))
 
 
+
+class ReportedModelTests(unittest.TestCase):
+    """The model a run really used, where its client says so (recorded outputs in scripts/fixtures/client-output/)."""
+    @staticmethod
+    def fixture(name):
+        data = json.loads((Path(__file__).resolve().parent / 'fixtures/client-output' / f'{name}.json').read_text())
+        return ar.Result([data['cli']], data['code'], None, data['stdout'], data['stderr'])
+
+    def test_claude_and_antigravity_report_it_in_their_output(self):
+        self.assertEqual(ar.reported_model(self.fixture('claude-session')), 'claude-opus-5-5')
+        self.assertEqual(ar.reported_model(self.fixture('antigravity-session')), 'gemini-4-neon')
+        self.assertIsNone(ar.reported_model(self.fixture('opencode-session')))   # OpenCode's events name none
+
+    def test_codex_reports_it_in_the_rollout_file_of_its_thread(self):
+        result = self.fixture('codex-session')
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, {'CODEX_HOME': home}):
+            self.assertIsNone(ar.reported_model(result))
+            folder = Path(home) / 'sessions/2026/12/06'
+            folder.mkdir(parents=True)
+            (folder / 'rollout-2026-12-06T10-00-00-01a24d50-0ac5-7130-86ed-a8a718a9cd55.jsonl').write_text(
+                json.dumps({'type': 'session_meta', 'payload': {}}) + '\n'
+                + json.dumps({'type': 'turn_context', 'payload': {'model': 'gpt-6.1'}}) + '\n'
+                + json.dumps({'type': 'turn_context', 'payload': {'model': 'gpt-6.2-sol'}}) + '\n')
+            self.assertEqual(ar.reported_model(result), 'gpt-6.2-sol')    # the last turn of a continued session
+
+    def test_a_reported_model_differs_only_when_it_does_not_name_the_requested_one(self):
+        self.assertIsNone(ar.model_mismatch('opus', 'claude-opus-5-5'))
+        self.assertIsNone(ar.model_mismatch('gpt-6.2-sol', None))
+        self.assertIsNone(ar.model_mismatch(ar.AUTO_FREE, 'opencode/a-free'))
+        self.assertEqual(ar.model_mismatch('gemini-4-neon', 'gemini-3-flash'), 'reported model gemini-3-flash, not gemini-4-neon')
+
 if __name__ == '__main__':
     unittest.main()
