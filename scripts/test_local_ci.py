@@ -38,7 +38,7 @@ class LocalCiTests(unittest.TestCase):
             calls.append(argv)
             return (len(calls) != 2, 'line\n' * 40)
         with patch.object(local_ci.shutil, 'which', return_value='/bin/uv'), patch.object(local_ci, 'step', step):
-            label, status, detail = local_ci.job('3.11', Path('.'))
+            label, status, detail = local_ci.job('3.11', local_ci.ROOT)
         names = [name for name, _ in local_ci.steps(['py'])]
         self.assertEqual((label, status), ('python 3.11', 'FAILED'))
         self.assertTrue(detail.startswith(f'at {names[1]} (after tests):'))
