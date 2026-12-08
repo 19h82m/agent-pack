@@ -106,13 +106,13 @@ class StateTests(Base):
         path = self.home / 'sessions' / 's1.json'
         path.write_text('{"started_at": "2026-12-01T08:00:00+02:00", "steps": ["Bash: ls"], "status"')
 
-        def finish():
-            time.sleep(0.03)
+        def finish(_seconds):
+            """The writer completes the file while the hook pauses between reads, not after a timer that a busy
+            runner can outlast (#102)."""
             path.write_text(json.dumps({'started_at': '2026-12-01T08:00:00+02:00', 'steps': ['Bash: ls'], 'status': 'working'}))
-        thread = threading.Thread(target=finish)
-        thread.start()
-        self.run_hook(hook_event_name='UserPromptSubmit', prompt='go on')
-        thread.join()
+        with patch.object(fleet_state.time, 'sleep', side_effect=finish) as pause:
+            self.run_hook(hook_event_name='UserPromptSubmit', prompt='go on')
+        pause.assert_called_once_with(fleet_state.READ_PAUSE)
         state = self.state()
         self.assertEqual(state['started_at'], '2026-12-01T08:00:00+02:00')
         self.assertEqual(state['steps'], ['Bash: ls', 'prompt: go on'])
