@@ -376,5 +376,29 @@ class AttemptLimitTests(unittest.TestCase):
         self.assertEqual((data['max_task_starts'], data['max_fixup_rounds']), (5, 0))
 
 
+class DoneWhenTests(unittest.TestCase):
+    """A task keeps its acceptance criteria (done_when) in the queue, so a later session finds them there."""
+    def test_done_when_is_kept_shown_on_claim_and_optional(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            q, tasks = Path(tmp) / 'queue.json', Path(tmp) / 'tasks.json'
+            tasks.write_text(json.dumps([
+                {'id': 'T-1', 'line': 'A', 'title': 'First', 'writes': ['a.py'], 'done_when': 'test_a passes'},
+                {'id': 'T-2', 'line': 'B', 'title': 'Second', 'writes': ['b.py']},
+            ]))
+            self.assertEqual(queue_state.main(['init', '--file', str(q), '--tasks', str(tasks)]), 0)
+            self.assertEqual([t['done_when'] for t in queue_state.read_queue(q)['tasks']], ['test_a passes', ''])
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(queue_state.main(['claim', '--file', str(q), 'T-1']), 0)
+            self.assertEqual(out.getvalue(), 'claimed T-1 (running)\ndone when: test_a passes\n')
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(queue_state.main(['claim', '--file', str(q), 'T-2']), 0)
+            self.assertEqual(out.getvalue(), 'claimed T-2 (running)\n')
+            queue_state.release_task(q, 'T-1', 'reviewing')
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(queue_state.main(['add', '--file', str(q), '1b', '--for', 'T-1',
+                                                   '--done-when', 'the review finds nothing blocking']), 0)
+            self.assertEqual(queue_state.read_queue(q)['tasks'][-1]['done_when'], 'the review finds nothing blocking')
+
+
 if __name__ == '__main__':
     unittest.main()

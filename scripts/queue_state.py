@@ -136,6 +136,8 @@ def init_queue(path: Path, tasks: list[dict], max_lines: int = 6, max_task_start
             'waits_for': raw.get('waits_for'),
             'reviews': [],
             'note': str(raw.get('note', '')),
+            # The acceptance criteria settled before the approval, for the brief and for a later session.
+            'done_when': str(raw.get('done_when', '')),
         })
     # A line is one branch: a task after a held one carries its unpushed commit, so it cannot be done on its own.
     for line in {t['line'] for t in normalized if t['line']}:
@@ -271,7 +273,8 @@ def claim_task(path: Path, task_id: str, line: str | None = None) -> dict:
         return task
 
 
-def add_fixup(path: Path, task_id: str, fixes: list[str], title: str = '', writes: list[str] | None = None) -> dict:
+def add_fixup(path: Path, task_id: str, fixes: list[str], title: str = '', writes: list[str] | None = None,
+              done_when: str = '') -> dict:
     """Add a fixup task (status fixup) on the line of the tasks it fixes, such as the batched low findings at the
     end of a line. It holds the line until it is claimed and reviewed, and ends held on a held line."""
     with locked_queue(path):
@@ -300,6 +303,7 @@ def add_fixup(path: Path, task_id: str, fixes: list[str], title: str = '', write
             'waits_for': None,
             'reviews': [],
             'note': '',
+            'done_when': done_when,
             'fixes': [t['id'] for t in fixed],
         }
         data['tasks'].append(task)
@@ -405,6 +409,7 @@ def main(argv: list[str] | None = None) -> int:
     p_add.add_argument('--title', default='')
     p_add.add_argument('--write', action='append', dest='writes',
                        help='a write-set entry (repeatable); default: the write sets of the fixed tasks')
+    p_add.add_argument('--done-when', default='', help="the fixup's acceptance criteria")
 
     p_rev = sub.add_parser('record-review', help='record review findings and route to fixup or done/held')
     p_rev.add_argument('--file', type=Path, required=True)
@@ -438,9 +443,11 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == 'claim':
             task = claim_task(args.file, args.task, args.line)
             print(f"claimed {task['id']} ({task['status']})")
+            if task.get('done_when'):
+                print(f"done when: {task['done_when']}")
         elif args.command == 'add':
             fixes = [ref.strip() for ref in args.fixes.split(',') if ref.strip()]
-            task = add_fixup(args.file, args.task, fixes, args.title, args.writes)
+            task = add_fixup(args.file, args.task, fixes, args.title, args.writes, args.done_when)
             print(f"added {task['id']} ({task['status']}) on line {task['line']}")
         elif args.command == 'record-review':
             task = record_review(args.file, args.task, args.blocking, args.fix_before_deploy, args.low, args.note)
