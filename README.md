@@ -4,7 +4,7 @@
 
 ## Requirements
 
-- **OS:** Linux (macOS is untested since 2026-10-30; Windows is not supported because scripts use `fcntl` locks and symlinks).
+- **OS:** Linux; macOS runs the core scripts and tests in the pack's CI (`macos-latest`), but `notify.py` and the `/proc`-based process checks are Linux-only ([compatibility](docs/compatibility.md)); Windows is not supported because scripts use `fcntl` locks and symlinks.
 - **Runtime:** Python 3.11+ with **zero external Python dependencies** (standard library only).
 - **Supported clients:** Claude Code, Codex, OpenCode (`2.3.2+`), Google Antigravity CLI `agy` (`1.5.17+`). Cursor is not supported; a Cursor-era project upgrades with pack 0.99 first.
 
