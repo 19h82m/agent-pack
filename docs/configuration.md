@@ -151,6 +151,7 @@ Merge these keys into the project's `config/parallel.json`; `python3 -B scripts/
 | `pr_base` | null: `pr_base` of `config/parallel.json` | the branch PRs and `preflight.py --conflicts` compare against |
 | `workflow` | null | the CI workflow file whose commands the checks should match; doctor warns on a difference |
 | `checks` | `[]` | `{name, command, install, paths, timeout_seconds}`; `/ap-preflight` runs them, only those whose `paths` match the change |
+| `no_runner_wait_minutes` | `{}` | check-name prefix → minutes: `preflight.py --check-pr` stops counting such a check as not green when GitHub cancelled it or it is not done that many minutes after it was queued (a hosted runner that never came); a started one that failed still blocks. The pack sets `{"checks-macos": 10}`: a macOS job that gets a runner takes about 1.5 min, GitHub cancels a queued one after 15 |
 
 ## config/tracker.json
 

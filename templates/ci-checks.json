@@ -1,5 +1,6 @@
 {
   "pr_base": null,
   "workflow": null,
-  "checks": []
+  "checks": [],
+  "no_runner_wait_minutes": {}
 }

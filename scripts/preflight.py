@@ -11,6 +11,7 @@ import os
 import signal
 import subprocess
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -150,8 +151,27 @@ def resolved_pr_base(root: Path = ROOT) -> str | None:
     return None
 
 
-def check_pr(root: Path = ROOT, pr: str | None = None) -> tuple[int, list[str]]:
-    """Verify a PR's base branch against resolved_pr_base() and confirm every started check is green."""
+def no_runner(row: dict, waits: dict, now: datetime) -> str | None:
+    """Why a check named in no_runner_wait_minutes no longer blocks: GitHub cancelled it (it found no runner) or it has
+    not completed that many minutes after it was queued (startedAt); None while it still blocks."""
+    name = row.get('name') or ''
+    wait = next((minutes for prefix, minutes in waits.items() if name.startswith(prefix)), None)
+    if wait is None:
+        return None
+    if (row.get('conclusion') or '').upper() == 'CANCELLED':
+        return 'cancelled'
+    if (row.get('status') or '').upper() == 'COMPLETED':
+        return None
+    try:
+        queued = datetime.fromisoformat((row.get('startedAt') or '').replace('Z', '+00:00'))
+    except ValueError:
+        return None
+    return f'not done {wait} min after it was queued' if now - queued >= timedelta(minutes=wait) else None
+
+
+def check_pr(root: Path = ROOT, pr: str | None = None, now: datetime | None = None) -> tuple[int, list[str]]:
+    """Verify a PR's base branch against resolved_pr_base() and confirm every started check is green; a check named in
+    no_runner_wait_minutes of config/ci-checks.json blocks only until no_runner() lets it go."""
     ref = [pr] if pr else []
     view = subprocess.run(['gh', 'pr', 'view', *ref, '--json', 'number,baseRefName,headRefName,url,statusCheckRollup,mergeStateStatus'],
                           cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -171,7 +191,9 @@ def check_pr(root: Path = ROOT, pr: str | None = None) -> tuple[int, list[str]]:
         lines.append(f'BEHIND: {actual_base} has newer commits and requires up-to-date branches — rebase PR #{number} '
                      f'onto origin/{actual_base}, then push')
     rows = info.get('statusCheckRollup') or []
-    not_green = []
+    not_green, skipped = [], []
+    waits = load_config(root).get('no_runner_wait_minutes') or {}
+    now = now or datetime.now(timezone.utc)
     for row in rows:
         if not isinstance(row, dict):
             continue
@@ -182,6 +204,9 @@ def check_pr(root: Path = ROOT, pr: str | None = None) -> tuple[int, list[str]]:
             continue
         if status in ('SUCCESS', 'SKIPPED'):
             continue
+        if why := no_runner(row, waits, now):
+            skipped.append(f'{name} ({why})')
+            continue
         not_green.append(f'{name} ({conclusion or status or "PENDING"})')
     if not_green:
         problems = True
@@ -190,6 +215,8 @@ def check_pr(root: Path = ROOT, pr: str | None = None) -> tuple[int, list[str]]:
         # Right after a push GitHub has registered no check yet; an empty list is not a green one.
         problems = True
         lines.append(f'NO CHECKS YET: PR #{number} has no started check — wait and run --check-pr again')
+    if skipped:
+        lines.append('SKIPPED, no runner: ' + ', '.join(skipped) + ' — say so in the PR')
     if not problems:
         lines.append(f'OK: PR #{number} base={actual_base} checks=green')
     return (1 if problems else 0), lines
