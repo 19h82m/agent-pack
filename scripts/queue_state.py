@@ -12,6 +12,7 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
+import preflight
 from check_memory import glob_regex
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -446,6 +447,37 @@ def verify_branch(repo: Path, base: str, branch: str, writes: list[str], one_com
     return problems, f'OK: {branch} has {count} commit(s) on {base[:12]}, {len(changed)} file(s) in the write set'
 
 
+def wave_check(repo: Path, branches: list[str], checks: list[str], timeout: float = 1800) -> tuple[list[str], list[str]]:
+    """After a wave's merges: every group branch is in HEAD, the tracked tree is committed (the shared outputs too), and
+    the project's checks pass: those of config/ci-checks.json, all of them, then each --check command. Returns the
+    report lines and the problems."""
+    lines, problems = [], []
+    for branch in branches:
+        if _git(repo, 'merge-base', '--is-ancestor', branch, 'HEAD', ok=(0, 1)).returncode:
+            problems.append(f'{branch} is not merged into HEAD')
+    dirty = _git(repo, 'status', '--porcelain', '--untracked-files=no').stdout.splitlines()
+    if dirty:
+        problems.append('uncommitted changes of tracked files: ' + '; '.join(dirty))
+    declared = preflight.load_config(repo).get('checks', [])
+    runs = [(item.get('name') or item.get('command', '<unnamed>'), preflight.run_check, item) for item in declared]
+    runs += [(cmd, lambda _repo, cmd: _shell_check(cmd, repo, timeout), cmd) for cmd in checks]
+    for name, run, what in runs:
+        ok, output = run(repo, what)
+        lines.append(f'PASS {name}' if ok else f"FAIL {name}\n" + '\n'.join(output.rstrip().splitlines()[-20:]))
+        if not ok:
+            problems.append(f'check failed: {name}')
+    if not runs:
+        problems.append('no checks: declare them in config/ci-checks.json or give --check')
+    if not problems:
+        lines.append(f'OK: {len(branches)} branch(es) in HEAD, {len(runs)} check(s) passed')
+    return lines, problems
+
+
+def _shell_check(cmd: str, repo: Path, timeout: float) -> tuple[bool, str]:
+    code, output = preflight.run_shell(cmd, repo, timeout)
+    return code == 0, output if code is not None else f'timed out after {timeout:g} s\n{output}'
+
+
 def format_summary(data: dict, stale_hours: float = STALE_HOURS) -> str:
     tasks = data.get('tasks', [])
     now = datetime.now(UTC)
@@ -533,6 +565,14 @@ def main(argv: list[str] | None = None) -> int:
     p_ver.add_argument('--one-commit', action='store_true', help='exactly one commit (a queue task)')
     p_ver.add_argument('--worktree', type=Path, help="the worker's worktree, which must have no uncommitted changes")
 
+    p_wave = sub.add_parser('wave-check', help="after a wave's merges: branches in HEAD, a clean tree, the checks pass")
+    p_wave.add_argument('--repo', type=Path, default=Path('.'), help='the repository (default: the current folder)')
+    p_wave.add_argument('--branch', action='append', dest='branches', required=True,
+                        help="a merged group's branch (repeatable)")
+    p_wave.add_argument('--check', action='append', dest='checks', default=[],
+                        help='a check command run after those of config/ci-checks.json (repeatable)')
+    p_wave.add_argument('--timeout', type=float, default=1800, help='seconds for each --check command (default 1800)')
+
     p_val = sub.add_parser('validate-config', help='validate config/parallel.json against templates/parallel.json')
     p_val.add_argument('--root', type=Path, default=ROOT)
 
@@ -573,6 +613,10 @@ def main(argv: list[str] | None = None) -> int:
             problems, ok_line = verify_branch(args.repo, args.base, args.branch, writes, args.one_commit,
                                               args.worktree)
             print('\n'.join(problems) if problems else ok_line)
+            return 1 if problems else 0
+        elif args.command == 'wave-check':
+            lines, problems = wave_check(args.repo.resolve(), args.branches, args.checks, args.timeout)
+            print('\n'.join([*lines, *problems]))
             return 1 if problems else 0
         elif args.command == 'validate-config':
             cfg_path = args.root.resolve() / 'config/parallel.json'

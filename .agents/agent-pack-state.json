@@ -32,11 +32,11 @@
   ".agents/skills/ap-handoff/agents/openai.yaml": "a1499d95abd8447558c535fe5554adcc3c9b988a0a39264a6283d430effe1e94",
   ".agents/skills/ap-one-by-one/SKILL.md": "63415aa23eeb603110b63e29383a6a15d389256b446d0682cb1215b8ac876207",
   ".agents/skills/ap-one-by-one/agents/openai.yaml": "a1499d95abd8447558c535fe5554adcc3c9b988a0a39264a6283d430effe1e94",
-  ".agents/skills/ap-parallel/SKILL.md": "7d0e038a02c7a1dd2447bee0bc8f148e46be8c7ed5c55dc5281d37a33d15ce3b",
+  ".agents/skills/ap-parallel/SKILL.md": "742347f075aa8e554dd7a66787974b5316c7251911c3fe8a98ed1f16bb85badb",
   ".agents/skills/ap-parallel/agents/openai.yaml": "a1499d95abd8447558c535fe5554adcc3c9b988a0a39264a6283d430effe1e94",
   ".agents/skills/ap-preflight/SKILL.md": "a2d1892fde79117da3ab200caf490b34902d293778e17d32f468b6cf1a494e52",
   ".agents/skills/ap-preflight/agents/openai.yaml": "a1499d95abd8447558c535fe5554adcc3c9b988a0a39264a6283d430effe1e94",
   ".agents/skills/ap-whats-left/SKILL.md": "f3871d87b517a706f6f83bf355989f27846f63858a48b43a8c882bf940e0195f",
   ".agents/skills/ap-whats-left/agents/openai.yaml": "a1499d95abd8447558c535fe5554adcc3c9b988a0a39264a6283d430effe1e94",
-  "opencode.json": "be72680b4033a3c2bc40e0d2c303878d081c7b0b351c286f2789f63c60ac1426"
+  "opencode.json": "7efb2a90a5a8da479bdebc299c4d26296a8bd98f72f9f8945944dc2986631e95"
 }
