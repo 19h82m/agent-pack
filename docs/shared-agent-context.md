@@ -323,7 +323,8 @@ shape (the two narrow patterns of scripts/redact.py; its key=value shape would m
 `allow-secret` or a `<placeholder>` is skipped. Before a push, scripts/local_ci.py runs the unit tests, the memory
 checker and --check from a fresh checkout of HEAD with Python 3.11 and the newest stable Python (through uv) and fails
 on any generated drift; the pack's CI (.github/workflows/pack-ci.yml) repeats that, with ruff and the public-content
-guard, for every push to main and pull request. The .github/workflows/agent-pack.yml that bootstrap copies into projects
+guard, for every push to main and pull request, and checks that a pull request changing pack code also changes the
+changelog (ci/check_changelog.py). The .github/workflows/agent-pack.yml that bootstrap copies into projects
 does the same on GitHub with Python 3.14 from uv (permissions: contents: read, actions pinned to commit SHAs, checkout
 without persisted credentials) on Linux only. Passing structural tests do not prove that each client loaded every
 feature, and project configuration may need client trust.

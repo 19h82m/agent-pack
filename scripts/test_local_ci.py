@@ -23,7 +23,7 @@ class LocalCiTests(unittest.TestCase):
                         'git ls-files --others --exclude-standard',
                         'python -B -m pytest -q -n auto -p no:cacheprovider scripts plugins/fleet-board/scripts',
                         *(f'--with={package}' for package in local_ci.PYTEST),
-                        "unittest discover -s ci -p 'test_*.py'", 'ci/check_public.py',
+                        "unittest discover -s ci -p 'test_*.py'", 'ci/check_public.py', 'ci/check_changelog.py --base',
                         'plugins/fleet-board/tsconfig.json'):
             self.assertIn(command, ci)
         self.assertIn("python-version: ['3.11',", ci)
@@ -103,6 +103,18 @@ class LocalCiTests(unittest.TestCase):
         env = calls[f'{local_ci.PUBLIC_CHECK}/check_public.py']
         self.assertEqual(env['AGENT_PACK_PRIVATE_WORDS'], str(Path(root) / '.private-words'))
         self.assertIsNone(calls['--check'])
+
+    def test_the_changelog_check_runs_against_the_pr_base_where_the_checkout_has_it(self):
+        calls = []
+        with tempfile.TemporaryDirectory() as checkout, patch.object(
+                local_ci, 'step', lambda argv, cwd, env=None: calls.append(argv) or (False, 'unchanged\n')), \
+                patch.object(local_ci.preflight, 'resolved_pr_base', return_value='develop'):
+            self.assertEqual(local_ci.changelog_check(Path(checkout))[1], 'SKIP')
+            (Path(checkout) / local_ci.PUBLIC_CHECK).mkdir()
+            (Path(checkout) / local_ci.PUBLIC_CHECK / 'check_changelog.py').write_text('')
+            label, status, detail = local_ci.changelog_check(Path(checkout))
+        self.assertEqual((label, status, detail), ('changelog', 'FAILED', 'unchanged'))
+        self.assertEqual(calls[0][-2:], ['--base', 'origin/develop'])
 
     def test_ruff_checks_ci_where_the_checkout_has_it(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(local_ci.shutil, 'which', return_value='/bin/uv'), \

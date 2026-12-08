@@ -4,7 +4,8 @@ tree), each Python in VERSIONS (the oldest supported and the newest stable, thro
 unit tests (in parallel, with pytest-xdist through uv), then the memory checker, the synchronization check and a check that the checkout stayed clean, as
 .github/workflows/pack-ci.yml does; the versions run side by side, each in its own checkout. ruff runs where the
 project has ruff.toml; --lint runs only ruff, in the working tree, and is how pack-ci.yml runs it, so the ruff version
-(RUFF) and its paths are set here alone. Exit 0 when every step passed; a step that could not
+(RUFF) and its paths are set here alone. In the pack's repository ci/check_changelog.py checks the branch against
+origin/<PR base>. Exit 0 when every step passed; a step that could not
 run (no uv) is NOT RUN and fails the run. Standard library only."""
 import argparse
 import os
@@ -14,6 +15,8 @@ import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+import preflight
 
 ROOT = Path(__file__).resolve().parents[1]
 # The oldest supported Python and the newest stable one; raise the second when a new Python is released.
@@ -102,6 +105,14 @@ def tsx_check(checkout):
     return 'fleet-board tsc', 'OK' if passed else 'FAILED', PLUGIN_TSCONFIG if passed else output.rstrip()
 
 
+def changelog_check(checkout):
+    """ci/check_changelog.py against origin/<PR base> where the checkout has it (the pack's own repository)."""
+    if not (checkout / PUBLIC_CHECK / 'check_changelog.py').is_file():
+        return 'changelog', 'SKIP', f'no {PUBLIC_CHECK}/check_changelog.py'
+    base = f'origin/{preflight.resolved_pr_base(ROOT) or "main"}'
+    passed, output = step([sys.executable, '-B', f'{PUBLIC_CHECK}/check_changelog.py', '--base', base], checkout)
+    return 'changelog', 'OK' if passed else 'FAILED', f'against {base}' if passed else output.rstrip()
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     parser.add_argument('--ref', default='HEAD', help='the commit to check (default HEAD)')
@@ -117,10 +128,11 @@ def main(argv=None):
         for checkout in checkouts:
             subprocess.run(['git', '-C', str(ROOT), 'worktree', 'add', '-q', '--detach', str(checkout), args.ref],
                            check=True)
-        with ThreadPoolExecutor(len(VERSIONS) + 2) as pool:
+        with ThreadPoolExecutor(len(VERSIONS) + 3) as pool:
             linted = pool.submit(lint, checkouts[0])
             typed = pool.submit(tsx_check, checkouts[0])
-            found = [*pool.map(job, VERSIONS, checkouts), linted.result(), typed.result()]
+            logged = pool.submit(changelog_check, checkouts[0])
+            found = [*pool.map(job, VERSIONS, checkouts), linted.result(), typed.result(), logged.result()]
     finally:
         for checkout in checkouts:
             if checkout.exists():
