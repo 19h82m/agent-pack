@@ -27,6 +27,8 @@ git clone https://github.com/19h82m/agent-pack.git
 cd agent-pack
 ```
 
+The pack runs hooks in every session, so install a release rather than a moving `main`: `git checkout vX.Y.Z` (the newest tag) before bootstrap, or `git+https://github.com/19h82m/agent-pack@vX.Y.Z` with `uvx`, and read the `--upgrade --preview` of a new one first. SECURITY.md lists what the pack does not protect.
+
 ### 1. New project (empty directory)
 
 ```bash
