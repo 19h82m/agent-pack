@@ -7,7 +7,7 @@ import sys
 import tempfile
 import time
 import unittest
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
 
@@ -134,7 +134,7 @@ class PreflightTests(unittest.TestCase):
             (root / 'config').mkdir()
             (root / 'config/ci-checks.json').write_text(json.dumps({'pr_base': 'main', 'checks': [],
                                                                     'no_runner_wait_minutes': {'checks-macos': 10}}))
-            now = datetime(2026, 12, 8, 17, 30, tzinfo=timezone.utc)
+            now = datetime(2026, 12, 8, 17, 30, tzinfo=UTC)
 
             def verdict(*macos, other=('COMPLETED', 'SUCCESS')):
                 rows = [{'name': 'checks (3.11)', 'status': other[0], 'conclusion': other[1],

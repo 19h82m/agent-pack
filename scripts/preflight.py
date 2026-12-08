@@ -11,7 +11,7 @@ import os
 import signal
 import subprocess
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -193,7 +193,7 @@ def check_pr(root: Path = ROOT, pr: str | None = None, now: datetime | None = No
     rows = info.get('statusCheckRollup') or []
     not_green, skipped = [], []
     waits = load_config(root).get('no_runner_wait_minutes') or {}
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     for row in rows:
         if not isinstance(row, dict):
             continue
