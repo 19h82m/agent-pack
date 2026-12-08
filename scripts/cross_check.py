@@ -411,12 +411,14 @@ def review(repo, config, brief, output, ref=None, with_changes=False, now=None):
                     continue
                 raise RunError('; '.join(tried))
             section = config[entry]
-            model = f"{section['model']} ({result.model})" if result.model else section['model']
+            reported = (used or {}).get('model')
+            model = f"{section['model']}, reported {reported or 'unknown'}"
             atomic_bytes(output, (f"<!-- review by {entry}, model {model}, effort "
                                   f"{section.get('effort') or 'default'}, commit {sha}"
                                   f"{', with uncommitted changes' if with_changes else ''} -->\n\n"
                                   + redact(answer.strip()) + '\n').encode(), 0o644)
-            return {'agent': entry, 'answered': True, 'tried': tried, 'usage': used}
+            return {'agent': entry, 'answered': True, 'tried': tried, 'usage': used,
+                    'warning': ar.model_mismatch(section['model'], reported)}
         raise RunError(f"no agent of step {config.get('step')} answered: " + ('; '.join(tried) or 'none is named'))
     finally:
         if worktree is not None:
@@ -497,6 +499,8 @@ def main(argv=None):
                 return USE_SUBAGENT
             print(f"review: {found['agent']} ({NAMES[found['agent']]}) answered in {Path(args.output).resolve()}; "
                   f"{describe(found['usage'])}")
+            if found.get('warning'):
+                print(f"warning: {found['agent']} {found['warning']}")
             return 0
         if args.command == 'check' and args.review:
             config = load_config(repo, args.second, args.fallback, args.step, review=True, pair=args.pair)

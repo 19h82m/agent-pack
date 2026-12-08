@@ -130,7 +130,7 @@ if name == 'agy' and step in ('refused-model', 'error0'):
 tmp = counter.with_name(f'{counter.name}.{os.getpid()}.tmp')
 tmp.write_text(str(turns))
 os.replace(tmp, counter)
-counts ={'ok': (1, 1, 0), 'secret': (1, 1, 0), 'agree': ([], [], ['C-04'])}.get(step)
+counts ={'ok': (1, 1, 0), 'secret': (1, 1, 0), 'other-model': (1, 1, 0), 'agree': ([], [], ['C-04'])}.get(step)
 text = f'# {name} answer ({step})\n'
 if step == 'secret':
     text += 'Found GITHUB_TOKEN=ghp_' + 'a' * 36 + ' in the env file.\n'
@@ -142,6 +142,9 @@ if name == 'agy':
     rule = json.loads(sys.argv[sys.argv.index('--settings') + 1])['permissions']['allow'][0]
     if step == 'write':
         (Path(rule[len('read_file('):-1]) / 'written.txt').write_text('x')
+    # As agy names its model: in the init event; other-model reports one it was not asked for.
+    model = 'gemini-other' if step == 'other-model' else sys.argv[sys.argv.index('--model') + 1]
+    print(json.dumps({'event': 'init', 'conversation_id': session, 'init': {'model': model}}))
     for index, state in ((1, 'ACTIVE'), (1, 'DONE'), (2, 'ACTIVE')):
         print(json.dumps({'event': 'step_update', 'step_update': {'step_index': index, 'state': state, 'step_type': 'tool'}}))
     result = {'conversation_id': session, 'status': 'SUCCESS', 'response': text, 'num_turns': 1,
@@ -211,7 +214,8 @@ class CrossCheckTestCase(unittest.TestCase):
         # Only the fakes, Git and Python: a real claude or codex on PATH must not answer.
         tools = {str(Path(sys.executable).parent), str(Path(subprocess.run(['which', 'git'], capture_output=True,
                                                                               text=True).stdout.strip()).parent)}
-        self.env = patch.dict(os.environ, {'PATH': ':'.join([str(self.bin), *sorted(tools)])})
+        self.env = patch.dict(os.environ, {'PATH': ':'.join([str(self.bin), *sorted(tools)]),
+                                           'CODEX_HOME': str(Path(self.tmp.name) / 'codex-home')})
         self.env.start()
         self.config = json.loads((cc.ROOT / 'templates/cross-check.json').read_text())
         self.config.update(env_allowlist=['PATH', 'HOME'], timeout_seconds=60)
@@ -297,6 +301,7 @@ class RoundTests(CrossCheckTestCase):
         self.assertEqual(sorted(p.name for p in folder.glob('0*-result.md')),
                          [cc.result_name(r, a) for r in range(3) for a in ('claude', 'codex')])
         self.assertIn(f'commit {self.sha}', (folder / '01-codex-result.md').read_text())
+        self.assertIn('model gpt-6.2-sol, reported unknown, effort', (folder / '01-codex-result.md').read_text())
         self.assertEqual(len(self.calls()), 6)
         self.assertFalse(self.base().exists())
         self.assertEqual(len(cc.listed_worktrees(self.repo)), 1)
@@ -1027,6 +1032,16 @@ class SecondAgentTests(CrossCheckTestCase):
         super().setUp()
         self.config['second'] = 'antigravity'
 
+    def test_a_round_records_the_reported_model_and_warns_when_it_is_another(self):
+        self.behave(agy=['ok', 'other-model'])
+        status = self.start(max_rounds=1)
+        folder = Path(status['folder'])
+        self.assertIn('model gemini-4-neon, reported gemini-4-neon,', (folder / '00-antigravity-result.md').read_text())
+        self.assertIn('model gemini-4-neon, reported gemini-other,', (folder / '01-antigravity-result.md').read_text())
+        self.assertEqual(status['usage']['1']['antigravity']['model'], 'gemini-other')
+        self.assertIn('warning: antigravity, round 1: reported model gemini-other, not gemini-4-neon',
+                      cc.summary(status))
+
     def test_the_run_starts_apart_from_the_worktree_and_only_reads_it(self):
         status = self.start(max_rounds=1)
         self.assertEqual((status['status'], status['agents']), ('done', ['claude', 'antigravity']))
@@ -1055,7 +1070,7 @@ class SecondAgentTests(CrossCheckTestCase):
             self.assertNotIn('{{', prompt)
         self.assertEqual(status['usage']['0']['antigravity'] | {'seconds': 0}, {
             'runs': 1, 'seconds': 0, 'tokens': 1260, 'cost_usd': None, 'steps': 2, 'input_tokens': 900,
-            'cache_read_tokens': 300, 'output_tokens': 60})
+            'cache_read_tokens': 300, 'output_tokens': 60, 'model': 'gemini-4-neon'})
         text = cc.summary(status)
         self.assertIn('| Antigravity | gemini-4-neon | medium |', text)
         self.assertIn('Antigravity open / new / decisions', text)
@@ -1872,7 +1887,8 @@ class ReviewTests(CrossCheckTestCase):
         self.assertEqual(code, 0, out)
         self.assertIn('review: codex (Codex) answered in', out)
         text = self.output.read_text()
-        self.assertTrue(text.startswith(f'<!-- review by codex, model gpt-6.2-sol, effort medium, commit {self.sha}'))
+        self.assertTrue(text.startswith(f'<!-- review by codex, model gpt-6.2-sol, reported unknown, effort medium, '
+                                        f'commit {self.sha}'))
         self.assertIn('# codex answer', text)
         prompt = self.calls('codex')[0]['stdin']
         self.assertIn('<brief>\nReview HEAD~1..HEAD for task T-1\n</brief>', prompt)
@@ -1884,6 +1900,18 @@ class ReviewTests(CrossCheckTestCase):
         self.assertEqual(self.calls('claude'), [])
         # The worktree is gone.
         self.assertFalse(any(p.name.startswith('review-') for p in cc.listed_worktrees(self.repo)))
+
+    def test_the_header_names_the_model_the_client_reported_and_warns_on_another(self):
+        self.agents()
+        self.behave(codex=['limit'])
+        code, out = self.main()
+        self.assertEqual(code, 0, out)
+        self.assertIn('model gemini-4-neon, reported gemini-4-neon, effort', self.output.read_text().splitlines()[0])
+        self.assertNotIn('warning', out)
+        self.behave(codex=['limit'], agy=['other-model'])
+        code, out = self.main()
+        self.assertIn('model gemini-4-neon, reported gemini-other, effort', self.output.read_text().splitlines()[0])
+        self.assertIn('warning: antigravity reported model gemini-other, not gemini-4-neon', out)
 
     def test_the_answer_masks_credentials_it_quotes(self):
         self.agents()
@@ -1914,7 +1942,8 @@ class ReviewTests(CrossCheckTestCase):
         self.assertIn('skipped codex: codex hit a usage or rate limit', out)
         self.assertIn('skipped antigravity: agy exited', out)
         self.assertIn('review: opencode (OpenCode) answered', out)
-        self.assertTrue(self.output.read_text().startswith('<!-- review by opencode, model auto-free (opencode/a-free)'))
+        self.assertTrue(self.output.read_text().startswith('<!-- review by opencode, model auto-free, reported '
+                                                           'opencode/a-free,'))
         self.assertEqual(self.slept, [])
         self.assertIn('The folder', self.calls('opencode')[0]['stdin'])
         self.behave(codex=['model'], agy=['limit'], opencode=['limit', 'model'])
