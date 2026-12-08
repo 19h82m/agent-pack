@@ -2,6 +2,7 @@
 import contextlib
 import io
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -418,6 +419,81 @@ class DoneWhenTests(unittest.TestCase):
                 self.assertEqual(queue_state.main(['add', '--file', str(q), '1b', '--for', 'T-1',
                                                    '--done-when', 'the review finds nothing blocking']), 0)
             self.assertEqual(queue_state.read_queue(q)['tasks'][-1]['done_when'], 'the review finds nothing blocking')
+
+
+class VerifyTests(unittest.TestCase):
+    """verify checks a worker's branch instead of trusting its report: base, commits, write set, clean tree."""
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.repo = Path(self._tmp.name) / 'repo'
+        self.repo.mkdir()
+        self.git('init', '-q', '-b', 'main')
+        (self.repo / 'a.py').write_text('a\n')
+        (self.repo / 'docs').mkdir()
+        (self.repo / 'docs/x.md').write_text('x\n')
+        self.commit('base')
+        self.base = self.git('rev-parse', 'HEAD')
+        self.git('switch', '-q', '-c', 'work')
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def git(self, *args):
+        return subprocess.run(['git', '-C', str(self.repo), '-c', 'user.name=t', '-c', 'user.email=t@t', *args],
+                              check=True, capture_output=True, text=True).stdout.strip()
+
+    def commit(self, message):
+        self.git('add', '-A')
+        self.git('commit', '-q', '-m', message)
+
+    def verify(self, *extra):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = queue_state.main(['verify', '--repo', str(self.repo), '--base', self.base, '--branch', 'work',
+                                     *extra])
+        return code, out.getvalue()
+
+    def test_one_commit_inside_the_write_set_on_a_clean_tree_passes(self):
+        (self.repo / 'a.py').write_text('a2\n')
+        (self.repo / 'docs/y.md').write_text('y\n')
+        self.commit('change')
+        code, out = self.verify('--write', 'a.py', '--write', 'docs/*.md', '--one-commit', '--worktree', str(self.repo))
+        self.assertEqual((code, out), (0, f'OK: work has 1 commit(s) on {self.base[:12]}, 2 file(s) in the write set\n'))
+        self.assertEqual(self.verify('--write', 'docs', '--write', 'a.py')[0], 0)   # a folder holds its files
+
+    def test_each_failed_check_is_named(self):
+        (self.repo / 'a.py').write_text('a2\n')
+        self.commit('one')
+        (self.repo / 'b.py').write_text('b\n')
+        self.git('mv', 'docs/x.md', 'docs/z.md')
+        self.commit('two')
+        (self.repo / 'stray.txt').write_text('s\n')
+        code, out = self.verify('--write', 'a.py', '--write', 'docs/z.md', '--one-commit', '--worktree', str(self.repo))
+        self.assertEqual(code, 1)
+        self.assertIn('2 commits on the base, expected one', out)
+        self.assertIn('outside the write set: b.py, docs/x.md', out)   # a rename also removes its old path
+        self.assertIn('uncommitted changes in the worktree: ?? stray.txt', out)
+
+    def test_branch_not_on_the_base_or_without_commits_fails(self):
+        code, out = self.verify('--write', 'a.py')
+        self.assertEqual(code, 1)
+        self.assertIn('no commit on the base', out)
+        self.git('switch', '-q', 'main')
+        (self.repo / 'a.py').write_text('moved\n')
+        self.commit('main moves on')
+        self.base = self.git('rev-parse', 'HEAD')
+        code, out = self.verify('--write', 'a.py')
+        self.assertEqual(code, 1)
+        self.assertIn(f'base {self.base[:12]} is not an ancestor of work', out)
+
+    def test_write_set_comes_from_the_queue_task(self):
+        (self.repo / 'a.py').write_text('a2\n')
+        self.commit('change')
+        q, tasks = Path(self._tmp.name) / 'queue.json', Path(self._tmp.name) / 'tasks.json'
+        tasks.write_text(json.dumps([{'id': 'T-1', 'line': 'A', 'writes': ['docs/**']}]))
+        queue_state.main(['init', '--file', str(q), '--tasks', str(tasks)])
+        code, out = self.verify('--file', str(q), '--task', 'T-1')
+        self.assertEqual(code, 1)
+        self.assertIn('outside the write set: a.py', out)
 
 
 if __name__ == '__main__':
