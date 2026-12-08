@@ -240,6 +240,62 @@ class RunProgressTests(unittest.TestCase):
         self.assertEqual(dest, self.home / 'runs' / run / 'plan.md')
         self.assertEqual(dest.read_text(encoding='utf-8'), '# Plan\nstep 1\n')
 
+    def test_every_change_is_kept_as_a_timed_event(self):
+        run = self.start(run='history')
+        self.call('current', '--run', run, 'T1')
+        self.call('task', '--run', run, 'T1', '--status', 'running')  # no change: no event
+        self.call('review', '--run', run, 'T1', 'running')
+        self.call('review', '--run', run, 'T1', 'done', '--findings', '2')
+        self.call('task', '--run', run, 'T1', '--status', 'failed', '--note', 'tests red')
+        self.call('finish', '--run', run, '--status', 'stopped')
+        events = self.data(run)['events']
+        self.assertTrue(all(event['at'] for event in events))
+        self.assertEqual([{k: v for k, v in event.items() if k != 'at'} for event in events], [
+            {'event': 'start'},
+            {'event': 'task', 'task': 'T1', 'status': 'running'},
+            {'event': 'review', 'task': 'T1', 'status': 'running'},
+            {'event': 'review', 'task': 'T1', 'status': 'done', 'findings': 2},
+            {'event': 'task', 'task': 'T1', 'status': 'failed', 'note': 'tests red'},
+            {'event': 'finish', 'status': 'stopped'},
+        ])
+
+    def test_show_prints_the_timeline_in_order(self):
+        run = self.start(run='shown')
+        self.call('task', '--run', run, 'T1', '--status', 'running', '--line', 'g1')
+        self.call('task', '--run', run, 'T1', '--status', 'done')
+        self.call('finish', '--run', run)
+        code, out, err = self.call('show', '--run', run)
+        self.assertEqual((code, err), (0, ''))
+        lines = out.splitlines()
+        self.assertIn('shown', lines[0])
+        self.assertIn('done', lines[0])
+        body = [line.split(' ', 1)[1] for line in lines[1:]]
+        self.assertEqual(body, ['start', 'task T1 running', 'task T1 done', 'finish done'])
+        self.assertNotIn('interrupted', out)
+
+    def test_show_flags_a_running_run_without_changes_for_long(self):
+        run = self.start(run='idle')
+        self.call('task', '--run', run, 'T1', '--status', 'running')
+        path = self.home / 'runs' / f'{run}.json'
+        data = json.loads(path.read_text())
+        data['updated'] = (datetime.now().astimezone() - timedelta(hours=3)).isoformat(timespec='seconds')
+        path.write_text(json.dumps(data))
+        _, out, _ = self.call('show', '--run', run)
+        self.assertIn('probably interrupted', out)
+        self.assertIn(f'finish --run {run} --status stopped', out)
+
+    def test_show_lists_the_tasks_of_a_run_written_before_events(self):
+        run = self.start(run='older')
+        self.call('task', '--run', run, 'T1', '--status', 'done')
+        path = self.home / 'runs' / f'{run}.json'
+        data = json.loads(path.read_text())
+        del data['events']
+        path.write_text(json.dumps(data))
+        code, out, err = self.call('show', '--run', run)
+        self.assertEqual((code, err), (0, ''))
+        self.assertIn('no events', out)
+        self.assertIn('task T1 done', out)
+
 
 if __name__ == '__main__':
     unittest.main()

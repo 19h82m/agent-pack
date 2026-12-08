@@ -28,6 +28,9 @@ Usage:
       prints the run's folder, creating it
   run_progress.py save --run ID --name FILE --from SRC
       copies a plan, queue or brief into the durable run folder (outside /tmp) and prints its path
+  run_progress.py show --run ID
+      prints the run's timeline (every start, status change, review and finish with its time, kept in "events") and
+      says when a running run has not changed for two hours, which usually means it was interrupted
   run_progress.py clean [--days N] [--stale-days M]
       removes old run folders (see above) and prints one line per removed run
 """
@@ -57,6 +60,7 @@ STATUSES = ('queued', 'running', 'fixup', 'done', 'held', 'needs_decision', 'blo
 TEXT = 200
 KEEP_DAYS_DONE = 7
 KEEP_DAYS_STALE = 30
+IDLE_HOURS = 2  # show calls a running run without a change for this long probably interrupted
 DAY = 86400
 SAFE = re.compile(r'[^\w.-]+')
 
@@ -127,12 +131,13 @@ def load(path: Path) -> dict:
         raise LookupError(f'{path} is not JSON ({error})') from None
     if not isinstance(data, dict) or data.get('kind') not in KINDS:
         raise LookupError(f'{path} is not a progress run')
-    for key in ('tasks', 'lines', 'reviews'):
+    for key in ('tasks', 'lines', 'reviews', 'events'):
         if not isinstance(data.get(key), list):
             data[key] = []
     data['tasks'] = [one for one in data['tasks'] if isinstance(one, dict) and one.get('id')]
     data['lines'] = [one for one in data['lines'] if isinstance(one, dict) and one.get('name')]
     data['reviews'] = [one for one in data['reviews'] if isinstance(one, dict) and one.get('task')]
+    data['events'] = [one for one in data['events'] if isinstance(one, dict) and one.get('event')]
     return data
 
 
@@ -145,10 +150,17 @@ def task_of(data: dict, task: str) -> dict:
     return one
 
 
-def set_status(one: dict, status: str) -> None:
+def record(data: dict, event: str, **fields) -> None:
+    """Append a timed event to the run's timeline; fields that are None or empty are left out."""
+    data['events'].append({'at': now(), 'event': event,
+                                          **{key: value for key, value in fields.items() if value not in (None, '')}})
+
+
+def set_status(data: dict, one: dict, status: str, note: str | None = None) -> None:
     if one.get('status') != status:
         one['status'] = status
         one['since'] = now()
+        record(data, 'task', task=one['id'], status=status, note=note)
 
 
 def line_of(data: dict, name: str) -> dict:
@@ -168,7 +180,8 @@ def start(args) -> str:
         stamp = now()
         write(path, {'kind': args.kind, 'run': run, 'project': project, 'session': clean(args.session),
                      'title': clean(args.title), 'status': 'running', 'total': max(0, args.total),
-                     'current': None, 'created': stamp, 'finished': None, 'tasks': [], 'lines': [], 'reviews': []})
+                     'current': None, 'created': stamp, 'finished': None, 'tasks': [], 'lines': [], 'reviews': [],
+                     'events': [{'at': stamp, 'event': 'start'}]})
     return run
 
 
@@ -184,7 +197,7 @@ def change(args) -> None:
                 one['title'] = clean(args.title)
         elif args.command == 'task':
             one = task_of(data, clean(args.task))
-            set_status(one, args.status)
+            set_status(data, one, args.status, clean(args.note) if args.note is not None else None)
             if args.line is not None:
                 one['line'] = clean(args.line)
                 if one['line']:
@@ -197,7 +210,7 @@ def change(args) -> None:
             task = clean(args.task)
             one = task_of(data, task)
             if one['status'] == 'queued':
-                set_status(one, 'running')
+                set_status(data, one, 'running')
             if args.title is not None:
                 one['title'] = clean(args.title)
             data['current'] = task
@@ -210,10 +223,13 @@ def change(args) -> None:
             last['status'] = args.state
             if args.findings is not None:
                 last['findings'] = max(0, args.findings)
+            record(data, 'review', task=task, status=args.state,
+                   findings=last['findings'] if args.state == 'done' and args.findings is not None else None)
         elif args.command == 'finish':
             data['status'] = args.status
             data['finished'] = now()
             data['current'] = None
+            record(data, 'finish', status=args.status)
         write(path, data)
     if args.command == 'finish':
         folder = folder_of(args.run)
@@ -223,6 +239,30 @@ def change(args) -> None:
             print(f'run folder {folder}; clean removes it after {when} ({days} days after the finish)')
         else:
             print(f'no run folder {folder}')
+
+
+def show(args) -> list[str]:
+    """The run's timeline, oldest first, and a hint when a running run has not changed for IDLE_HOURS."""
+    data = load(path_of(args.run))
+    lines = [' · '.join(part for part in (data['run'], data['kind'], data.get('status', ''), data.get('project', ''),
+                                          data.get('title', '')) if part)]
+    events = data['events']
+    if not events:
+        lines.append('no events (the run was written before the timeline); the tasks as they are now:')
+        events = [{'at': one.get('since') or '?', 'event': 'task', 'task': one['id'], 'status': one.get('status')}
+                  for one in data['tasks']]
+    for one in events:
+        text = ' '.join(str(one[key]) for key in ('event', 'task', 'status') if one.get(key))
+        if one.get('findings') is not None:
+            text += f" ({one['findings']} findings)"
+        if one.get('note'):
+            text += f": {one['note']}"
+        lines.append(f"{one.get('at') or '?'} {text}")
+    updated = parse_time(data.get('updated'))
+    if data.get('status') == 'running' and updated is not None and time.time() - updated > IDLE_HOURS * 3600:
+        lines.append(f"no change since {data['updated']}: the run was probably interrupted; if so, mark it with "
+                     f"run_progress.py finish --run {data['run']} --status stopped")
+    return lines
 
 
 def folder(args) -> str:
@@ -332,7 +372,7 @@ def parser() -> argparse.ArgumentParser:
     one.add_argument('--days', type=int, default=KEEP_DAYS_DONE, help='finished runs older than this (default 7)')
     one.add_argument('--stale-days', type=int, default=KEEP_DAYS_STALE,
                      help='unfinished runs idle longer than this (default 30; at least 1)')
-    for name in ('line', 'task', 'review', 'current', 'finish', 'path', 'save'):
+    for name in ('line', 'task', 'review', 'current', 'finish', 'path', 'save', 'show'):
         one = sub.add_parser(name)
         one.add_argument('--run', required=True)
         if name == 'save':
@@ -369,6 +409,8 @@ def main(argv=None) -> int:
             print(folder(args))
         elif args.command == 'save':
             print(save_artifact(args))
+        elif args.command == 'show':
+            print('\n'.join(show(args)))
         elif args.command == 'clean':
             for line in sweep(args.days, args.stale_days):
                 print(line)

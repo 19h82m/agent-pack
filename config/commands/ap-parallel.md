@@ -12,6 +12,8 @@ Run the items of a plan in parallel. Source from the user: $ARGUMENTS
 
 **Keep a registered run current.** Once a run has an `ID`, this session (the coordinator) runs `P task --run ID <task ID> --status <status>` at every state change of its tasks, also after the waves or the queue ended and also outside `--queue`, when it works on the run's tasks later (after a cross-check, a fixup, a merge): started → `running`, a review fix → `fixup`, pushed or a pull request opened (waits for the user's merge) → `external`, merged → `done`, waits for a decision, an answer or an event → `blocked`. Otherwise the Fleet panel's Runs block shows stale states. When the last task is done, run `P finish --run ID` again.
 
+**A stopped or interrupted run.** `P show --run ID` prints the run's timeline: its start, every task status change and review with its time, and its finish. When the run is still `running` with no change for two hours (a crash, a reboot, a closed terminal), it says so; after checking, mark it with `P finish --run ID --status stopped`.
+
 Each group of items goes to its own worker with the context it needs: what to do and why. This session stays the one screen. It shows status, questions and results by agent and task, and it does all the integration itself.
 
 ## 1. Take the list

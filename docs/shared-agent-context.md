@@ -529,7 +529,9 @@ recommendation. It never pushes. Codex, OpenCode and Antigravity run the groups 
 and board. Both modes, and /ap-one-by-one, report their progress with `scripts/run_progress.py` (start, line, task,
 review, current, finish; one JSON file per run in `~/.claude-fleet/runs/`, written atomically) when it exists, and the
 Fleet panel of the fleet-board plugin shows it as its Пускания block and in the line above the prompt
-(docs/fleet-board.md → *Runs (Пускания)*); without the script the commands skip those calls.
+(docs/fleet-board.md → *Runs (Пускания)*); without the script the commands skip those calls. The file also keeps the
+run's timeline (`events`); `run_progress.py show --run ID` prints it and flags a `running` run idle for two hours as
+probably interrupted.
 
 `/ap-parallel --queue <source>` is the queue mode for a long task list the user does not want to approve item by item.
 It classifies each task as CLEAR, RISKY, BLOCKED (needs a user decision not recorded) or EXTERNAL (needs another person,
