@@ -301,6 +301,7 @@ class RoundTests(CrossCheckTestCase):
         self.assertEqual(sorted(p.name for p in folder.glob('0*-result.md')),
                          [cc.result_name(r, a) for r in range(3) for a in ('claude', 'codex')])
         self.assertIn(f'commit {self.sha}', (folder / '01-codex-result.md').read_text())
+        # Rounds keep their sessions (no --ephemeral), so no reason follows unknown.
         self.assertIn('model gpt-6.2-sol, reported unknown, effort', (folder / '01-codex-result.md').read_text())
         self.assertEqual(len(self.calls()), 6)
         self.assertFalse(self.base().exists())
@@ -1887,7 +1888,7 @@ class ReviewTests(CrossCheckTestCase):
         self.assertEqual(code, 0, out)
         self.assertIn('review: codex (Codex) answered in', out)
         text = self.output.read_text()
-        self.assertTrue(text.startswith(f'<!-- review by codex, model gpt-6.2-sol, reported unknown, effort medium, '
+        self.assertTrue(text.startswith(f'<!-- review by codex, model gpt-6.2-sol, reported unknown (ephemeral Codex run), effort medium, '
                                         f'commit {self.sha}'))
         self.assertIn('# codex answer', text)
         prompt = self.calls('codex')[0]['stdin']

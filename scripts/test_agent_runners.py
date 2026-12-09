@@ -424,6 +424,18 @@ class ReportedModelTests(unittest.TestCase):
                 + json.dumps({'type': 'turn_context', 'payload': {'model': 'gpt-6.2-sol'}}) + '\n')
             self.assertEqual(ar.reported_model(result), 'gpt-6.2-sol')    # the last turn of a continued session
 
+    def test_an_ephemeral_codex_run_says_why_its_model_is_unknown(self):
+        # codex-cli 0.174.0 with --ephemeral writes no rollout file and names no model in its --json events.
+        ephemeral = ar.Result(['codex', 'exec', '--ephemeral', '--json'], 0, None, '', '')
+        kept = ar.Result(['codex', 'exec', '--json'], 0, None, '', '')
+        self.assertEqual(ar.unreported_why(ephemeral), 'ephemeral Codex run')
+        self.assertIsNone(ar.unreported_why(kept))
+        self.assertIsNone(ar.unreported_why(ar.Result(['opencode', 'run', '--ephemeral'], 0, None, '', '')))
+        self.assertEqual(ar.reported_text({'model': None, 'model_unknown': 'ephemeral Codex run'}),
+                         'unknown (ephemeral Codex run)')
+        self.assertEqual(ar.reported_text({'model': 'gpt-6.2-sol', 'model_unknown': 'x'}), 'gpt-6.2-sol')
+        self.assertEqual(ar.reported_text(None), 'unknown')
+
     def test_a_reported_model_differs_only_when_it_does_not_name_the_requested_one(self):
         self.assertIsNone(ar.model_mismatch('opus', 'claude-opus-5-5'))
         self.assertIsNone(ar.model_mismatch('gpt-6.2-sol', None))
