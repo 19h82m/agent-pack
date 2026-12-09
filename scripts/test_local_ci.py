@@ -126,13 +126,36 @@ class LocalCiTests(unittest.TestCase):
             self.assertEqual(local_ci.lint(Path(tmp))[2], 'scripts plugins ci')
             self.assertEqual(step.call_args[0][0][-3:], ['scripts', 'plugins', 'ci'])
 
-    def test_lint_runs_only_ruff_in_the_working_tree(self):
-        for status, code in (('OK', 0), ('SKIP', 0), ('FAILED', 1), ('NOT RUN', 1)):
-            with patch.object(local_ci, 'lint', return_value=('ruff', status, '')) as lint, \
+    def test_lint_runs_ruff_and_mypy_in_the_working_tree(self):
+        for ruff, mypy, code in (('OK', 'OK', 0), ('SKIP', 'SKIP', 0), ('FAILED', 'OK', 1), ('OK', 'FAILED', 1),
+                                 ('OK', 'NOT RUN', 1)):
+            with patch.object(local_ci, 'lint', return_value=('ruff', ruff, '')) as lint, \
+                    patch.object(local_ci, 'typecheck', return_value=('mypy', mypy, '')) as typecheck, \
                     patch.object(local_ci.subprocess, 'run') as run, patch('builtins.print'):
                 self.assertEqual(local_ci.main(['--lint']), code)
             lint.assert_called_once_with(local_ci.ROOT)
+            typecheck.assert_called_once_with(local_ci.ROOT)
             run.assert_not_called()
+
+    def test_mypy_checks_the_typed_modules_where_the_checkout_has_ruff_toml(self):
+        root = Path(local_ci.__file__).parents[1]
+        for module in local_ci.TYPED:
+            self.assertTrue((root / module).is_file(), module)
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(local_ci.shutil, 'which', return_value=None):
+                self.assertEqual(local_ci.typecheck(Path(tmp))[1], 'SKIP')
+                (Path(tmp) / 'ruff.toml').write_text('')
+                self.assertEqual(local_ci.typecheck(Path(tmp))[1], 'NOT RUN')
+            with patch.object(local_ci.shutil, 'which', return_value='/bin/uv'), \
+                    patch.object(local_ci, 'step', return_value=(False, 'scripts/x.py:1: error\n')) as step:
+                self.assertEqual(local_ci.typecheck(Path(tmp)), ('mypy', 'FAILED', 'scripts/x.py:1: error'))
+        argv = step.call_args[0][0]
+        self.assertEqual(argv[:4], ['/bin/uv', 'tool', 'run', local_ci.MYPY])
+        self.assertTrue(local_ci.MYPY.startswith('mypy@'))
+        for flag in ('--python-version', '3.11', '--follow-imports=silent', '--check-untyped-defs',
+                     '--disallow-untyped-defs'):
+            self.assertIn(flag, argv)
+        self.assertEqual(argv[-len(local_ci.TYPED):], list(local_ci.TYPED))
 
     def test_new_untracked_files_fail_the_clean_tree_step(self):
         with patch.object(local_ci.subprocess, 'run') as run:
