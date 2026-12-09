@@ -5,6 +5,7 @@ import json
 import subprocess
 import tempfile
 import unittest
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import queue_state
@@ -450,6 +451,15 @@ class StaleTests(unittest.TestCase):
         data = {'updated': '2026-01-01T00:00:00+00:00',
                 'tasks': [{'id': 'T-1', 'status': 'running', 'title': 'old', 'needs': []}]}
         self.assertIn('T-1 [stale] running', queue_state.format_summary(data))
+
+    def test_an_age_under_an_hour_shows_in_minutes(self):
+        changed = (datetime.now(UTC) - timedelta(minutes=25)).isoformat()
+        data = {'tasks': [{'id': 'T-1', 'status': 'running', 'changed_at': changed, 'needs': []}]}
+        summary = queue_state.format_summary(data, stale_hours=0.1)
+        self.assertIn('with no change for 25 min:', summary)
+        self.assertNotIn('0 h', summary)
+        data['tasks'][0]['changed_at'] = (datetime.now(UTC) - timedelta(hours=3)).isoformat()
+        self.assertIn('with no change for 3 h:', queue_state.format_summary(data))
 class GitRepoCase(unittest.TestCase):
     """A temporary repository: main with a.py and docs/x.md, and the branch work checked out at the same commit."""
     def setUp(self):
