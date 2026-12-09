@@ -2,9 +2,9 @@
 """The pack's CI checks on this machine, before a push. From a clean checkout of HEAD (what a push sends, not the working
 tree), each Python in VERSIONS (the oldest supported and the newest stable, through uv, which fetches them) runs the
 unit tests (in parallel, with pytest-xdist through uv), then the memory checker, the synchronization check and a check that the checkout stayed clean, as
-.github/workflows/pack-ci.yml does; the versions run side by side, each in its own checkout. ruff runs where the
-project has ruff.toml; --lint runs only ruff, in the working tree, and is how pack-ci.yml runs it, so the ruff version
-(RUFF) and its paths are set here alone. In the pack's repository ci/check_changelog.py checks the branch against
+.github/workflows/pack-ci.yml does; the versions run side by side, each in its own checkout. ruff and mypy run where
+the project has ruff.toml; --lint runs only those two, in the working tree, and is how pack-ci.yml runs them, so their
+versions (RUFF, MYPY) and paths are set here alone. In the pack's repository ci/check_changelog.py checks the branch against
 origin/<PR base>. Exit 0 when every step passed; a step that could not
 run (no uv) is NOT RUN and fails the run. Standard library only."""
 import argparse
@@ -24,6 +24,12 @@ VERSIONS = ('3.11', '3.14')
 # The one ruff pin: pack-ci.yml runs ruff through --lint, so a new ruff release does not fail an unchanged commit.
 RUFF = 'ruff@0.15.0'
 TYPESCRIPT = 'typescript@5.8.3'
+# mypy checks only the fully annotated modules (#20); add a module here once it passes these flags. Imported modules
+# are read for their types but not reported (--follow-imports=silent), since most scripts are not annotated yet.
+MYPY = 'mypy@2.4.1'
+MYPY_ARGS = ('--python-version', '3.11', '--follow-imports=silent', '--check-untyped-defs', '--disallow-untyped-defs')
+TYPED = ('scripts/bootstrap_claude_memory.py', 'scripts/check_memory.py', 'scripts/clients.py',
+         'scripts/cross_check_config.py', 'scripts/sessions.py')
 # pytest with pytest-xdist runs the unittest suites in parallel (-n auto: about 55 s to 11 s for scripts/); uv adds
 # them to each Python's run, so the pack and the projects stay standard library only. pack-ci.yml repeats these pins.
 PYTEST = ('pytest==9.2.0', 'pytest-xdist==3.8.0')
@@ -93,6 +99,17 @@ def lint(checkout):
     return 'ruff', 'OK' if passed else 'FAILED', ' '.join(paths) if passed else output.rstrip()
 
 
+def typecheck(checkout):
+    """mypy on the annotated modules in TYPED, where the project has ruff.toml (the pack's repository only)."""
+    if not (checkout / 'ruff.toml').is_file():
+        return 'mypy', 'SKIP', 'no ruff.toml'
+    uv = shutil.which('uv')
+    if not uv:
+        return 'mypy', 'NOT RUN', 'uv is not installed'
+    passed, output = step([uv, 'tool', 'run', MYPY, *MYPY_ARGS, *TYPED], checkout)
+    return 'mypy', 'OK' if passed else 'FAILED', f'{len(TYPED)} modules' if passed else output.rstrip()
+
+
 def tsx_check(checkout):
     """tsc --noEmit on fleet-board TSX and tests where the checkout has plugins/fleet-board/tsconfig.json.
     The native claude-code/testing runtime is bundled in Claude Code and not available as a standalone package."""
@@ -116,23 +133,26 @@ def changelog_check(checkout):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     parser.add_argument('--ref', default='HEAD', help='the commit to check (default HEAD)')
-    parser.add_argument('--lint', action='store_true', help='run only ruff, in the working tree (what CI runs)')
+    parser.add_argument('--lint', action='store_true', help='run only ruff and mypy, in the working tree (what CI runs)')
     args = parser.parse_args(argv)
     if args.lint:
-        label, status, detail = lint(ROOT)
-        print(f'{status:8} {label}: {detail}')
-        return 1 if status in ('FAILED', 'NOT RUN') else 0
+        found = [lint(ROOT), typecheck(ROOT)]
+        for label, status, detail in found:
+            print(f'{status:8} {label}: {detail}')
+        return 1 if any(status in ('FAILED', 'NOT RUN') for _, status, _ in found) else 0
     base = Path(tempfile.mkdtemp(prefix='agent-pack-ci-'))
     checkouts = [base / version for version in VERSIONS]
     try:
         for checkout in checkouts:
             subprocess.run(['git', '-C', str(ROOT), 'worktree', 'add', '-q', '--detach', str(checkout), args.ref],
                            check=True)
-        with ThreadPoolExecutor(len(VERSIONS) + 3) as pool:
+        with ThreadPoolExecutor(len(VERSIONS) + 4) as pool:
             linted = pool.submit(lint, checkouts[0])
+            checked = pool.submit(typecheck, checkouts[0])
             typed = pool.submit(tsx_check, checkouts[0])
             logged = pool.submit(changelog_check, checkouts[0])
-            found = [*pool.map(job, VERSIONS, checkouts), linted.result(), typed.result(), logged.result()]
+            found = [*pool.map(job, VERSIONS, checkouts), linted.result(), checked.result(), typed.result(),
+                     logged.result()]
     finally:
         for checkout in checkouts:
             if checkout.exists():
