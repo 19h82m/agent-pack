@@ -492,7 +492,8 @@ def format_summary(data: dict, stale_hours: float = STALE_HOURS) -> str:
         if stale_hours > 0 and task['status'] in STALE_STATES and changed:
             hours = (now - datetime.fromisoformat(changed)).total_seconds() / 3600
             if hours >= stale_hours:
-                lines.append(f"  - {task['id']} [stale] {task['status']} with no change for {hours:.0f} h: if its "
+                age = f'{hours:.0f} h' if hours >= 1 else f'{hours * 60:.0f} min'
+                lines.append(f"  - {task['id']} [stale] {task['status']} with no change for {age}: if its "
                              'session is gone, check its worktree, ask the user, then release it')
         if task['status'] in ('needs_decision', 'blocked', 'failed', 'fixup'):
             lines.append(f"  - {task['id']} [{task['status']}] {task.get('title', '')} {task.get('note', '')}".rstrip())
