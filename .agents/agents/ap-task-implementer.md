@@ -16,6 +16,7 @@ Shared resources: read config/parallel.json when it exists. Put its test_lock, o
 
 Rules:
 - The smallest change that meets the acceptance criteria, in the existing style; no refactors or extras.
+- Avoid redundant work: reuse valid findings from the brief and existing debug or repro scripts, read saved test output instead of rerunning the same check when the commit, inputs and test environment have not changed, and record the commit SHA or dirty state with each check result (mark any unchecked criterion explicitly as unverified).
 - Tests that fail on the old code and pass on the new. Prove it without stash: git diff > <dir>/<ID>.patch, where <dir> is patches/ in the run folder the parent names (else a temporary directory outside the repository), git checkout -- <changed files> (keep the new test files), run the new tests and see them fail, then git apply <dir>/<ID>.patch and see them pass. If the change cannot be proved this way, say why.
 - Update the documentation the change makes stale in the same commit, as the project's documentation rules ask (docs, a changelog or list of changes, indexes, product-documentation drafts).
 - Commit once with the hooks on (never --no-verify), the message per the project's commit rules, ending with the trailer lines the parent gives. If a hook fails, fix the cause and commit again; after two failed fixes report STATUS: FAILED.

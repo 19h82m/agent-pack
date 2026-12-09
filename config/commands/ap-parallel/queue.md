@@ -101,7 +101,8 @@ Fill one of the two briefs for each task, save it as `briefs/<ID>.md` in the run
 
 ```
 Task <ID> (from <source>): <task text>
-Acceptance: <the task's criteria>
+Acceptance: <the task's criteria; for a behavioural change, include the contract or invariant to preserve>
+Context: <already-found files, symbols or findings, so the worker does not repeat exploration>
 Plan and decisions: <paths or sections>
 Worktree: <worktree>   Branch: <branch>
 <held line only:> This branch is HELD: it is reviewed by a cross-check later and is never pushed.
@@ -121,7 +122,8 @@ this line may already be committed on it. Other agents work in parallel in other
 <held line only:> This branch is HELD: it is reviewed by a cross-check later and is never pushed.
 
 Task <ID> (from <source>): <task text>
-Acceptance: <the task's criteria>
+Acceptance: <the task's criteria; for a behavioural change, include the contract or invariant to preserve>
+Context: <already-found files, symbols or findings, so the worker does not repeat exploration>
 
 Read first: the task's source and its decisions; the project's AGENTS.md and the rules for the files you touch.
 File and line references in the task may be stale: check the current code.
@@ -140,14 +142,17 @@ Shared resources:
   in your own command (it matches itself and never ends).
 - <each constraint>
 
-Rules: the smallest change that meets the acceptance criteria, in the existing style. Tests that fail on the old code
+Rules: the smallest change that meets the acceptance criteria, in the existing style. Avoid redundant work: reuse valid
+findings from the brief and existing debug or repro scripts, and read saved test output instead of rerunning the same
+check when the commit, inputs and test environment have not changed. Tests that fail on the old code
 and pass on the new: prove it by setting your change aside with a patch file saved as <run folder>/patches/<ID>.patch
 and git apply, not stash. Run the checks: <checks>. Update the documentation the change makes stale in the same
 commit. Commit with the hooks on, the message per the project's commit rules, ending with: <commit trailer lines from
 this session's instructions>.
 
 Report: STATUS: DONE | NEEDS_DECISION | BLOCKED | FAILED; commit SHA and subject; files changed; tests added and the proof they
-failed before; checks run with results; assumptions and recommendations followed; anything left open.
+failed before; checks run with results and the commit SHA or dirty state checked (mark any unchecked criterion explicitly as
+unverified); assumptions and recommendations followed; anything left open.
 ```
 
 ### 7.7 End

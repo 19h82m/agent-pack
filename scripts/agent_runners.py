@@ -115,7 +115,7 @@ def limit_reset(text, now=None):
 class Result:
     argv: list
     code: int | None
-    error: str | None  # None, missing_cli, auth, model, limit, timeout or nonzero
+    error: str | None  # None, missing_cli, auth, model, limit, timeout, stdin or nonzero
     stdout: str
     stderr: str
     # With error "limit": seconds until the limit resets, when the client said.
@@ -135,6 +135,8 @@ class Result:
                     else f'opencode models exited {self.code}: {said[0][:300]}')
         if self.error == 'timeout':
             return f'{self.argv[0]} timed out'
+        if self.error == 'stdin':
+            return f'{self.argv[0]} closed stdin before receiving the full prompt'
         if self.error == 'limit':
             when = (f'; it resets in about {self.reset // 3600} h {self.reset % 3600 // 60} min'
                     if self.reset is not None else '; it did not say when it resets')
@@ -442,13 +444,23 @@ def environment(allowlist):
 
 
 def stream(process, stdin_text, timeout):
-    """communicate() with a timeout that kills the process group. Returns (stdout, stderr, timed out)."""
+    """communicate() with a timeout that kills the process group. Returns (stdout, stderr, timed out, stdin failed)."""
+    stdin_failed = False
+    feeder = None
     if stdin_text is not None:
         def feed():
-            with contextlib.suppress(BrokenPipeError, OSError):
+            nonlocal stdin_failed
+            try:
                 process.stdin.write(stdin_text.encode())
+                process.stdin.flush()
                 process.stdin.close()
-        threading.Thread(target=feed, daemon=True).start()
+            except (BrokenPipeError, OSError):
+                stdin_failed = True
+            finally:
+                with contextlib.suppress(BrokenPipeError, OSError):
+                    process.stdin.close()
+        feeder = threading.Thread(target=feed, daemon=True)
+        feeder.start()
     selector = selectors.DefaultSelector()
     names = {process.stdout.fileno(): 'stdout', process.stderr.fileno(): 'stderr'}
     for pipe in (process.stdout, process.stderr):
@@ -459,7 +471,8 @@ def stream(process, stdin_text, timeout):
     while selector.get_map():
         left = deadline - time.monotonic()
         if left <= 0 and not timed_out:
-            os.killpg(process.pid, signal.SIGKILL)
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
             timed_out, deadline = True, time.monotonic() + 10
             continue
         if left <= 0:
@@ -469,13 +482,30 @@ def stream(process, stdin_text, timeout):
             name = names[key.fd]
             if not data:
                 selector.unregister(key.fileobj)
+                chunks[name].append(decoders[name].decode(b'', final=True))
                 continue
             chunks[name].append(decoders[name].decode(data))
-    process.wait()
+    try:
+        process.wait(timeout=max(0.0, deadline - time.monotonic()))
+    except subprocess.TimeoutExpired:
+        if not timed_out:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+            timed_out = True
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            process.wait(timeout=10)
+    if feeder is not None:
+        feeder.join(timeout=max(0.0, deadline - time.monotonic()))
+        if feeder.is_alive():
+            if not timed_out:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                timed_out = True
+            feeder.join(timeout=1)
     selector.close()
     for pipe in (process.stdout, process.stderr):
         pipe.close()
-    return ''.join(chunks['stdout']), ''.join(chunks['stderr']), timed_out
+    return ''.join(chunks['stdout']), ''.join(chunks['stderr']), timed_out, stdin_failed
 
 
 def run(argv, *, cwd, env_allowlist, timeout, log_path, stdin_text=None, on_start=None, env_extra=None):
@@ -492,8 +522,8 @@ def run(argv, *, cwd, env_allowlist, timeout, log_path, stdin_text=None, on_star
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         if on_start:
             on_start(process.pid)
-        out, err, timed_out = stream(process, stdin_text, timeout)
-        error, reset = classify(argv[0], process.returncode, out, err, timed_out)
+        out, err, timed_out, stdin_failed = stream(process, stdin_text, timeout)
+        error, reset = classify(argv[0], process.returncode, out, err, timed_out, stdin_failed)
         result = Result(list(argv), process.returncode, error, out, err, reset)
     result.log = str(log_path)
     log = (f'$ {shlex.join(result.argv)}\ncwd: {cwd}\n'
@@ -503,9 +533,9 @@ def run(argv, *, cwd, env_allowlist, timeout, log_path, stdin_text=None, on_star
     return result
 
 
-def classify(cli, code, out, err, timed_out=False):
-    """Why a client run failed, from its exit code and output: (error, reset seconds). error is None, timeout, auth,
-    model, limit or nonzero; reset is set only for a limit whose reset time the client gave. scripts/fixtures/
+def classify(cli, code, out, err, timed_out=False, stdin_error=False):
+    """Why a client run failed, from its exit code and output: (error, reset seconds). error is None, timeout, stdin,
+    auth, model, limit or nonzero; reset is set only for a limit whose reset time the client gave. scripts/fixtures/
     client-output/ holds real outputs of each client to test this against."""
     said, failed = out, code != 0
     if cli == 'agy':
@@ -521,7 +551,7 @@ def classify(cli, code, out, err, timed_out=False):
         errors = opencode_errors(out)
         said, failed = '\n'.join(errors), failed or bool(errors)
     tail = (said[-2000:] + '\n' + err[-2000:])
-    error = ('timeout' if timed_out else None if not failed
+    error = ('timeout' if timed_out else 'stdin' if not failed and stdin_error else None if not failed
              else 'auth' if AUTH.search(err + '\n' + said)
              else 'model' if MODEL.search(err + '\n' + said)
              else 'limit' if LIMIT.search(tail) else 'nonzero')

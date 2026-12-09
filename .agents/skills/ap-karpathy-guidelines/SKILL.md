@@ -27,6 +27,8 @@ Before implementing:
 
 A question the user has not answered is not agreement. When the user replies to something else, or not at all, go on only with a reversible default, say which default you took, and keep the question open. Never record the default as the user's decision: in a handoff it goes under Open, not Decisions.
 
+When descriptive repository documentation conflicts with working code, verify and report the discrepancy instead of rewriting unrelated working code to match a potentially stale doc; explicit task requirements, security constraints and authoritative architectural rules still bind.
+
 ## 2. Simplicity First
 
 **Minimum code that solves the problem. Nothing speculative.**

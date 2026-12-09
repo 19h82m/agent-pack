@@ -43,6 +43,7 @@ def checks(root, timeout=10):
             results.append(('OK', 'memory', f'{len(waiting)} candidate notes to confirm or deprecate with a checked '
                                            f'source or your decision: {", ".join(waiting)}'))
     results.append(context_size(root))
+    results += mcp_warnings(root)
     gaps = integration_gaps(root, root)
     results += [('WARN', 'integration', gap) for gap in gaps] or [('OK', 'integration', 'hooks, ignores and pre-commit')]
     version = pack_version(root)
@@ -120,11 +121,119 @@ def context_tokens(root):
     return claude, agents, window(), limit
 
 
+def skill_description_tokens(root):
+    """(count, estimated tokens) of skill frontmatter metadata in .agents/skills/*/SKILL.md, loaded into every
+    session before the first message."""
+    folder = root / '.agents/skills'
+    if not folder.is_dir():
+        return 0, 0
+    count, chars = 0, 0
+    for skill in sorted(folder.glob('*/SKILL.md')):
+        try:
+            text = skill.read_text(encoding='utf-8', errors='replace')
+        except OSError:
+            continue
+        match = re.match(r'^---\n(.*?)\n---', text, re.S)
+        if match:
+            count += 1
+            chars += len(match.group(1))
+    return count, chars // 4
+
+
+_NPX_VALUE_FLAGS = {'-c', '--call', '--cache', '--node-options', '--prefix', '--userconfig', '-w', '--workspace'}
+_UVX_VALUE_FLAGS = {'-p', '--python', '--with-editable', '--with-requirements', '--index', '--index-url',
+                    '--default-index', '--extra-index-url', '--find-links', '--directory', '--project',
+                    '--config-file', '--cache-dir'}
+
+
+def _mcp_packages(launcher, args):
+    """Every package spec declared to npx/uvx before the launched command's own arguments."""
+    explicit, positional = [], ''
+    has_primary_flag = False
+    value_flags = _NPX_VALUE_FLAGS if launcher == 'npx' else _UVX_VALUE_FLAGS
+    pkg_flags = ('-p', '--package') if launcher == 'npx' else ('--from', '--with', '-w')
+    primary_flags = ('-p', '--package') if launcher == 'npx' else ('--from',)
+    idx = 0
+    while idx < len(args):
+        arg = args[idx]
+        if arg == '--':
+            positional = args[idx + 1] if idx + 1 < len(args) else ''
+            break
+        matched = False
+        for flag in pkg_flags:
+            if arg == flag and idx + 1 < len(args):
+                explicit.append(args[idx + 1])
+                has_primary_flag = has_primary_flag or flag in primary_flags
+                idx += 2
+                matched = True
+                break
+            if arg.startswith(flag + '='):
+                explicit.append(arg.split('=', 1)[1])
+                has_primary_flag = has_primary_flag or flag in primary_flags
+                idx += 1
+                matched = True
+                break
+        if matched:
+            continue
+        if launcher == 'uvx' and arg.startswith('-w') and len(arg) > 2:
+            explicit.append(arg[2:])
+            idx += 1
+            continue
+        if arg in value_flags:
+            idx += 2
+            continue
+        if any(arg.startswith(flag + '=') for flag in value_flags):
+            idx += 1
+            continue
+        if arg.startswith('-'):
+            idx += 1
+            continue
+        positional = arg
+        break
+    packages = list(explicit)
+    if positional and not has_primary_flag:
+        packages.append(positional)
+    return [pkg for pkg in packages if pkg]
+
+
+def mcp_warnings(root):
+    """(level, 'mcp', detail) for configured mcpServers in config/agent-pack.json: lists them and warns on unpinned
+    or floating npx/uvx package specs."""
+    path = root / 'config/agent-pack.json'
+    if not path.is_file():
+        return []
+    try:
+        servers = json.loads(path.read_text(encoding='utf-8')).get('mcpServers')
+    except (ValueError, OSError):
+        return []
+    if not isinstance(servers, dict) or not servers:
+        return []
+    results = [('OK', 'mcp', f"{len(servers)} server(s) configured: {', '.join(sorted(servers))}")]
+    for name, cfg in sorted(servers.items()):
+        if not isinstance(cfg, dict):
+            continue
+        launcher = Path(str(cfg.get('command') or '')).name
+        if launcher not in ('npx', 'uvx'):
+            continue
+        raw_args = cfg.get('args')
+        if not isinstance(raw_args, list):
+            continue
+        args = [str(a) for a in raw_args if isinstance(a, str)]
+        for pkg in _mcp_packages(launcher, args):
+            if launcher == 'npx' and not re.search(r'@\d+\.\d+\.\d+(?:[-+][\w.-]+)?$', pkg):
+                results.append(('WARN', 'mcp', f'{name}: unpinned npx package {pkg!r}; pin an exact version (@X.Y.Z)'))
+            elif launcher == 'uvx' and not re.search(r'(?:==|@)\d+\.\d+\.\d+(?:[-+][\w.-]+)?$', pkg):
+                results.append(('WARN', 'mcp', f'{name}: unpinned uvx package {pkg!r}; pin an exact version (==X.Y.Z or @X.Y.Z)'))
+    return results
+
+
 def context_size(root):
     """(level, 'context', detail) for the always-on context, WARN above its share of the window."""
     claude, agents, size, limit = context_tokens(root)
+    skills, skill_tokens = skill_description_tokens(root)
+    extra = f'; {skills} skill(s) (~{skill_tokens} tokens of metadata)' if skills else ''
     detail = (f'always-on context: Claude Code ~{claude} tokens ({claude * 100 / size:.1f} % of {size}), '
-              f'AGENTS.md ~{agents} tokens ({agents * 100 / size:.1f} %) for Codex, OpenCode and Antigravity')
+              f'AGENTS.md ~{agents} tokens ({agents * 100 / size:.1f} %) for Codex, OpenCode and Antigravity{extra}')
     if max(claude, agents) * 100 / size <= limit:
         return 'OK', 'context', detail
     return 'WARN', 'context', (f'{detail}; above {limit:g} % of the window (context.always_on_warn_percent in '

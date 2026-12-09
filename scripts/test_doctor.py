@@ -239,6 +239,46 @@ class DoctorTests(DoctorTestCase):
         self.assertEqual(self.levels('tracker'),
                          [('WARN', "config/tracker.json: create must be one of ask, never, not 'always'")])
 
+    def test_skill_metadata_tokens_and_unpinned_mcp_servers_are_reported(self):
+        skill = self.root / '.agents/skills/demo-skill'
+        skill.mkdir(parents=True)
+        (skill / 'SKILL.md').write_text('---\nname: demo-skill\ndescription: Short demo skill description.\n---\nBody.\n')
+        [(level, detail)] = self.levels('context')
+        self.assertEqual(level, 'OK')
+        self.assertIn('1 skill(s) (~', detail)
+        self.assertEqual(self.levels('mcp'), [])
+        (self.root / 'config/agent-pack.json').write_text(json.dumps({
+            'mcpServers': {
+                'pg': {'command': 'npx', 'args': ['-y', '@modelcontextprotocol/server-postgres']},
+                'npx-float': {'command': 'npx', 'args': ['-y', '@scope/pkg@1.2']},
+                'pinned-npx': {'command': 'npx', 'args': ['-y', '@modelcontextprotocol/server-fetch@1.2.3']},
+                'npx-multi': {'command': '/usr/local/bin/npx', 'args': ['-p', '@scope/a@1.0.0', '--package', '@scope/b', 'tool']},
+                'py-unpinned': {'command': 'uvx', 'args': ['--python', '3.12', 'mcp-server-sqlite']},
+                'py-float': {'command': 'uvx', 'args': ['demo-pkg==1.2.*']},
+                'py-pinned-eq': {'command': 'uvx', 'args': ['mcp-server-sqlite==0.4.1']},
+                'py-pinned-at': {'command': 'uvx', 'args': ['demo-tool@0.6.0']},
+                'py-from-pinned': {'command': 'uvx', 'args': ['--from=demo-pkg==1.2.3', 'demo-cli', '--with', 'tool-arg-ignored']},
+                'py-extra-unpinned': {'command': '/opt/bin/uvx', 'args': ['--with', 'extra-unpinned', '-w', 'extra-short', '-w=extra-eq', 'demo-tool==1.0.0']},
+                'py-attached-w': {'command': 'uvx', 'args': ['--from', 'tool==1.2.3', '-wdep', 'tool']},
+                'py-tool-attached-w': {'command': 'uvx', 'args': ['tool==1.2.3', '-wdep']},
+                'bad-args': {'command': 'npx', 'args': 1},
+            }
+        }))
+        mcp = self.levels('mcp')
+        self.assertEqual(mcp[0][0], 'OK')
+        self.assertIn('13 server(s) configured:', mcp[0][1])
+        warns = [detail for level, detail in mcp if level == 'WARN']
+        self.assertEqual(len(warns), 9, warns)
+        self.assertIn("npx-float: unpinned npx package '@scope/pkg@1.2'", warns[0])
+        self.assertIn("npx-multi: unpinned npx package '@scope/b'", warns[1])
+        self.assertIn("pg: unpinned npx package '@modelcontextprotocol/server-postgres'", warns[2])
+        self.assertIn("py-attached-w: unpinned uvx package 'dep'", warns[3])
+        self.assertIn("py-extra-unpinned: unpinned uvx package 'extra-unpinned'", warns[4])
+        self.assertIn("py-extra-unpinned: unpinned uvx package 'extra-short'", warns[5])
+        self.assertIn("py-extra-unpinned: unpinned uvx package 'extra-eq'", warns[6])
+        self.assertIn("py-float: unpinned uvx package 'demo-pkg==1.2.*'", warns[7])
+        self.assertIn("py-unpinned: unpinned uvx package 'mcp-server-sqlite'", warns[8])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -160,6 +160,137 @@ class RunnerTests(unittest.TestCase):
         self.assertIsNone(result.error)
         self.assertEqual(len(seen), 1)
 
+    def test_timeout_still_applies_after_stdout_and_stderr_close(self):
+        # A process that closes both output streams and keeps running must still be killed at the deadline.
+        code = 'import os, sys, time; sys.stdout.write("before-close\\n"); sys.stdout.flush(); os.close(1); os.close(2); time.sleep(10)'
+        started = time.monotonic()
+        result = ar.run([sys.executable, '-c', code], cwd=self.base, env_allowlist=['PATH'], timeout=1.0,
+                        log_path=self.base / 'eof-timeout.log')
+        elapsed = time.monotonic() - started
+        self.assertEqual(result.error, 'timeout')
+        self.assertLess(elapsed, 5.0)
+        self.assertIn('before-close', result.stdout)
+        # A process that closes both streams early and exits within the deadline keeps its exit code and output.
+        quick = 'import os, sys, time; sys.stdout.write("quick-ok\\n"); sys.stdout.flush(); os.close(1); os.close(2); time.sleep(0.05)'
+        ok = ar.run([sys.executable, '-c', quick], cwd=self.base, env_allowlist=['PATH'], timeout=5,
+                    log_path=self.base / 'eof-ok.log')
+        self.assertIsNone(ok.error)
+        self.assertEqual(ok.code, 0)
+        self.assertEqual(ok.stdout, 'quick-ok\n')
+
+    def test_truncated_stdin_fails_even_when_process_exits_zero(self):
+        # A 512 KiB prompt exceeds the OS pipe buffer; closing stdin early must not pass as a valid run.
+        big = 'x' * (512 * 1024)
+        early = 'import os, sys; os.read(0, 16); os.close(0); print("ok")'
+        result = ar.run([sys.executable, '-c', early], cwd=self.base, env_allowlist=['PATH'], timeout=5,
+                        log_path=self.base / 'stdin-cut.log', stdin_text=big)
+        self.assertEqual(result.error, 'stdin')
+        self.assertIn('closed stdin', result.summary())
+        # A process that fails on startup without reading stdin keeps its real error classification (e.g. auth).
+        auth_early = 'import os, sys; os.close(0); print("Error: not logged in", file=sys.stderr); sys.exit(1)'
+        auth = ar.run([sys.executable, '-c', auth_early], cwd=self.base, env_allowlist=['PATH'], timeout=5,
+                      log_path=self.base / 'stdin-auth.log', stdin_text=big)
+        self.assertEqual(auth.error, 'auth')
+        # Reading the entire large prompt succeeds normally.
+        full = 'import sys; data = sys.stdin.read(); print(len(data))'
+        ok = ar.run([sys.executable, '-c', full], cwd=self.base, env_allowlist=['PATH'], timeout=5,
+                    log_path=self.base / 'stdin-ok.log', stdin_text=big)
+        self.assertIsNone(ok.error)
+        self.assertEqual(ok.stdout.strip(), str(len(big)))
+        # A descendant that inherits stdin and finishes reading after the parent exits within the timeout still succeeds.
+        child_out = self.base / 'child-count.txt'
+        child_tmp = self.base / 'child-count.txt.tmp'
+        handoff = (f'import subprocess, sys; '
+                   f'subprocess.Popen([sys.executable, "-c", '
+                   f'"import os, sys, time; time.sleep(1.2); data = sys.stdin.read(); '
+                   f'open({str(child_tmp)!r}, \'w\').write(str(len(data))); '
+                   f'os.replace({str(child_tmp)!r}, {str(child_out)!r})"], '
+                   f'stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)')
+        inherited = ar.run([sys.executable, '-c', handoff], cwd=self.base, env_allowlist=['PATH'], timeout=5,
+                           log_path=self.base / 'stdin-inherited.log', stdin_text=big)
+        self.assertIsNone(inherited.error)
+        wait_until = time.monotonic() + 2.0
+        while not child_out.is_file() and time.monotonic() < wait_until:
+            time.sleep(0.02)
+        self.assertTrue(child_out.is_file(), 'descendant did not finish writing its stdin byte count')
+        self.assertEqual(child_out.read_text(), str(len(big)))
+        # A descendant that holds stdin open without reading after the parent exits 0 must time out and be killed.
+        holder_pid = self.base / 'holder.pid'
+        holder_tmp = self.base / 'holder.pid.tmp'
+        hold = (f'import os, subprocess, sys; '
+                f'p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], '
+                f'stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); '
+                f'open({str(holder_tmp)!r}, "w").write(str(p.pid)); '
+                f'os.replace({str(holder_tmp)!r}, {str(holder_pid)!r})')
+        started = time.monotonic()
+        stuck = ar.run([sys.executable, '-c', hold], cwd=self.base, env_allowlist=['PATH'], timeout=1.0,
+                       log_path=self.base / 'stdin-held-timeout.log', stdin_text=big)
+        self.assertEqual(stuck.error, 'timeout')
+        self.assertLess(time.monotonic() - started, 5.0)
+        self.assertTrue(holder_pid.is_file(), 'holder pid file was not written before timeout')
+        descendant = int(holder_pid.read_text())
+        import subprocess
+        kill_deadline = time.monotonic() + 2.0
+        alive = True
+        while time.monotonic() < kill_deadline:
+            probe = subprocess.run(['ps', '-o', 'stat=', '-p', str(descendant)], capture_output=True, text=True)
+            state = probe.stdout.strip()
+            if probe.returncode != 0 or not state or state.startswith('Z'):
+                alive = False
+                break
+            time.sleep(0.05)
+        self.assertFalse(alive, f'descendant {descendant} holding stdin survived timeout kill')
+
+    def test_fault_injection_never_reports_false_success(self):
+        # Exit code 1 with a valid-looking client JSON payload is still a failure.
+        for cli, payload in (
+            ('claude', json.dumps({'type': 'result', 'subtype': 'success', 'result': 'all good'})),
+            ('codex', json.dumps({'type': 'turn.completed', 'usage': {'input_tokens': 1, 'output_tokens': 1}})),
+            ('agy', json.dumps({'event': 'result', 'result': {'status': 'SUCCESS', 'output': 'all good'}})),
+            ('opencode', json.dumps({'type': 'text', 'part': {'text': 'all good'}})),
+        ):
+            with self.subTest(nonzero_with_valid_json=cli):
+                self.assertEqual(ar.classify(cli, 1, payload + '\n', '')[0], 'nonzero')
+        # Valid JSON printed before hanging past the deadline is still a timeout.
+        hang = ('import json, sys, time; '
+                'print(json.dumps({"event": "result", "result": {"status": "SUCCESS"}}), flush=True); '
+                'time.sleep(10)')
+        timed = ar.run([sys.executable, '-c', hang], cwd=self.base, env_allowlist=['PATH'], timeout=1.0,
+                       log_path=self.base / 'timeout-after-output.log')
+        self.assertEqual(timed.error, 'timeout')
+        self.assertIn('"SUCCESS"', timed.stdout)
+        # Trailing incomplete UTF-8 sequence at EOF is replaced rather than silently dropped.
+        bad_utf8 = 'import sys; sys.stdout.buffer.write(b"A\\xe2")'
+        utf8 = ar.run([sys.executable, '-c', bad_utf8], cwd=self.base, env_allowlist=['PATH'], timeout=5,
+                      log_path=self.base / 'utf8-eof.log')
+        self.assertIsNone(utf8.error)
+        self.assertEqual(utf8.stdout, 'A\ufffd')
+        # Timeout kills the entire process group, including spawned grandchildren.
+        pid_file = self.base / 'grandchild.pid'
+        pid_tmp = self.base / 'grandchild.pid.tmp'
+        spawn = (f'import os, subprocess, sys, time; '
+                 f'p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"]); '
+                 f'open({str(pid_tmp)!r}, "w").write(str(p.pid)); '
+                 f'os.replace({str(pid_tmp)!r}, {str(pid_file)!r}); '
+                 f'time.sleep(30)')
+        pg = ar.run([sys.executable, '-c', spawn], cwd=self.base, env_allowlist=['PATH'], timeout=1.0,
+                    log_path=self.base / 'pg-kill.log')
+        self.assertEqual(pg.error, 'timeout')
+        self.assertTrue(pid_file.is_file(), 'grandchild pid file was not written before timeout')
+        grandchild = int(pid_file.read_text())
+        # Give the kernel a brief moment to terminate the SIGKILLed grandchild (a zombie 'Z' is already dead).
+        import subprocess
+        deadline = time.monotonic() + 2.0
+        alive = True
+        while time.monotonic() < deadline:
+            probe = subprocess.run(['ps', '-o', 'stat=', '-p', str(grandchild)], capture_output=True, text=True)
+            state = probe.stdout.strip()
+            if probe.returncode != 0 or not state or state.startswith('Z'):
+                alive = False
+                break
+            time.sleep(0.05)
+        self.assertFalse(alive, f'grandchild {grandchild} survived process-group timeout kill')
+
     def test_argv_never_bypasses_permissions(self):
         claude = ar.claude_intake('opus', 'high', output='json')
         self.assertEqual(claude[claude.index('--permission-mode') + 1], 'dontAsk')

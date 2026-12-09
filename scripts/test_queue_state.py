@@ -578,5 +578,59 @@ class WaveCheckTests(GitRepoCase):
         self.assertEqual(code, 1)
         self.assertIn('no checks: declare them in config/ci-checks.json or give --check', out)
 
+
+class MergeCheckTests(GitRepoCase):
+    """merge-check: dry-run git merge-tree against the target ref and pairwise between branches without touching the tree."""
+    def merge_check(self, *extra):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = queue_state.main(['merge-check', '--repo', str(self.repo), *extra])
+        return code, out.getvalue()
+
+    def test_independent_branches_merge_cleanly_without_touching_tree(self):
+        (self.repo / 'b1.py').write_text('one\n')
+        self.commit('branch one')
+        self.git('switch', '-q', '-c', 'work2', 'main')
+        (self.repo / 'b2.py').write_text('two\n')
+        self.commit('branch two')
+        self.git('switch', '-q', 'main')
+        head_before = self.git('rev-parse', 'HEAD')
+        code, out = self.merge_check('--into', 'main', '--branch', 'work', '--branch', 'work2')
+        self.assertEqual(code, 0, out)
+        self.assertIn('OK: 2 branch(es) merge cleanly into main and with each other', out)
+        self.assertEqual(self.git('rev-parse', 'HEAD'), head_before)
+        self.assertEqual(self.git('status', '--porcelain'), '')
+
+    def test_pairwise_and_target_conflicts_are_reported_without_touching_tree(self):
+        (self.repo / 'a.py').write_text('from work\n')
+        self.commit('work edits a.py')
+        self.git('switch', '-q', '-c', 'work2', 'main')
+        (self.repo / 'a.py').write_text('from work2\n')
+        self.commit('work2 edits a.py')
+        self.git('switch', '-q', 'main')
+        # Against main alone both would fast-forward, yet work vs work2 conflicts.
+        code, out = self.merge_check('--into', 'main', '--branch', 'work', '--branch', 'work2')
+        self.assertEqual(code, 1)
+        self.assertIn('merge conflict: work vs work2: a.py', out)
+        self.assertEqual(self.git('status', '--porcelain'), '')
+        # Structural modify/delete conflict against main is caught too.
+        self.git('rm', '-q', 'a.py')
+        self.commit('main deletes a.py')
+        code, out = self.merge_check('--into', 'main', '--branch', 'work')
+        self.assertEqual(code, 1)
+        self.assertIn('merge conflict: work into main: a.py', out)
+        self.assertEqual(self.git('status', '--porcelain'), '')
+        # NUL-delimited parsing keeps a filename containing U+2028 as one path, not two.
+        weird = 'line\u2028sep.txt'
+        self.git('switch', '-q', '-c', 'u1', 'main')
+        (self.repo / weird).write_text('one\n')
+        self.commit('u1 adds weird')
+        self.git('switch', '-q', '-c', 'u2', 'main')
+        (self.repo / weird).write_text('two\n')
+        self.commit('u2 adds weird')
+        self.git('switch', '-q', 'main')
+        code, out = self.merge_check('--into', 'main', '--branch', 'u1', '--branch', 'u2')
+        self.assertEqual(code, 1)
+        self.assertEqual(out.strip(), f'merge conflict: u1 vs u2: {weird}')
+
 if __name__ == '__main__':
     unittest.main()

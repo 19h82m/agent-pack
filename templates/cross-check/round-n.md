@@ -12,7 +12,7 @@ How to answer:
 2. Do not repeat the analysis. Answer with one table of the points that matter, by their IDs ({{PREFIX}}-NN yours, {{OTHER_PREFIX}}-NN {{OTHER}}'s): ID → evidence (file:line at the checked state) → verdict → change.
 3. The verdict is one of: proven error (say whose) · different assumption or state · suggestion, not fact · unverified · decision (a business rule or requirement for its owner, not argued here) · agreed (say who checked it in the sources: agreement between agents proves nothing).
 4. Check every material point yourself before taking a side. "Both right under different conditions", "both wrong" and "not enough evidence" are valid results. Correct your own earlier claims where the evidence shows them wrong; do not look for an error where there is none.
-5. A point you find only now is marked "new", with an ID that continues your numbering, in the same order as round 0 (checked scenarios → evidence → defect or unresolved rule → consequences → proposed change → acceptance criteria). In the last round nobody checks it again: it will be listed as unverified.
+5. A point you find only now is marked "new", with an ID that continues your numbering, in the same order as round 0 (checked scenarios → evidence → defect or unresolved rule → consequences → proposed change → acceptance criteria). In the last round the other agent does not check it again: give its ID and evidence so the coordinator can verify it in the sources (confirmed points go to Tasks; points without enough evidence stay in Unverified).
 6. After the table: "Decisions" (questions for the person, with IDs) and "Unverified".
 7. The last thing in your answer is exactly one block:
 
