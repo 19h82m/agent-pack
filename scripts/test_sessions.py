@@ -107,6 +107,23 @@ class SessionTests(unittest.TestCase):
             link.symlink_to(real)
             self.assertEqual(self.run_tool("list", root=link).splitlines(), expected)
 
+    def test_null_or_non_string_timestamps_do_not_crash(self):
+        # A record may carry "timestamp": null (or a number); before, when() raised TypeError on list and show.
+        cwd = str(self.project)
+        jsonl(self.claude / "projects" / re.sub(r"[^A-Za-z0-9]", "-", cwd) / "nnnn0000.jsonl", [
+            {"type": "user", "cwd": cwd, "timestamp": None, "message": {"role": "user", "content": "Null stamp prompt"}},
+            {"type": "assistant", "cwd": cwd, "timestamp": 5, "message": {"content": [{"type": "text", "text": "Answer"}]}}])
+        jsonl(self.codex / "sessions/2026/10/27/rollout-n.jsonl", [
+            {"type": "session_meta", "timestamp": None, "payload": {"cwd": cwd, "id": "nnnn1111"}},
+            {"type": "response_item", "timestamp": None,
+             "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Codex null stamp"}]}}])
+        listed = self.run_tool("list")
+        self.assertIn("?  claude       nnnn0000", listed)  # unknown time; a Claude title comes from ai-title only
+        self.assertIn("?  codex        nnnn1111        1 turns  Codex null stamp", listed)
+        self.assertIn("Null stamp prompt", self.run_tool("show", "nnnn0000"))
+        self.assertIn("Codex null stamp", self.run_tool("show", "nnnn1111"))
+        self.assertIn("Null stamp prompt", self.run_tool("search", "Null stamp"))
+
     def test_list_matches_project_and_skips_subagents(self):
         before = self.snapshot()
         lines = self.run_tool("list").splitlines()
