@@ -118,11 +118,25 @@ class SessionTests(unittest.TestCase):
             {"type": "response_item", "timestamp": None,
              "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Codex null stamp"}]}}])
         listed = self.run_tool("list")
-        self.assertIn("?  claude       nnnn0000", listed)  # unknown time; a Claude title comes from ai-title only
+        self.assertIn("?  claude       nnnn0000", listed)  # unknown time
         self.assertIn("?  codex        nnnn1111        1 turns  Codex null stamp", listed)
         self.assertIn("Null stamp prompt", self.run_tool("show", "nnnn0000"))
         self.assertIn("Codex null stamp", self.run_tool("show", "nnnn1111"))
         self.assertIn("Null stamp prompt", self.run_tool("search", "Null stamp"))
+
+    def test_a_claude_session_without_ai_title_is_titled_from_its_first_prompt(self):
+        # Before, such a session listed with an empty title; a leading slash command or shell input is not a title.
+        cwd = str(self.project)
+        user = lambda text: {"type": "user", "cwd": cwd, "timestamp": "2026-10-27T10:00:00Z",
+                             "message": {"role": "user", "content": text}}
+        folder = self.claude / "projects" / re.sub(r"[^A-Za-z0-9]", "-", cwd)
+        jsonl(folder / "tttt0000.jsonl", [
+            user("<command-name>/clear</command-name>\n<command-args></command-args>"),
+            user("<bash-input>git status</bash-input>"), user("Fix the queue summary"), user("Second prompt")])
+        jsonl(folder / "tttt1111.jsonl", [user("<command-name>/model</command-name>\n<command-args>opus</command-args>")])
+        listed = self.run_tool("list")
+        self.assertIn("claude       tttt0000        4 turns  Fix the queue summary", listed)
+        self.assertIn("claude       tttt1111        1 turns  /model opus", listed)  # nothing typed: the command itself
 
     def test_list_matches_project_and_skips_subagents(self):
         before = self.snapshot()
