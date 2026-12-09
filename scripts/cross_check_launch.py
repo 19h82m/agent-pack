@@ -118,6 +118,8 @@ def launch(repo, config, agent, worktree, text, log, on_start=None, session=None
         if used is not None:
             # The model the run really used where the client says so; with auto-free, the free model that ran.
             used['model'] = result.model or ar.reported_model(result)
+            if not used['model'] and (why := ar.unreported_why(result)):
+                used['model_unknown'] = why
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
     after = tree_state(worktree) if before is not None else None

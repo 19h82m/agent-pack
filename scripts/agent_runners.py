@@ -207,6 +207,20 @@ def reported_model(result):
     return None
 
 
+def unreported_why(result):
+    """Why a run cannot name its model, else None: Codex with --ephemeral writes no rollout file, the only place it
+    names the model (its --json events do not; checked with codex-cli 0.174.0)."""
+    return 'ephemeral Codex run' if result.argv[:1] == ['codex'] and '--ephemeral' in result.argv else None
+
+
+def reported_text(used):
+    """The reported model for a result header: the model, 'unknown (why)' when the run could not name it, else
+    'unknown'."""
+    used = used or {}
+    why = used.get('model_unknown')
+    return used.get('model') or (f'unknown ({why})' if why else 'unknown')
+
+
 def model_mismatch(requested, reported):
     """A warning when the reported model does not name the requested one (an alias such as opus names part of it), else
     None; nothing to compare without a report or with OpenCode's auto-free."""

@@ -413,7 +413,7 @@ def review(repo, config, brief, output, ref=None, with_changes=False, now=None, 
                 raise RunError('; '.join(tried))
             section = config[entry]
             reported = (used or {}).get('model')
-            model = f"{section['model']}, reported {reported or 'unknown'}"
+            model = f"{section['model']}, reported {ar.reported_text(used)}"
             atomic_bytes(output, (f"<!-- review by {entry}, model {model}, effort "
                                   f"{section.get('effort') or 'default'}, commit {sha}"
                                   f"{', with uncommitted changes' if with_changes else ''}"

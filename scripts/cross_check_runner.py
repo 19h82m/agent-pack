@@ -256,10 +256,10 @@ class Runner:
             return agent, answer, block, used, {'session': found, 'totals': baseline if found else None}
 
 
-def header(status, config, agent, round_no, reported=None):
+def header(status, config, agent, round_no, used=None):
     section = config[agent]
     return (f"<!-- cross-check {status['run']}: round {round_no}, {agent}, model {section['model']}, reported "
-            f"{reported or 'unknown'}, effort "
+            f"{ar.reported_text(used)}, effort "
             f"{section.get('effort') or 'default'}, commit {status['sha']}"
             f"{', with uncommitted changes' if status['with_changes'] else ''} -->\n\n")
 
@@ -299,7 +299,7 @@ def rounds(repo, folder, config, status, sleep=time.sleep):
             for agent, answer, _, by_agent, _ in answers:
                 reported = (by_agent.get(agent) or {}).get('model')
                 atomic_bytes(folder / result_name(round_no, agent),
-                             (header(status, config, agent, round_no, reported) + redact(answer.strip()) + '\n'
+                             (header(status, config, agent, round_no, by_agent.get(agent)) + redact(answer.strip()) + '\n'
                               ).encode(), 0o644)
                 if (why := ar.model_mismatch(config[agent]['model'], reported)):
                     warnings.append(f'{agent}, round {round_no}: {why}')
