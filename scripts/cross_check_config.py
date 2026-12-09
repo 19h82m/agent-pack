@@ -5,7 +5,9 @@ client can run here (client_problems, antigravity_version)."""
 import json
 import re
 import shutil
+from collections.abc import Iterable
 from pathlib import Path
+from typing import Any
 
 import agent_runners as ar
 from cross_check_common import (
@@ -29,12 +31,12 @@ from cross_check_common import (
 # Settings
 
 
-def pair(config):
+def pair(config: dict[str, Any]) -> tuple[str, ...]:
     """The two agents a run with these settings (or a run's status) starts with, one per side."""
     return tuple(side['agent'] for side in sides_of(config))
 
 
-def sides_of(found):
+def sides_of(found: dict[str, Any]) -> list[dict[str, Any]]:
     """The two sides of a run's settings or status as the run started, each {'agent', 'fallbacks'}: `sides`, else (a
     step of the old form, and runs written before sides) Claude Code without fallbacks and the second agent with its
     fallbacks."""
@@ -45,13 +47,13 @@ def sides_of(found):
     return [{'agent': 'claude', 'fallbacks': []}, {'agent': second, 'fallbacks': fallbacks_of(found)}]
 
 
-def run_agents(found):
+def run_agents(found: dict[str, Any]) -> tuple[str, ...]:
     """Every agent a run may use: each side's agent and fallbacks, and each agent that took part."""
     named = [agent for side in sides_of(found) for agent in (side['agent'], *side['fallbacks'])]
     return tuple(dict.fromkeys((*named, *(members(found) if 'agents' in found else ()))))
 
 
-def fallbacks_of(config):
+def fallbacks_of(config: dict[str, Any]) -> list[str]:
     """The ordered fallbacks of these settings (or a run's status): `fallbacks`, else the one `fallback` of settings and
     runs from before the chain."""
     if 'fallbacks' in config:
@@ -59,18 +61,18 @@ def fallbacks_of(config):
     return [config['fallback']] if config.get('fallback') else []
 
 
-def triggers_of(config):
+def triggers_of(config: dict[str, Any]) -> list[str]:
     """When a side passes to its next fallback (`fallback_on` of the settings or a run's status)."""
     return list(config['fallback_on']) if isinstance(config.get('fallback_on'), list) else list(LEGACY_TRIGGERS)
 
 
-def agents_of(status):
+def agents_of(status: dict[str, Any]) -> tuple[str, ...]:
     """The agents of a run's two sides now; a run from before the choice had Claude Code and Codex. After a fallback
     took over a side, that fallback stands for it."""
     return tuple(status.get('agents') or ('claude', 'codex'))
 
 
-def switches(status):
+def switches(status: dict[str, Any]) -> list[dict[str, Any]]:
     """Each time a fallback took over a side (its index in `side`), in order; a run from before the sides only switched
     the agent next to Claude Code (side 1), and one from before the chain kept one switch as an object."""
     found = status.get('switch')
@@ -78,20 +80,20 @@ def switches(status):
     return [{'side': 1, **move} for move in found]
 
 
-def chain_of(status, side=1):
+def chain_of(status: dict[str, Any], side: int = 1) -> list[str]:
     """The agent a side of a run started with and its fallbacks, in order."""
     found = sides_of(status)[side]
     return list(dict.fromkeys((found['agent'], *found['fallbacks'])))
 
 
-def fallbacks_left(status, side=1):
+def fallbacks_left(status: dict[str, Any], side: int = 1) -> list[str]:
     """The fallbacks that may still take over a side of a run, in order: never an agent that took part already, also
     on the other side."""
     chain, now = chain_of(status, side), agents_of(status)[side]
     return [name for name in chain[chain.index(now) + 1:] if name not in members(status)] if now in chain else []
 
 
-def played(status, side):
+def played(status: dict[str, Any], side: int) -> tuple[str, ...]:
     """The agents that answered for a side of a run, in order: the one it started with and each fallback that took
     over."""
     return tuple(dict.fromkeys((sides_of(status)[side]['agent'],
@@ -99,12 +101,12 @@ def played(status, side):
                                 agents_of(status)[side])))
 
 
-def members(status):
+def members(status: dict[str, Any]) -> tuple[str, ...]:
     """Every agent that took part in a run, side by side."""
     return tuple(dict.fromkeys(agent for side in range(len(agents_of(status))) for agent in played(status, side)))
 
 
-def agent_at(status, side, round_no):
+def agent_at(status: dict[str, Any], side: int, round_no: int) -> str:
     """The agent that answered for a side in a round: the one a later switch of that side replaced, else the side's
     agent now."""
     for move in switches(status):
@@ -113,14 +115,14 @@ def agent_at(status, side, round_no):
     return agents_of(status)[side]
 
 
-def read_json(repo, name):
+def read_json(repo: Path, name: str) -> Any:
     try:
         return json.loads((repo / name).read_text())
     except ValueError as error:
         raise RunError(f'{name}: {error}') from error
 
 
-def derived_agents(config):
+def derived_agents(config: dict[str, Any]) -> dict[str, Any]:
     """config/agents.json as config/cross-check.json alone says it, for a project without the former: the second agent
     and its one fallback for every step that runs cross-check, the old triggers, and the ap-reviewer subagent for the
     queue's task review."""
@@ -132,7 +134,7 @@ def derived_agents(config):
                       REVIEW_STEP: {'agent': 'subagent:ap-reviewer', 'fallbacks': []}}}
 
 
-def agents_errors(agents):
+def agents_errors(agents: Any) -> list[str]:
     """What is wrong with the shape of config/agents.json; models and efforts are checked with the run's settings."""
     if not isinstance(agents, dict):
         return ['it is a JSON object']
@@ -179,7 +181,7 @@ def agents_errors(agents):
     return errors
 
 
-def sides_errors(name, step):
+def sides_errors(name: str, step: dict[str, Any]) -> list[str]:
     """What is wrong with a step of two sides: each side one agent and its fallbacks, any of the four agents, an agent
     once in a side, the two sides' agents different."""
     sides = step.get('sides')
@@ -200,10 +202,10 @@ def sides_errors(name, step):
     return []
 
 
-def step_of(agents, step):
+def step_of(agents: dict[str, Any], step: str) -> dict[str, Any]:
     """A step of config/agents.json as it applies: {"agent", "fallbacks"} or {"sides"}; an "inherit" step takes
     another's."""
-    seen = []
+    seen: list[str] = []
     while True:
         found = (agents.get('steps') or {}).get(step)
         if not isinstance(found, dict):
@@ -216,13 +218,13 @@ def step_of(agents, step):
         step = found['inherit']
 
 
-def step_chain(agents, step):
+def step_chain(agents: dict[str, Any], step: str) -> list[Any]:
     """The agents of a step of one agent in order: its agent, then its fallbacks."""
     found = step_of(agents, step)
     return [found.get('agent'), *(found.get('fallbacks') or [])]
 
 
-def load_agents(repo, config):
+def load_agents(repo: Path, config: dict[str, Any]) -> tuple[dict[str, Any], str]:
     """config/agents.json, or what config/cross-check.json alone says when it is absent; with the source's name."""
     if not (repo / AGENTS_CONFIG).is_file():
         return derived_agents(config), CONFIG
@@ -233,7 +235,9 @@ def load_agents(repo, config):
     return agents, AGENTS_CONFIG
 
 
-def load_config(repo, second=None, fallback=None, step=None, review=False, settings_only=False, pair=None):
+def load_config(repo: Path, second: str | None = None, fallback: str | None = None, step: str | None = None,
+                review: bool = False, settings_only: bool = False,
+                pair: list[str] | tuple[str, ...] | None = None) -> dict[str, Any]:
     """The project's settings: config/cross-check.json, with the clients, the step's agents (`sides` for a run; for a
     step of one agent also `second`, `fallbacks` and `chain`) and `fallback_on` of config/agents.json, else as
     derived_agents(). A step of one agent runs it against Claude Code, which has no fallbacks. second and fallback (a
@@ -310,14 +314,14 @@ def load_config(repo, second=None, fallback=None, step=None, review=False, setti
     return config
 
 
-def apart(sides):
+def apart(sides: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The sides with each side's fallbacks without its own agent and the other side's."""
     agents = [side['agent'] for side in sides]
     return [{'agent': side['agent'], 'fallbacks': [name for name in dict.fromkeys(side['fallbacks']) if name not in agents]}
             for side in sides]
 
 
-def agent_errors(config, review=False):
+def agent_errors(config: dict[str, Any], review: bool = False) -> list[str]:
     """What is wrong with the agents of the settings: the sides (or the second agent and its fallbacks), when
     fallbacks take over and the sections of the agents that take part."""
     errors = []
@@ -344,7 +348,7 @@ def agent_errors(config, review=False):
     return errors
 
 
-def config_errors(config, review=False, agents=True):
+def config_errors(config: dict[str, Any], review: bool = False, agents: bool = True) -> list[str]:
     """What is wrong with the settings; agents False leaves out the agents, their sections and when fallbacks take over."""
     errors = []
     rounds = config.get('rounds')
@@ -375,13 +379,13 @@ def config_errors(config, review=False, agents=True):
     return errors
 
 
-def when_text(triggers):
+def when_text(triggers: Iterable[str]) -> str:
     """When a fallback takes over, in words: "hits its usage limit or cannot run"."""
     said = [WHEN[t] for t in TRIGGERS if t in triggers]
     return ', '.join(said[:-1]) + f' or {said[-1]}' if len(said) > 1 else said[0] if said else 'never'
 
 
-def client_problems(repo, name):
+def client_problems(repo: Path, name: str) -> list[str]:
     """Why a client cannot run here (not installed, not logged in, too old), or [] when it can; what check asks.
     OpenCode's free models need no login, so a missing credential does not count for it."""
     import check_clients
@@ -395,18 +399,18 @@ def client_problems(repo, name):
     return []
 
 
-def reports_dir(repo, config):
+def reports_dir(repo: Path, config: dict[str, Any]) -> Path:
     return (repo / config['reports_dir']).resolve()
 
 
-def worktrees_dir(repo, config):
+def worktrees_dir(repo: Path, config: dict[str, Any]) -> Path:
     if config.get('worktrees_dir'):
         path = Path(config['worktrees_dir']).expanduser()
         return (path if path.is_absolute() else repo / path).resolve()
     return repo.resolve().parent / f'{repo.resolve().name}-cross-check'
 
 
-def antigravity_version(repo, agents):
+def antigravity_version(repo: Path, agents: Iterable[str]) -> str | None:
     """The version of agy when it takes part in a run, else None; refuses one whose limits were not probed."""
     if 'antigravity' not in agents:
         return None
