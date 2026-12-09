@@ -515,6 +515,123 @@ def resume_text(root: Path, name: str | None = None) -> tuple[str | None, str]:
     return match.group(1).strip(), path.name
 
 
+def _git_bytes(root: Path, *args: str) -> tuple[bytes | None, str]:
+    try:
+        done = subprocess.run(["git", "-C", str(root), "--no-optional-locks", "-c", "core.quotepath=off", *args],
+                              capture_output=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return None, str(error)
+    if done.returncode != 0:
+        err = done.stderr.decode("utf-8", errors="replace").strip()
+        return None, err or f"git {args[0]} exited {done.returncode}"
+    return done.stdout, ""
+
+
+def _git_out(root: Path, *args: str) -> tuple[str | None, str]:
+    raw, err = _git_bytes(root, *args)
+    if raw is None:
+        return None, err
+    return raw.decode("utf-8", errors="replace").rstrip("\r\n"), ""
+
+
+def _escape_path(raw: bytes) -> str:
+    text = raw.decode("utf-8", errors="surrogateescape")
+    parts: list[str] = []
+    for ch in text:
+        code = ord(ch)
+        if ch == "\\":
+            parts.append("\\\\")
+        elif 0xDC80 <= code <= 0xDCFF:
+            parts.append(f"\\x{code - 0xDC00:02x}")
+        elif ch == "\n":
+            parts.append("\\n")
+        elif ch == "\r":
+            parts.append("\\r")
+        elif ch == "\t":
+            parts.append("\\t")
+        elif code < 0x20 or code == 0x7F:
+            parts.append(f"\\x{code:02x}")
+        elif code in (0x2028, 0x2029):
+            parts.append(f"\\u{code:04x}")
+        else:
+            parts.append(ch)
+    return "".join(parts)
+
+
+def _parse_porcelain_z(raw: bytes) -> list[str]:
+    """Parse `git status --porcelain=v1 -z` bytes into one formatted status line per entry (handling renames/copies)."""
+    if not raw:
+        return []
+    tokens = raw.split(b"\x00")
+    if tokens and tokens[-1] == b"":
+        tokens.pop()
+    entries: list[str] = []
+    idx = 0
+    while idx < len(tokens):
+        token = tokens[idx]
+        if len(token) < 4:
+            idx += 1
+            continue
+        xy = token[:2].decode("ascii", errors="replace")
+        path = _escape_path(token[3:])
+        if (xy[0] in ("R", "C") or xy[1] in ("R", "C")) and idx + 1 < len(tokens):
+            orig = _escape_path(tokens[idx + 1])
+            entries.append(f"{xy} {orig} -> {path}")
+            idx += 2
+        else:
+            entries.append(f"{xy} {path}")
+            idx += 1
+    return entries
+
+
+def handoff_facts(root: Path, commits: int = 10) -> tuple[str | None, str]:
+    """Deterministic repository facts for /ap-handoff so exact SHAs, branch, dirty files and recent commits are
+    collected from Git instead of re-summarized from memory."""
+    head_raw, err = _git_out(root, "rev-parse", "HEAD")
+    if head_raw is None:
+        return None, f"could not read HEAD: {err}"
+    branch_raw, err = _git_out(root, "branch", "--show-current")
+    if branch_raw is None:
+        return None, f"could not read branch: {err}"
+    status_bytes, err = _git_bytes(root, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+    if status_bytes is None:
+        return None, f"could not read git status: {err}"
+    log_lines: list[str] = []
+    if commits > 0:
+        log_bytes, err = _git_bytes(root, "log", f"-n{commits}", "-z", "--format=%h %s")
+        if log_bytes is None:
+            return None, f"could not read git log: {err}"
+        log_lines = [_escape_path(item) for item in log_bytes.split(b"\x00") if item]
+    staged_stat, err = _git_out(root, "diff", "--cached", "--stat")
+    if staged_stat is None:
+        return None, f"could not read staged diff stat: {err}"
+    unstaged_stat, err = _git_out(root, "diff", "--stat")
+    if unstaged_stat is None:
+        return None, f"could not read unstaged diff stat: {err}"
+    branch = branch_raw.strip() or "detached"
+    head = head_raw.strip()
+    status_lines = _parse_porcelain_z(status_bytes)
+    tree = "clean" if not status_lines else f"dirty: {len(status_lines)} changed or untracked files"
+    today = datetime.now().strftime("%Y-%m-%d")
+    today_handoffs = [h["file"] for h in handoffs(root) if h["date"] == today]
+    out = [
+        f"Date: {today}",
+        f"Branch: {branch} @ {head}",
+        f"Working tree: {tree}",
+    ]
+    if status_lines:
+        out += ["", "## Status", *(f"- `{line}`" for line in status_lines)]
+    if staged_stat:
+        out += ["", "## Staged diff stat", "```", staged_stat, "```"]
+    if unstaged_stat:
+        out += ["", "## Unstaged diff stat", "```", unstaged_stat, "```"]
+    if log_lines:
+        out += ["", f"## Recent commits (last {len(log_lines)})", *(f"- {line}" for line in log_lines)]
+    if today_handoffs:
+        out += ["", "## Today's handoffs", *(f"- `docs/agent-memory/sessions/{name}`" for name in today_handoffs)]
+    return "\n".join(out), ""
+
+
 TRACKER = "config/tracker.json"
 TRACKER_KINDS = ("auto", "github", "gitlab", "none")
 TRACKER_CREATE = ("ask", "never")
@@ -698,6 +815,9 @@ def main() -> int:
                                help="instead, the issues closed on or after this date")
     resume_parser = commands.add_parser("resume", help="print the Resume text of the newest or a named handoff")
     resume_parser.add_argument("file", nargs="?", help="handoff file name in docs/agent-memory/sessions/ or a path")
+    facts_parser = commands.add_parser("handoff-facts", help="print deterministic Git facts and today's handoffs for /ap-handoff")
+    facts_parser.add_argument("--commits", type=int, default=10, metavar="N",
+                              help="number of recent commits to list (default 10; 0 omits commits)")
     stats_parser = commands.add_parser("stats", help="Claude Code tokens per model, main session and subagent type")
     stats_parser.add_argument("--since", metavar="YYYY-MM-DD", help="first day to count (local time)")
     stats_parser.add_argument("--until", metavar="YYYY-MM-DD", help="last day to count (local time)")
@@ -715,6 +835,15 @@ def main() -> int:
         return 0
     if args.command == "resume":
         text, detail = resume_text(args.root.absolute(), args.file)
+        if text is None:
+            print(f"sessions: {detail}", file=sys.stderr)
+            return 1
+        print(text if args.raw else redact(text))
+        return 0
+    if args.command == "handoff-facts":
+        if args.commits < 0:
+            parser.error("--commits must be 0 or more")
+        text, detail = handoff_facts(args.root.absolute(), args.commits)
         if text is None:
             print(f"sessions: {detail}", file=sys.stderr)
             return 1

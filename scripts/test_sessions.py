@@ -689,3 +689,110 @@ class IssuesTests(unittest.TestCase):
         self.assertIn("abcd1234efgh5678", self.run_issues(rows=rows, before=["--raw"]))
         self.run_issues("--closed-since", "yesterday", code=2)
 
+
+class HandoffFactsTests(unittest.TestCase):
+    """sessions.py handoff-facts prints exact branch, HEAD SHA, status, diff stats, commits and today's handoffs."""
+
+    def test_handoff_facts_collects_exact_git_state_and_todays_handoffs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            subprocess.run(["git", "init", "-q", "-b", "feat/demo", str(repo)], check=True)
+            (repo / "a.py").write_text("x = 1\n")
+            (repo / "b.py").write_text("y = 1\n")
+            subprocess.run(["git", "-C", str(repo), "add", "a.py", "b.py"], check=True)
+            subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t",
+                            "commit", "-q", "-m", "initial commit api_key=abcd1234efgh5678"], check=True)
+            sha = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"],
+                                 check=True, capture_output=True, text=True).stdout.strip()
+            # Unstaged edit on a.py (first status row starts with leading space ' M a.py'), staged edit on b.py.
+            (repo / "a.py").write_text("x = 2\n")
+            (repo / "b.py").write_text("y = 2\n")
+            subprocess.run(["git", "-C", str(repo), "add", "b.py"], check=True)
+            (repo / "extra.txt").write_text("untracked\n")
+            from datetime import datetime
+            today = datetime.now().strftime("%Y-%m-%d")
+            sessions_dir = repo / "docs/agent-memory/sessions"
+            sessions_dir.mkdir(parents=True)
+            (sessions_dir / f"{today}-demo.md").write_text(f"# Demo\n\nDate: {today}\n\n## Goal\n\nDemo.\n")
+            done = subprocess.run([sys.executable, "-B", str(SCRIPT), "--root", str(repo), "handoff-facts", "--commits", "5"],
+                                  capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertIn(f"Branch: feat/demo @ {sha}", done.stdout)
+            self.assertIn("Working tree: dirty: 4 changed or untracked files", done.stdout)
+            self.assertIn("- ` M a.py`", done.stdout)
+            self.assertIn("- `M  b.py`", done.stdout)
+            self.assertIn("## Staged diff stat", done.stdout)
+            self.assertIn("## Unstaged diff stat", done.stdout)
+            self.assertNotIn("abcd1234efgh5678", done.stdout)
+            self.assertIn(f"docs/agent-memory/sessions/{today}-demo.md", done.stdout)
+            # --raw disables redaction; --commits 0 omits the recent commits section.
+            raw = subprocess.run([sys.executable, "-B", str(SCRIPT), "--root", str(repo), "--raw",
+                                  "handoff-facts", "--commits", "5"], capture_output=True, text=True)
+            self.assertEqual(raw.returncode, 0, raw.stderr)
+            self.assertIn("abcd1234efgh5678", raw.stdout)
+            no_log = subprocess.run([sys.executable, "-B", str(SCRIPT), "--root", str(repo),
+                                     "handoff-facts", "--commits", "0"], capture_output=True, text=True)
+            self.assertEqual(no_log.returncode, 0, no_log.stderr)
+            self.assertNotIn("## Recent commits", no_log.stdout)
+
+    def test_handoff_facts_fails_outside_git_repository(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            done = subprocess.run([sys.executable, "-B", str(SCRIPT), "--root", tmp, "handoff-facts"],
+                                  capture_output=True, text=True)
+            self.assertEqual(done.returncode, 1)
+            self.assertNotIn("Working tree: clean", done.stdout)
+            self.assertIn("could not read HEAD", done.stderr)
+
+    def test_handoff_facts_parses_porcelain_z_renames_unicode_and_bad_utf8_and_fails_on_any_git_error(self):
+        import os
+        from unittest.mock import patch
+
+        import sessions
+        # Direct parser check for rename (two NUL-separated paths), U+2028, invalid UTF-8 and literal backslash escapes.
+        raw = b"R  new.py\x00old.py\x00?? line\xe2\x80\xa8sep.txt\x00?? line\\u2028sep.txt\x00?? bad-\xff.txt\x00?? bad-\\xff.txt\x00"
+        parsed = sessions._parse_porcelain_z(raw)
+        self.assertEqual(
+            parsed,
+            [
+                "R  old.py -> new.py",
+                r"?? line\u2028sep.txt",
+                r"?? line\\u2028sep.txt",
+                r"?? bad-\xff.txt",
+                r"?? bad-\\xff.txt",
+            ],
+        )
+        self.assertEqual(len(set(parsed)), len(parsed))
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+            (repo / "old.py").write_text("v = 1\n")
+            subprocess.run(["git", "-C", str(repo), "add", "old.py"], check=True)
+            subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t",
+                            "commit", "-q", "-m", "init\u2028subject"], check=True)
+            subprocess.run(["git", "-C", str(repo), "mv", "old.py", "new.py"], check=True)
+            (repo / "line\u2028sep.txt").write_text("u\n")
+            if sys.platform != "darwin":
+                with open(os.path.join(os.fsencode(repo), b"bad-\xff.txt"), "wb") as handle:
+                    handle.write(b"x\n")
+            text, err = sessions.handoff_facts(repo, commits=1)
+            self.assertIsNotNone(text, err)
+            self.assertIn("- `R  old.py -> new.py`", text)
+            self.assertIn(r"- `?? line\u2028sep.txt`", text)
+            self.assertIn("## Recent commits (last 1)", text)
+            self.assertIn(r"init\u2028subject", text)
+            if sys.platform != "darwin":
+                self.assertIn(r"- `?? bad-\xff.txt`", text)
+            # Any failing Git query (log, staged diff, unstaged diff) fails handoff_facts cleanly.
+            real_bytes = sessions._git_bytes
+            for fail_arg, expected in (("log", "git log"), ("--cached", "staged diff stat"), ("diff", "unstaged diff stat")):
+                def fake_bytes(r, *args, _fail=fail_arg):
+                    if _fail == "diff" and args[:2] == ("diff", "--stat"):
+                        return None, "simulated diff failure"
+                    if _fail != "diff" and _fail in args:
+                        return None, f"simulated {_fail} failure"
+                    return real_bytes(r, *args)
+                with patch.object(sessions, "_git_bytes", side_effect=fake_bytes):
+                    res, why = sessions.handoff_facts(repo, commits=5)
+                self.assertIsNone(res)
+                self.assertIn(expected, why)
+

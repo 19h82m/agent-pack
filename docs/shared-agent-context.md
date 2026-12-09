@@ -299,10 +299,7 @@ outside its sandbox in your sessions (each "always allow" adds one; /ap-cross-ch
 below 1.5.17 or an OpenCode below 2.3.2, for a .agents/hooks.json (agy runs its commands, also in a project that is not
 trusted) and for a left config/task-workflow.json. It also estimates the always-on context every session loads before
 the first message (about four characters per token): for Claude Code CLAUDE.md plus the always-on rules, or AGENTS.md
-when CLAUDE.md imports it; for Codex, OpenCode and Antigravity AGENTS.md; not the user's own files or skill lists. It is
-OK up to `context.always_on_warn_percent` of config/agent-pack.json (default 5) of the window of
-AGENT_PACK_CONTEXT_WINDOW (default 200000, as for the handoff hook) and WARN above, naming the fix (scoped or
-on-demand rules, shorter CLAUDE.md and AGENTS.md); sync refuses a value that is not a number above 0 and below 100.
+when CLAUDE.md imports it; for Codex, OpenCode and Antigravity AGENTS.md; plus the count and estimated tokens of skill frontmatter metadata under `.agents/skills/*/SKILL.md` when present (not the user's own files). It is OK up to `context.always_on_warn_percent` of config/agent-pack.json (default 5) of the window of AGENT_PACK_CONTEXT_WINDOW (default 200000, as for the handoff hook) and WARN above, naming the fix (scoped or on-demand rules, shorter CLAUDE.md and AGENTS.md); sync refuses a value that is not a number above 0 and below 100. When `mcpServers` in `config/agent-pack.json` is non-empty, doctor also lists the configured servers and warns on unpinned or floating `npx` (`@X.Y.Z`) and `uvx` (`==X.Y.Z` or `@X.Y.Z`) packages.
 Errors are FAIL and exit 1; gaps, warnings and missing clients are
 WARN. scripts/projects.py (`agent-pack projects`) gives the same view across projects, one line each: every subfolder of `--dir` (repeatable; default the current folder,
 or its parent inside a project) that has config/agent-pack.version and scripts/sync_agents.py, with the lock's pack
@@ -503,7 +500,7 @@ cost far less, dominate the share. A reply is written once per content block wit
 handoffs reads only
 the dated handoffs (sessions/YYYY-MM-DD-*.md, never native histories) and prints each one's file, date, branch and
 commit, title, Goal, the items of Open, Unverified, Done and Decisions (None. is left out) and Next step; --topic REGEX
-(case-insensitive, NFC) keeps those whose file name, title or Goal match, and the last line counts them. issues
+(case-insensitive, NFC) keeps those whose file name, title or Goal match, and the last line counts them. handoff-facts [--commits N] (default 10; 0 omits commits) prints deterministic, read-only Git state (`--no-optional-locks`: date, branch, full HEAD SHA, working-tree status, staged and unstaged diff stats, recent commits and today's handoffs, masked unless `--raw`; exit 1 if Git state cannot be read) so `/ap-handoff` collects exact identifiers mechanically instead of re-summarizing them from memory. issues
 [--closed-since YYYY-MM-DD] prints the tracker's open issues (or those closed on or after the date) through `gh` or
 `glab`, one line each with number, title, labels, date and URL, masked like the rest, and ends with a `# Tracker:` line
 naming the source; no origin remote, an unknown host, kind none, or a failing or logged-out tool is said in that line
@@ -541,7 +538,7 @@ After one approval of the waves, Claude Code starts one background subagent per 
 a wave at a time, from `config/parallel.json`, default 3), with `isolation: "worktree"` on the call. Each worker gets a
 brief: tasks, goal, why, context, bounds, base, acceptance and checks. A worker asks blocking questions through
 SendMessage, tagged `[Q<n>][<group>][T<ids>]`. It commits only on its own worktree branch. The session keeps a board by
-group, agent, task, state, review and question, rereads each diff and reruns the checks, and merges a branch only after
+group, agent, task, state, review and question, rereads each diff and reruns the checks, dry-runs `queue_state.py merge-check` (`git merge-tree --write-tree`) against `HEAD` and pairwise between ready branches without touching the working tree, and merges a branch only after
 the user agrees. Each item also gets a risk (schema or migration, security, public API or contract, CI, a large diff,
 code the tests hardly cover). At the approval the session explains every item in plain words and proposes which risky
 groups the second agent of cross-check (the step `parallel.review` of `config/agents.json`: Codex, Antigravity or

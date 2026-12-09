@@ -4,8 +4,8 @@ How to write and maintain notes in this directory: what to keep, required metada
 
 ## Conventions
 
-- **Keep:** decisions and their *why*, agreements about how to work (for example, confirm before destructive runs), infrastructure facts not visible in the repo, open follow-ups with a date.
-- **Do not keep:** secrets, tokens, personal data, anything already in code or in product docs outside this folder (link to it instead), long logs.
+- **Keep:** decisions and their *why*, durable business rules and system invariants (with `Paths:` so agents see them before editing matching code), agreements about how to work (for example, confirm before destructive runs), infrastructure facts not visible in the repo, open follow-ups with a date.
+- **Do not keep:** secrets, tokens, personal data, anything already in code or in product docs outside this folder (link to it instead), transient task notes, long logs.
 - **Format:** one topic and one status per file, using the metadata and sections below. Split a topic when its claims need different statuses.
 - **Lifecycle:** keep useful completed decisions; mark obsolete notes `deprecated` and link their replacement when one exists. Delete a note and its index row only when it has no continuing value.
 - **Language:** same as the rest of the docs.

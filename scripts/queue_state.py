@@ -447,6 +447,36 @@ def verify_branch(repo: Path, base: str, branch: str, writes: list[str], one_com
     return problems, f'OK: {branch} has {count} commit(s) on {base[:12]}, {len(changed)} file(s) in the write set'
 
 
+def _merge_conflicts(repo: Path, left: str, right: str) -> list[str]:
+    """Conflicted paths from a dry-run three-way merge of left and right, or [] when clean; never touches the tree."""
+    result = _git(repo, 'merge-tree', '--write-tree', '--name-only', '-z', left, right, ok=(0, 1))
+    if result.returncode == 0:
+        return []
+    # Output on conflict with -z: tree OID\0path1\0path2\0\0informational messages.
+    paths = []
+    for entry in result.stdout.split('\0')[1:]:
+        if not entry:
+            break
+        paths.append(entry)
+    return paths or ['(conflict without file list)']
+
+
+def merge_check(repo: Path, branches: list[str], into: str = 'HEAD') -> tuple[list[str], str]:
+    """Dry-run merge of each branch into `into` and of every branch pair against each other, without changing the
+    working tree. Returns (problems, ok_line)."""
+    problems = []
+    for branch in branches:
+        conflicts = _merge_conflicts(repo, into, branch)
+        if conflicts:
+            problems.append(f'merge conflict: {branch} into {into}: ' + ', '.join(conflicts))
+    for idx, left in enumerate(branches):
+        for right in branches[idx + 1:]:
+            conflicts = _merge_conflicts(repo, left, right)
+            if conflicts:
+                problems.append(f'merge conflict: {left} vs {right}: ' + ', '.join(conflicts))
+    return problems, f'OK: {len(branches)} branch(es) merge cleanly into {into} and with each other'
+
+
 def wave_check(repo: Path, branches: list[str], checks: list[str], timeout: float = 1800) -> tuple[list[str], list[str]]:
     """After a wave's merges: every group branch is in HEAD, the tracked tree is committed (the shared outputs too), and
     the project's checks pass: those of config/ci-checks.json, all of them, then each --check command. Returns the
@@ -566,6 +596,12 @@ def main(argv: list[str] | None = None) -> int:
     p_ver.add_argument('--one-commit', action='store_true', help='exactly one commit (a queue task)')
     p_ver.add_argument('--worktree', type=Path, help="the worker's worktree, which must have no uncommitted changes")
 
+    p_merge = sub.add_parser('merge-check', help='dry-run git merge-tree of branch(es) into a target and with each other')
+    p_merge.add_argument('--repo', type=Path, default=Path('.'), help='the repository (default: the current folder)')
+    p_merge.add_argument('--into', default='HEAD', help='target ref to merge into (default: HEAD)')
+    p_merge.add_argument('--branch', action='append', dest='branches', required=True,
+                         help='a branch or commit to test (repeatable)')
+
     p_wave = sub.add_parser('wave-check', help="after a wave's merges: branches in HEAD, a clean tree, the checks pass")
     p_wave.add_argument('--repo', type=Path, default=Path('.'), help='the repository (default: the current folder)')
     p_wave.add_argument('--branch', action='append', dest='branches', required=True,
@@ -613,6 +649,10 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError('no write set: give --write or --file with --task')
             problems, ok_line = verify_branch(args.repo, args.base, args.branch, writes, args.one_commit,
                                               args.worktree)
+            print('\n'.join(problems) if problems else ok_line)
+            return 1 if problems else 0
+        elif args.command == 'merge-check':
+            problems, ok_line = merge_check(args.repo, args.branches, args.into)
             print('\n'.join(problems) if problems else ok_line)
             return 1 if problems else 0
         elif args.command == 'wave-check':
