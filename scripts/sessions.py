@@ -77,6 +77,12 @@ def typed(text: object) -> bool | str:
     return isinstance(text, str) and text.strip() and not INJECTED.match(text.lstrip())
 
 
+def stamp(record: dict[str, Any]) -> str:
+    """A record's timestamp, or "" when it is missing, null or not a string (a null broke sorting and when())."""
+    value = record.get("timestamp")
+    return value if isinstance(value, str) else ""
+
+
 def claude_text(text: object) -> str | None:
     """Keep what the user typed or pasted; drop command output, reminders and notifications."""
     if not isinstance(text, str):
@@ -147,7 +153,7 @@ def claude_sessions(root: Path) -> Iterator[Session]:
             if r.get("type") not in ("user", "assistant") or r.get("isMeta") or r.get("isSidechain"):
                 continue
             matched = matched or in_project(r.get("cwd"), root)
-            time, content = r.get("timestamp", ""), (r.get("message") or {}).get("content")
+            time, content = stamp(r), (r.get("message") or {}).get("content")
             items = [{"type": "text", "text": content}] if isinstance(content, str) else content or []
             for item in items:
                 if not isinstance(item, dict):
@@ -240,7 +246,7 @@ def codex_sessions(root: Path, all_threads: bool = False) -> Iterator[Session]:
             continue
         session = Session("codex", str(payload.get("id") or path.stem), path)
         for r in records(path):
-            p, time = r.get("payload") or {}, r.get("timestamp", "")
+            p, time = r.get("payload") or {}, stamp(r)
             if r.get("type") != "response_item":
                 continue
             if p.get("type") == "message" and p.get("role") in ("user", "assistant"):
