@@ -172,6 +172,10 @@ def claude_sessions(root: Path) -> Iterator[Session]:
                     if text := claude_answer(r.get("toolUseResult"), item.get("content")):
                         session.messages.append((time, "user", text))
         if matched and session.messages:
+            prompts = [t for _, role, t in session.messages if role == "user"]
+            # Without ai-title: the first typed prompt, not a slash command or shell input; else the first of those.
+            session.title = session.title or next((t for t in prompts if not t.startswith(("/", "! "))),
+                                                  prompts[0] if prompts else "")
             yield session
 
 

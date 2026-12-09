@@ -472,7 +472,7 @@ handoffs in Git; this pack's own repository is public and git-ignores docs/agent
 items live in GitHub issues.
 
 scripts/sessions.py reads native histories without writing anything: Claude Code JSONL under CLAUDE_CONFIG_DIR or
-~/.claude/projects/, Codex rollouts under CODEX_HOME or ~/.codex/sessions/ and archived_sessions/, and the OpenCode
+~/.claude/projects/ (titled by its ai-title record, else the first typed prompt that is not a slash command), Codex rollouts under CODEX_HOME or ~/.codex/sessions/ and archived_sessions/, and the OpenCode
 SQLite database XDG_DATA_HOME/opencode/opencode.db or ~/.local/share/opencode/opencode.db, opened with mode=ro. OpenCode
 sessions come from session_v2 and session_message, ordered by message sequence; a database without them (OpenCode 1.x)
 is reported as unreadable. Antigravity CLI sessions come from two plain JSON files under ~/.gemini/antigravity-cli/
