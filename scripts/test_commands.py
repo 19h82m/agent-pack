@@ -30,7 +30,7 @@ class CommandTests(unittest.TestCase):
         step5 = next(line for line in gate.splitlines() if line.startswith('5. '))
         self.assertNotIn("unittest discover -s scripts -p 'test_*.py'", step5)
         self.assertIn('local_ci.py', step5)
-        self.assertIn('the tests of the modules you changed', step5)
+        self.assertIn('the test files that cover the modules you changed', step5)
 
 if __name__ == '__main__':
     unittest.main()
