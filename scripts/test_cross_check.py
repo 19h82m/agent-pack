@@ -1397,7 +1397,7 @@ class AgentsConfigTests(CrossCheckTestCase):
     def test_template_is_valid_and_the_pack_uses_it(self):
         self.assertEqual(cc.agents_errors(self.template), [])
         self.assertEqual(json.loads((cc.ROOT / cc.AGENTS_CONFIG).read_text()), self.template)
-        self.assertEqual(set(self.template['steps']), {*cc.STEPS, 'parallel.review-2'})
+        self.assertEqual(set(self.template['steps']), {*cc.STEPS, 'parallel.review-2', 'parallel.review-low'})
         self.assertEqual(self.template['fallback_on'], list(cc.TRIGGERS))
         self.assertEqual(cc.step_of(self.template, 'queue.held-review'), self.template['steps'][cc.DEFAULT_STEP])
         # Decision 3 of issue 5: an external agent reviews each queue task, the reviewer subagent only when none can.
@@ -1407,6 +1407,60 @@ class AgentsConfigTests(CrossCheckTestCase):
         self.assertEqual(cc.step_chain(self.template, 'parallel.review-2'), ['antigravity', 'opencode'])
         self.assertNotIn(cc.step_chain(self.template, 'parallel.review')[0],
                          cc.step_chain(self.template, 'parallel.review-2'))
+
+    def test_a_step_may_override_the_clients_for_itself_only(self):
+        self.write(self.template)
+        low = cc.load_config(self.repo, step='parallel.review-low', review=True)
+        self.assertEqual(low['codex'], {'model': 'gpt-6.1-terra', 'effort': 'medium'})
+        self.assertEqual(low['antigravity'], {'model': 'gemini-4-hydrogen', 'effort': 'medium'})
+        normal = cc.load_config(self.repo, step='parallel.review', review=True)
+        self.assertEqual(normal['codex']['model'], 'gpt-6.2-sol')
+        self.assertEqual(normal['antigravity']['model'], 'gemini-4-neon')
+        self.assertEqual(low['opencode'], normal['opencode'])
+        self.assertEqual(cc.step_chain(self.template, 'parallel.review-low'), ['codex', 'antigravity', 'opencode'])
+
+    def test_a_step_clients_key_merges_per_client_and_follows_inherit(self):
+        self.template['steps']['parallel.review-low']['clients'] = {'codex': {'effort': 'high'}}
+        self.template['steps']['queue.held-review'] = {'inherit': 'parallel.review-low'}
+        self.write(self.template)
+        config = cc.load_config(self.repo, step='queue.held-review', review=True)
+        self.assertEqual(config['codex'], {'model': 'gpt-6.2-sol', 'effort': 'high'})
+
+    def test_a_step_effort_keeps_the_model_from_cross_check_json(self):
+        # A project without clients.codex in config/agents.json takes Codex's section from config/cross-check.json;
+        # a step that sets only the effort must not drop that model.
+        (self.repo / cc.CONFIG).write_text(json.dumps({**self.config, 'codex': {'model': 'gpt-legacy', 'effort': 'low'}}))
+        del self.template['clients']['codex']
+        self.template['steps']['parallel.review-low']['clients'] = {'codex': {'effort': 'high'}}
+        self.write(self.template)
+        config = cc.load_config(self.repo, step='parallel.review-low', review=True)
+        self.assertEqual(config['codex'], {'model': 'gpt-legacy', 'effort': 'high'})
+        self.assertEqual(cc.load_config(self.repo, step='parallel.review', review=True)['codex'],
+                         {'model': 'gpt-legacy', 'effort': 'low'})
+
+    def test_a_step_of_two_sides_may_take_clients(self):
+        self.template['steps'][cc.DEFAULT_STEP]['clients'] = {'codex': {'model': 'gpt-side', 'effort': 'low'}}
+        self.write(self.template)
+        self.assertEqual(cc.load_config(self.repo)['codex'], {'model': 'gpt-side', 'effort': 'low'})
+        self.assertEqual(cc.load_config(self.repo, step='parallel.review', review=True)['codex']['model'], 'gpt-6.2-sol')
+
+    def test_bad_step_clients_are_refused(self):
+        for bad in ({'nobody': {'model': 'x'}}, {'codex': 'gpt'}, {'codex': {'speed': 1}}, ['codex']):
+            with self.subTest(bad=bad):
+                self.template['steps']['parallel.review-low']['clients'] = bad
+                self.assertTrue(any('steps.parallel.review-low.clients' in e for e in cc.agents_errors(self.template)))
+        self.template['steps']['parallel.review-low']['clients'] = {'codex': {'effort': 'extreme'}}
+        self.write(self.template)
+        with self.assertRaisesRegex(cc.RunError, 'codex.effort'):
+            cc.load_config(self.repo, step='parallel.review-low', review=True)
+
+    def test_the_command_line_effort_still_beats_the_step_clients(self):
+        self.template['steps'][cc.DEFAULT_STEP]['clients'] = {'codex': {'effort': 'low'}}
+        self.write(self.template)
+        self.config = cc.load_config(self.repo)
+        self.assertEqual(self.config['codex']['effort'], 'low')
+        self.start(max_rounds=0, efforts={'codex': 'high'})
+        self.assertIn('model_reasoning_effort=high', self.calls('codex')[0]['argv'])
 
     def test_without_it_everything_comes_from_cross_check_json_as_before(self):
         self.config.update(second='antigravity', fallback='codex')

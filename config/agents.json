@@ -29,6 +29,14 @@
       "agent": "codex",
       "fallbacks": ["antigravity", "opencode"]
     },
+    "parallel.review-low": {
+      "agent": "codex",
+      "fallbacks": ["antigravity", "opencode"],
+      "clients": {
+        "codex": {"model": "gpt-6.1-terra", "effort": "medium"},
+        "antigravity": {"model": "gemini-4-hydrogen", "effort": "medium"}
+      }
+    },
     "queue.held-review": {
       "inherit": "cross-check.second"
     },

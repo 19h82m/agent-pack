@@ -56,7 +56,8 @@ synchronize private chats or session histories, credentials, account settings or
   enforcement, not one guarantee (see the table). models maps claude and codex to {"model", optional "effort"}, each
   written only into that client's file: Claude Code frontmatter model and effort, Codex model and
   model_reasoning_effort, written as quoted strings; sync refuses an id that YAML would read as true, false or null,
-  or that ends in ":". The pack ships gpt-6.2-sol for Codex and, for Claude Code, claude-opus-5-5 for ap-reviewer,
+  or that ends in ":". The pack ships gpt-6.2-sol for Codex (gpt-6.1-terra for ap-explorer,
+  ap-docs-sync and ap-test-runner, user decision 2026-12-11) and, for Claude Code, claude-opus-5-5 for ap-reviewer,
   ap-security-reviewer and ap-task-implementer, claude-sonnet-5-5 for ap-docs-sync and ap-test-runner and claude-haiku-5-5 for ap-explorer, all at medium
   (user decisions 2026-12-06 and 2026-12-07).
   Sync refuses other clients: OpenCode subagents keep the session's model; agy 1.5.25 agent files have no effort field,
@@ -544,11 +545,12 @@ brief: tasks, goal, why, context, bounds, base, acceptance and checks. A worker 
 SendMessage, tagged `[Q<n>][<group>][T<ids>]`. It commits only on its own worktree branch. The session keeps a board by
 group, agent, task, state, review and question, rereads each diff and reruns the checks, dry-runs `queue_state.py merge-check` (`git merge-tree --write-tree`) against `HEAD` and pairwise between ready branches without touching the working tree, and merges a branch only after
 the user agrees. Each item also gets a risk (schema or migration, security, public API or contract, CI, a large diff,
-code the tests hardly cover). At the approval the session explains every item in plain words and proposes which risky
-groups the second agent of cross-check (the step `parallel.review` of `config/agents.json`: Codex, Antigravity or
-OpenCode, with its ordered fallbacks) should review; the user picks them, and the whole wave after the merge can be
-picked too. A picked review runs `scripts/cross_check.py start --step parallel.review --ref <branch> --rounds 0` before
-the merge question, without the Final step, and counts only when the run ended `done`. Every question to the user, from
+code the tests hardly cover). At the approval the session explains every item in plain words and proposes a review
+tier per group: low (one review on the cheaper models of the step `parallel.review-low` of `config/agents.json`),
+normal (the step `parallel.review`: Codex, Antigravity or OpenCode, with its ordered fallbacks) or high (also
+`parallel.review-2`, by another agent); the user picks them, and the whole wave after the merge can be picked too.
+A review runs `scripts/cross_check.py review --step <step> --ref <branch> --output <file>` before the merge question
+(config/commands/ap-parallel/review.md). Every question to the user, from
 a worker or before a merge, stands on its own: context, what blocks, the options with their consequences and a
 recommendation. It never pushes. Codex, OpenCode and Antigravity run the groups one after another with the same brief
 and board. Both modes, and /ap-one-by-one, report their progress with `scripts/run_progress.py` (start, line, task,

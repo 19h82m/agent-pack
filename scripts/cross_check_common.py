@@ -35,7 +35,7 @@ DEFAULT_STEP = 'cross-check.second'
 REVIEW_STEP = 'queue.task-review'
 STEPS = (DEFAULT_STEP, 'parallel.review', 'queue.held-review', REVIEW_STEP)
 # The steps the pack's commands run `review` on.
-REVIEW_STEPS = ('parallel.review', 'parallel.review-2', REVIEW_STEP)
+REVIEW_STEPS = ('parallel.review', 'parallel.review-2', 'parallel.review-low', REVIEW_STEP)
 SUBAGENT = re.compile(r'subagent:[a-z0-9][a-z0-9-]*')
 STEP_NAME = re.compile(r'[a-z0-9][a-z0-9.-]*')
 # The worktree of a review (review_name): its time, the pid and the start time of its process, the thread.

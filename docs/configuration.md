@@ -36,8 +36,8 @@ for a second opinion and are set in `config/agents.json`.
 | `ap-security-reviewer` | security review of a diff that touches auth, input, secrets, migrations or dependencies; read-only | Opus | a missed hole costs more than the tokens; run only on such changes |
 | `ap-task-implementer` | implement one queue task as one commit | Opus | changes code without a person watching each step |
 
-The rule behind the choice is `.agents/rules/subagent-models.md`: the cheapest model that fits. Codex gets one model for
-all of them (`gpt-6.2-sol`). A session may pass a weaker `model` to a typed subagent, never a stronger one unless you
+The rule behind the choice is `.agents/rules/subagent-models.md`: the cheapest model that fits. Codex gets the cheaper
+`gpt-6.1-terra` for the simple ones (`ap-explorer`, `ap-docs-sync`, `ap-test-runner`) and `gpt-6.2-sol` for the others. A session may pass a weaker `model` to a typed subagent, never a stronger one unless you
 asked; `scripts/agent_model_guard.py` enforces this in Claude Code (`AGENT_PACK_MODEL_GUARD=0` turns it off).
 
 A project adds a role of its own (a database, DevOps or UI reviewer, say) as one more entry under `agents` in
@@ -49,6 +49,7 @@ generates it for every client, and upgrades keep it.
 |---|---|---|
 | `cross-check.second` (the name is historical) | `/ap-cross-check`, the two sides | Antigravity, then OpenCode, then Claude Code, against Codex, then OpenCode, then Claude Code |
 | `parallel.review` | `/ap-parallel`, review of normal and high tier groups | Codex, then Antigravity, then OpenCode |
+| `parallel.review-low` | `/ap-parallel`, review of low tier groups, on cheaper models (`gpt-6.1-terra`, `gemini-4-hydrogen`) | Codex, then Antigravity, then OpenCode |
 | `parallel.review-2` | `/ap-parallel`, second review of the high tier | Antigravity, then OpenCode |
 | `queue.task-review` | `/ap-parallel --queue`, review of each task | Codex, Antigravity, OpenCode, then the `ap-reviewer` subagent |
 | `queue.held-review` | the cross-check the end page offers for a held branch | as `cross-check.second` |
@@ -77,7 +78,7 @@ the order or drop an agent in `steps`.
 |---|---|---|
 | `clients` | Claude `claude-opus-5-5`, Codex `gpt-6.2-sol`, Antigravity `gemini-4-neon`, all `medium`; OpenCode `auto-free` | `model` and `effort` of each client when the pack starts it as an external agent (cross-check, reviews) |
 | `fallback_on` | `limit`, `not_ready`, `auth`, `model`, `timeout` | which failures of an agent hand its side (or a review) to the next fallback; any other error stops the run |
-| `steps` | the five steps above | `{"sides": [{"agent": A, "fallbacks": [B]}, {"agent": C, "fallbacks": [D]}]}` (a cross-check of any two different agents of `claude`, `codex`, `antigravity`, `opencode`, each side with its own fallbacks; `review` refuses it), `{"agent": A, "fallbacks": [B, C]}` (A against Claude Code, or one review agent) or `{"inherit": "other step"}`; `subagent:NAME` may end a review chain |
+| `steps` | the six steps above | `{"sides": [{"agent": A, "fallbacks": [B]}, {"agent": C, "fallbacks": [D]}]}` (a cross-check of any two different agents of `claude`, `codex`, `antigravity`, `opencode`, each side with its own fallbacks; `review` refuses it), `{"agent": A, "fallbacks": [B, C]}` (A against Claude Code, or one review agent) or `{"inherit": "other step"}`; `subagent:NAME` may end a review chain. A step of the first two forms may add `"clients": {CLIENT: {"model", "effort"}}`, which overrides the top-level `clients` for that step only (the template does it for `parallel.review-low`) |
 
 Without this file the steps use `second` and `fallback` of `config/cross-check.json`.
 
