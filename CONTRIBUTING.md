@@ -21,7 +21,7 @@ python3 -B scripts/sync_agents.py --check
 
 ## Development checks
 
-Run unit tests and health checks while working:
+While working, run the tests that cover what you change (in `scripts/`: `python3 -B -m unittest test_preflight`; `rg -l '<module>' scripts/test_*.py` finds them) and the health checks; `scripts/local_ci.py` below runs every suite before you push, so running them all here as well is optional:
 
 ```bash
 python3 -B -m unittest discover -s scripts -p 'test_*.py'
