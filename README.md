@@ -126,7 +126,7 @@ Shared commands from `config/commands/`: `/NAME` in Claude Code, OpenCode and An
 |---------|-----------|
 | `/ap-cross-check` | let two agents (by default Antigravity and Codex) analyse one task independently and check each other in rounds |
 | `/ap-parallel` | run the groups of a plan in parallel worktrees; `--queue <source>` for a long task list |
-| `/ap-preflight` | run the project's declared CI checks (`config/ci-checks.json`) from this worktree before pushing |
+| `/ap-preflight` | run the project's declared CI checks (`config/ci-checks.json`) from this worktree before pushing; before a PR merges, `--review-needed` says whether it gets an external review (`review_before_merge`) |
 | `/ap-handoff` | write a handoff to `docs/agent-memory/sessions/` before switching client, model or session |
 | `/ap-whats-left` | list what handoffs left open and the open issues (GitHub or GitLab), with traces of what later commits, handoffs and closed issues closed |
 | `/ap-one-by-one` | walk through such a list, or one from an earlier answer, one item at a time |
