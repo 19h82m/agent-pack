@@ -24,7 +24,7 @@ At session start read docs/agent-memory/README.md, then only notes relevant to t
 | Pre-push CI checks | docs-and-skills-sync (always on) | ap-preflight (shared command: runs declared CI checks from config/ci-checks.json via scripts/preflight.py) |
 | Wiki | llm-wiki (scoped) | ap-karpathy-llm-wiki |
 
-Run python3 scripts/sync_agents.py after editing rules, commands or config/agent-pack.json. Run python3 scripts/sync_agents.py --check before finishing; python3 -B scripts/doctor.py gives a read-only health report. Before every push, follow docs-sync-before-push.
+Run python3 scripts/sync_agents.py after editing rules, commands or config/agent-pack.json. python3 -B scripts/doctor.py gives a read-only health report. Before finishing and before every push, follow ap-docs-sync-before-push (its step 4 runs `sync_agents.py --check`).
 
 Edit generated configuration through config/agent-pack.json. Edit shared commands in config/commands/*.md; use only description frontmatter. They are generated as explicit-only skills (Claude and Antigravity /NAME, Codex $NAME) and as opencode.json commands for OpenCode. Shared subagents are defined in config/agent-pack.json with description, prompt or prompt_file and optional readonly; the shipped prompts live in config/subagents/*.md, which is pack-owned and updated on upgrade, so a project's own prompt goes inline or in its own file outside config/subagents/ (partial native limits in Claude Code, OpenCode and Antigravity, instruction-only in Codex; see docs/shared-agent-context.md). Project Codex and OpenCode settings go under clients there. Other client-specific agent options are not translated; use separate native agent files with different names.
 

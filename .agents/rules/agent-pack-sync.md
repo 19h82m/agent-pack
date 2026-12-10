@@ -25,4 +25,4 @@ paths:
 - New/renamed rules or skills: update AGENTS.md outside its generated block.
 - Layout/bootstrap changes: update README.md and docs/shared-agent-context.md.
 
-Before finishing, run python3 scripts/sync_agents.py --check. The Claude Code hook reports sync errors without blocking the editor; do not claim hook success means synchronization succeeded.
+Before finishing, step 4 of the ap-docs-sync-before-push skill runs `python3 scripts/sync_agents.py --check`. The Claude Code hook reports sync errors without blocking the editor; do not claim hook success means synchronization succeeded.
