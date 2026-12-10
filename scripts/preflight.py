@@ -287,6 +287,45 @@ def check_conflicts(root: Path = ROOT) -> tuple[int, list[str]]:
     return code, lines
 
 
+REVIEW_SETTINGS = ('off', 'code', 'all')
+# Paths that count as documentation for review_before_merge "code"; instruction files such as AGENTS.md do not.
+DOC_PATHS = ('docs/**', 'llm-wiki/**')
+INSTRUCTION_FILES = ('AGENTS.md', 'CLAUDE.md', 'GEMINI.md')
+
+
+def is_documentation(rel: str) -> bool:
+    if '/' not in rel:
+        return rel.endswith('.md') and rel not in INSTRUCTION_FILES
+    return matches_paths(list(DOC_PATHS), [rel])
+
+
+def review_needed(root: Path = ROOT) -> str:
+    """Whether this branch needs an external review before its pull request merges, by review_before_merge of the
+    project's own config/ci-checks.json (off, code or all; not set is off, so the pack template's value does not turn
+    it on in a project that never chose it). code skips a branch that changes documentation only."""
+    path = root / CONFIG_REL
+    data = json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
+    setting = data.get('review_before_merge') if isinstance(data, dict) else None
+    if setting is None:
+        return f'review: off (review_before_merge is not set in {CONFIG_REL})'
+    if setting not in REVIEW_SETTINGS:
+        raise ValueError(f'{CONFIG_REL}: review_before_merge must be one of {", ".join(REVIEW_SETTINGS)}')
+    if setting == 'off':
+        return 'review: off (review_before_merge is off)'
+    base = f'origin/{resolved_pr_base(root) or "main"}'
+    found = git(root, 'diff', '--name-only', '-z', f'{base}...HEAD')
+    if found.returncode != 0:
+        raise ValueError(f'git diff {base}...HEAD failed: {found.stdout.strip()}')
+    changed = [rel for rel in found.stdout.split('\0') if rel]
+    code_files = [rel for rel in changed if not is_documentation(rel)]
+    if setting == 'code' and not code_files:
+        return f'review: skipped, documentation only ({len(changed)} files)'
+    line = f'review: needed ({len(changed)} files changed against {base}'
+    if setting == 'code':
+        line += '; not documentation: ' + ', '.join(code_files[:5]) + (', ...' if len(code_files) > 5 else '')
+    return line + ')'
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--root', type=Path, default=ROOT, help='project root (default: this repository)')
@@ -296,6 +335,8 @@ def main(argv: list[str] | None = None) -> int:
                         help='check PR baseRefName and gh pr checks (current branch PR when omitted)')
     parser.add_argument('--conflicts', action='store_true',
                         help='trial-merge HEAD with origin/<pr_base> and every other open PR; exit 1 on a base conflict')
+    parser.add_argument('--review-needed', action='store_true',
+                        help='say whether this branch needs an external review before merge (review_before_merge)')
     args = parser.parse_args(argv)
     try:
         root = args.root.resolve()
@@ -303,6 +344,9 @@ def main(argv: list[str] | None = None) -> int:
             base = resolved_pr_base(root)
             if base:
                 print(base)
+            return 0
+        if args.review_needed:
+            print(review_needed(root))
             return 0
         if args.check_pr is not None:
             code, lines = check_pr(root, args.check_pr or None)

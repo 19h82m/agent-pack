@@ -180,6 +180,51 @@ class PreflightTests(unittest.TestCase):
                 preflight.run_check(root, {'name': 'bad', 'command': 'true', 'timeout_seconds': 0})
 
 
+    def test_review_needed_follows_the_setting_and_skips_a_docs_only_branch(self):
+        def git(cwd, *args):
+            subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', *args], cwd=cwd,
+                           check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        def commit(cwd, name):
+            path = cwd / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(name)
+            git(cwd, 'add', name)
+            git(cwd, 'commit', '-q', '-m', name)
+
+        def needed(root, setting):
+            config = {'pr_base': 'main'} if setting is None else {'pr_base': 'main', 'review_before_merge': setting}
+            (root / 'config/ci-checks.json').write_text(json.dumps(config))
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                code = preflight.main(['--root', str(root), '--review-needed'])
+            return code, buf.getvalue().strip()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            origin, root = Path(tmp) / 'origin.git', Path(tmp) / 'work'
+            git(tmp, 'init', '-q', '--bare', '-b', 'main', str(origin))
+            git(tmp, 'clone', '-q', str(origin), str(root))
+            git(root, 'checkout', '-q', '-b', 'main')
+            (root / 'config').mkdir()
+            (root / 'templates').mkdir()
+            # The pack-managed template says code; only the project's own file decides.
+            (root / 'templates/ci-checks.json').write_text(json.dumps({'review_before_merge': 'code'}))
+            commit(root, 'README.md')
+            git(root, 'push', '-q', 'origin', 'main')
+            git(root, 'checkout', '-q', '-b', 'docs')
+            commit(root, 'docs/guide.md')
+            commit(root, 'CHANGELOG.md')
+            self.assertEqual(needed(root, None), (0, 'review: off (review_before_merge is not set in config/ci-checks.json)'))
+            self.assertEqual(needed(root, 'off'), (0, 'review: off (review_before_merge is off)'))
+            self.assertEqual(needed(root, 'code'), (0, 'review: skipped, documentation only (2 files)'))
+            self.assertEqual(needed(root, 'all'), (0, 'review: needed (2 files changed against origin/main)'))
+            commit(root, 'AGENTS.md')
+            commit(root, 'scripts/tool.py')
+            self.assertEqual(needed(root, 'code'), (0, 'review: needed (4 files changed against origin/main; '
+                                                       'not documentation: AGENTS.md, scripts/tool.py)'))
+            code, out = needed(root, 'sometimes')
+            self.assertEqual(code, 1)
+
     def test_conflicts_fail_on_the_base_and_warn_on_open_pull_requests(self):
         real_run = subprocess.run
 

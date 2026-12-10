@@ -151,6 +151,7 @@ Merge these keys into the project's `config/parallel.json`; `python3 -B scripts/
 | `pr_base` | null: `pr_base` of `config/parallel.json` | the branch PRs and `preflight.py --conflicts` compare against |
 | `workflow` | null | the CI workflow file whose commands the checks should match; doctor warns on a difference |
 | `checks` | `[]` | `{name, command, install, paths, timeout_seconds}`; `/ap-preflight` runs them, only those whose `paths` match the change |
+| `review_before_merge` | not set: off (the pack and new projects: `code`) | `code`, `all` or `off`: before a PR merges, `preflight.py --review-needed` says whether its branch gets an external review (`cross_check.py review` on the `queue.task-review` chain, step 7a of the ap-docs-sync-before-push skill); `code` skips a branch that changes only documentation (`docs/**`, `llm-wiki/**`, top-level `*.md` other than AGENTS.md, CLAUDE.md and GEMINI.md). A blocking or fix-before-deploy finding blocks the merge until fixed. Only the project's own file counts, so an upgrade does not turn it on |
 | `no_runner_wait_minutes` | `{}` | check-name prefix → minutes: `preflight.py --check-pr` stops counting such a check as not green when GitHub cancelled it or it is not done that many minutes after it was queued (a hosted runner that never came); a started one that failed still blocks. The pack sets `{"checks-macos": 10}`: a macOS job that gets a runner takes about 1.5 min, GitHub cancels a queued one after 15 |
 
 ## config/tracker.json
