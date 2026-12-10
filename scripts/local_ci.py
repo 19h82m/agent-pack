@@ -54,17 +54,17 @@ def public_env():
 
 
 def steps(python, checkout=ROOT):
-    """(name, argv) of what one Python runs in checkout, in order; the last four are pack-ci.yml's fresh-checkout
+    """(name, argv) of what one Python runs in checkout, in order; the last five are pack-ci.yml's fresh-checkout
     checks. The plugin and public steps run where the checked commit has them."""
     plugins = [('plugin tests', [*python, *PYTEST_ARGS, PLUGIN_TESTS])]
     public = [('guard tests', [*python, '-B', '-m', 'unittest', 'discover', '-s', PUBLIC_CHECK, '-p', 'test_*.py']),
               ('public check', [*python, '-B', f'{PUBLIC_CHECK}/check_public.py'])]
-    # A project has no pack tests (bootstrap.PACK_ONLY); its workflow agent-pack.yml runs doctor.py instead.
-    tests = (('tests', [*python, *PYTEST_ARGS, 'scripts'])
-             if any((checkout / 'scripts').glob('test_*.py')) else ('doctor', [*python, '-B', 'scripts/doctor.py']))
-    return [tests,
+    # A project has no pack tests (bootstrap.PACK_ONLY); both run doctor.py, as the workflow agent-pack.yml does.
+    tests = [('tests', [*python, *PYTEST_ARGS, 'scripts'])] if any((checkout / 'scripts').glob('test_*.py')) else []
+    return [*tests,
             *(plugins if (checkout / PLUGIN_TESTS).is_dir() else []),
             *(public if (checkout / PUBLIC_CHECK / 'check_public.py').is_file() else []),
+            ('doctor', [*python, '-B', 'scripts/doctor.py']),
             ('memory', [*python, '-B', 'scripts/check_memory.py']),
             ('sync', [*python, '-B', 'scripts/sync_agents.py', '--check']),
             ('clean tree', ['git', 'diff', '--exit-code']),

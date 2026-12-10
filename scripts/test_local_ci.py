@@ -13,13 +13,13 @@ class LocalCiTests(unittest.TestCase):
         root = Path(local_ci.__file__).parents[1]
         plugins = ['plugin tests'] if (root / local_ci.PLUGIN_TESTS).is_dir() else []
         public = ['guard tests', 'public check'] if (root / local_ci.PUBLIC_CHECK / 'check_public.py').is_file() else []
-        self.assertEqual(names, ['tests', *plugins, *public, 'memory', 'sync', 'clean tree', 'no new files'])
+        self.assertEqual(names, ['tests', *plugins, *public, 'doctor', 'memory', 'sync', 'clean tree', 'no new files'])
         self.assertEqual(local_ci.VERSIONS[0], '3.11')
         path = root / '.github/workflows/pack-ci.yml'
         if not path.is_file() or (root / 'config/agent-pack.lock.json').is_file():
             return  # a project bootstrap copied this into (it has a lock); its own CI is not the pack's
         ci = path.read_text()
-        for command in ('scripts/check_memory.py', 'scripts/sync_agents.py --check', 'git diff --exit-code',
+        for command in ('scripts/doctor.py', 'scripts/check_memory.py', 'scripts/sync_agents.py --check', 'git diff --exit-code',
                         'git ls-files --others --exclude-standard',
                         'python -B -m pytest -q -n auto -p no:cacheprovider scripts plugins/fleet-board/scripts',
                         *(f'--with={package}' for package in local_ci.PYTEST),
@@ -70,7 +70,10 @@ class LocalCiTests(unittest.TestCase):
             (checkout / 'scripts').mkdir()
             self.assertEqual(local_ci.steps(['py'], checkout)[0], ('doctor', ['py', '-B', 'scripts/doctor.py']))
             (checkout / 'scripts/test_x.py').write_text('')
-            self.assertEqual(local_ci.steps(['py'], checkout)[0][0], 'tests')
+            names = [name for name, _ in local_ci.steps(['py'], checkout)]
+            self.assertEqual(names[0], 'tests')
+            # The pack runs doctor too, as its shipped workflow agent-pack.yml does in a project.
+            self.assertEqual(names.count('doctor'), 1)
 
     def test_plugin_and_public_steps_follow_the_checked_commit_not_the_working_tree(self):
         with tempfile.TemporaryDirectory() as tmp:
