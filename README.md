@@ -130,6 +130,7 @@ Shared commands from `config/commands/`: `/NAME` in Claude Code, OpenCode and An
 | `/ap-handoff` | write a handoff to `docs/agent-memory/sessions/` before switching client, model or session |
 | `/ap-whats-left` | list what handoffs left open and the open issues (GitHub or GitLab), with traces of what later commits, handoffs and closed issues closed |
 | `/ap-one-by-one` | walk through such a list, or one from an earlier answer, one item at a time |
+| `/ap-tasks-from-notes` | turn meeting notes or a transcript, chat exports, emails or comments into a draft of tasks, requirements, decisions and open questions with their sources; then, after your yes, a list for `/ap-parallel --queue`, issues or a file |
 
 ### Claude Code hooks
 
