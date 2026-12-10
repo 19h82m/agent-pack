@@ -17,7 +17,7 @@ Add `docs/agent-memory/<topic>.md` and a row here.
 | [gh pr edit fails on this repository](gh-pr-edit-graphql.md) | `gh pr edit` hits a GraphQL "Projects (classic)" error; use `gh api -X PATCH .../pulls/N` | candidate | 2026-12-07 |
 | [Native history boundary](native-history-boundary.md) | Native client histories are read-only; no Cursor reader (Cursor dropped) | approved | 2026-12-09 |
 | [OpenCode 2 compatibility](opencode-2-compatibility.md) | Pack generates the native 2.x format (2.3.2+), no 1.x; sessions, probe and external_directory | approved | 2026-11-25 |
-| [Orchestration boundaries](orchestration-boundaries.md) | No orchestration runtime, Claude Code first role, split big files when touched | approved | 2026-12-09 |
+| [Orchestration boundaries](orchestration-boundaries.md) | No orchestration runtime, the session coordinates and any two agents argue, split big files when touched | approved | 2026-12-10 |
 | [Pack file ownership](pack-file-ownership.md) | Pack-managed vs project-owned files; lock as upgrade base | approved | 2026-12-10 |
 | [Session handoffs](session-handoffs.md) | Handoffs in Git (not in this public pack), written by the explicit ap-handoff command; long-lived items go to issues | approved | 2026-12-09 |
 
