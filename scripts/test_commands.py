@@ -7,6 +7,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class CommandTests(unittest.TestCase):
+    def test_cross_check_run_management_flags_skip_readiness(self):
+        command = (ROOT / 'config/commands/ap-cross-check.md').read_text(encoding='utf-8')
+        self.assertIn('need no client readiness', command)
+        self.assertNotIn('`--antigravity-effort`, `--status`, `--pending`', command)
+
     def test_every_shared_command_is_in_the_readme_commands_table(self):
         readme = (ROOT / 'README.md').read_text(encoding='utf-8')
         listed = set(re.findall(r'^\| `/([\w-]+)` \|', readme, re.MULTILINE))
