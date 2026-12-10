@@ -269,7 +269,7 @@ checkout, every untracked file its Git ignores (build output such as *.egg-info,
 canonical source trees are part of the pack and must contain no secrets. Every --target install writes config/agent-pack.lock.json
 (tracked): source path, pack_version from config/agent-pack.version (null when absent; --upgrade --preview prints the
 installed and the new version and the path of the pack's docs/agent-pack-changelog.md, which is not copied into
-projects), git commit (null outside Git), a SHA-256 for each non-project-owned pack file that matches the pack, and the
+projects; the uvx wheel's pack tree has it), git commit (null outside Git), a SHA-256 for each non-project-owned pack file that matches the pack, and the
 pack's hash of each project-owned file. --upgrade --target compares lock (base), project (local) and the running pack
 (upstream) per file. Entries for skills generated from config/commands are ignored, because sync owns them. Per file the
 plan is: same, add, update, delete, kept (local-only change, old base retained) or conflict (both changed, or an

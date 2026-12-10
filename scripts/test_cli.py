@@ -90,10 +90,18 @@ class CliTests(unittest.TestCase):
                                   capture_output=True, text=True, env=env)
             self.assertEqual(init.returncode, 0, init.stdout[-1500:] + init.stderr[-1500:])
             self.assertTrue((tmp / 'project/config/agent-pack.json').is_file())
-            doctor = subprocess.run([sys.executable, '-B', cli_py, 'doctor', '--root', str(tmp / 'project')],
-                                    capture_output=True, text=True, env=env)
-            self.assertNotIn('unknown key', doctor.stdout + doctor.stderr)
-            self.assertIn('OK', doctor.stdout)
+            checked = subprocess.run([sys.executable, '-B', cli_py, 'doctor', '--root', str(tmp / 'project')],
+                                     capture_output=True, text=True, env=env)
+            self.assertNotIn('unknown key', checked.stdout + checked.stderr)
+            self.assertIn('OK', checked.stdout)
+            # The changelog is not a project file, but the wheel's pack tree has it: doctor names security releases
+            # from it, and the upgrade preview names a file that exists.
+            tree = tmp / 'site/agent_pack_tree'
+            self.assertFalse((tmp / 'project/docs/agent-pack-changelog.md').exists())
+            self.assertIn('with security fixes', doctor.newer_source(tmp / 'project', str(tree), '1.0.0'))
+            preview = subprocess.run([sys.executable, '-B', cli_py, 'upgrade', str(tmp / 'project'), '--preview'],
+                                     capture_output=True, text=True, env=env)
+            self.assertIn(f"Changes: {tree / 'docs/agent-pack-changelog.md'}", preview.stdout, preview.stderr[-1500:])
 
     def test_every_module_the_cli_imports_is_installed(self):
         # uvx installs only pyproject's py-modules; a command whose module is missing there fails on import.
