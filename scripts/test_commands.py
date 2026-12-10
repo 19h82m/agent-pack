@@ -51,7 +51,7 @@ class CommandTests(unittest.TestCase):
         self.assertIn('the brief lists their full SHAs and names the earlier reviews that cover the rest', step7a)
         self.assertIn('the `ap-reviewer` fallback above counts too, marked not independent', step7a)
         queue = (ROOT / 'config/commands/ap-parallel/queue.md').read_text(encoding='utf-8')
-        self.assertIn('it reviews what low tasks left unreviewed', queue)
+        self.assertIn('it reviews what low tasks left unreviewed, unless step 7a requires the whole range again', queue)
 
     def test_sync_check_and_pr_checks_are_described_once_in_the_gate(self):
         import re
