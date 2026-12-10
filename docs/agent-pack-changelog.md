@@ -8,7 +8,7 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ### Upgrade
 
-- Cheaper models for simple work (#155). `config/agents.json` and `config/agent-pack.json` are project-owned, so an upgrade does not change them: to get it, add the step `parallel.review-low` under `steps` of `config/agents.json` (copy it from `templates/agents.json`) and set the Codex `model` of `ap-explorer`, `ap-docs-sync` and `ap-test-runner` to `gpt-6.1-terra` in `config/agent-pack.json`, then run `python3 scripts/sync_agents.py`. Without the step, `/ap-parallel` reviews a low tier group with `parallel.review`.
+- Cheaper models for simple work (#155). `config/agents.json` and `config/agent-pack.json` are project-owned, so an upgrade does not change them: to get it, add the step `parallel.review-low` under `steps` of `config/agents.json` (copy it from `templates/agents.json`) and set the Codex `model` of `ap-explorer`, `ap-docs-sync` and `ap-test-runner` to `gpt-6.1-terra` in `config/agent-pack.json`, then run `python3 scripts/sync_agents.py`. Without the step, `/ap-parallel` reviews a low tier group with `parallel.review`. A project whose `config/agents.json` already has its own step named `parallel.review-low` with two sides (directly or through `inherit`) must rename that step and its references first: `review` now runs that name, so the whole file is refused.
 
 ### Added
 
