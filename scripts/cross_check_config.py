@@ -192,10 +192,11 @@ def step_clients_errors(name: str, step: dict[str, Any]) -> list[str]:
     return []
 
 
-def clients_of(agents: dict[str, Any], step: str) -> dict[str, Any]:
-    """The clients of a step: the top-level `clients`, each client's model and effort replaced by the step's own (an
-    inherit step takes the inherited step's)."""
-    base = agents.get('clients') or {}
+def clients_of(agents: dict[str, Any], step: str, config: dict[str, Any]) -> dict[str, Any]:
+    """The clients of a step: config/cross-check.json's sections, replaced by the top-level `clients`, then each
+    client's model and effort replaced by the step's own (an inherit step takes the inherited step's), so a step that
+    sets only an effort keeps the model from either file."""
+    base = {**{name: config[name] for name in AGENTS if isinstance(config.get(name), dict)}, **(agents.get('clients') or {})}
     own = step_of(agents, step).get('clients') or {}
     return {**base, **{name: {**base.get(name, {}), **section} for name, section in own.items()}}
 
@@ -297,7 +298,7 @@ def load_config(repo: Path, second: str | None = None, fallback: str | None = No
         if fallback:
             for side in sides:
                 side['fallbacks'] = [] if fallback == 'none' else [f.strip() for f in fallback.split(',') if f.strip()]
-        config.update(clients_of(agents, step),
+        config.update(clients_of(agents, step, config),
                       step=step, fallback_on=agents.get('fallback_on', list(TRIGGERS)), second=None, fallbacks=[],
                       sides=apart(sides))
         errors = config_errors(config)
@@ -317,7 +318,7 @@ def load_config(repo: Path, second: str | None = None, fallback: str | None = No
     if not review and len(external) < len(chain):
         raise RunError(f'{source}: step {step} names {", ".join(sorted(set(chain) - set(external)))}; a cross-check '
                        f'run takes {", ".join(SECONDS)} only')
-    config.update(clients_of(agents, step),
+    config.update(clients_of(agents, step, config),
                   step=step, chain=chain, fallback_on=agents.get('fallback_on', list(TRIGGERS)),
                   second=external[0] if external and chain[0] == external[0] else None, fallbacks=external[1:])
     if config['second'] is None:

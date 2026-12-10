@@ -1426,6 +1426,18 @@ class AgentsConfigTests(CrossCheckTestCase):
         config = cc.load_config(self.repo, step='queue.held-review', review=True)
         self.assertEqual(config['codex'], {'model': 'gpt-6.2-sol', 'effort': 'high'})
 
+    def test_a_step_effort_keeps_the_model_from_cross_check_json(self):
+        # A project without clients.codex in config/agents.json takes Codex's section from config/cross-check.json;
+        # a step that sets only the effort must not drop that model.
+        (self.repo / cc.CONFIG).write_text(json.dumps({**self.config, 'codex': {'model': 'gpt-legacy', 'effort': 'low'}}))
+        del self.template['clients']['codex']
+        self.template['steps']['parallel.review-low']['clients'] = {'codex': {'effort': 'high'}}
+        self.write(self.template)
+        config = cc.load_config(self.repo, step='parallel.review-low', review=True)
+        self.assertEqual(config['codex'], {'model': 'gpt-legacy', 'effort': 'high'})
+        self.assertEqual(cc.load_config(self.repo, step='parallel.review', review=True)['codex'],
+                         {'model': 'gpt-legacy', 'effort': 'low'})
+
     def test_a_step_of_two_sides_may_take_clients(self):
         self.template['steps'][cc.DEFAULT_STEP]['clients'] = {'codex': {'model': 'gpt-side', 'effort': 'low'}}
         self.write(self.template)
