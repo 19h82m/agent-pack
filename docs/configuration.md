@@ -49,9 +49,9 @@ generates it for every client, and upgrades keep it.
 |---|---|---|
 | `cross-check.second` (the name is historical) | `/ap-cross-check`, the two sides | Antigravity, then OpenCode, then Claude Code, against Codex, then OpenCode, then Claude Code |
 | `parallel.review` | `/ap-parallel`, review of normal and high tier groups | Codex, then Antigravity, then OpenCode |
-| `parallel.review-low` | `/ap-parallel` and `/ap-parallel --queue`, review of low tier groups and tasks, on cheaper models (`gpt-6.1-terra`, `gemini-4-hydrogen`) | Codex, then Antigravity, then OpenCode |
+| `parallel.review-low` | `/ap-parallel` and `/ap-parallel --queue`, review of low tier groups and tasks, on cheaper models (`gpt-6.1-terra`, `gemini-4-hydrogen`); `parallel.review` takes over when the file lacks the step, and a project without the file gets the `ap-reviewer` subagent in queue mode | Codex, then Antigravity, then OpenCode |
 | `parallel.review-2` | `/ap-parallel`, second review of the high tier | Antigravity, then OpenCode |
-| `queue.task-review` | `/ap-parallel --queue`, review of each task | Codex, Antigravity, OpenCode, then the `ap-reviewer` subagent |
+| `queue.task-review` | `/ap-parallel --queue`, review of each normal or high task | Codex, Antigravity, OpenCode, then the `ap-reviewer` subagent |
 | `queue.held-review` | the cross-check the end page offers for a held branch | as `cross-check.second` |
 
 Why another client reviews: a model from another vendor tends to miss other things than the one that wrote the code.
