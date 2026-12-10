@@ -2,14 +2,13 @@
 
 Status: approved
 Created: 2026-12-06
-Updated: 2026-12-10
+Updated: 2026-12-11
 Source: User decision 2026-12-06 on items 7-9 of the external analyses triage (sessions/2026-12-06-external-analyses.md); docs/cross-check.md (first role, issue 5); user decision 2026-12-08 on the cross-check pair (any two agents, default Antigravity + Codex, the session checks every task; branch feat/cross-check-any-pair)
 Paths: `config/commands/ap-parallel.md`, `config/commands/ap-parallel/**`, `scripts/queue_state.py`, `scripts/cross_check*.py`, `plugins/fleet-board/hooks/register.tsx`
 
 ## Validation
 
-- 2026-12-10: Checked after #145-#147: the only change in the governed files is one clause in the `push: pr` paragraph of ap-parallel/queue.md (step 7a reviews what low tasks left unreviewed, unless it requires the whole range again); judgment stays in the command and skill text. The decisions still hold.
-- 2026-12-10: Checked after #138-#143: the only change in the governed files is the `push: pr` paragraph of ap-parallel/queue.md (it runs step 7a of the ap-docs-sync-before-push gate on the pull request it opens and reports the result; a holding finding blocks that PR, and a fix is pushed only on the user's yes); the review before merge runs at the PR from the session, with no hook, queue or worker, and judgment stays in the command and skill text. The decisions still hold.
+- 2026-12-11: Checked after #157-#159 (0e6618a, a5155d5, 9cd8ad5, 51071e3, 3cdd4d6; user asked for the re-check 2026-12-11): the low tier now gets one review on the step `parallel.review-low` (`REVIEW_STEPS` in cross_check_common.py, per-step `clients` in cross_check_config.py, now 442 lines) in ap-parallel.md, ap-parallel/review.md and ap-parallel/queue.md; still no runtime or worker, the session starts every review and judgment stays in the command text; no file grew enough to be split. The decisions still hold.
 - 2026-12-10: User decided not to build a durable worker (a background process that takes queue tasks without an open session) and not to add sandbox profiles (named read-only / worktree-write / no-network profiles per step, translated to each client's flags); see Decisions.
 - 2026-12-09: Checked the commits since 2b3dbb2 (#117-#126) and the `merge-check` addition: deterministic post-task, stale-task, pre-merge dry-run and wave integration checks live in `queue_state.py` (`verify`, `summary [stale]`, `merge-check`, `wave-check`), cross-check records reported models, marks a review by the work's author `not independent`, needs a review's end line and masks quoted credentials; judgment (what to do on a failure or conflict) stays in ap-parallel.md and queue.md. The first real `/ap-parallel` run (#123) used `verify`, `wave-check` and `review --author` as scripts with the coordinator deciding on failures; no runtime was needed. The decisions still hold.
 - 2026-12-08: User replaced the "first role stays Claude Code" decision (see Decisions): `cross_check.py` sides, default Antigravity + Codex, the session's final step checks every task (#104). `cross_check.py` (about 1750 lines) was changed substantially without a split, to keep that diff reviewable; the split is proposed to the user as its own change.
