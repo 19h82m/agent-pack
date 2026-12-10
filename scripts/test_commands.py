@@ -25,5 +25,12 @@ class CommandTests(unittest.TestCase):
         self.assertIn('disable-model-invocation: true', skill)
 
 
+    def test_the_gate_runs_the_full_test_suite_once_through_local_ci(self):
+        gate = (ROOT / '.agents/skills/ap-docs-sync-before-push/SKILL.md').read_text(encoding='utf-8')
+        step5 = next(line for line in gate.splitlines() if line.startswith('5. '))
+        self.assertNotIn("unittest discover -s scripts -p 'test_*.py'", step5)
+        self.assertIn('local_ci.py', step5)
+        self.assertIn('the tests of the modules you changed', step5)
+
 if __name__ == '__main__':
     unittest.main()
