@@ -68,6 +68,9 @@ class CommandTests(unittest.TestCase):
         self.assertIn('Unless `review_each_task` is false, review the range', queue)
         self.assertIn('`--step parallel.review-low` in place of `queue.task-review` below', queue)
         self.assertIn('check --review --step parallel.review-low` when a task is low', queue)
+        # A project without config/agents.json: the plan skips the check, and other clients review the diff at once.
+        self.assertIn('a project without that file has no external chain for a low task: the `ap-reviewer` subagent reviews it, so skip the check', queue)
+        self.assertIn('a low task in a project without `config/agents.json`: no `cross_check.py review`, read the diff yourself at once', queue)
         self.assertNotIn('no review, only the prechecks', queue)
         self.assertNotIn('Unless the task is low', queue)
         # The review column shows a dash only for a task that gets no review.

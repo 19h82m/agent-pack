@@ -564,7 +564,7 @@ probably interrupted.
 It classifies each task as CLEAR, RISKY, BLOCKED (needs a user decision not recorded) or EXTERNAL (needs another person,
 data or production access). CLEAR tasks run unattended in lines: one worktree and branch per line, created by the
 session with `git worktree add`, one background subagent and one commit per task, a review of each commit by its review tier
-(low: one review on the cheaper models of the step `parallel.review-low`; normal: the first ready external agent of the step `queue.task-review`, `scripts/cross_check.py review`;
+(low: one review on the cheaper models of the step `parallel.review-low`, or only the ap-reviewer subagent (another client: its own reading) in a project without config/agents.json; normal: the first ready external agent of the step `queue.task-review`, `scripts/cross_check.py review`;
 Codex, then Antigravity, then OpenCode in the template, or else the ap-reviewer subagent; high: also a second review on
 `parallel.review-2` by another agent), blocking findings fixed as the next commit of the line. RISKY
 tasks run the same way on held branches that are never pushed; the end page gives the cross-check line for each. Task
@@ -578,7 +578,7 @@ resources overlap no running line; each start is one line of output. Never start
 tasks, anything that needs a push, merge or pull request (except the clear line's pushes that `push` allows and, with
 `push: pr`, its pull request), a write on a shared environment such as staging, anything on production, a task
 overlapping a running line. With `review_routing` the reviewer's blocking and fix-before-deploy
-findings become the next fixup task of the line, its low findings one fixup at the end of the line, and findings that
+findings become the next fixup task of the line, its low findings one fixup at the end of the line (reviewed at the highest tier of the tasks they came from), and findings that
 need a decision end-of-run questions. `prechecks` are read-only checks of a few seconds (an agent or a command,
 `timeout_seconds` default 60) that run right after a task's commit when the commit's files match their `paths` or the
 task's text or plan block names one of their `keywords`; GO or BLOCKED goes into the queue file and the task's note in
