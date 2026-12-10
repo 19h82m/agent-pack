@@ -363,6 +363,7 @@ class RoundTests(CrossCheckTestCase):
         self.assertFalse(self.base().exists())
 
     def test_claude_gets_only_read_tools_and_the_budget(self):
+        self.config['max_budget_usd'] = None  # null: no cap (the template's default is 10)
         self.start(max_rounds=0)
         argv = self.calls('claude')[0]['argv']
         self.assertEqual(argv[argv.index('--tools') + 1], 'Read,Glob,Grep')
@@ -2216,7 +2217,7 @@ class SidesTests(CrossCheckTestCase):
         self.assertEqual(code, 0, out)
         self.assertIn('antigravity: Antigravity, model gemini-4-neon, effort medium; not ready', out)
         self.assertIn('fallback opencode: OpenCode, model auto-free', out)
-        self.assertIn('fallback claude: Claude Code, model claude-opus-5-5, effort medium; ready', out)
+        self.assertIn('fallback claude: Claude Code, model claude-opus-5-5, effort medium, at most $10 per round; ready', out)
         self.assertIn('codex: Codex, model gpt-6.2-sol, effort medium; ready', out)
         self.assertIn('start uses the fallback opencode from round 0 in place of antigravity', out)
         self.assertIn('fallback: opencode, then claude take over at once, in this order, if codex', out)
