@@ -53,6 +53,14 @@ class CommandTests(unittest.TestCase):
         queue = (ROOT / 'config/commands/ap-parallel/queue.md').read_text(encoding='utf-8')
         self.assertIn('it reviews what low tasks left unreviewed, unless step 7a requires the whole range again', queue)
 
+    def test_the_gate_carries_a_review_over_only_on_the_reviewed_base_branch(self):
+        gate = (ROOT / '.agents/skills/ap-docs-sync-before-push/SKILL.md').read_text(encoding='utf-8')
+        step7a = next(line for line in gate.splitlines() if line.startswith('7a. '))
+        self.assertIn('only when the PR still targets the reviewed base branch (the `against origin/<name>` it prints)', step7a)
+        self.assertIn('a retargeted PR, even one whose merge base stayed', step7a)
+        self.assertIn('when its base branch, merge base or head differ from the reviewed ones, or the reviewed base branch cannot be established', step7a)
+        self.assertIn('`Review: <agent>, origin/<name> <merge base>..<head>, N blocking', step7a)
+
     def test_sync_check_and_pr_checks_are_described_once_in_the_gate(self):
         import re
         agents = (ROOT / 'AGENTS.md').read_text(encoding='utf-8')
