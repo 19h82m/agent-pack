@@ -49,7 +49,7 @@ generates it for every client, and upgrades keep it.
 |---|---|---|
 | `cross-check.second` (the name is historical) | `/ap-cross-check`, the two sides | Antigravity, then OpenCode, then Claude Code, against Codex, then OpenCode, then Claude Code |
 | `parallel.review` | `/ap-parallel`, review of normal and high tier groups | Codex, then Antigravity, then OpenCode |
-| `parallel.review-low` | `/ap-parallel`, review of low tier groups, on cheaper models (`gpt-6.1-terra`, `gemini-4-hydrogen`) | Codex, then Antigravity, then OpenCode |
+| `parallel.review-low` | `/ap-parallel` and `/ap-parallel --queue`, review of low tier groups and tasks, on cheaper models (`gpt-6.1-terra`, `gemini-4-hydrogen`) | Codex, then Antigravity, then OpenCode |
 | `parallel.review-2` | `/ap-parallel`, second review of the high tier | Antigravity, then OpenCode |
 | `queue.task-review` | `/ap-parallel --queue`, review of each task | Codex, Antigravity, OpenCode, then the `ap-reviewer` subagent |
 | `queue.held-review` | the cross-check the end page offers for a held branch | as `cross-check.second` |
@@ -110,7 +110,7 @@ Each key is described in `config/commands/ap-parallel/queue.md`, section 7.1.
 | `max_task_starts`, `max_fixup_rounds` | 3, 2 | after that a task becomes `needs_decision` instead of looping |
 | `autostart` | `clear-and-held` | what starts without asking after the approval (`clear`, `off`) |
 | `fill_slots` | true | open a new line for a waiting independent task when a slot is free |
-| `review_each_task` | true | review every task commit by its risk tier |
+| `review_each_task` | true | review every task commit by its risk tier (low: one review on `parallel.review-low`; false: no task is reviewed) |
 | `review_routing` | true | the reviewer's findings route themselves (fixup, note, question) |
 | `push` | `hold` | `hold` pushes nothing; `backup` pushes the clear branch; `pr` opens a PR when a line is done |
 | `pr_base` | null: the starting branch | base of PRs and compare links |

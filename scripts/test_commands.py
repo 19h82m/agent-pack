@@ -60,7 +60,16 @@ class CommandTests(unittest.TestCase):
         self.assertIn('the brief lists their full SHAs and names the earlier reviews that cover the rest', step7a)
         self.assertIn('the `ap-reviewer` fallback above counts too, marked not independent', step7a)
         queue = (ROOT / 'config/commands/ap-parallel/queue.md').read_text(encoding='utf-8')
-        self.assertIn('it reviews what low tasks left unreviewed, unless step 7a requires the whole range again', queue)
+        self.assertIn('it reviews what tasks left unreviewed (every task with `review_each_task` false), unless step 7a requires the whole range again', queue)
+
+    def test_queue_mode_reviews_low_tasks_on_the_cheap_step(self):
+        queue = (ROOT / 'config/commands/ap-parallel/queue.md').read_text(encoding='utf-8')
+        self.assertIn("one review on `parallel.review-low` (cheaper models; `parallel.review` when the project's `config/agents.json` lacks that step)", queue)
+        self.assertIn('Unless `review_each_task` is false, review the range', queue)
+        self.assertIn('`--step parallel.review-low` in place of `queue.task-review` below', queue)
+        self.assertIn('check --review --step parallel.review-low` when a task is low', queue)
+        self.assertNotIn('no review, only the prechecks', queue)
+        self.assertNotIn('Unless the task is low', queue)
 
     def test_the_gate_carries_a_review_over_only_on_the_reviewed_base_branch(self):
         gate = (ROOT / '.agents/skills/ap-docs-sync-before-push/SKILL.md').read_text(encoding='utf-8')

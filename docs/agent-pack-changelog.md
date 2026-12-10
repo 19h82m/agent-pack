@@ -15,6 +15,7 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ### Changed
 
+- `/ap-parallel --queue` gives a low task one review on the step `parallel.review-low` (cheaper models; `parallel.review` when the project's `config/agents.json` lacks that step) instead of none (#156). Findings, fixups and the batching of low findings work as for a normal task's review; `review_each_task` false still means no review. The review column, the cost line and the plan's `check --review` call follow.
 - The Codex model of the shared subagents `ap-explorer`, `ap-docs-sync` and `ap-test-runner` is `gpt-6.1-terra` (was `gpt-6.2-sol`).
 
 ### Fixed
