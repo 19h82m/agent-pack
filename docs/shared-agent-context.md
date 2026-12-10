@@ -269,7 +269,7 @@ checkout, every untracked file its Git ignores (build output such as *.egg-info,
 canonical source trees are part of the pack and must contain no secrets. Every --target install writes config/agent-pack.lock.json
 (tracked): source path, pack_version from config/agent-pack.version (null when absent; --upgrade --preview prints the
 installed and the new version and the path of the pack's docs/agent-pack-changelog.md, which is not copied into
-projects), git commit (null outside Git), a SHA-256 for each non-project-owned pack file that matches the pack, and the
+projects; the uvx wheel's pack tree has it), git commit (null outside Git), a SHA-256 for each non-project-owned pack file that matches the pack, and the
 pack's hash of each project-owned file. --upgrade --target compares lock (base), project (local) and the running pack
 (upstream) per file. Entries for skills generated from config/commands are ignored, because sync owns them. Per file the
 plan is: same, add, update, delete, kept (local-only change, old base retained) or conflict (both changed, or an
@@ -290,8 +290,9 @@ Cursor-era layout and an old lock first, then runs sync with --migrate, which re
 with a per-run backup. If a rollback or restore step itself fails, the error lists every step that did not finish, with
 the backup IDs to roll back by hand.
 
-scripts/doctor.py combines the read-only checks for one project: sync_agents --check (including the legacy
-.codex/hooks.json and the .codex/rules errors), the memory checker (and a list of the candidate notes that wait for
+scripts/doctor.py combines the checks for one project, leaving project files unchanged (the sync check opens a lock
+file in the system temp directory): sync_agents --check (including the legacy .codex/hooks.json
+and the .codex/rules errors), the memory checker (and a list of the candidate notes that wait for
 review), the MANUAL MERGE gaps of bootstrap, the lock against config/agent-pack.version (and a WARN when the pack source
 that the lock names exists on this machine with a newer version, naming the releases since then that have a Security
 section in its changelog and the upgrade preview command), the --version and login status of each installed client
@@ -306,7 +307,8 @@ Errors are FAIL and exit 1; gaps, warnings and missing clients are
 WARN. scripts/projects.py (`agent-pack projects`) gives the same view across projects, one line each: every subfolder of `--dir` (repeatable; default the current folder,
 or its parent inside a project) that has config/agent-pack.version and scripts/sync_agents.py, with the lock's pack
 version (and `-> X` when this pack is newer), the result of the project's own `sync_agents.py --check` and
-`check_memory.py` (run with -B, so an older project is judged by its own pack and nothing is written) and the
+`check_memory.py` (run with -B, so an older project is judged by its own pack; no project file is written, but the
+sync check opens a lock file in the system temp directory) and the
 always-on context share; `--json` for scripts; exit 1 when a project has drift or memory errors. Git worktrees of a
 project are listed as projects of their own.
 

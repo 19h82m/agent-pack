@@ -7,6 +7,15 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class CommandTests(unittest.TestCase):
+    def test_cross_check_run_management_flags_skip_readiness(self):
+        command = (ROOT / 'config/commands/ap-cross-check.md').read_text(encoding='utf-8')
+        # #152: they are dispatched before the readiness check that may choose manual mode, but --manual (a
+        # read-only check in the chat) still skips them, since --clean removes worktrees.
+        dispatch = command.index('need no client readiness')
+        self.assertLess(dispatch, command.index('Otherwise run `python3 -B scripts/cross_check.py check`'))
+        self.assertIn('but not with `--manual`', command[dispatch:dispatch + 600])
+        self.assertIn('with `--manual` or without `scripts/cross_check.py`, `--status`', command)
+
     def test_every_shared_command_is_in_the_readme_commands_table(self):
         readme = (ROOT / 'README.md').read_text(encoding='utf-8')
         listed = set(re.findall(r'^\| `/([\w-]+)` \|', readme, re.MULTILINE))

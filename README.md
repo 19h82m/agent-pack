@@ -27,12 +27,12 @@ Parallel Development · Synchronization · Fleet Monitoring
 
 ## 5-Minute Quick Start
 
-Run directly with `uvx` (no clone required):
+Run directly with `uvx` (no clone required), pinned to a release tag (use the newest one):
 
 ```bash
-uvx --from git+https://github.com/19h82m/agent-pack agent-pack init /absolute/path/to/new-project
-uvx --from git+https://github.com/19h82m/agent-pack agent-pack upgrade /absolute/path/to/project --preview
-uvx --from git+https://github.com/19h82m/agent-pack agent-pack doctor --root /absolute/path/to/project
+uvx --from git+https://github.com/19h82m/agent-pack@v2.0.0 agent-pack init /absolute/path/to/new-project
+uvx --from git+https://github.com/19h82m/agent-pack@v2.0.0 agent-pack upgrade /absolute/path/to/project --preview
+uvx --from git+https://github.com/19h82m/agent-pack@v2.0.0 agent-pack doctor --root /absolute/path/to/project
 ```
 
 Every subcommand (`agent-pack <command> --help` lists its options; an unknown or misspelt option stops with exit code 2 before anything is written):
@@ -41,8 +41,8 @@ Every subcommand (`agent-pack <command> --help` lists its options; an unknown or
 |---------|--------------|
 | `init DIR` / `upgrade DIR [--preview]` | install the pack into a project, or upgrade it (preview first) |
 | `accept-review PATH... [--target DIR]` | accept a project-owned file you merged by hand after an upgrade |
-| `doctor [--root DIR] [--json]` | read-only health report: sync drift, memory notes, locks, clients, always-on context size (`--json` fields in docs/shared-agent-context.md) |
-| `projects [--dir DIR] [--json]` | one read-only status line per agent-pack project in a folder (default: the current folder, or its parent inside a project) |
+| `doctor [--root DIR] [--json]` | health report that leaves project files unchanged (the sync check opens a lock file in the temp directory): sync drift, memory notes, locks, clients, always-on context size (`--json` fields in docs/shared-agent-context.md) |
+| `projects [--dir DIR] [--json]` | one status line per agent-pack project in a folder (default: the current folder, or its parent inside a project) |
 | `check-memory` | check the memory notes of the project in the current folder |
 | `sync`, `preflight`, `worktrees` | the same as `scripts/sync_agents.py`, `scripts/preflight.py` and `scripts/worktrees.py` |
 | `tidy` | fetch, then show merged worktrees and local branches to remove and whether `main` can be fast-forwarded; asks per group in a terminal, removes nothing without an answer, only lists remote branches |
@@ -129,7 +129,7 @@ flowchart LR
 - **Review before merge.** `review_before_merge` in `config/ci-checks.json` (`code`, `all` or `off`; read from the PR's base branch, so a branch cannot turn off its own review) and `preflight.py --review-needed <PR>` decide whether a pull request gets an external review before it merges; after the first round the gate reviews only fixups and commits no review covered yet, and the whole range again after a retarget or a rewritten branch. Details: [the gate skill](.agents/skills/ap-docs-sync-before-push/SKILL.md) (step 7a).
 - **Memory & handoffs in Git.** Status-tracked notes (`candidate`, `approved`, `deprecated`) with `scripts/check_memory.py`, plus `/ap-handoff`, `/ap-whats-left` and `/ap-one-by-one` to carry context across clients and models. Read-only native session lookup via `scripts/sessions.py` (with best-effort secret redaction).
 - **Fleet panel (`plugins/fleet-board/`).** Claude Code side panel showing every local session, cross-check run, and `/ap-parallel` / `/ap-one-by-one` progress (`Runs` block), with optional panel-mode approvals. English by default (`FLEET_LANG=bg` for Bulgarian). Details: [docs/fleet-board.md](docs/fleet-board.md).
-- **Health check & local CI.** `scripts/doctor.py` gives a read-only report of sync drift, memory notes, lock status, installed clients and the size of the always-on context; `scripts/local_ci.py` mirrors GitHub Actions before every push.
+- **Health check & local CI.** `scripts/doctor.py` gives a report (project files unchanged) of sync drift, memory notes, lock status, installed clients and the size of the always-on context; `scripts/local_ci.py` mirrors GitHub Actions before every push.
 
 ### Commands
 

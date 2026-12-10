@@ -5,6 +5,7 @@
 - .claude/settings.json hooks match bootstrap.HOOKS
 - agent-pack.json supports prompt_file for subagent prompts
 - pyproject.toml has the pack version of config/agent-pack.version
+- README's uvx examples pin the tag of that version
 - build metadata (*.egg-info) is ignored, not tracked
 - the ruff version is pinned only in local_ci.RUFF, and pack-ci.yml runs ruff through local_ci.py --lint
 """
@@ -63,6 +64,13 @@ class SingleSourceTests(unittest.TestCase):
     def test_pyproject_version_matches_pack_version(self):
         version = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))['project']['version']
         self.assertEqual(version, (ROOT / 'config/agent-pack.version').read_text(encoding='utf-8').strip())
+
+    def test_readme_uvx_examples_pin_the_pack_version(self):
+        # A release commit bumps the version; the Quick Start must not keep installing the previous tag.
+        version = (ROOT / 'config/agent-pack.version').read_text(encoding='utf-8').strip()
+        pins = re.findall(r'uvx --from[ =]git\+https://\S+?/agent-pack(@\S+)? ', (ROOT / 'README.md').read_text(encoding='utf-8'))
+        self.assertTrue(pins)
+        self.assertEqual(set(pins), {f'@v{version}'})
 
     def test_build_metadata_is_ignored_not_tracked(self):
         # `uv run` and `pip install -e .` write *.egg-info from pyproject.toml; a tracked copy goes stale.
