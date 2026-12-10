@@ -37,8 +37,9 @@ class CommandTests(unittest.TestCase):
         step7a = next(line for line in gate.splitlines() if line.startswith('7a. '))
         self.assertIn('`<reviewed head>..<new head>`', step7a)
         self.assertIn('a small fixup covered by tests gets no new review', step7a)
-        self.assertIn('when the new merge base contains the reviewed one', step7a)
-        self.assertIn('otherwise (a retargeted PR, a rewritten branch) review the whole range again', step7a)
+        self.assertIn('the reviewed head is an ancestor of the current head and the new merge base contains the reviewed one', step7a)
+        self.assertIn('never a skip', step7a)
+        self.assertIn('force-pushed branch) review the whole range again', step7a)
         merge = next(line for line in gate.splitlines() if line.startswith('Before merge (step 7a)'))
         self.assertIn('small-fixup exemption', merge)
 
