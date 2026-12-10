@@ -33,6 +33,14 @@ class ConfigurationDocsTests(unittest.TestCase):
         missing = sorted(name for name in names if f'`{name}`' not in self.text)
         self.assertEqual(missing, [], f'docs/configuration.md does not name these keys of {source}')
 
+    def test_a_claude_round_has_a_dollar_cap_by_default_and_the_docs_say_which(self):
+        # Highest Claude Code round in 336 rounds of a real project's cross-checks: $7.79 (2026-11 to 2026-12);
+        # $10 stops a runaway round without failing a normal one (user decision 2026-12-10).
+        template = json.loads((ROOT / 'templates/cross-check.json').read_text(encoding='utf-8'))
+        self.assertEqual(template['max_budget_usd'], 10)
+        self.assertEqual(json.loads((ROOT / 'config/cross-check.json').read_text(encoding='utf-8'))['max_budget_usd'], 10)
+        self.assertIn('| `max_budget_usd` | 10 |', self.text)
+
     def test_every_template_key_is_named(self):
         for path in sorted((ROOT / 'templates').glob('*.json')):
             with self.subTest(template=path.name):

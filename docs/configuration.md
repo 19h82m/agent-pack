@@ -92,7 +92,7 @@ Without this file the steps use `second` and `fallback` of `config/cross-check.j
 | `language` | null: English | language of the run's files |
 | `timeout_seconds` | 3600 | longest run of one agent in one round |
 | `max_limit_wait_seconds` | 7200 | longest total wait for usage limits to reset |
-| `max_budget_usd` | null: no cap | dollar cap per Claude Code round |
+| `max_budget_usd` | 10 | dollar cap per Claude Code round (null: no cap) |
 | `second`, `fallback` | `codex`, null | read only without `config/agents.json` |
 | `claude`, `codex`, `antigravity` | `{"model", "effort"}` | models when `config/agents.json` has no `clients` section for them |
 | `extra_read_dirs` | `[]` | project folders Claude Code may also read (a virtual environment) |
