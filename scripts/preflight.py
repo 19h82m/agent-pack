@@ -299,16 +299,35 @@ def is_documentation(rel: str) -> bool:
     return matches_paths(list(DOC_PATHS), [rel])
 
 
-def review_needed(root: Path = ROOT) -> str:
-    """Whether this branch needs an external review before its pull request merges, by review_before_merge of the
+def review_needed(root: Path = ROOT, pr: str | None = None) -> str:
+    """Whether a branch needs an external review before its pull request merges, by review_before_merge of the
     project's own config/ci-checks.json as the base branch has it (off, code or all; not set is off). Read from the
     base, so a branch cannot turn off its own review, and the pack template's value does not turn it on in a project
-    that never chose it. code skips a branch that changes documentation only."""
-    base = f'origin/{resolved_pr_base(root) or "main"}'
+    that never chose it. code skips a branch that changes documentation only. With pr, the pull request's own base
+    and head (gh pr view) are compared, not this checkout's HEAD and pr_base."""
+    head = 'HEAD'
+    if pr is None:
+        base = f'origin/{resolved_pr_base(root) or "main"}'
+    else:
+        viewed = subprocess.run(['gh', 'pr', 'view', pr, '--json', 'baseRefName,headRefOid'], cwd=root,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if viewed.returncode != 0:
+            raise ValueError(f'gh pr view {pr} failed: {viewed.stdout.strip()}')
+        info = json.loads(viewed.stdout)
+        base, head = f'origin/{info["baseRefName"]}', info['headRefOid']
+        if git(root, 'fetch', '-q', 'origin', info['baseRefName']).returncode != 0:
+            raise ValueError(f'git fetch origin {info["baseRefName"]} failed')
+        if (git(root, 'cat-file', '-e', f'{head}^{{commit}}').returncode != 0
+                and git(root, 'fetch', '-q', 'origin', f'pull/{pr}/head').returncode != 0):
+            raise ValueError(f'the head {head} of PR #{pr} is not available: fetch it first')
     if git(root, 'rev-parse', '--verify', '--quiet', f'{base}^{{commit}}').returncode != 0:
         raise ValueError(f'{base} not found: fetch it first')
-    shown = git(root, 'show', f'{base}:{CONFIG_REL}')
-    data = json.loads(shown.stdout) if shown.returncode == 0 else {}
+    data = {}
+    if git(root, 'cat-file', '-e', f'{base}:{CONFIG_REL}').returncode == 0:
+        shown = git(root, 'show', f'{base}:{CONFIG_REL}')
+        if shown.returncode != 0:
+            raise ValueError(f'git show {base}:{CONFIG_REL} failed: {shown.stdout.strip()}')
+        data = json.loads(shown.stdout)
     if not isinstance(data, dict):
         raise ValueError(f'{CONFIG_REL} on {base}: must be a JSON object')
     setting = data.get('review_before_merge')
@@ -318,14 +337,15 @@ def review_needed(root: Path = ROOT) -> str:
         raise ValueError(f'{CONFIG_REL} on {base}: review_before_merge must be one of {", ".join(REVIEW_SETTINGS)}')
     if setting == 'off':
         return f'review: off (review_before_merge is off on {base})'
-    found = git(root, 'diff', '--no-renames', '--name-only', '-z', f'{base}...HEAD')  # a move keeps its source
+    found = git(root, 'diff', '--no-renames', '--name-only', '-z', f'{base}...{head}')  # a move keeps its source
     if found.returncode != 0:
-        raise ValueError(f'git diff {base}...HEAD failed: {found.stdout.strip()}')
+        raise ValueError(f'git diff {base}...{head} failed: {found.stdout.strip()}')
     changed = [rel for rel in found.stdout.split('\0') if rel]
     code_files = [rel for rel in changed if not is_documentation(rel)]
+    at = '' if pr is None else f', PR #{pr} head {head[:12]}'
     if setting == 'code' and not code_files:
-        return f'review: skipped, documentation only ({len(changed)} files)'
-    line = f'review: needed ({len(changed)} files changed against {base}'
+        return f'review: skipped, documentation only ({len(changed)} files{at})'
+    line = f'review: needed ({len(changed)} files changed against {base}{at}'
     if setting == 'code':
         line += '; not documentation: ' + ', '.join(code_files[:5]) + (', ...' if len(code_files) > 5 else '')
     return line + ')'
@@ -340,8 +360,8 @@ def main(argv: list[str] | None = None) -> int:
                         help='check PR baseRefName and gh pr checks (current branch PR when omitted)')
     parser.add_argument('--conflicts', action='store_true',
                         help='trial-merge HEAD with origin/<pr_base> and every other open PR; exit 1 on a base conflict')
-    parser.add_argument('--review-needed', action='store_true',
-                        help='say whether this branch needs an external review before merge (review_before_merge)')
+    parser.add_argument('--review-needed', nargs='?', const='', metavar='PR',
+                        help='say whether a PR (or, without one, this branch) needs an external review before merge')
     args = parser.parse_args(argv)
     try:
         root = args.root.resolve()
@@ -350,8 +370,8 @@ def main(argv: list[str] | None = None) -> int:
             if base:
                 print(base)
             return 0
-        if args.review_needed:
-            print(review_needed(root))
+        if args.review_needed is not None:
+            print(review_needed(root, args.review_needed or None))
             return 0
         if args.check_pr is not None:
             code, lines = check_pr(root, args.check_pr or None)
