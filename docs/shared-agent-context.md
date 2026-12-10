@@ -564,7 +564,7 @@ probably interrupted.
 It classifies each task as CLEAR, RISKY, BLOCKED (needs a user decision not recorded) or EXTERNAL (needs another person,
 data or production access). CLEAR tasks run unattended in lines: one worktree and branch per line, created by the
 session with `git worktree add`, one background subagent and one commit per task, a review of each commit by its review tier
-(low: none; normal: the first ready external agent of the step `queue.task-review`, `scripts/cross_check.py review`;
+(low: one review on the cheaper models of the step `parallel.review-low`; normal: the first ready external agent of the step `queue.task-review`, `scripts/cross_check.py review`;
 Codex, then Antigravity, then OpenCode in the template, or else the ap-reviewer subagent; high: also a second review on
 `parallel.review-2` by another agent), blocking findings fixed as the next commit of the line. RISKY
 tasks run the same way on held branches that are never pushed; the end page gives the cross-check line for each. Task
