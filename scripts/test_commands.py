@@ -52,7 +52,7 @@ class CommandTests(unittest.TestCase):
         self.assertIn('step 4 of the ap-docs-sync-before-push skill', rule)
         preflight = (ROOT / 'config/commands/ap-preflight.md').read_text(encoding='utf-8')
         step4 = next(line for line in preflight.splitlines() if line.startswith('4. '))
-        self.assertIn('steps 7 and 7a of the ap-docs-sync-before-push skill', step4)
+        self.assertIn('steps 7, 7a and 8 of the ap-docs-sync-before-push skill', step4)
         self.assertNotIn('merge-tree', step4)
 
 if __name__ == '__main__':
