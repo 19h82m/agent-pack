@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The pack's CI checks on this machine, before a push. From a clean checkout of HEAD (what a push sends, not the working
 tree), each Python in VERSIONS (the oldest supported and the newest stable, through uv, which fetches them) runs the
-unit tests (in parallel, with pytest-xdist through uv), then the memory checker, the synchronization check and a check that the checkout stayed clean, as
+unit tests (in parallel, with pytest-xdist through uv; a project without them skips this), then doctor.py, the memory checker, the synchronization check and a check that the checkout stayed clean, as
 .github/workflows/pack-ci.yml does; the versions run side by side, each in its own checkout. ruff and mypy run where
 the project has ruff.toml; --lint runs only those two, in the working tree, and is how pack-ci.yml runs them, so their
 versions (RUFF, MYPY) and paths are set here alone. In the pack's repository ci/check_changelog.py checks the branch against

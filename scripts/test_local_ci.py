@@ -14,6 +14,7 @@ class LocalCiTests(unittest.TestCase):
         plugins = ['plugin tests'] if (root / local_ci.PLUGIN_TESTS).is_dir() else []
         public = ['guard tests', 'public check'] if (root / local_ci.PUBLIC_CHECK / 'check_public.py').is_file() else []
         self.assertEqual(names, ['tests', *plugins, *public, 'doctor', 'memory', 'sync', 'clean tree', 'no new files'])
+        self.assertEqual(dict(local_ci.steps(['py']))['doctor'], ['py', '-B', 'scripts/doctor.py'])
         self.assertEqual(local_ci.VERSIONS[0], '3.11')
         path = root / '.github/workflows/pack-ci.yml'
         if not path.is_file() or (root / 'config/agent-pack.lock.json').is_file():
@@ -27,6 +28,11 @@ class LocalCiTests(unittest.TestCase):
                         'plugins/fleet-board/tsconfig.json'):
             self.assertIn(command, ci)
         self.assertIn("python-version: ['3.11',", ci)
+        # Each job that runs the checks (Linux and macOS) runs doctor.py, not only one of them.
+        jobs = ci.split('\n  checks-macos:')
+        self.assertEqual(len(jobs), 2)
+        for job in (jobs[0].split('\n  checks:')[1], jobs[1]):
+            self.assertIn('- run: python3 -B scripts/doctor.py', job)
         # GitHub runs the public check with the deny list of the PRIVATE_WORDS secret, never printing a word.
         self.assertIn('secrets.PRIVATE_WORDS', ci)
         self.assertIn('ci/check_public.py --hide-words', ci)
