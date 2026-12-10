@@ -43,6 +43,8 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ### Changed
 
+- Implementer model by tier: `/ap-parallel` runs low **and normal** groups and `--queue` tasks on `model: "sonnet"` (before: only low), Opus only for high; `subagent-models.md` says a direct `ap-task-implementer` call follows the same tiers, its Opus default kept so the model guard still allows Opus for high tasks. Why: in one project's history `ap-task-implementer` on Opus was 37 % of a day's spend, and a normal task's external review still found the defects the Opus implementer left (Sonnet 5.5 costs half of Opus 5.5 per token). User decision 2026-12-10. Tests: none (text only).
+
 - Instruction quality and review guidance without adding new skills:
   - `.agents/rules/karpathy-guidelines.md`: when descriptive repository documentation conflicts with working code, verify and report the discrepancy instead of rewriting unrelated working code to match a potentially stale doc, while keeping explicit task requirements, security constraints and authoritative architectural rules binding.
   - `/ap-parallel` (`config/commands/ap-parallel.md`, `queue.md`) and `ap-task-implementer`: worker briefs pass already-found symbols/findings to avoid repeated exploration, behavioural tasks name the contract or invariant to preserve, `CHECKS` records the commit SHA or dirty state with unchecked criteria marked unverified, and implementers avoid redundant reruns on unchanged trees.
