@@ -549,7 +549,7 @@ code the tests hardly cover). At the approval the session explains every item in
 tier per group: low (one review on the cheaper models of the step `parallel.review-low` of `config/agents.json`),
 normal (the step `parallel.review`: Codex, Antigravity or OpenCode, with its ordered fallbacks) or high (also
 `parallel.review-2`, by another agent); the user picks them, and the whole wave after the merge can be picked too.
-A review runs `scripts/cross_check.py review --step <step> --ref <branch>` before the merge question
+A review runs `scripts/cross_check.py review --step <step> --ref <branch> --output <file>` before the merge question
 (config/commands/ap-parallel/review.md). Every question to the user, from
 a worker or before a merge, stands on its own: context, what blocks, the options with their consequences and a
 recommendation. It never pushes. Codex, OpenCode and Antigravity run the groups one after another with the same brief
