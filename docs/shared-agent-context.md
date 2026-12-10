@@ -49,7 +49,8 @@ synchronize private chats or session histories, credentials, account settings or
   so an upgrade delivers prompt fixes like any pack file (an edited copy is KEPT, or a CONFLICT when the pack changed it
   too). config/agent-pack.json is project-owned: an upgrade marks a changed pack copy REVIEW and the project merges new
   or changed agents by hand, before or after the upgrade (bootstrap's check before copying reads a config/subagents/
-  prompt_file the project lacks from the pack); a project whose copy still has the inline prompts of an older pack
+  prompt_file the project lacks from the pack), except a renamed agent: rename it before, since the upgrade deletes
+  the old prompt file and its sync would fail and roll the upgrade back; a project whose copy still has the inline prompts of an older pack
   keeps them until it accepts that REVIEW. A project that wants its own prompt writes it inline or in its own file outside
   config/subagents/. readonly: true adds the native limits each client offers; they differ, so it is intent plus partial
   enforcement, not one guarantee (see the table). models maps claude and codex to {"model", optional "effort"}, each
