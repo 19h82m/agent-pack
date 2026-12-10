@@ -17,6 +17,7 @@ At session start read docs/agent-memory/README.md, then only notes relevant to t
 | Shared memory | agent-memory (always on) | — |
 | Session handoff | agent-memory (always on) | ap-handoff (shared command) |
 | Open items | agent-memory (always on) | ap-whats-left (what handoffs left open), ap-one-by-one (walk through a list one item at a time); shared commands |
+| Tasks from notes | — | ap-tasks-from-notes (shared command: meeting notes or transcripts, chat exports, emails or comments to a draft of tasks, requirements, decisions and open questions with sources; created only after the user confirms and says where) |
 | Parallel work on a plan | — | ap-parallel (shared command: waves of independent groups, one background subagent and worktree per group in Claude Code, one board of status and questions; `--queue`: a long list unattended on line branches, risky tasks held for cross-check, questions at the end, settings config/parallel.json; docs/shared-agent-context.md) |
 | All sessions and what waits for the user | — | fleet-board Claude Code plugin of agent-pack (installed per user from the pack's plugins/, not copied into projects; docs/fleet-board.md) |
 | Checking another agent's answer | — | ap-cross-check (shared command: Claude Code and Codex, Antigravity or OpenCode in rounds via scripts/cross_check.py, the second agent and its ordered fallbacks per step in config/agents.json, else one read-only check; docs/cross-check.md) |
