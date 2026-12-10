@@ -307,7 +307,8 @@ Errors are FAIL and exit 1; gaps, warnings and missing clients are
 WARN. scripts/projects.py (`agent-pack projects`) gives the same view across projects, one line each: every subfolder of `--dir` (repeatable; default the current folder,
 or its parent inside a project) that has config/agent-pack.version and scripts/sync_agents.py, with the lock's pack
 version (and `-> X` when this pack is newer), the result of the project's own `sync_agents.py --check` and
-`check_memory.py` (run with -B, so an older project is judged by its own pack and nothing is written) and the
+`check_memory.py` (run with -B, so an older project is judged by its own pack; no project file is written, but the
+sync check opens a lock file in the system temp directory) and the
 always-on context share; `--json` for scripts; exit 1 when a project has drift or memory errors. Git worktrees of a
 project are listed as projects of their own.
 

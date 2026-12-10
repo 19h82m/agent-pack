@@ -68,7 +68,7 @@ class SingleSourceTests(unittest.TestCase):
     def test_readme_uvx_examples_pin_the_pack_version(self):
         # A release commit bumps the version; the Quick Start must not keep installing the previous tag.
         version = (ROOT / 'config/agent-pack.version').read_text(encoding='utf-8').strip()
-        pins = re.findall(r'uvx --from git\+https://\S+?/agent-pack(@\S+)? ', (ROOT / 'README.md').read_text(encoding='utf-8'))
+        pins = re.findall(r'uvx --from[ =]git\+https://\S+?/agent-pack(@\S+)? ', (ROOT / 'README.md').read_text(encoding='utf-8'))
         self.assertTrue(pins)
         self.assertEqual(set(pins), {f'@v{version}'})
 
