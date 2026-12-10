@@ -16,12 +16,12 @@ Paths: `scripts/preflight.py`, `.agents/skills/ap-docs-sync-before-push/SKILL.md
 
 ## Decisions (why)
 
-- Review at the PR, from the session (variant B), not a commit hook, review queue or worker: the 2026-12-08 outside brief's commit-triggered review would need an orchestration runtime, which [Orchestration boundaries](orchestration-boundaries.md) rejects. Code PRs only; a setting, `code` for the pack and new projects, existing projects off until they set it.
+- Review at the PR, from the session (variant B), not a commit hook, review queue or worker: the 2026-12-08 outside brief's commit-triggered review would need an orchestration runtime, which [Orchestration boundaries](orchestration-boundaries.md) rejects. A setting: `code` (every PR that changes more than documentation, instruction files such as AGENTS.md included) for the pack and new projects, `all` also for documentation-only PRs; existing projects off until they set it.
 - The setting is read from the PR's base branch, so a branch cannot turn off its own review.
 - A review that is not independent (the author's own agent, or the `ap-reviewer` subagent) counts, marked so in the PR comment.
 - Blocking and fix-before-deploy findings block the merge; low findings are listed in the PR comment.
-- After the first review, review only the fixup (`<reviewed head>..<new head>`), none for a small, test-covered fixup: #138 took three full rounds of about 600k tokens each with shrinking findings. The earlier review carries over only from an ancestor head and a merge base that moved forward, never a skip.
+- After the first review, review only the fixup, and a small one not at all: #138 took three full rounds of about 600k tokens each with shrinking findings. Step 7a of the ap-docs-sync-before-push skill defines when a fixup counts as small and when an earlier review carries over.
 
 ## Working agreement
 
-Do not propose a commit hook, review queue or worker for this again without a new user request; change step 7a and `preflight.py` together with this note.
+Do not propose a commit hook, review queue or worker for this again without a new user request. When step 7a or `preflight.py` changes these decisions, update this note in the same change.
