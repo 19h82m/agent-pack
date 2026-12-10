@@ -32,5 +32,11 @@ class CommandTests(unittest.TestCase):
         self.assertIn('local_ci.py', step5)
         self.assertIn('the test files that cover the modules you changed', step5)
 
+    def test_the_gate_reviews_only_the_fixup_after_the_first_review(self):
+        gate = (ROOT / '.agents/skills/ap-docs-sync-before-push/SKILL.md').read_text(encoding='utf-8')
+        step7a = next(line for line in gate.splitlines() if line.startswith('7a. '))
+        self.assertIn('`<reviewed head>..<new head>`', step7a)
+        self.assertIn('a small fixup covered by tests gets no new review', step7a)
+
 if __name__ == '__main__':
     unittest.main()
