@@ -260,7 +260,10 @@ class PreflightTests(unittest.TestCase):
             with patch.object(preflight.subprocess, 'run', side_effect=fake_run):
                 code, out = needed(root, pr='9')
             self.assertEqual(code, 0)
-            self.assertEqual(out, f'review: needed (1 files changed against origin/release, PR #9 head {pr_head[:12]}; '
+            merge_base = subprocess.run(['git', 'rev-parse', 'origin/release'], cwd=root, capture_output=True,
+                                        text=True).stdout.strip()
+            self.assertEqual(out, f'review: needed (1 files changed against origin/release, PR #9 merge base '
+                                  f'{merge_base} head {pr_head}; '
                                   'not documentation: scripts/new.py)')
 
     def test_conflicts_fail_on_the_base_and_warn_on_open_pull_requests(self):

@@ -315,15 +315,20 @@ def review_needed(root: Path = ROOT, pr: str | None = None) -> str:
             raise ValueError(f'gh pr view {pr} failed: {viewed.stdout.strip()}')
         info = json.loads(viewed.stdout)
         base, head = f'origin/{info["baseRefName"]}', info['headRefOid']
-        if git(root, 'fetch', '-q', 'origin', info['baseRefName']).returncode != 0:
-            raise ValueError(f'git fetch origin {info["baseRefName"]} failed')
-        if (git(root, 'cat-file', '-e', f'{head}^{{commit}}').returncode != 0
-                and git(root, 'fetch', '-q', 'origin', f'pull/{pr}/head').returncode != 0):
-            raise ValueError(f'the head {head} of PR #{pr} is not available: fetch it first')
+        name = info['baseRefName']
+        if git(root, 'fetch', '-q', 'origin', f'+refs/heads/{name}:refs/remotes/origin/{name}').returncode != 0:
+            raise ValueError(f'git fetch origin {name} failed')
+        if git(root, 'cat-file', '-e', f'{head}^{{commit}}').returncode != 0:
+            git(root, 'fetch', '-q', 'origin', f'pull/{pr}/head')
+            if git(root, 'cat-file', '-e', f'{head}^{{commit}}').returncode != 0:
+                raise ValueError(f'the head {head} of PR #{pr} is not available: fetch it first')
     if git(root, 'rev-parse', '--verify', '--quiet', f'{base}^{{commit}}').returncode != 0:
         raise ValueError(f'{base} not found: fetch it first')
+    listed = git(root, 'ls-tree', '--name-only', base, '--', CONFIG_REL)
+    if listed.returncode != 0:
+        raise ValueError(f'git ls-tree {base} failed: {listed.stdout.strip()}')
     data = {}
-    if git(root, 'cat-file', '-e', f'{base}:{CONFIG_REL}').returncode == 0:
+    if listed.stdout.strip():
         shown = git(root, 'show', f'{base}:{CONFIG_REL}')
         if shown.returncode != 0:
             raise ValueError(f'git show {base}:{CONFIG_REL} failed: {shown.stdout.strip()}')
@@ -342,7 +347,8 @@ def review_needed(root: Path = ROOT, pr: str | None = None) -> str:
         raise ValueError(f'git diff {base}...{head} failed: {found.stdout.strip()}')
     changed = [rel for rel in found.stdout.split('\0') if rel]
     code_files = [rel for rel in changed if not is_documentation(rel)]
-    at = '' if pr is None else f', PR #{pr} head {head[:12]}'
+    merge_base = git(root, 'merge-base', base, head).stdout.strip()
+    at = '' if pr is None else f', PR #{pr} merge base {merge_base} head {head}'
     if setting == 'code' and not code_files:
         return f'review: skipped, documentation only ({len(changed)} files{at})'
     line = f'review: needed ({len(changed)} files changed against {base}{at}'
