@@ -226,6 +226,26 @@ class ExistingProjectTests(unittest.TestCase):
         self.assertTrue((self.project / 'scripts/bootstrap.py').is_file())
         self.assertNotIn('scripts/test_old.py', json.loads((self.project / bootstrap.LOCK).read_text())['files'])
 
+    def test_files_git_ignores_in_the_pack_are_not_pack_files(self):
+        # A build (setuptools writes scripts/agent_pack.egg-info) or a tool cache (mypy writes its own .gitignore)
+        # left in the pack's checkout must not reach the preview, the copy, the lock or the wheel (setup.py).
+        for rel, text in (('scripts/agent_pack.egg-info/PKG-INFO', 'Name: agent-pack\n'),
+                          ('scripts/.mypy_cache/.gitignore', '*\n'), ('scripts/.mypy_cache/3.11/cache.db', 'x'),
+                          ('scripts/new_tool.py', 'print("not committed yet")\n')):
+            (self.source / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.source / rel).write_text(text)
+        self.assertIn('*.egg-info/', (self.source / '.gitignore').read_text())
+        self.assertIn('scripts/agent_pack.egg-info/PKG-INFO', bootstrap.pack_paths(self.source))  # no Git: a wheel
+        subprocess.run(['git', 'init', '-q', str(self.source)], check=True)
+        paths = bootstrap.pack_paths(self.source)
+        self.assertEqual([p for p in paths if 'egg-info' in p or '.mypy_cache' in p], [])
+        self.assertIn('scripts/new_tool.py', paths)  # untracked but not ignored: a file still being written
+        self.assertIn('scripts/bootstrap.py', paths)
+        code, out = self.run_bootstrap(preview=True)
+        self.assertEqual(code, 0)
+        self.assertNotIn('egg-info', out)
+        self.assertNotIn('.mypy_cache', out)
+
     def test_the_changelog_stays_in_the_pack_and_the_preview_names_it(self):
         self.assertNotIn('docs/agent-pack-changelog.md', bootstrap.pack_paths(self.source))
         self.run_bootstrap()
