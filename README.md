@@ -15,7 +15,6 @@ Parallel Development · Synchronization · Fleet Monitoring
 </div>
 
 ---
-# agent-pack
 
 **Why.** When you work with more than one AI coding agent — Claude Code, Codex, OpenCode or Google Antigravity — rules, skills, slash commands, subagents, MCP servers and project decisions quickly drift apart across tool-specific config folders. `agent-pack` keeps one canonical source in Git and generates every client's native adapter files safely, so switching tool, agent or model never loses project knowledge.
 
@@ -23,6 +22,7 @@ Parallel Development · Synchronization · Fleet Monitoring
 
 - **OS:** Linux; macOS runs the core scripts and tests in the pack's CI (`macos-latest`), but `notify.py` and the `/proc`-based process checks are Linux-only ([compatibility](docs/compatibility.md)); Windows is not supported because scripts use `fcntl` locks and symlinks.
 - **Runtime:** Python 3.11+ with **zero external Python dependencies** (standard library only).
+- **Tools:** `git`; `uv` for `uvx` and `scripts/local_ci.py`; `gh` for the pull request and issue features (`glab` for GitLab issues).
 - **Supported clients:** Claude Code, Codex, OpenCode (`2.3.2+`), Google Antigravity CLI `agy` (`1.5.17+`). Cursor is not supported; a Cursor-era project upgrades with pack 0.99 first.
 
 ## 5-Minute Quick Start
@@ -35,7 +35,17 @@ uvx --from git+https://github.com/19h82m/agent-pack agent-pack upgrade /absolute
 uvx --from git+https://github.com/19h82m/agent-pack agent-pack doctor --root /absolute/path/to/project
 ```
 
-Other commands: `accept-review PATH... [--target DIR]`, `check-memory` (the project in the current folder), `sync`, `preflight`, `worktrees`; `tidy` fetches, then shows the merged worktrees and local branches it would remove and whether `main` can be fast-forwarded, and asks per group in a terminal (no agent needed; nothing is removed without an answer; remote branches are only listed); `doctor --json` prints the results for scripts (fields and `version` in docs/shared-agent-context.md); `projects [--dir DIR] [--json]` prints one read-only status line per agent-pack project in a folder (pack version, sync drift, memory notes, always-on context; default: the current folder, or its parent inside a project). An unknown or misspelt option stops with exit code 2 before anything is written; `agent-pack <command> --help` lists the options.
+Every subcommand (`agent-pack <command> --help` lists its options; an unknown or misspelt option stops with exit code 2 before anything is written):
+
+| Command | What it does |
+|---------|--------------|
+| `init DIR` / `upgrade DIR [--preview]` | install the pack into a project, or upgrade it (preview first) |
+| `accept-review PATH... [--target DIR]` | accept a project-owned file you merged by hand after an upgrade |
+| `doctor [--root DIR] [--json]` | read-only health report: sync drift, memory notes, locks, clients, always-on context size (`--json` fields in docs/shared-agent-context.md) |
+| `projects [--dir DIR] [--json]` | one read-only status line per agent-pack project in a folder (default: the current folder, or its parent inside a project) |
+| `check-memory` | check the memory notes of the project in the current folder |
+| `sync`, `preflight`, `worktrees` | the same as `scripts/sync_agents.py`, `scripts/preflight.py` and `scripts/worktrees.py` |
+| `tidy` | fetch, then show merged worktrees and local branches to remove and whether `main` can be fast-forwarded; asks per group in a terminal, removes nothing without an answer, only lists remote branches |
 
 Or clone the pack once on your machine:
 
@@ -73,7 +83,7 @@ python3 -B scripts/bootstrap.py --target /absolute/path/to/project --upgrade --p
 python3 scripts/bootstrap.py --target /absolute/path/to/project --upgrade
 ```
 
-Unchanged pack files update automatically; local edits are kept; conflicts stop the upgrade before writing. Project-owned files are never overwritten — `REVIEW` stays visible in `--upgrade --preview` and `doctor.py` until merged or accepted with `python3 scripts/bootstrap.py --accept-review PATH`. Preview statuses, project-owned files, the MANUAL MERGE list, projects older than 0.97 and recovery after an interrupted upgrade: [docs/install-and-upgrade.md](docs/install-and-upgrade.md).
+Before upgrading, read the `Upgrade` section of each newer release in [the changelog](docs/agent-pack-changelog.md): some changes (for example the `ap-*` renames in 2.0.0) need hand edits in project-owned files such as `config/agent-pack.json` and `config/agents.json`. Unchanged pack files update automatically; local edits are kept; conflicts stop the upgrade before writing. Project-owned files are never overwritten — `REVIEW` stays visible in `--upgrade --preview` and `doctor.py` until merged or accepted with `python3 scripts/bootstrap.py --accept-review PATH`. Preview statuses, project-owned files, the MANUAL MERGE list, projects older than 0.97 and recovery after an interrupted upgrade: [docs/install-and-upgrade.md](docs/install-and-upgrade.md).
 
 ## How it works
 
@@ -111,9 +121,10 @@ flowchart LR
 ## What's included
 
 - **One source, four adapters.** Edit rules, skills, commands and `config/agent-pack.json` once. `scripts/sync_agents.py` generates each client's files, refuses to overwrite hand edits, previews diffs, backs up every changing run and rolls back on demand.
-- **Shared subagents.** `ap-reviewer`, `ap-security-reviewer` (security only, for risky changes), `ap-explorer` and `ap-docs-sync` (read-only), `ap-test-runner` (diagnoses failures) and `ap-task-implementer` (one task, one commit in a named worktree).
-- **Cross-check in rounds (`/ap-cross-check`).** Runs two agents, any two of Claude Code, Codex, Antigravity and OpenCode (by default Antigravity against Codex, each side with ordered fallbacks in `config/agents.json`; without it Claude Code against the agent of `config/cross-check.json`), independently in a temporary worktree for up to N rounds. Note: the model IDs in `config/cross-check.json` and `config/agents.json` are defaults — adjust them to the models available on your accounts. Details: [docs/cross-check.md](docs/cross-check.md).
-- **Parallel work (`/ap-parallel` & `--queue`).** Splits a plan into waves of independent worktree groups or runs a long task list unattended on line branches with per-commit reviews and end-of-run questions. Settings live in `config/parallel.json`. Details: [docs/shared-agent-context.md](docs/shared-agent-context.md#parallel-work).
+- **Shared subagents.** `ap-reviewer`, `ap-security-reviewer` (security only, for risky changes), `ap-explorer` and `ap-docs-sync` (these four are read-only; on Codex by prompt only, see SECURITY.md), `ap-test-runner` (diagnoses failures) and `ap-task-implementer` (one task, one commit in a named worktree).
+- **Cross-check in rounds (`/ap-cross-check`).** Runs two agents, any two of Claude Code, Codex, Antigravity and OpenCode (by default for new projects Antigravity against Codex; an existing project keeps its pair until it edits `config/agents.json`; each side with ordered fallbacks in `config/agents.json`; without it Claude Code against the agent of `config/cross-check.json`), independently in a temporary worktree for up to N rounds; a Claude Code round is capped at $10 by default (`max_budget_usd`), and `--pending`, `--status` and `--resume RUN` list and continue unfinished runs. Note: the model IDs in `config/cross-check.json` and `config/agents.json` are defaults — adjust them to the models available on your accounts. Details: [docs/cross-check.md](docs/cross-check.md).
+- **Parallel work (`/ap-parallel` & `--queue`).** Splits a plan into waves of independent worktree groups or runs a long task list unattended on line branches with per-commit reviews and end-of-run questions; scripted post-task, wave and pre-merge checks (`scripts/queue_state.py`), retry limits (`max_task_starts`, `max_fixup_rounds`) and `[stale]` task detection keep a long run safe. Settings live in `config/parallel.json`. Details: [docs/shared-agent-context.md](docs/shared-agent-context.md#parallel-work).
+- **Review before merge.** `review_before_merge` in `config/ci-checks.json` (`code`, `all` or `off`; read from the PR's base branch, so a branch cannot turn off its own review) and `preflight.py --review-needed <PR>` decide whether a pull request gets an external review before it merges; the gate reviews only fixups and unreviewed commits after the first round. Details: [the gate skill](.agents/skills/ap-docs-sync-before-push/SKILL.md) (step 7a).
 - **Memory & handoffs in Git.** Status-tracked notes (`candidate`, `approved`, `deprecated`) with `scripts/check_memory.py`, plus `/ap-handoff`, `/ap-whats-left` and `/ap-one-by-one` to carry context across clients and models. Read-only native session lookup via `scripts/sessions.py` (with best-effort secret redaction).
 - **Fleet panel (`plugins/fleet-board/`).** Claude Code side panel showing every local session, cross-check run, and `/ap-parallel` / `/ap-one-by-one` progress (`Runs` block), with optional panel-mode approvals. English by default (`FLEET_LANG=bg` for Bulgarian). Details: [docs/fleet-board.md](docs/fleet-board.md).
 - **Health check & local CI.** `scripts/doctor.py` gives a read-only report of sync drift, memory notes, lock status, installed clients and the size of the always-on context; `scripts/local_ci.py` mirrors GitHub Actions before every push.
@@ -195,7 +206,7 @@ Handoffs belong in Git, so they move with the project. This pack's own repositor
 Look up earlier native sessions directly (read-only, secrets masked; `--raw` turns masking off):
 
 ```bash
-python3 -B scripts/sessions.py [--client all|claude|codex|opencode|antigravity] list
+python3 -B scripts/sessions.py [--client all|claude|codex|opencode|antigravity] list   # Antigravity: prompts only
 python3 -B scripts/sessions.py show ID [--tools]
 python3 -B scripts/sessions.py [--memory] search PATTERN [--limit N]
 python3 -B scripts/sessions.py handoffs [--topic REGEX]

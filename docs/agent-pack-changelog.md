@@ -4,8 +4,11 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-10
+
 ### Upgrade
 
+- A major version because of the `ap-*` renames below, which have no aliases: read every item of this section before upgrading, since most need a hand edit in a project-owned file.
 - `review_before_merge` in `config/ci-checks.json` (new; the pack and new projects: `code`). The file is project-owned and the setting counts only as the base branch has it, so an existing project stays without the review before merge until it adds `"review_before_merge": "code"` (or `all`) by hand.
 - `max_budget_usd` in `templates/cross-check.json` is now 10 (was null, no cap). `config/cross-check.json` is project-owned, so an upgrade does not change a project's value: to cap a project's Claude Code rounds, set it there by hand.
 - `/ap-cross-check` can run any two agents (below). `config/agents.json` is project-owned, so an upgrade does not change a project's pair: to get the new default (Antigravity against Codex, each with OpenCode, then Claude Code as fallbacks), copy the `sides` form of `cross-check.second` from `templates/agents.json`, and if `parallel.review` inherits `cross-check.second`, give it its own `{"agent": "codex", "fallbacks": ["antigravity", "opencode"]}` as `templates/agents.json` does, since `review --step parallel.review` refuses a step of two sides (and the file is now refused with `steps.parallel.review: review runs it` until then). Without that edit nothing changes: a step of one agent still runs against Claude Code, and runs written before keep their status, `status` and `resume`.
