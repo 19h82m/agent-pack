@@ -301,19 +301,24 @@ def is_documentation(rel: str) -> bool:
 
 def review_needed(root: Path = ROOT) -> str:
     """Whether this branch needs an external review before its pull request merges, by review_before_merge of the
-    project's own config/ci-checks.json (off, code or all; not set is off, so the pack template's value does not turn
-    it on in a project that never chose it). code skips a branch that changes documentation only."""
-    path = root / CONFIG_REL
-    data = json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
-    setting = data.get('review_before_merge') if isinstance(data, dict) else None
-    if setting is None:
-        return f'review: off (review_before_merge is not set in {CONFIG_REL})'
-    if setting not in REVIEW_SETTINGS:
-        raise ValueError(f'{CONFIG_REL}: review_before_merge must be one of {", ".join(REVIEW_SETTINGS)}')
-    if setting == 'off':
-        return 'review: off (review_before_merge is off)'
+    project's own config/ci-checks.json as the base branch has it (off, code or all; not set is off). Read from the
+    base, so a branch cannot turn off its own review, and the pack template's value does not turn it on in a project
+    that never chose it. code skips a branch that changes documentation only."""
     base = f'origin/{resolved_pr_base(root) or "main"}'
-    found = git(root, 'diff', '--name-only', '-z', f'{base}...HEAD')
+    if git(root, 'rev-parse', '--verify', '--quiet', f'{base}^{{commit}}').returncode != 0:
+        raise ValueError(f'{base} not found: fetch it first')
+    shown = git(root, 'show', f'{base}:{CONFIG_REL}')
+    data = json.loads(shown.stdout) if shown.returncode == 0 else {}
+    if not isinstance(data, dict):
+        raise ValueError(f'{CONFIG_REL} on {base}: must be a JSON object')
+    setting = data.get('review_before_merge')
+    if setting is None:
+        return f'review: off (review_before_merge is not set in {CONFIG_REL} on {base})'
+    if setting not in REVIEW_SETTINGS:
+        raise ValueError(f'{CONFIG_REL} on {base}: review_before_merge must be one of {", ".join(REVIEW_SETTINGS)}')
+    if setting == 'off':
+        return f'review: off (review_before_merge is off on {base})'
+    found = git(root, 'diff', '--no-renames', '--name-only', '-z', f'{base}...HEAD')  # a move keeps its source
     if found.returncode != 0:
         raise ValueError(f'git diff {base}...HEAD failed: {found.stdout.strip()}')
     changed = [rel for rel in found.stdout.split('\0') if rel]
