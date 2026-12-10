@@ -192,7 +192,7 @@ class PreflightTests(unittest.TestCase):
             git(cwd, 'add', name)
             git(cwd, 'commit', '-q', '-m', name)
 
-        def needed(root, setting=None, raw=None):
+        def needed(root, setting=None, raw=None, pr=None):
             # The setting counts as origin/main has it: another clone changes it there.
             if raw is not None or setting is not None:
                 config = raw if raw is not None else json.dumps({'review_before_merge': setting})
@@ -202,7 +202,7 @@ class PreflightTests(unittest.TestCase):
                 git(root, 'fetch', '-q', 'origin')
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
-                code = preflight.main(['--root', str(root), '--review-needed'])
+                code = preflight.main(['--root', str(root), '--review-needed', *([pr] if pr else [])])
             return code, buf.getvalue().strip()
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -240,6 +240,31 @@ class PreflightTests(unittest.TestCase):
                                                'not documentation: scripts/old.py)'))
             self.assertEqual(needed(root, 'sometimes')[0], 1)
             self.assertEqual(needed(root, raw='[]')[0], 1)
+            # With a PR number, its own base and head count: a PR to release, where review is on, whose head
+            # has code while this checkout's HEAD is a docs-only commit.
+            git(root, 'checkout', '-q', '-b', 'release', 'origin/main')
+            commit(root, 'config/ci-checks.json', json.dumps({'review_before_merge': 'code'}))
+            git(root, 'push', '-q', 'origin', 'release')
+            commit(root, 'scripts/new.py')
+            pr_head = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=root, capture_output=True, text=True).stdout.strip()
+            git(root, 'checkout', '-q', '-b', 'local-docs', 'origin/release')
+            commit(root, 'docs/more.md')
+            real_run = subprocess.run
+
+            def fake_run(argv, **kwargs):
+                if argv[0] == 'gh':
+                    return subprocess.CompletedProcess(argv, 0, json.dumps({'baseRefName': 'release',
+                                                                            'headRefOid': pr_head}))
+                return real_run(argv, **kwargs)
+
+            with patch.object(preflight.subprocess, 'run', side_effect=fake_run):
+                code, out = needed(root, pr='9')
+            self.assertEqual(code, 0)
+            merge_base = subprocess.run(['git', 'rev-parse', 'origin/release'], cwd=root, capture_output=True,
+                                        text=True).stdout.strip()
+            self.assertEqual(out, f'review: needed (1 files changed against origin/release, PR #9 merge base '
+                                  f'{merge_base} head {pr_head}; '
+                                  'not documentation: scripts/new.py)')
 
     def test_conflicts_fail_on_the_base_and_warn_on_open_pull_requests(self):
         real_run = subprocess.run
