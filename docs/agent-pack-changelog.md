@@ -4,6 +4,19 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+### Upgrade
+
+- Cheaper models for simple work (#155). `config/agents.json` and `config/agent-pack.json` are project-owned, so an upgrade does not change them: to get it, add the step `parallel.review-low` under `steps` of `config/agents.json` (copy it from `templates/agents.json`) and set the Codex `model` of `ap-explorer`, `ap-docs-sync` and `ap-test-runner` to `gpt-6.1-terra` in `config/agent-pack.json`, then run `python3 scripts/sync_agents.py`. Without the step, `/ap-parallel` reviews a low tier group with `parallel.review`.
+
+### Added
+
+- A step of `config/agents.json` may take `"clients": {CLIENT: {"model", "effort"}}`, which overrides the top-level `clients` for that step only (both step forms; an `inherit` step takes the inherited step's). Validated like the top-level section; the command line's efforts still win. Tests: 5 new (test_cross_check).
+- New step `parallel.review-low` (Codex `gpt-6.1-terra`, then Antigravity `gemini-4-hydrogen`, then OpenCode): `/ap-parallel`'s low tier gets one external review on it instead of none. The normal and high reviews and cross-checks keep `gpt-6.2-sol` and `gemini-4-neon`.
+
+### Changed
+
+- The Codex model of the shared subagents `ap-explorer`, `ap-docs-sync` and `ap-test-runner` is `gpt-6.1-terra` (was `gpt-6.2-sol`).
+
 ### Fixed
 
 - The wheel of `uvx --from git+… agent-pack` now carries `docs/agent-pack-changelog.md` in its pack tree (`setup.py` `TREE_ONLY`); projects still do not get it. Before, a project whose lock names a wheel tree as its source got `doctor`'s newer-version warning without the security releases it should name (SECURITY.md promises them), and `upgrade --preview` printed the path of a changelog that was not there. Found by Codex in the #149 review (#150). Tests: 1 changed (cli; the built wheel names the 2.0.0 security fixes).

@@ -1,5 +1,5 @@
 """The settings of scripts/cross_check.py: config/cross-check.json and config/agents.json (steps of one agent or of two
-sides, inherit, clients, fallback_on), the command line's --second, --fallback and --pair, their checks, and the
+sides, inherit, clients, step clients, fallback_on), the command line's --second, --fallback and --pair, their checks, and the
 helpers that read a run's sides, agents, switches and fallbacks from its settings or status.json; also whether a
 client can run here (client_problems, antigravity_version)."""
 import json
@@ -157,10 +157,12 @@ def agents_errors(agents: Any) -> list[str]:
                 errors.append(f'steps.{name}.inherit names another step, alone')
         elif 'sides' in step:
             errors += sides_errors(name, step)
-        elif not isinstance(step.get('fallbacks', []), list) or set(step) - {'agent', 'fallbacks'}:
+            errors += step_clients_errors(name, step)
+        elif not isinstance(step.get('fallbacks', []), list) or set(step) - {'agent', 'fallbacks', 'clients'}:
             errors.append(f'steps.{name}: "fallbacks" is a list')
         else:
             chain = [step.get('agent'), *(step.get('fallbacks') or [])]
+            errors += step_clients_errors(name, step)
             if any(entry not in SECONDS and not (isinstance(entry, str) and SUBAGENT.fullmatch(entry)) for entry in chain):
                 errors.append(f'steps.{name}: each agent is {", ".join(SECONDS)} or subagent:NAME')
             elif len(set(chain)) != len(chain):
@@ -181,11 +183,28 @@ def agents_errors(agents: Any) -> list[str]:
     return errors
 
 
+def step_clients_errors(name: str, step: dict[str, Any]) -> list[str]:
+    """What is wrong with the `clients` of a step: a client's model and effort for this step only."""
+    clients = step.get('clients', {})
+    if not isinstance(clients, dict) or any(client not in AGENTS or not isinstance(section, dict)
+                                            or set(section) - {'model', 'effort'} for client, section in clients.items()):
+        return [f'steps.{name}.clients maps {", ".join(AGENTS)} to their model and effort']
+    return []
+
+
+def clients_of(agents: dict[str, Any], step: str) -> dict[str, Any]:
+    """The clients of a step: the top-level `clients`, each client's model and effort replaced by the step's own (an
+    inherit step takes the inherited step's)."""
+    base = agents.get('clients') or {}
+    own = step_of(agents, step).get('clients') or {}
+    return {**base, **{name: {**base.get(name, {}), **section} for name, section in own.items()}}
+
+
 def sides_errors(name: str, step: dict[str, Any]) -> list[str]:
     """What is wrong with a step of two sides: each side one agent and its fallbacks, any of the four agents, an agent
     once in a side, the two sides' agents different."""
     sides = step.get('sides')
-    if (set(step) != {'sides'} or not isinstance(sides, list) or len(sides) != 2
+    if (set(step) - {'sides', 'clients'} or not isinstance(sides, list) or len(sides) != 2
             or any(not isinstance(side, dict) or set(side) - {'agent', 'fallbacks'}
                    or not isinstance(side.get('fallbacks', []), list) for side in sides)):
         return [f'steps.{name}.sides is a list of two {{"agent", "fallbacks"}}, alone']
@@ -278,7 +297,7 @@ def load_config(repo: Path, second: str | None = None, fallback: str | None = No
         if fallback:
             for side in sides:
                 side['fallbacks'] = [] if fallback == 'none' else [f.strip() for f in fallback.split(',') if f.strip()]
-        config.update({name: section for name, section in (agents.get('clients') or {}).items()},
+        config.update(clients_of(agents, step),
                       step=step, fallback_on=agents.get('fallback_on', list(TRIGGERS)), second=None, fallbacks=[],
                       sides=apart(sides))
         errors = config_errors(config)
@@ -298,7 +317,7 @@ def load_config(repo: Path, second: str | None = None, fallback: str | None = No
     if not review and len(external) < len(chain):
         raise RunError(f'{source}: step {step} names {", ".join(sorted(set(chain) - set(external)))}; a cross-check '
                        f'run takes {", ".join(SECONDS)} only')
-    config.update({name: section for name, section in (agents.get('clients') or {}).items()},
+    config.update(clients_of(agents, step),
                   step=step, chain=chain, fallback_on=agents.get('fallback_on', list(TRIGGERS)),
                   second=external[0] if external and chain[0] == external[0] else None, fallbacks=external[1:])
     if config['second'] is None:
