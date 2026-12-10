@@ -3,12 +3,13 @@
 Status: approved
 Created: 2026-12-10
 Updated: 2026-12-10
-Source: User decisions 2026-12-10 (review on commit as variant B; review only the fixup); #138, #139, #141 (`preflight.py --review-needed`, step 7a of the ap-docs-sync-before-push skill)
+Source: User decisions 2026-12-10 (review on commit as variant B; review only the fixup; mixed coverage); #138, #139, #141, #145 (`preflight.py --review-needed`, step 7a of the ap-docs-sync-before-push skill)
 Paths: `scripts/preflight.py`, `.agents/skills/ap-docs-sync-before-push/SKILL.md`
 
 ## Validation
 
 - 2026-12-10: User decisions, recorded in the 2026-12-10 handoff and in the changelog entries of #138 and #141; checked against main @ f98bd02: `preflight.py --review-needed [PR]` and step 7a implement them. The user merged #141 by hand (not an unknown actor).
+- 2026-12-10: User decision on mixed review coverage, recorded in #145 (step 7a and the changelog).
 
 ## What exists
 
@@ -21,6 +22,7 @@ Paths: `scripts/preflight.py`, `.agents/skills/ap-docs-sync-before-push/SKILL.md
 - A review that is not independent (the author's own agent, or the `ap-reviewer` subagent) counts, marked so in the PR comment.
 - Blocking and fix-before-deploy findings block the merge; low findings are listed in the PR comment.
 - After the first review, review only the fixup, and a small one not at all: #138 took three full rounds of about 600k tokens each with shrinking findings. Step 7a of the ap-docs-sync-before-push skill defines when a fixup counts as small and when an earlier review carries over.
+- A range with mixed coverage (an `/ap-parallel` run whose low tasks got no review) gets a review of only the unreviewed commits; an earlier review counts when it would count at step 7a, the `ap-reviewer` fallback included (user decision 2026-12-10, #145). A retargeted PR or a rewritten branch is still reviewed whole.
 
 ## Working agreement
 

@@ -43,6 +43,16 @@ class CommandTests(unittest.TestCase):
         merge = next(line for line in gate.splitlines() if line.startswith('Before merge (step 7a)'))
         self.assertIn('small-fixup exemption', merge)
 
+    def test_the_gate_reviews_only_unreviewed_commits_of_a_mixed_range(self):
+        gate = (ROOT / '.agents/skills/ap-docs-sync-before-push/SKILL.md').read_text(encoding='utf-8')
+        step7a = next(line for line in gate.splitlines() if line.startswith('7a. '))
+        self.assertIn('when only some did', step7a)
+        self.assertIn('the whole range need not be reviewed again (above), review only the others', step7a)
+        self.assertIn('the brief lists their full SHAs and names the earlier reviews that cover the rest', step7a)
+        self.assertIn('the `ap-reviewer` fallback above counts too, marked not independent', step7a)
+        queue = (ROOT / 'config/commands/ap-parallel/queue.md').read_text(encoding='utf-8')
+        self.assertIn('it reviews what low tasks left unreviewed, unless step 7a requires the whole range again', queue)
+
     def test_sync_check_and_pr_checks_are_described_once_in_the_gate(self):
         import re
         agents = (ROOT / 'AGENTS.md').read_text(encoding='utf-8')
