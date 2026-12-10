@@ -333,7 +333,7 @@ of the other scripts has no such promise.
 The commit hook is optional and installed separately (pre-commit install or prek install). Its memory step,
 `check_memory.py --staged`, also reads the added lines of the staged diff and refuses a private key or a known token
 shape (the two narrow patterns of scripts/redact.py; its key=value shape would match ordinary code); a line with
-`allow-secret` or a `<placeholder>` is skipped. Before a push, scripts/local_ci.py runs the unit tests, the memory
+`allow-secret` or a `<placeholder>` is skipped. Before a push, scripts/local_ci.py runs the unit tests, doctor.py, the memory
 checker and --check from a fresh checkout of HEAD with Python 3.11 and the newest stable Python (through uv) and fails
 on any generated drift; the pack's CI (.github/workflows/pack-ci.yml) repeats that, with ruff and the public-content
 guard, for every push to main and pull request, and checks that a pull request changing pack code also changes the

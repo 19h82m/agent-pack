@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The pack's CI checks on this machine, before a push. From a clean checkout of HEAD (what a push sends, not the working
 tree), each Python in VERSIONS (the oldest supported and the newest stable, through uv, which fetches them) runs the
-unit tests (in parallel, with pytest-xdist through uv), then the memory checker, the synchronization check and a check that the checkout stayed clean, as
+unit tests (in parallel, with pytest-xdist through uv; a project without them skips this), then doctor.py, the memory checker, the synchronization check and a check that the checkout stayed clean, as
 .github/workflows/pack-ci.yml does; the versions run side by side, each in its own checkout. ruff and mypy run where
 the project has ruff.toml; --lint runs only those two, in the working tree, and is how pack-ci.yml runs them, so their
 versions (RUFF, MYPY) and paths are set here alone. In the pack's repository ci/check_changelog.py checks the branch against
@@ -54,17 +54,17 @@ def public_env():
 
 
 def steps(python, checkout=ROOT):
-    """(name, argv) of what one Python runs in checkout, in order; the last four are pack-ci.yml's fresh-checkout
+    """(name, argv) of what one Python runs in checkout, in order; the last five are pack-ci.yml's fresh-checkout
     checks. The plugin and public steps run where the checked commit has them."""
     plugins = [('plugin tests', [*python, *PYTEST_ARGS, PLUGIN_TESTS])]
     public = [('guard tests', [*python, '-B', '-m', 'unittest', 'discover', '-s', PUBLIC_CHECK, '-p', 'test_*.py']),
               ('public check', [*python, '-B', f'{PUBLIC_CHECK}/check_public.py'])]
-    # A project has no pack tests (bootstrap.PACK_ONLY); its workflow agent-pack.yml runs doctor.py instead.
-    tests = (('tests', [*python, *PYTEST_ARGS, 'scripts'])
-             if any((checkout / 'scripts').glob('test_*.py')) else ('doctor', [*python, '-B', 'scripts/doctor.py']))
-    return [tests,
+    # A project has no pack tests (bootstrap.PACK_ONLY); both run doctor.py, as the workflow agent-pack.yml does.
+    tests = [('tests', [*python, *PYTEST_ARGS, 'scripts'])] if any((checkout / 'scripts').glob('test_*.py')) else []
+    return [*tests,
             *(plugins if (checkout / PLUGIN_TESTS).is_dir() else []),
             *(public if (checkout / PUBLIC_CHECK / 'check_public.py').is_file() else []),
+            ('doctor', [*python, '-B', 'scripts/doctor.py']),
             ('memory', [*python, '-B', 'scripts/check_memory.py']),
             ('sync', [*python, '-B', 'scripts/sync_agents.py', '--check']),
             ('clean tree', ['git', 'diff', '--exit-code']),
