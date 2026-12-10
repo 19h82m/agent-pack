@@ -47,7 +47,9 @@ class CommandTests(unittest.TestCase):
         gate = (ROOT / '.agents/skills/ap-docs-sync-before-push/SKILL.md').read_text(encoding='utf-8')
         step7a = next(line for line in gate.splitlines() if line.startswith('7a. '))
         self.assertIn('when only some did', step7a)
-        self.assertIn('review only the others', step7a)
+        self.assertIn('the whole range need not be reviewed again (above), review only the others', step7a)
+        self.assertIn('the brief lists their full SHAs and names the earlier reviews that cover the rest', step7a)
+        self.assertIn('the `ap-reviewer` fallback above counts too, marked not independent', step7a)
         queue = (ROOT / 'config/commands/ap-parallel/queue.md').read_text(encoding='utf-8')
         self.assertIn('it reviews what low tasks left unreviewed', queue)
 
