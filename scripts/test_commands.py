@@ -58,6 +58,8 @@ class CommandTests(unittest.TestCase):
         step7a = next(line for line in gate.splitlines() if line.startswith('7a. '))
         self.assertIn('only when the PR still targets the reviewed base branch (the `against origin/<name>` it prints)', step7a)
         self.assertIn('a retargeted PR, even one whose merge base stayed', step7a)
+        self.assertIn('when its base branch, merge base or head differ from the reviewed ones, or the reviewed base branch cannot be established', step7a)
+        self.assertIn('`Review: <agent>, origin/<name> <merge base>..<head>, N blocking', step7a)
 
     def test_sync_check_and_pr_checks_are_described_once_in_the_gate(self):
         import re
