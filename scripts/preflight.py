@@ -247,7 +247,7 @@ def conflict_hint(root: Path, path: str) -> str:
 
 
 def check_conflicts(root: Path = ROOT) -> tuple[int, list[str]]:
-    """Trial-merge HEAD with origin/<pr_base> and with the head of every other open pull request.
+    """Trial-merge HEAD with origin/<pr_base> and with the head of every other open pull request into the same base.
     A conflict with the base fails (rebase now); one with an open pull request warns: whichever merges second
     must rebase, so rebase the other branch as soon as the first one is merged."""
     base = resolved_pr_base(root) or 'main'
@@ -365,7 +365,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--check-pr', nargs='?', const='', metavar='PR',
                         help='check PR baseRefName and gh pr checks (current branch PR when omitted)')
     parser.add_argument('--conflicts', action='store_true',
-                        help='trial-merge HEAD with origin/<pr_base> and every other open PR; exit 1 on a base conflict')
+                        help='trial-merge HEAD with origin/<pr_base> and every other open PR into that base; exit 1 on a base conflict')
     parser.add_argument('--review-needed', nargs='?', const='', metavar='PR',
                         help='say whether a PR (or, without one, this branch) needs an external review before merge')
     args = parser.parse_args(argv)

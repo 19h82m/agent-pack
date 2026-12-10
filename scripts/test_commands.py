@@ -43,5 +43,17 @@ class CommandTests(unittest.TestCase):
         merge = next(line for line in gate.splitlines() if line.startswith('Before merge (step 7a)'))
         self.assertIn('small-fixup exemption', merge)
 
+    def test_sync_check_and_pr_checks_are_described_once_in_the_gate(self):
+        import re
+        agents = (ROOT / 'AGENTS.md').read_text(encoding='utf-8')
+        self.assertFalse(re.search(r'(?<!ap-)docs-sync-before-push', agents), 'AGENTS.md names the gate by its old name')
+        self.assertNotIn('sync_agents.py --check before finishing', agents)
+        rule = (ROOT / '.agents/rules/agent-pack-sync.md').read_text(encoding='utf-8')
+        self.assertIn('step 4 of the ap-docs-sync-before-push skill', rule)
+        preflight = (ROOT / 'config/commands/ap-preflight.md').read_text(encoding='utf-8')
+        step4 = next(line for line in preflight.splitlines() if line.startswith('4. '))
+        self.assertIn('steps 7, 7a and 8 of the ap-docs-sync-before-push skill', step4)
+        self.assertNotIn('merge-tree', step4)
+
 if __name__ == '__main__':
     unittest.main()
