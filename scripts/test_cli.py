@@ -96,7 +96,7 @@ class CliTests(unittest.TestCase):
             self.assertIn('OK', checked.stdout)
             # The changelog is not a project file, but the wheel's pack tree has it: doctor names security releases
             # from it, and the upgrade preview names a file that exists.
-            tree = tmp / 'site/agent_pack_tree'
+            tree = (tmp / 'site/agent_pack_tree').resolve()  # macOS: /var is a link to /private/var
             self.assertFalse((tmp / 'project/docs/agent-pack-changelog.md').exists())
             self.assertIn('with security fixes', doctor.newer_source(tmp / 'project', str(tree), '1.0.0'))
             preview = subprocess.run([sys.executable, '-B', cli_py, 'upgrade', str(tmp / 'project'), '--preview'],
