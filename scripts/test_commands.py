@@ -32,5 +32,16 @@ class CommandTests(unittest.TestCase):
         self.assertIn('local_ci.py', step5)
         self.assertIn('the test files that cover the modules you changed', step5)
 
+    def test_the_gate_reviews_only_the_fixup_after_the_first_review(self):
+        gate = (ROOT / '.agents/skills/ap-docs-sync-before-push/SKILL.md').read_text(encoding='utf-8')
+        step7a = next(line for line in gate.splitlines() if line.startswith('7a. '))
+        self.assertIn('`<reviewed head>..<new head>`', step7a)
+        self.assertIn('a small fixup covered by tests gets no new review', step7a)
+        self.assertIn('the reviewed head is an ancestor of the current head and the new merge base contains the reviewed one', step7a)
+        self.assertIn('never a skip', step7a)
+        self.assertIn('force-pushed branch) review the whole range again', step7a)
+        merge = next(line for line in gate.splitlines() if line.startswith('Before merge (step 7a)'))
+        self.assertIn('small-fixup exemption', merge)
+
 if __name__ == '__main__':
     unittest.main()
