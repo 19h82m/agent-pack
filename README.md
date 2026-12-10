@@ -27,12 +27,12 @@ Parallel Development · Synchronization · Fleet Monitoring
 
 ## 5-Minute Quick Start
 
-Run directly with `uvx` (no clone required):
+Run directly with `uvx` (no clone required), pinned to a release tag (use the newest one):
 
 ```bash
-uvx --from git+https://github.com/19h82m/agent-pack agent-pack init /absolute/path/to/new-project
-uvx --from git+https://github.com/19h82m/agent-pack agent-pack upgrade /absolute/path/to/project --preview
-uvx --from git+https://github.com/19h82m/agent-pack agent-pack doctor --root /absolute/path/to/project
+uvx --from git+https://github.com/19h82m/agent-pack@v2.0.0 agent-pack init /absolute/path/to/new-project
+uvx --from git+https://github.com/19h82m/agent-pack@v2.0.0 agent-pack upgrade /absolute/path/to/project --preview
+uvx --from git+https://github.com/19h82m/agent-pack@v2.0.0 agent-pack doctor --root /absolute/path/to/project
 ```
 
 Every subcommand (`agent-pack <command> --help` lists its options; an unknown or misspelt option stops with exit code 2 before anything is written):
