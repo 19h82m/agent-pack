@@ -1,4 +1,4 @@
-"""projects.py: a read-only status table of the agent-pack projects in a folder."""
+"""projects.py: a status table of the agent-pack projects in a folder that leaves their files unchanged."""
 import contextlib
 import io
 import json

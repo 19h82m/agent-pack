@@ -290,8 +290,9 @@ Cursor-era layout and an old lock first, then runs sync with --migrate, which re
 with a per-run backup. If a rollback or restore step itself fails, the error lists every step that did not finish, with
 the backup IDs to roll back by hand.
 
-scripts/doctor.py combines the read-only checks for one project: sync_agents --check (including the legacy
-.codex/hooks.json and the .codex/rules errors), the memory checker (and a list of the candidate notes that wait for
+scripts/doctor.py combines the checks for one project, leaving project files unchanged (the sync check opens a lock
+file in the system temp directory): sync_agents --check (including the legacy .codex/hooks.json
+and the .codex/rules errors), the memory checker (and a list of the candidate notes that wait for
 review), the MANUAL MERGE gaps of bootstrap, the lock against config/agent-pack.version (and a WARN when the pack source
 that the lock names exists on this machine with a newer version, naming the releases since then that have a Security
 section in its changelog and the upgrade preview command), the --version and login status of each installed client

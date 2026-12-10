@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Read-only status table of the agent-pack projects in one or more folders: pack version, sync drift, memory notes
+"""Status table of the agent-pack projects in one or more folders: pack version, sync drift, memory notes
 and always-on context, one line per project. Each project's own sync_agents.py --check and check_memory.py run in
-it (with -B, so nothing is written), so an older project is judged by its own pack version."""
+it (with -B, so no project file is written; the sync check opens a lock file in the system temp directory), so an
+older project is judged by its own pack version."""
 import argparse
 import json
 import os

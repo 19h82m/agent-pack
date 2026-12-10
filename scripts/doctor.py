@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Read-only health report of the agent pack in a project: sync, memory, integration, lock and clients."""
+"""Health report of the agent pack in a project: sync, memory, integration, lock and clients. It leaves project files
+unchanged; the sync check opens a lock file in the system temp directory."""
 import argparse
 import json
 import os

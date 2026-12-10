@@ -8,6 +8,7 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 - The wheel of `uvx --from git+… agent-pack` now carries `docs/agent-pack-changelog.md` in its pack tree (`setup.py` `TREE_ONLY`); projects still do not get it. Before, a project whose lock names a wheel tree as its source got `doctor`'s newer-version warning without the security releases it should name (SECURITY.md promises them), and `upgrade --preview` printed the path of a changelog that was not there. Found by Codex in the #149 review (#150). Tests: 1 changed (cli; the built wheel names the 2.0.0 security fixes).
 - README Quick Start: the `uvx` examples pin the release tag (`@v2.0.0`) instead of the moving default branch (#151); `test_single_source` fails when the pin differs from `config/agent-pack.version`, so a release commit bumps it too. Tests: 1 new (single_source).
+- README, AGENTS.md and docs described `doctor` and `projects` as read-only, but both run the sync check, which opens a lock file in the system temp directory. They now say the commands leave project files unchanged; the lock is unchanged (#153).
 
 ## [2.0.0] - 2026-12-10
 
