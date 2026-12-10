@@ -263,8 +263,9 @@ config/commands are not copied; sync generates them.
 A Cursor-era target is refused in every mode before anything is written, also with --preview and --accept-review: pack
 0.99 is the last release that migrates it. Bootstrap rebuilds adapters rather than copying generated client directories.
 Local client settings (including .claude/settings.local.json), unrelated config/docs/workflows, old state and archives
-are omitted. Source trees also exclude Python caches, .env/.env.* and *.local.* files. Supporting files under canonical
-source trees are part of the pack and must contain no secrets. Every --target install writes config/agent-pack.lock.json
+are omitted. Source trees also exclude Python caches, .env/.env.* and *.local.* files, and, when the pack is a Git
+checkout, every untracked file its Git ignores (build output such as *.egg-info, tool caches). Supporting files under
+canonical source trees are part of the pack and must contain no secrets. Every --target install writes config/agent-pack.lock.json
 (tracked): source path, pack_version from config/agent-pack.version (null when absent; --upgrade --preview prints the
 installed and the new version and the path of the pack's docs/agent-pack-changelog.md, which is not copied into
 projects), git commit (null outside Git), a SHA-256 for each non-project-owned pack file that matches the pack, and the

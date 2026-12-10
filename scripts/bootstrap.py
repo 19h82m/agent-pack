@@ -77,8 +77,24 @@ LEGACY_HOOKS = ('sync_claude_rules.py', '.cursor/hooks/bootstrap_claude_memory.p
 IGNORED = ('__pycache__', '*.pyc', '.env', '.env.*', '*.local.*')
 
 
+def git_ignored(source, paths):
+    """The paths Git ignores in source, a Git work tree: build output, tool caches and local files left in the pack's
+    checkout. Tracked files count as not ignored. Outside Git (the pack tree in a wheel, which setup.py built from
+    this list) nothing is."""
+    inside = subprocess.run(['git', '-C', str(source), 'rev-parse', '--is-inside-work-tree'],
+                            capture_output=True, text=True).stdout.strip() == 'true'
+    if not inside or not paths:
+        return set()
+    done = subprocess.run(['git', '-C', str(source), 'check-ignore', '--stdin', '-z'], input='\0'.join(paths),
+                          capture_output=True, text=True)
+    if done.returncode not in (0, 1):  # 1: none ignored
+        raise ValueError(f'git check-ignore failed in {source}: {done.stderr.strip()}')
+    return set(filter(None, done.stdout.split('\0')))
+
+
 def pack_paths(source):
-    """Relative paths of every pack file or link, without caches, env, local files or generated command skills."""
+    """Relative paths of every pack file or link, without caches, env, local files, files Git ignores or generated
+    command skills."""
     commands = {path.stem for path in (source / 'config/commands').glob('*.md')}
     paths = []
     for tree in PACK_TREES:
@@ -92,7 +108,8 @@ def pack_paths(source):
                 continue
             if path.is_symlink() or path.is_file():
                 paths.append(str(rel))
-    return paths + list(PACK_FILES)
+    ignored = git_ignored(source, paths)
+    return [rel for rel in paths if rel not in ignored] + list(PACK_FILES)
 
 
 def pack_rel(rel):
