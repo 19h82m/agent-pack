@@ -2,14 +2,14 @@
 
 Status: approved
 Created: 2026-10-27
-Updated: 2026-12-09
+Updated: 2026-12-10
 Source: Commits f9fc88d and e1c7ff7 (scripts/bootstrap.py PROJECT_OWNED, inventory, upgrade_plan); user asked for this candidate note 2026-10-27, see sessions/2026-10-27-codex-review-improvements.md
 Paths: `scripts/bootstrap.py`
 Review after: 2027-01-31
 
 ## Validation
 
-- 2026-12-09: Checked f56a822, the only commit since 4173617 that changed scripts/bootstrap.py: docs/configuration.md joins PACK_FILES as a pack-managed file; PROJECT_OWNED still lists the 12 files named below and PACK_TREES is unchanged. The decisions below still hold.
+- 2026-12-10: Checked 66146da (#133), the only commit since 0c83591 that changed scripts/bootstrap.py: `pack_paths()` drops files Git ignores in a Git checkout of the pack (`git_ignored()`), so build output and caches never become pack-managed files; PROJECT_OWNED, PACK_FILES and PACK_TREES are unchanged. The decisions below still hold.
 - 2026-12-07: Issue #46 (user decision 2026-12-07): `upgrade_plan`, `write_lock` and doctor.py ask for a review of a project-owned file only when the project has it; one it lacks (config/agents.json derived from config/cross-check.json, or a deleted file) records the pack hash, so it is not added again and an old pending review clears on the next upgrade. Tested in scripts/test_bootstrap.py (test_a_project_owned_file_the_project_lacks_gets_no_review) and scripts/test_doctor.py; the decisions below still hold.
 - 2026-12-07: Added `config/tracker.json` to `PACK_FILES` and `PROJECT_OWNED` (template `templates/tracker.json`) for the issue tracker of ap-whats-left, ap-handoff and ap-one-by-one (user decision 2026-12-07); an upgrade adds it to a project without one, as for config/ci-checks.json. Tested in scripts/test_sessions.py and scripts/test_doctor.py; the decisions below still hold.
 - 2026-12-06: Issue #19 item 3 (user decision 2026-12-06): docs/agent-pack-changelog.md left PACK_FILES and joined LEGACY_FILES, so projects no longer get the changelog, an upgrade deletes an unchanged old copy, and the upgrade preview prints the path of the pack's copy. doctor.py already read the changelog from the pack source. Tested in scripts/test_bootstrap.py (test_the_changelog_stays_in_the_pack_and_the_preview_names_it).
