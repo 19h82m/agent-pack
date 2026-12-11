@@ -361,7 +361,7 @@ checker and --check from a fresh checkout of HEAD with Python 3.11 (through uv; 
 on any generated drift; the pack's CI (.github/workflows/pack-ci.yml) repeats that, with ruff and the public-content
 guard, once per pull request on Linux (the merge into main runs nothing; macOS runs on workflow_dispatch before each
 release), and checks that a pull request changing pack code also changes the changelog (ci/check_changelog.py). The
-.github/workflows/agent-pack.yml that bootstrap copies into projects (skipped in the pack's own repository)
+.github/workflows/agent-pack.yml that bootstrap copies into projects (in the pack's own repository only on workflow_dispatch)
 does the same on GitHub with Python 3.14 from uv (permissions: contents: read, actions pinned to commit SHAs, checkout
 without persisted credentials) on Linux only. Passing structural tests do not prove that each client loaded every
 feature, and project configuration may need client trust.

@@ -53,7 +53,8 @@ class CommandTests(unittest.TestCase):
         self.assertLess(len(step7a.split()), 400)
         self.assertIn('docs/cross-check.md#review-before-the-push-step-7a', step7a)
         for text in ('--review-needed', 'cross_check.py review --step queue.task-review', '--fallback none', '`ap-reviewer`',
-                     '`<reviewed head>..<new head>`', '`Review: <agent>, origin/<name> <merge base>..<head>, N blocking'):
+                     '`<reviewed head>..<new head>`', '`Review: <agent>, origin/<name> <merge base>..<head>, N blocking',
+                     '`--step parallel.review-low` (cheaper models)'):
             self.assertIn(text, step7a)
         # Fewer review rounds: after the first fixup only its own blocking or fix-before-deploy findings hold the push.
         self.assertIn("only blocking and fix-before-deploy findings in the branch's own changes get another fixup", step7a)
