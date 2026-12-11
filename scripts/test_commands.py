@@ -71,7 +71,6 @@ class CommandTests(unittest.TestCase):
         self.assertIn('small-fixup exemption', merge)
 
     def test_the_gate_reviews_only_unreviewed_commits_of_a_mixed_range(self):
-        gate = (ROOT / '.agents/skills/ap-docs-sync-before-push/SKILL.md').read_text(encoding='utf-8')
         step7a = step_7a_rules()
         self.assertIn('when only some did', step7a)
         self.assertIn('the whole range need not be reviewed again (above), review only the others', step7a)
@@ -107,7 +106,6 @@ class CommandTests(unittest.TestCase):
         self.assertIn('at the highest tier among the tasks it batches', queue)
 
     def test_the_gate_carries_a_review_over_only_on_the_reviewed_base_branch(self):
-        gate = (ROOT / '.agents/skills/ap-docs-sync-before-push/SKILL.md').read_text(encoding='utf-8')
         step7a = step_7a_rules()
         self.assertIn('only when the PR still targets the reviewed base branch (the `against origin/<name>` it prints)', step7a)
         self.assertIn('a retargeted PR, even one whose merge base stayed', step7a)
