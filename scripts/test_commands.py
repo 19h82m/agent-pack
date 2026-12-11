@@ -6,6 +6,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+
+def step_7a_rules():
+    """The full rules of step 7a, which docs/cross-check.md keeps; the skill keeps a short list and links there."""
+    doc = (ROOT / 'docs/cross-check.md').read_text(encoding='utf-8')
+    return doc.split('## Review before the push (step 7a)\n', 1)[1].split('\n## ', 1)[0]
+
 class CommandTests(unittest.TestCase):
     def test_cross_check_run_management_flags_skip_readiness(self):
         command = (ROOT / 'config/commands/ap-cross-check.md').read_text(encoding='utf-8')
@@ -41,9 +47,25 @@ class CommandTests(unittest.TestCase):
         self.assertIn('local_ci.py', step5)
         self.assertIn('the test files that cover the modules you changed', step5)
 
+    def test_the_gate_keeps_step_7a_short_and_links_its_full_rules(self):
+        gate = (ROOT / '.agents/skills/ap-docs-sync-before-push/SKILL.md').read_text(encoding='utf-8')
+        step7a = gate.split('\n7a. ', 1)[1].split('\n8. ', 1)[0]
+        self.assertLess(len(step7a.split()), 400)
+        self.assertIn('docs/cross-check.md#review-before-the-push-step-7a', step7a)
+        for text in ('--review-needed', 'cross_check.py review --step queue.task-review', '--fallback none', '`ap-reviewer`',
+                     '`<reviewed head>..<new head>`', '`Review: <agent>, origin/<name> <merge base>..<head>, N blocking'):
+            self.assertIn(text, step7a)
+        # Fewer review rounds: after the first fixup only its own blocking or fix-before-deploy findings hold the push.
+        self.assertIn("only blocking and fix-before-deploy findings in the branch's own changes get another fixup", step7a)
+        self.assertIn("only a blocking or fix-before-deploy finding in the branch's own changes gets another fixup", step_7a_rules())
+        # The short list keeps the two checks that decide whether an earlier review counts.
+        self.assertIn("the commit in its header is that head; for a fallback review, record the head it read", step7a)
+        self.assertIn('pre-existing means older than the branch, not than the fixup', step7a)
+        self.assertIn("unless the PR's base branch changed or the branch was rewritten", step7a)
+
     def test_the_gate_reviews_only_the_fixup_after_the_first_review(self):
         gate = (ROOT / '.agents/skills/ap-docs-sync-before-push/SKILL.md').read_text(encoding='utf-8')
-        step7a = next(line for line in gate.splitlines() if line.startswith('7a. '))
+        step7a = step_7a_rules()
         self.assertIn('`<reviewed head>..<new head>`', step7a)
         self.assertIn('a small fixup covered by tests gets no new review', step7a)
         self.assertIn('the reviewed head is an ancestor of the current head and the new merge base contains the reviewed one', step7a)
@@ -53,8 +75,7 @@ class CommandTests(unittest.TestCase):
         self.assertIn('small-fixup exemption', merge)
 
     def test_the_gate_reviews_only_unreviewed_commits_of_a_mixed_range(self):
-        gate = (ROOT / '.agents/skills/ap-docs-sync-before-push/SKILL.md').read_text(encoding='utf-8')
-        step7a = next(line for line in gate.splitlines() if line.startswith('7a. '))
+        step7a = step_7a_rules()
         self.assertIn('when only some did', step7a)
         self.assertIn('the whole range need not be reviewed again (above), review only the others', step7a)
         self.assertIn('the brief lists their full SHAs and names the earlier reviews that cover the rest', step7a)
@@ -89,8 +110,7 @@ class CommandTests(unittest.TestCase):
         self.assertIn('at the highest tier among the tasks it batches', queue)
 
     def test_the_gate_carries_a_review_over_only_on_the_reviewed_base_branch(self):
-        gate = (ROOT / '.agents/skills/ap-docs-sync-before-push/SKILL.md').read_text(encoding='utf-8')
-        step7a = next(line for line in gate.splitlines() if line.startswith('7a. '))
+        step7a = step_7a_rules()
         self.assertIn('only when the PR still targets the reviewed base branch (the `against origin/<name>` it prints)', step7a)
         self.assertIn('a retargeted PR, even one whose merge base stayed', step7a)
         self.assertIn('when its base branch, merge base or head differ from the reviewed ones, or the reviewed base branch cannot be established', step7a)

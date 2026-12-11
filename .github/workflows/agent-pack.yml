@@ -25,6 +25,8 @@ permissions:
   contents: read
 jobs:
   validate:
+    # Not in the pack's own repository, whose Pack CI already runs these steps on each pull request.
+    if: github.repository != '19h82m/agent-pack'
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:

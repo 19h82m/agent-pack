@@ -117,7 +117,7 @@ Before changing a file that matches a note's paths, read that note. Candidate no
 - docs/agent-memory/native-history-boundary.md (approved): Native history boundary. Paths: `scripts/sessions.py`.
 - docs/agent-memory/orchestration-boundaries.md (approved): Orchestration boundaries. Paths: `config/commands/ap-parallel.md`, `config/commands/ap-parallel/**`, `scripts/queue_state.py`, `scripts/cross_check*.py`, `plugins/fleet-board/hooks/register.tsx`.
 - docs/agent-memory/pack-file-ownership.md (approved): Pack file ownership. Paths: `scripts/bootstrap.py`.
-- docs/agent-memory/review-before-merge.md (approved): Review before merge. Paths: `scripts/preflight.py`, `.agents/skills/ap-docs-sync-before-push/SKILL.md`.
+- docs/agent-memory/review-before-merge.md (approved): Review before merge. Paths: `scripts/preflight.py`, `.agents/skills/ap-docs-sync-before-push/SKILL.md`, `docs/cross-check.md`.
 - docs/agent-memory/session-handoffs.md (approved): Session handoffs. Paths: `config/commands/ap-handoff.md`.
 
 <!-- END SHARED AGENT RULES -->

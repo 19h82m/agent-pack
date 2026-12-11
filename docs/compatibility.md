@@ -14,5 +14,5 @@ Recorded per release from `python3 -B scripts/check_clients.py --json` plus manu
 | OS | Status | Notes |
 |----|--------|-------|
 | Linux | Supported (CI `ubuntu-latest`) | Full feature set including `fcntl` locks, `/proc` PID checks, `notify.py` |
-| macOS | Tested in CI (`macos-latest`, on each push to main) | Core scripts, sync, bootstrap, memory and tests run; `notify.py` and `/proc`-based PID start checks are Linux-only no-ops/fallbacks |
+| macOS | Tested in CI (`macos-latest`, run by hand before each release) | Core scripts, sync, bootstrap, memory and tests run; `notify.py` and `/proc`-based PID start checks are Linux-only no-ops/fallbacks |
 | Windows | Not supported | Checks that leave project files unchanged (`doctor`, `--check`) import `fcntl` lazily; write/lock paths and symlinks require POSIX |
