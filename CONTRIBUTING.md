@@ -62,7 +62,7 @@ Follow `.agents/skills/ap-docs-sync-before-push/SKILL.md`:
 
 1. Bump `config/agent-pack.version`.
 2. Move `## [Unreleased]` in `docs/agent-pack-changelog.md` to `## [X.Y.Z] - YYYY-MM-DD`.
-3. Run `python3 -B scripts/local_ci.py`.
+3. Run `python3 -B scripts/local_ci.py`, and after the release PR is merged run the macOS job, which runs only by hand: `gh workflow run pack-ci.yml --ref main`, then `gh run watch` on that run; tag only when it passed.
 4. Tag the release commit with a lightweight tag `vX.Y.Z`, push it, and create a GitHub release from the changelog section:
    ```bash
    git tag vX.Y.Z
