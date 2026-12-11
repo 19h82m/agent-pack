@@ -180,7 +180,7 @@ def check_pr(root: Path = ROOT, pr: str | None = None, now: datetime | None = No
 
 
 def pr_state(root: Path = ROOT, pr: str | None = None, now: datetime | None = None,
-             base_branch: str | None = None) -> tuple[int, list[str], bool]:
+             base_branch: str | None = None, timeout: float = 60) -> tuple[int, list[str], bool]:
     """check_pr's result and whether waiting can change it (no check yet, or every one not green still running).
     Verify a PR's base branch against base_branch (an /ap-parallel run's base) or resolved_pr_base() and confirm
     every started check is green; a check named in no_runner_wait_minutes of config/ci-checks.json blocks only until
@@ -189,9 +189,9 @@ def pr_state(root: Path = ROOT, pr: str | None = None, now: datetime | None = No
     try:
         view = subprocess.run(['gh', 'pr', 'view', *ref, '--json',
                                'number,baseRefName,headRefName,url,statusCheckRollup,mergeStateStatus'],
-                              cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
+                              cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
-        return 1, ['pr-guard: gh pr view did not answer within 60 s'], False
+        return 1, [f'pr-guard: gh pr view did not answer within {timeout:g} s'], False
     if view.returncode != 0:
         return 1, [f'pr-guard: gh pr view failed: {view.stdout.strip()}'], False
     info = json.loads(view.stdout)
@@ -252,15 +252,16 @@ def wait_pr(root: Path, pr: str | None, base_branch: str | None, minutes: float,
             sleep: Callable[[float], object] = time.sleep,
             clock: Callable[[], float] = time.monotonic) -> tuple[int, list[str]]:
     """check_pr again every interval seconds while waiting can change its result (no check registered yet right after
-    a push, or checks still running), for at most minutes (plus one gh call of at most 60 s); a wrong base, BEHIND,
-    a failed check or a gh error ends it at once."""
+    a push, or checks still running), for at most minutes: each gh call gets only the time left (at least 1 s); a
+    wrong base, BEHIND, a failed check or a gh error ends it at once."""
     deadline = clock() + minutes * 60
     while True:
-        code, lines, waiting = pr_state(root, pr, base_branch=base_branch)
+        code, lines, waiting = pr_state(root, pr, base_branch=base_branch,
+                                        timeout=max(1.0, min(60.0, deadline - clock())))
         if not waiting:
             return code, lines
         remaining = deadline - clock()
-        if remaining <= 0:
+        if remaining < 1:
             return 1, [*lines, f'TIMEOUT: checks still not done after {minutes:g} min — run --check-pr again later']
         sleep(min(interval, remaining))
 

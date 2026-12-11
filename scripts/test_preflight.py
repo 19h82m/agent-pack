@@ -183,10 +183,17 @@ class PreflightTests(unittest.TestCase):
                     code, _ = preflight.wait_pr(root, '7', None, 30, sleep=slept.append, clock=lambda: 0)
                 self.assertEqual((code, slept), (1, []))
             # Still running at the deadline: exit 1 with TIMEOUT.
-            now = [0.0]
-            with patch.object(preflight.subprocess, 'run', side_effect=view([{'name': 'c', 'status': 'QUEUED'}])):
+            now, timeouts = [0.0], []
+            queued = view([{'name': 'c', 'status': 'QUEUED'}])
+
+            def timed(argv, **kwargs):
+                timeouts.append(kwargs['timeout'])
+                return queued(argv)
+            with patch.object(preflight.subprocess, 'run', side_effect=timed):
                 code, lines = preflight.wait_pr(root, '7', None, 1, sleep=lambda s: now.__setitem__(0, now[0] + s),
                                                 clock=lambda: now[0])
+            # Each gh call gets only the time left: 60, 40, 20 s, then at least 1 s at the deadline.
+            self.assertEqual(timeouts, [60, 40, 20, 1])
             self.assertEqual(code, 1)
             self.assertTrue(lines[-1].startswith('TIMEOUT: checks still not done after 1 min'), lines)
             self.assertEqual(now[0], 60)

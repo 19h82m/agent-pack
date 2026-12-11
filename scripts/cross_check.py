@@ -549,8 +549,10 @@ def main(argv=None):
         if args.command == 'review':
             config = load_config(repo, args.second, args.fallback, args.step, review=True)
             brief = Path(args.task_file).read_text() if args.task_file else sys.stdin.read()
-            review_from = review_start(repo, args.ref, args.base, args.since)
-            found = review(repo, config, brief, args.output, args.ref, args.with_changes, author=args.author)
+            head = git(repo, 'rev-parse', '--verify', f'{args.ref or "HEAD"}^{{commit}}')   # one head for both
+            review_from = review_start(repo, head, args.base, args.since)
+            found = review(repo, config, brief, args.output, head if args.ref else None, args.with_changes,
+                           author=args.author)
             print('\n'.join(f'skipped {line}' for line in found['tried']))
             if not found['answered']:
                 print(f"review: no external agent of step {config['step']} answered; run the subagent {found['agent']}")
