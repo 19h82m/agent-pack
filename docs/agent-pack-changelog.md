@@ -11,6 +11,12 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 - The pack's CI (`pack-ci.yml`) runs each job once per change (user decision 2026-12-11): a pull request runs the Linux jobs (changelog, `checks` on 3.11 and 3.14, fleet-board-tsx), the push to main after the merge runs `checks-macos` and `public-check` (only `ci/check_public.py` with the `PRIVATE_WORDS` secret, on Linux, since a fork's pull request runs it without the secret and macOS may get no runner), and `workflow_dispatch` runs all but those two PR- and push-only jobs. Before, the merge re-ran the Linux jobs on main and every pull request waited for macOS, which often had no runner. The pack's `config/ci-checks.json` sets `no_runner_wait_minutes` to `{}`, since no pull request check waits for a macOS runner now. Why: 79 of 300 runs since 2026-12-08 were push-to-main repeats; projects are not affected (the workflow is not a pack file).
 - `scripts/run_progress.py` joins `local_ci.TYPED`, so mypy checks it too (backlog #20, 11 modules): annotations for the eleven functions that lacked them (`args: argparse.Namespace`, the two lock context managers as `Iterator`, `main`'s `argv`); behaviour unchanged.
 
+### Fixed
+
+- `preflight.py --check-pr` takes `--base BRANCH`: an `/ap-parallel` run's pull request to the run's own base (not `pr_base`) was reported as `WRONG BASE` at the check after it opened (#175); queue mode passes the run's `pr_base`.
+- `preflight.py --check-pr` no longer calls a pull request green when every check was skipped: it prints `NO CHECK PASSED` and exits 1 (found in the #173 review).
+- `ci/check_public.py --hide-words` also hides a deny word inside a file name or address of a finding (`<#N>`); before, the CI log of the public repository showed it in the path (found in the #173 review).
+
 ## [2.3.0] - 2026-12-11
 
 ### Upgrade

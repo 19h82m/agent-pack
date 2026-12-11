@@ -9,7 +9,8 @@ a home path of this machine (/home/<user>, /Users/<user>, any user but user, you
 and Claude's encoded project folders (-home-…, -proj-…); the words of an optional local deny list, one per line, in the
 untracked file .private-words or the file named by AGENT_PACK_PRIVATE_WORDS (names of people, projects, hosts that must
 never appear), also inside hyphen or underscore names and in tracked file names. GitHub CI reads the list from the
-PRIVATE_WORDS secret and passes --hide-words, which names a word by its line in the list instead of printing it. Token shapes (scripts/redact.py's known
+PRIVATE_WORDS secret and passes --hide-words, which names a word by its line in the list instead of printing it, also where it stands in a
+file name or address of a finding. Token shapes (scripts/redact.py's known
 tokens and private keys, and credentials in a URL) are refused outside test files, and in test files unless the line
 says allow-secret or the token itself is an obvious fake. This file and its test are checked for paths and deny words
 only, and their pattern lines (marked "# pattern") not at all. Exit 1 with file:line per finding. Standard library only."""
@@ -91,6 +92,13 @@ def shown(word, index, hide):
     return f'#{index} of the list' if hide else f'"{word}"'
 
 
+def hidden(text, words):
+    """text with every deny word replaced by its line in the list."""
+    for index, word_re in enumerate(word_patterns(words), 1):
+        text = word_re.sub(f'<#{index}>', text)
+    return text
+
+
 def name_findings(rel, words, hide=False):
     return [f'{rel}: private word {shown(word, index, hide)} in the file name'
             for index, (word, word_re) in enumerate(zip(words, word_patterns(words), strict=True), 1)
@@ -120,6 +128,8 @@ def main(argv=None):
         except (UnicodeDecodeError, OSError):
             continue
         problems += findings(rel, text, words, args.hide_words)
+    if args.hide_words:   # a file name or an address may hold the word too
+        problems = [hidden(problem, words) for problem in problems]
     for problem in problems:
         print(problem)
     print(f'public check: {len(problems)} finding(s)' + ('' if words else ' (no local deny list)'))
