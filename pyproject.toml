@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-pack"
-version = "2.3.0"
+version = "2.4.0"
 description = "Shared rules, skills, commands, subagents, MCP servers and Git memory for Claude Code, Codex, OpenCode and Antigravity"
 readme = "README.md"
 license = { text = "MIT" }

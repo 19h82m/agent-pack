@@ -4,6 +4,12 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-11
+
+### Upgrade
+
+- A project's `.github/workflows/agent-pack.yml` gains one `if:` line that skips its job in the pack's own repository; a copy the project edited is a conflict to merge by hand. As with every upgrade, read `--upgrade --preview` first: any pack file the project edited (for example `config/commands/ap-preflight.md` or the ap-docs-sync-before-push skill, both changed here) is a CONFLICT to resolve, and project-owned files it marks REVIEW need a look. No project-owned setting changes.
+
 ### Changed
 
 - `preflight.py --check-pr --wait [MINUTES]` (default 30) reads the PR again every 20 s (each `gh pr view` at most 60 s) while GitHub has registered no check or every not-green one still runs, and ends at once on a wrong base, BEHIND or a failed check; at the deadline it prints `TIMEOUT` and exits 1. Step 7 of `ap-docs-sync-before-push` and `/ap-preflight` use it instead of `gh pr checks --watch`, which returned before GitHub registered the checks on every PR of 2026-12-11 (user decision 2026-12-11, item 4). Tests: 1 new (preflight).
