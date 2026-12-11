@@ -378,6 +378,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--base', metavar='BRANCH',
                         help='with --review-needed and no PR: the branch the PR will target (default: pr_base)')
     args = parser.parse_args(argv)
+    if args.base is not None and (args.review_needed != '' or not args.base or args.pr_base):
+        parser.error('--base needs a branch name and --review-needed without a PR number')
     try:
         root = args.root.resolve()
         if args.pr_base:
@@ -385,8 +387,6 @@ def main(argv: list[str] | None = None) -> int:
             if base:
                 print(base)
             return 0
-        if args.base and not (args.review_needed == ''):
-            parser.error('--base needs --review-needed without a PR number')
         if args.review_needed is not None:
             print(review_needed(root, args.review_needed or None, args.base))
             return 0

@@ -267,8 +267,10 @@ class PreflightTests(unittest.TestCase):
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
                 code = preflight.main(['--root', str(root), '--review-needed', '--base', 'release'])
-                with self.assertRaises(SystemExit):  # --base is for the form without a PR number only
-                    preflight.main(['--root', str(root), '--review-needed', '7', '--base', 'release'])
+                for wrong in (['--review-needed', '7', '--base', 'release'], ['--review-needed', '7', '--base', ''],
+                              ['--review-needed', '--base', ''], ['--pr-base', '--base', 'release']):
+                    with self.assertRaises(SystemExit):  # --base: a branch, with --review-needed without a PR only
+                        preflight.main(['--root', str(root), *wrong])
             self.assertEqual(code, 0)
             self.assertTrue(buf.getvalue().startswith('review: needed (1 files changed against origin/release, merge base '),
                             buf.getvalue())
