@@ -59,7 +59,8 @@ class CommandTests(unittest.TestCase):
         self.assertIn("only blocking and fix-before-deploy findings in the branch's own changes get another fixup", step7a)
         self.assertIn("only a blocking or fix-before-deploy finding in the branch's own changes gets another fixup", step_7a_rules())
         # The short list keeps the two checks that decide whether an earlier review counts.
-        self.assertIn("the commit in its answer's header is that head", step7a)
+        self.assertIn("the commit in its header is that head; for a fallback review, record the head it read", step7a)
+        self.assertIn('pre-existing means older than the branch, not than the fixup', step7a)
         self.assertIn("unless the PR's base branch changed or the branch was rewritten", step7a)
 
     def test_the_gate_reviews_only_the_fixup_after_the_first_review(self):
