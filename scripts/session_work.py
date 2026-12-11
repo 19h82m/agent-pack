@@ -8,7 +8,8 @@ CLAUDE_CODE_SESSION_ID, so their own variables come first):
   A background agent's file is a link to its transcript; it still runs until a <task-notification> for its id with a
   <status> reaches the session's transcript (projects/<project>/<session>.jsonl). A background shell's file is a plain
   file that its shell holds open while it runs (read from /proc); the foreground command running this script is
-  excluded, since only this script's ancestors hold it. Only a transcript record whose origin is a task notification
+  excluded: its file is the stdout or stderr of one of this script's ancestors, even when a sibling in the same
+  command (`new_session.py ... | tail`) holds it too. Only a transcript record whose origin is a task notification
   counts (a user record, or a queued_command attachment when it came during a turn), so text that quotes one does not.
 - Codex (CODEX_THREAD_ID): a subagent shows in the thread's rollout (sessions/**/rollout-*-<thread>.jsonl) as a
   SubAgentActivity item with agent_thread_id, and a subagent's own subagents in its rollout; one still runs while
@@ -114,6 +115,19 @@ def open_files(skip: set[int]) -> set[str]:
     return held
 
 
+def own_outputs(mine: set[int]) -> set[str]:
+    """The files this script's ancestors write their stdout and stderr to: the task file of the foreground command
+    that runs it, which a sibling in the same command (`new_session.py ... | tail`) holds too."""
+    found = set()
+    for pid in mine:
+        for fd in ("1", "2"):
+            try:
+                found.add(os.readlink(PROC / str(pid) / "fd" / fd))
+            except OSError:
+                continue
+    return found
+
+
 def agent_command(argv: list[str]) -> str | None:
     """The agent command argv runs, when it is one a session or the pack starts as separate work, else None."""
     for index, arg in enumerate(argv):
@@ -160,7 +174,8 @@ def claude_work(env: Mapping[str, str], mine: set[int]) -> list[str] | None:
         return None
     tasks = [path for folder in folders for path in sorted(folder.glob("*.output"))]
     proc = PROC.is_dir()   # without it (macOS) shells are not checked, and in_flight_work keeps the session
-    held = open_files(mine) if proc and any(not path.is_symlink() for path in tasks) else set()
+    shells = proc and any(not path.is_symlink() for path in tasks)
+    held = open_files(mine) - own_outputs(mine) if shells else set()
     found = []
     for path in tasks:
         if path.is_symlink():

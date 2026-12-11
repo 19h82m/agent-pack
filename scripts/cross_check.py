@@ -40,6 +40,7 @@ importable from cross_check."""
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -353,6 +354,30 @@ def ended(answer):
     return None
 
 
+FINDINGS = re.compile(r'findings:\s*(\d+)\s+blocking,\s*(\d+)\s+fix before deploy,\s*(\d+)\s+low\b', re.IGNORECASE)
+
+
+def findings_counts(answer):
+    """The counts (blocking, fix before deploy, low) of the last `Findings:` line templates/cross-check/review.md
+    asks for, or None when the answer has none."""
+    for line in reversed(answer.splitlines()):
+        if found := FINDINGS.search(line.strip().strip('*_`')):
+            return tuple(int(n) for n in found.groups())
+    return None
+
+
+def comment_line(repo, found, base=None, author=None):
+    """The PR comment line of step 7a of the ap-docs-sync-before-push skill for an answered review: `Review: <agent>,
+    origin/<base> <merge base>..<head>, N blocking, N fix before deploy, N low` (without base only the head)."""
+    head = found['sha']
+    span = f'origin/{base} {git(repo, "merge-base", f"origin/{base}", head)}..{head}' if base else head
+    counts = found.get('counts')
+    ranks = (f'{counts[0]} blocking, {counts[1]} fix before deploy, {counts[2]} low' if counts
+             else 'counts unknown (no Findings line in the answer)')
+    mark = ', not independent' if found['agent'] == author else ''
+    return f"Review: {found['agent']}{mark}, {span}, {ranks}"
+
+
 def review(repo, config, brief, output, ref=None, with_changes=False, now=None, author=None):
     """One read-only answer to brief from the first agent of the step's chain (config['chain']) whose client is ready,
     in a temporary worktree of ref (HEAD, with the uncommitted changes of tracked files when with_changes), written to
@@ -430,8 +455,8 @@ def review(repo, config, brief, output, ref=None, with_changes=False, now=None, 
                                   f"{', with uncommitted changes' if with_changes else ''}"
                                   f"{f', not independent: the author is also {entry}' if entry == author else ''} -->\n\n"
                                   + redact(relative_paths(answer.strip(), worktree)) + '\n').encode(), 0o644)
-            return {'agent': entry, 'answered': True, 'tried': tried, 'usage': used,
-                    'warning': ar.model_mismatch(section['model'], reported)}
+            return {'agent': entry, 'answered': True, 'tried': tried, 'usage': used, 'sha': sha,
+                    'counts': findings_counts(answer), 'warning': ar.model_mismatch(section['model'], reported)}
         raise RunError(f"no agent of step {config.get('step')} answered: " + ('; '.join(tried) or 'none is named'))
     finally:
         if worktree is not None:
@@ -487,6 +512,8 @@ def main(argv=None):
     one.add_argument('--task-file')
     one.add_argument('--ref')
     one.add_argument('--with-changes', action='store_true')
+    one.add_argument('--base', metavar='BRANCH',
+                     help='the PR\'s base branch: the printed PR comment line names origin/BRANCH and the merge base')
     one.add_argument('--author', choices=AGENTS,
                      help='the agent that wrote the work (/ap-parallel: claude); a review by it is marked not '
                           'independent')
@@ -526,6 +553,7 @@ def main(argv=None):
             if found['agent'] == args.author:
                 print(f"review: not independent: {NAMES[args.author]} reviewed work written by {NAMES[args.author]}; "
                       'say so with its findings')
+            print('pr-comment: ' + comment_line(repo, found, args.base, args.author))
             return 0
         if args.command == 'check' and args.review:
             config = load_config(repo, args.second, args.fallback, args.step, review=True, pair=args.pair)
