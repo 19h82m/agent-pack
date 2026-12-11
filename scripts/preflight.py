@@ -12,6 +12,7 @@ import signal
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -187,7 +188,7 @@ def pr_state(root: Path = ROOT, pr: str | None = None, now: datetime | None = No
     view = subprocess.run(['gh', 'pr', 'view', *ref, '--json', 'number,baseRefName,headRefName,url,statusCheckRollup,mergeStateStatus'],
                           cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     if view.returncode != 0:
-        return 1, [f'pr-guard: gh pr view failed: {view.stdout.strip()}']
+        return 1, [f'pr-guard: gh pr view failed: {view.stdout.strip()}'], False
     info = json.loads(view.stdout)
     number = info.get('number', '?')
     actual_base = info.get('baseRefName', '')
@@ -243,7 +244,8 @@ def pr_state(root: Path = ROOT, pr: str | None = None, now: datetime | None = No
 
 
 def wait_pr(root: Path, pr: str | None, base_branch: str | None, minutes: float, interval: float = 20,
-            sleep=time.sleep, clock=time.monotonic) -> tuple[int, list[str]]:
+            sleep: Callable[[float], object] = time.sleep,
+            clock: Callable[[], float] = time.monotonic) -> tuple[int, list[str]]:
     """check_pr again every interval seconds while waiting can change its result (no check registered yet right after
     a push, or checks still running), for at most minutes; a wrong base, BEHIND or a failed check ends it at once."""
     deadline = clock() + minutes * 60

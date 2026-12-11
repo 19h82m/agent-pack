@@ -190,6 +190,11 @@ class PreflightTests(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertTrue(lines[-1].startswith('TIMEOUT: checks still not done after 1 min'), lines)
             self.assertEqual(now[0], 60)
+            # gh pr view failing ends the wait at once with its error.
+            with patch.object(preflight.subprocess, 'run',
+                              side_effect=lambda argv, **kw: subprocess.CompletedProcess(argv, 1, 'no PR')):
+                self.assertEqual(preflight.wait_pr(root, '7', None, 30, sleep=self.fail, clock=lambda: 0),
+                                 (1, ['pr-guard: gh pr view failed: no PR']))
             with self.assertRaises(SystemExit):
                 preflight.main(['--wait', '5'])   # --wait needs --check-pr
 
