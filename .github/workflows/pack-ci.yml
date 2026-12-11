@@ -2,8 +2,8 @@ name: Pack CI
 # The pack's own checks, on every push to main and every pull request: ruff, the unit tests, the plugin tests, the
 # public-content guard (ci/), doctor.py, the memory checker and synchronization from a fresh checkout, with the oldest supported
 # Python and the newest stable one, both from uv. Each job runs once per change (user decision 2026-12-11): a pull request
-# runs the Linux jobs (changelog, checks, fleet-board-tsx), the push to main after its merge runs only checks-macos, and
-# workflow_dispatch runs everything but the changelog. Before a push, scripts/local_ci.py runs the same steps on this
+# runs the Linux jobs (changelog, checks, fleet-board-tsx), the push to main after its merge runs checks-macos and the
+# deny-list scan public-check, and workflow_dispatch runs all but changelog and public-check. Before a push, scripts/local_ci.py runs the same steps on this
 # machine. Not a pack file: bootstrap copies only .github/workflows/agent-pack.yml into projects. That workflow
 # also runs here on pull requests and repeats doctor, the memory checker and the sync check on purpose: it is the only
 # run of the shipped workflow before projects get it (user decision 2026-12-10).
@@ -89,6 +89,26 @@ jobs:
           persist-credentials: false
       - name: Typecheck fleet-board TSX and tests
         run: npx --yes -p typescript@5.8.3 tsc --noEmit -p plugins/fleet-board/tsconfig.json
+  public-check:
+    # The deny-list scan for the push to main: a fork's pull request runs the public check without the PRIVATE_WORDS
+    # secret, and checks-macos may get no runner, so this Linux job repeats only that scan after the merge.
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Public check
+        env:
+          PRIVATE_WORDS: ${{ secrets.PRIVATE_WORDS }}
+        run: |
+          if [ -n "$PRIVATE_WORDS" ]; then
+            printf '%s\n' "$PRIVATE_WORDS" > "$RUNNER_TEMP/private-words"
+            AGENT_PACK_PRIVATE_WORDS="$RUNNER_TEMP/private-words" python3 -B ci/check_public.py --hide-words
+          else
+            echo "::warning::secret PRIVATE_WORDS is not set: private words are not checked"
+            python3 -B ci/check_public.py --hide-words
+          fi
   checks-macos:
     # Not on pull requests: GitHub often has no macOS runner for one, and the Linux jobs already gate the merge.
     if: github.event_name != 'pull_request'
