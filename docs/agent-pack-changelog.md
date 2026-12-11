@@ -4,6 +4,10 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+### Changed
+
+- `scripts/queue_state.py` and `scripts/tidy.py` join `local_ci.TYPED`, so mypy checks them too (backlog #20, 10 modules): annotations for the four functions that lacked them (`locked_queue`, `_blockers`, `choose`, `tidy.main`) and for five local variables; behaviour unchanged.
+
 ## [2.2.0] - 2026-12-11
 
 ### Added
