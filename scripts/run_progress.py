@@ -46,6 +46,7 @@ import shutil
 import sys
 import tempfile
 import time
+from collections.abc import Iterable, Iterator
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -95,7 +96,7 @@ def folder_of(run: str) -> Path:
 
 
 @contextlib.contextmanager
-def locked(run: str):
+def locked(run: str) -> Iterator[None]:
     runs = private_dirs(fleet_runs())
     with open(runs / f'.{run_id(run)}.lock', 'a') as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
@@ -150,7 +151,7 @@ def task_of(data: dict, task: str) -> dict:
     return one
 
 
-def record(data: dict, event: str, **fields) -> None:
+def record(data: dict, event: str, **fields: object) -> None:
     """Append a timed event to the run's timeline; fields that are None or empty are left out."""
     data['events'].append({'at': now(), 'event': event,
                                           **{key: value for key, value in fields.items() if value not in (None, '')}})
@@ -172,7 +173,7 @@ def line_of(data: dict, name: str) -> dict:
     return one
 
 
-def start(args) -> str:
+def start(args: argparse.Namespace) -> str:
     project = clean(args.project) or Path.cwd().name
     base = run_id(args.run or f"{project}-{args.kind}-{datetime.now().strftime('%Y%m%d-%H%M%S')}")
     number = 1
@@ -191,7 +192,7 @@ def start(args) -> str:
         number += 1
 
 
-def change(args) -> None:
+def change(args: argparse.Namespace) -> None:
     path = path_of(args.run)
     if not path.is_file():
         raise LookupError(f'no run file {path}; start the run first')
@@ -247,7 +248,7 @@ def change(args) -> None:
             print(f'no run folder {folder}')
 
 
-def show(args) -> list[str]:
+def show(args: argparse.Namespace) -> list[str]:
     """The run's timeline, oldest first, and a hint when a running run has not changed for IDLE_HOURS."""
     data = load(path_of(args.run))
     lines = [' · '.join(part for part in (data['run'], data['kind'], data.get('status', ''), data.get('project', ''),
@@ -271,19 +272,19 @@ def show(args) -> list[str]:
     return lines
 
 
-def folder(args) -> str:
+def folder(args: argparse.Namespace) -> str:
     path = private_dirs(folder_of(args.run))
     return str(path)
 
 
-def parse_time(value) -> float | None:
+def parse_time(value: object) -> float | None:
     try:
         return datetime.fromisoformat(str(value)).timestamp()
     except (TypeError, ValueError):
         return None
 
 
-def last_change(paths) -> float:
+def last_change(paths: Iterable[Path]) -> float:
     """The newest modification time of the given files and of everything inside the given folders."""
     newest = 0.0
     for path in paths:
@@ -297,7 +298,7 @@ def last_change(paths) -> float:
 
 
 @contextlib.contextmanager
-def try_lock(run: str):
+def try_lock(run: str) -> Iterator[bool]:
     """The run's lock without waiting: yields False when another call holds it (the run is being written)."""
     with open(fleet_runs() / f'.{run}.lock', 'a') as handle:
         try:
@@ -352,7 +353,7 @@ def sweep(days: int, stale_days: int) -> list[str]:
     return removed
 
 
-def save_artifact(args) -> Path:
+def save_artifact(args: argparse.Namespace) -> Path:
     """Copy a plan, queue or brief file into the durable run folder and return its destination path."""
     dest_dir = Path(folder(args))
     safe_name = Path(args.name).name
@@ -406,7 +407,7 @@ def parser() -> argparse.ArgumentParser:
     return top
 
 
-def main(argv=None) -> int:
+def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     try:
         if args.command == 'start':

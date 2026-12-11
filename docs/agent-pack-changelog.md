@@ -4,6 +4,10 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+### Changed
+
+- `scripts/run_progress.py` joins `local_ci.TYPED`, so mypy checks it too (backlog #20, 11 modules): annotations for the eleven functions that lacked them (`args: argparse.Namespace`, the two lock context managers as `Iterator`, `main`'s `argv`); behaviour unchanged.
+
 ## [2.3.0] - 2026-12-11
 
 ### Upgrade
