@@ -47,6 +47,7 @@ import tempfile
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from urllib.parse import quote
 
 import agent_runners as ar
 from cross_check_common import (  # noqa: F401 - re-exported for `import cross_check as cc`
@@ -334,6 +335,15 @@ def pair_list(value):
 REVIEW_END = 'End of review.'
 
 
+def relative_paths(answer, worktree):
+    """answer with its paths into worktree, which is removed after the review, made relative to the project root
+    (`file://<worktree>/a.py#L1` -> `a.py#L1`, also percent-encoded); a link to the project checkout could show
+    another revision than the reviewed commit, which output's header names."""
+    for prefix in (f'file://{quote(str(worktree))}/', f'file://{worktree}/', f'{quote(str(worktree))}/', f'{worktree}/'):
+        answer = answer.replace(prefix, '')
+    return answer
+
+
 def ended(answer):
     """The answer without the end line templates/cross-check/review.md asks for, or None when it lacks that line (a
     run cut off by a timeout or a broken stream can still exit 0). Markdown emphasis around the line is accepted."""
@@ -349,7 +359,8 @@ def review(repo, config, brief, output, ref=None, with_changes=False, now=None, 
     output; logs go to the folder <output stem>-logs next to it. An agent whose run ends on a trigger of fallback_on
     hands over to the next; no usage limit is waited for. Returns {'agent', 'answered', 'tried', 'usage'}: answered
     False when the chain reached a `subagent:NAME` entry (agent), which the session then runs. With author, the agent
-    that wrote the work, an answer by that same agent is marked not independent in output's header."""
+    that wrote the work, an answer by that same agent is marked not independent in output's header. Paths into the
+    temporary worktree in the answer become relative to the project root, since the worktree is removed."""
     if not brief.strip():
         raise RunError('the brief is empty')
     if with_changes and ref:
@@ -418,7 +429,7 @@ def review(repo, config, brief, output, ref=None, with_changes=False, now=None, 
                                   f"{section.get('effort') or 'default'}, commit {sha}"
                                   f"{', with uncommitted changes' if with_changes else ''}"
                                   f"{f', not independent: the author is also {entry}' if entry == author else ''} -->\n\n"
-                                  + redact(answer.strip()) + '\n').encode(), 0o644)
+                                  + redact(relative_paths(answer.strip(), worktree)) + '\n').encode(), 0o644)
             return {'agent': entry, 'answered': True, 'tried': tried, 'usage': used,
                     'warning': ar.model_mismatch(section['model'], reported)}
         raise RunError(f"no agent of step {config.get('step')} answered: " + ('; '.join(tried) or 'none is named'))

@@ -116,7 +116,7 @@ class NewSessionTests(unittest.TestCase):
         code, out, _ = self.run_main("--dry-run", "--handoff", "2026-12-10-older.md")
         self.assertEqual(code, 0)
         self.assertIn("2026-12-10-older.md", out)
-        self.assertIn("would close tmux session old-session ($7) after 90 s", out)
+        self.assertIn("would close tmux session old-session ($7) after 90 s unless renamed", out)
         self.assertFalse(self.record.exists())
 
     def test_default_handoff_checks_the_same_file_it_launches(self):
@@ -134,6 +134,10 @@ class NewSessionTests(unittest.TestCase):
                 patch.object(new_session.subprocess, "run", return_value=done) as run:
             self.assertEqual(new_session.tmux_session(), ("$3", "agent-pack 2026"))
         self.assertIn("#{session_id} #S", run.call_args.args[0])
+        done.stdout = "$4 work \n"
+        with patch.dict(os.environ, {"TMUX": "/tmp/tmux-1/default,1,0", "TMUX_PANE": "%5"}), \
+                patch.object(new_session.subprocess, "run", return_value=done):
+            self.assertEqual(new_session.tmux_session(), ("$4", "work "))   # a trailing space stays in the name
         with patch.dict(os.environ, {"TMUX": "", "TMUX_PANE": ""}):
             self.assertIsNone(new_session.tmux_session())
 
@@ -144,6 +148,27 @@ class NewSessionTests(unittest.TestCase):
         self.assertEqual(script, "sleep 5; [ \"$(tmux display-message -p -t '$12' '#S' 2>/dev/null)\" = "
                                  "'it'\"'\"'s old' ] && tmux kill-session -t '$12'")
         self.assertTrue(popen.call_args.kwargs["start_new_session"])
+
+    def test_close_script_kills_only_a_session_that_kept_its_name(self):
+        tmux = self.root / "bin/tmux"
+        tmux.parent.mkdir()
+        tmux.write_text("#!/bin/sh\n"
+                        f"log={shlex.quote(str(self.root / 'tmux.log'))}\n"
+                        "echo \"$*\" >> \"$log\"\n"
+                        "[ \"$1\" = display-message ] && printf '%s\\n' \"$NAME\"\n"
+                        "exit 0\n")
+        tmux.chmod(0o755)
+        with patch.object(new_session.subprocess, "Popen") as popen:
+            self.real_close("$12", "it's old ", 0)
+        script = popen.call_args.args[0][2]
+        for name, killed in (("it's old ", True), ("renamed", False), ("it's old", False)):
+            with self.subTest(name=name):
+                (self.root / "tmux.log").unlink(missing_ok=True)
+                env = {**os.environ, "PATH": f"{tmux.parent}:{os.environ['PATH']}", "NAME": name}
+                new_session.subprocess.run(["sh", "-c", script], env=env, check=False, timeout=10)
+                calls = (self.root / "tmux.log").read_text().splitlines()
+                self.assertEqual(calls[0], "display-message -p -t $12 #S")
+                self.assertEqual("kill-session -t $12" in calls, killed, calls)
 
 
 if __name__ == "__main__":
