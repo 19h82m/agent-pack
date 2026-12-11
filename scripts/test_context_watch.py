@@ -45,11 +45,15 @@ class ContextWatchTests(unittest.TestCase):
         self.write(reply(150_000))
         self.assertIsNone(context_watch.context(self.event()))
 
-    def test_default_levels_are_40_and_60(self):
+    def test_default_levels_are_40_and_50(self):
         self.write(reply(165_000))
         self.assertIn("41 %", context_watch.context(self.event()))
-        self.write(reply(245_000))
-        self.assertIn("now", context_watch.context(self.event()))
+        self.write(reply(195_000))
+        self.assertIsNone(context_watch.context(self.event()))   # 48.75 %: still below the second level
+        self.write(reply(201_000))
+        text = context_watch.context(self.event())
+        self.assertIn("50 %", text)
+        self.assertIn("start no new work", text)
 
     def test_a_jump_past_both_levels_asks_for_the_handoff_now(self):
         self.write(reply(250_000))

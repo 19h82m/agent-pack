@@ -205,7 +205,7 @@ below the lowest level again, after a compaction, the levels start over. Hooks i
 are ignored, AGENT_PACK_CONTEXT_WATCH=0 turns it off, and it never blocks (prints {} on any error; a failed invocation.new_session lookup gives the manual text). Codex, OpenCode and
 Antigravity get only the rule in /ap-handoff. Opt-in: with AGENT_PACK_NEW_SESSION set (a command, for example in the env of
 ~/.claude/settings.json) and invocation.new_session of config/agent-pack.json at auto, both texts tell the agent, once
-the task is finished and nothing is in flight, to start the next session itself with python3 -B scripts/new_session.py
+the task is finished (after the second level: the step in progress) and nothing is in flight, to start the next session itself with python3 -B scripts/new_session.py
 --handoff <file> (step 10 of /ap-handoff); at propose, to ask the person first and add --confirmed after their yes; at
 manual (the default) the script refuses. The script refuses
 a handoff whose Work in flight is not None., and work that scripts/session_work.py still finds running: the client's

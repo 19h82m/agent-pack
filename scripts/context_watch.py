@@ -11,7 +11,8 @@ handoff this session already wrote today, and start no new work: finish only the
 what already runs, update the handoff and move to the next session (user decision 2026-12-11).
 With AGENT_PACK_NEW_SESSION set (a command, see scripts/new_session.py) and invocation.new_session of
 config/agent-pack.json (in the hook's cwd) at auto, both texts tell the agent to start the next session
-itself with scripts/new_session.py once the task is finished and nothing is in flight; at propose, to
+itself with scripts/new_session.py once the task (after the second level: the step in progress) is
+finished and nothing is in flight; at propose, to
 ask the person first and run it with --confirmed after their yes; at manual (the default), neither.
 Each level is named once per session; when the context drops below the lowest level again (after
 a compaction), the levels start over. State: a 0600 file in the temp directory.
