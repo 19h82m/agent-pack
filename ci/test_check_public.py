@@ -112,9 +112,16 @@ class CheckPublicTests(unittest.TestCase):
         files = {'docs/acme-notes.md': 'ask Acme\n'}
         code, printed = self.run_main(files, '--hide-words')
         self.assertEqual(code, 1)
-        self.assertFalse([line for line in printed if 'acme' in line.lower().replace('acme-notes', '')], printed)
+        self.assertFalse([line for line in printed if 'acme' in line.lower()], printed)   # the file name too
         self.assertTrue(any('private word #1 of the list' in line for line in printed), printed)
+        self.assertTrue(any(line.startswith('docs/<#1>-notes.md:1:') for line in printed), printed)
         self.assertTrue(any('private word "acme"' in line for line in self.run_main(files)[1]))
+
+
+    def test_hide_words_masks_overlapping_words_from_the_original_text(self):
+        self.assertEqual(cp.hidden('docs/north-ridge-labs.md: north-ridge, ridge-labs', ['north-ridge', 'ridge-labs']),
+                         'docs/<#1,#2>.md: <#1>, <#2>')
+        self.assertEqual(cp.hidden('docs/red-red-red.md', ['red-red']), 'docs/<#1>.md')
 
 
 if __name__ == '__main__':

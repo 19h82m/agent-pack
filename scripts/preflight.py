@@ -153,14 +153,15 @@ def resolved_pr_base(root: Path = ROOT) -> str | None:
 
 def no_runner(row: dict, waits: dict, now: datetime) -> str | None:
     """Why a check named in no_runner_wait_minutes no longer blocks: GitHub cancelled it (it found no runner) or it has
-    not completed that many minutes after it was queued (startedAt); None while it still blocks."""
+    still waits for a runner (queued, not started) that many minutes after it was queued (startedAt); None while it
+    still blocks. A job that started (IN_PROGRESS) found a runner and blocks until it ends."""
     name = row.get('name') or ''
     wait = next((minutes for prefix, minutes in waits.items() if name.startswith(prefix)), None)
     if wait is None:
         return None
     if (row.get('conclusion') or '').upper() == 'CANCELLED':
         return 'cancelled'
-    if (row.get('status') or '').upper() == 'COMPLETED':
+    if (row.get('status') or '').upper() not in ('QUEUED', 'PENDING', 'WAITING', 'REQUESTED'):
         return None
     try:
         queued = datetime.fromisoformat((row.get('startedAt') or '').replace('Z', '+00:00'))
@@ -169,9 +170,11 @@ def no_runner(row: dict, waits: dict, now: datetime) -> str | None:
     return f'not done {wait} min after it was queued' if now - queued >= timedelta(minutes=wait) else None
 
 
-def check_pr(root: Path = ROOT, pr: str | None = None, now: datetime | None = None) -> tuple[int, list[str]]:
-    """Verify a PR's base branch against resolved_pr_base() and confirm every started check is green; a check named in
-    no_runner_wait_minutes of config/ci-checks.json blocks only until no_runner() lets it go."""
+def check_pr(root: Path = ROOT, pr: str | None = None, now: datetime | None = None,
+             base_branch: str | None = None) -> tuple[int, list[str]]:
+    """Verify a PR's base branch against base_branch (an /ap-parallel run's base) or resolved_pr_base() and confirm
+    every started check is green; a check named in no_runner_wait_minutes of config/ci-checks.json blocks only until
+    no_runner() lets it go."""
     ref = [pr] if pr else []
     view = subprocess.run(['gh', 'pr', 'view', *ref, '--json', 'number,baseRefName,headRefName,url,statusCheckRollup,mergeStateStatus'],
                           cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -180,7 +183,7 @@ def check_pr(root: Path = ROOT, pr: str | None = None, now: datetime | None = No
     info = json.loads(view.stdout)
     number = info.get('number', '?')
     actual_base = info.get('baseRefName', '')
-    expected_base = resolved_pr_base(root)
+    expected_base = base_branch or resolved_pr_base(root)
     lines = []
     problems = False
     if expected_base and actual_base != expected_base:
@@ -191,7 +194,7 @@ def check_pr(root: Path = ROOT, pr: str | None = None, now: datetime | None = No
         lines.append(f'BEHIND: {actual_base} has newer commits and requires up-to-date branches — rebase PR #{number} '
                      f'onto origin/{actual_base}, then push')
     rows = info.get('statusCheckRollup') or []
-    not_green, skipped = [], []
+    not_green, skipped, passed = [], [], 0
     waits = load_config(root).get('no_runner_wait_minutes') or {}
     now = now or datetime.now(UTC)
     for row in rows:
@@ -200,9 +203,10 @@ def check_pr(root: Path = ROOT, pr: str | None = None, now: datetime | None = No
         name = row.get('name') or row.get('context') or '?'
         status = (row.get('status') or row.get('state') or '').upper()
         conclusion = (row.get('conclusion') or '').upper()
-        if status == 'COMPLETED' and conclusion in ('SUCCESS', 'SKIPPED', 'NEUTRAL'):
+        if (status == 'COMPLETED' and conclusion in ('SUCCESS', 'NEUTRAL')) or status == 'SUCCESS':
+            passed += 1
             continue
-        if status in ('SUCCESS', 'SKIPPED'):
+        if (status == 'COMPLETED' and conclusion == 'SKIPPED') or status == 'SKIPPED':
             continue
         if why := no_runner(row, waits, now):
             skipped.append(f'{name} ({why})')
@@ -215,6 +219,11 @@ def check_pr(root: Path = ROOT, pr: str | None = None, now: datetime | None = No
         # Right after a push GitHub has registered no check yet; an empty list is not a green one.
         problems = True
         lines.append(f'NO CHECKS YET: PR #{number} has no started check — wait and run --check-pr again')
+    elif not passed and not skipped:
+        # Only checks GitHub skipped prove nothing about this head; one let go for want of a runner is reported below
+        # and does not block (user decision 2026-12-08, kept 2026-12-11).
+        problems = True
+        lines.append(f'NO CHECK PASSED: every check of PR #{number} was skipped — find out why before merging')
     if skipped:
         lines.append('SKIPPED, no runner: ' + ', '.join(skipped) + ' — say so in the PR')
     if not problems:
@@ -376,10 +385,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--review-needed', nargs='?', const='', metavar='PR',
                         help='say whether a PR (or, without one, this branch) needs an external review before merge')
     parser.add_argument('--base', metavar='BRANCH',
-                        help='with --review-needed and no PR: the branch the PR will target (default: pr_base)')
+                        help='with --review-needed and no PR: the branch the PR will target; with --check-pr: the base '
+                             'the PR must have (default: pr_base; an /ap-parallel run\'s base)')
     args = parser.parse_args(argv)
-    if args.base is not None and (args.review_needed != '' or not args.base or args.pr_base):
-        parser.error('--base needs a branch name and --review-needed without a PR number')
+    base_fits = (args.review_needed == '' and args.check_pr is None) or (args.check_pr is not None
+                                                                         and args.review_needed is None)
+    if args.base is not None and (not args.base or args.pr_base or not base_fits):
+        parser.error('--base needs a branch name and either --review-needed without a PR number or --check-pr')
     try:
         root = args.root.resolve()
         if args.pr_base:
@@ -391,7 +403,7 @@ def main(argv: list[str] | None = None) -> int:
             print(review_needed(root, args.review_needed or None, args.base))
             return 0
         if args.check_pr is not None:
-            code, lines = check_pr(root, args.check_pr or None)
+            code, lines = check_pr(root, args.check_pr or None, base_branch=args.base)
             for line in lines:
                 print(line)
             return code

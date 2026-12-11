@@ -119,6 +119,36 @@ class PreflightTests(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertTrue(lines[0].startswith('NO CHECKS YET'), lines)
 
+            # Only skipped checks prove nothing about the head (pack CI skips the push-only jobs on a PR).
+            def fake_skipped(argv, **kwargs):
+                return subprocess.CompletedProcess(argv, 0, json.dumps({
+                    'number': 42, 'baseRefName': 'staging', 'headRefName': 'feat/x', 'url': 'u',
+                    'statusCheckRollup': [{'name': 'checks-macos', 'status': 'COMPLETED', 'conclusion': 'SKIPPED'},
+                                          {'context': 'legacy', 'state': 'SKIPPED'}]}))
+
+            with patch.object(preflight.subprocess, 'run', side_effect=fake_skipped):
+                code, lines = preflight.check_pr(root, '42')
+            self.assertEqual(code, 1)
+            self.assertTrue(lines[0].startswith('NO CHECK PASSED'), lines)
+
+            # An /ap-parallel run's PR targets the run's base, not pr_base: --base names it (#175).
+            with patch.object(preflight.subprocess, 'run', side_effect=fake_run):
+                self.assertIn("WRONG BASE: PR #42 targets 'main', expected 'staging'",
+                              preflight.check_pr(root, '42')[1][0])
+            with patch.object(preflight.subprocess, 'run', side_effect=fake_green):   # the PR targets staging
+                code, lines = preflight.check_pr(root, '42', base_branch='release')
+                self.assertEqual(code, 1)
+                self.assertIn("expected 'release'", lines[0])
+            (root / 'config/ci-checks.json').write_text(json.dumps({'pr_base': 'main', 'checks': []}))
+            with patch.object(preflight.subprocess, 'run', side_effect=fake_green):   # pr_base main, run base staging
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(preflight.main(['--root', str(root), '--check-pr', '42', '--base', 'staging']), 0)
+                    self.assertEqual(preflight.main(['--root', str(root), '--check-pr', '42']), 1)
+                self.assertIn('OK: PR #42 base=staging', out.getvalue())
+                self.assertIn("WRONG BASE: PR #42 targets 'staging', expected 'main'", out.getvalue())
+            (root / 'config/ci-checks.json').write_text(json.dumps({'pr_base': 'staging', 'checks': []}))
+
             # Green checks but a base with newer commits under "require up-to-date branches": not mergeable.
             with patch.object(preflight.subprocess, 'run', side_effect=fake_behind):
                 code, lines = preflight.check_pr(root, '42')
@@ -157,6 +187,12 @@ class PreflightTests(unittest.TestCase):
             # A started macOS job that failed is a real failure; other checks keep the old rule.
             self.assertEqual(verdict(('COMPLETED', 'FAILURE', '2026-12-08T17:16:00Z'))[0], 1)
             self.assertEqual(verdict(queued_long, other=('QUEUED', ''))[0], 1)
+            # A started job found a runner: it blocks until it ends, however long it runs.
+            self.assertEqual(verdict(('IN_PROGRESS', '', '2026-12-08T17:16:00Z'))[0], 1)
+            # Only a check let go for want of a runner: it does not block, NO CHECK PASSED is for GitHub skips only.
+            code, lines = verdict(('COMPLETED', 'CANCELLED', '2026-12-08T17:00:00Z'), other=('COMPLETED', 'SKIPPED'))
+            self.assertEqual(code, 0, lines)
+            self.assertFalse([line for line in lines if 'NO CHECK PASSED' in line], lines)
             # Without the key nothing changes: a queued macOS job blocks.
             (root / 'config/ci-checks.json').write_text(json.dumps({'pr_base': 'main', 'checks': []}))
             self.assertEqual(verdict(queued_long)[0], 1)
@@ -268,7 +304,10 @@ class PreflightTests(unittest.TestCase):
             with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
                 code = preflight.main(['--root', str(root), '--review-needed', '--base', 'release'])
                 for wrong in (['--review-needed', '7', '--base', 'release'], ['--review-needed', '7', '--base', ''],
-                              ['--review-needed', '--base', ''], ['--pr-base', '--base', 'release']):
+                              ['--review-needed', '--base', ''], ['--pr-base', '--base', 'release'],
+                              ['--base', 'release'], ['--check-pr', '7', '--base', ''],
+                              ['--review-needed', '--check-pr', '7', '--base', 'release'],
+                              ['--review-needed', '7', '--check-pr', '7', '--base', 'release']):
                     with self.assertRaises(SystemExit):  # --base: a branch, with --review-needed without a PR only
                         preflight.main(['--root', str(root), *wrong])
             self.assertEqual(code, 0)
