@@ -8,7 +8,7 @@ The brief below says what to review (the commit range, the task, its acceptance 
 
 Write in {{LANGUAGE}}. Keep technical terms, identifiers, file names, commands and IDs as they are, untranslated. Inspect callers and related tests, not only the diff: report half-finished migrations, broken preserved behaviour and unupdated callers. Keep the reading in proportion to the change, since every step costs the whole context again: after what AGENTS.md requires you to read, start from the change itself (its diff once, or its changed files where you cannot run git), then open other files only to trace what a changed line calls or what calls it, its tests, a doc of the changed behaviour or a rule that covers a changed path; read each file once and stop when every changed hunk is checked. When the brief names no format, rank each finding blocking, fix before deploy or low, with its evidence (file:line), and end with the findings that need a decision of the person and what you could not check. In any format, mark each finding confirmed (traced in the code or run) or plausible (inferred); rank a problem the change did not introduce or make worse low and mark it pre-existing with the rank it would have on its own; and report where the change breaks a project rule (AGENTS.md, CLAUDE.md, .agents/rules/) that covers the changed files.
 
-End your answer with the line `End of review.` alone, after everything else: an answer without it counts as cut off.
+End your answer with the line `Findings: N blocking, N fix before deploy, N low` (the number of your findings of each rank, pre-existing ones included), then the line `End of review.` alone, after everything else: an answer without it counts as cut off.
 
 <brief>
 {{TASK}}

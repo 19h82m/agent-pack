@@ -91,9 +91,14 @@ class RecordTests(unittest.TestCase):
             target = projects / f"agent-{agent}.jsonl"
             target.write_text("")
             (tasks / f"{agent}.output").symlink_to(target)
-        for shell in ("bheld", "bdone"):
+        for shell in ("bheld", "bdone", "bown"):
             (tasks / f"{shell}.output").write_text("")
-        with patch.object(work, "open_files", return_value={str(tasks / "bheld.output")}) as held:
+        # The foreground command running the script: its shell (ancestor 7) writes stdout to bown.output, and a
+        # sibling in the same pipe (`new_session.py ... | tail`) holds that file too.
+        (self.root / "7/fd").mkdir(parents=True)
+        (self.root / "7/fd/1").symlink_to(tasks / "bown.output")
+        with patch.object(work, "open_files", return_value={str(tasks / "bheld.output"),
+                                                            str(tasks / "bown.output")}) as held:
             found = work.claude_work(env, {7})
         held.assert_called_once_with({7})
         self.assertEqual(found, ["Claude Code background agent aagain", "Claude Code background agent ablob",

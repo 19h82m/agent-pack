@@ -7,10 +7,13 @@ import argparse
 import contextlib
 import fnmatch
 import json
+import math
 import os
 import signal
 import subprocess
 import sys
+import time
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -172,14 +175,25 @@ def no_runner(row: dict, waits: dict, now: datetime) -> str | None:
 
 def check_pr(root: Path = ROOT, pr: str | None = None, now: datetime | None = None,
              base_branch: str | None = None) -> tuple[int, list[str]]:
-    """Verify a PR's base branch against base_branch (an /ap-parallel run's base) or resolved_pr_base() and confirm
+    code, lines, _ = pr_state(root, pr, now, base_branch)
+    return code, lines
+
+
+def pr_state(root: Path = ROOT, pr: str | None = None, now: datetime | None = None,
+             base_branch: str | None = None, timeout: float = 60) -> tuple[int, list[str], bool]:
+    """check_pr's result and whether waiting can change it (no check yet, or every one not green still running).
+    Verify a PR's base branch against base_branch (an /ap-parallel run's base) or resolved_pr_base() and confirm
     every started check is green; a check named in no_runner_wait_minutes of config/ci-checks.json blocks only until
     no_runner() lets it go."""
     ref = [pr] if pr else []
-    view = subprocess.run(['gh', 'pr', 'view', *ref, '--json', 'number,baseRefName,headRefName,url,statusCheckRollup,mergeStateStatus'],
-                          cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        view = subprocess.run(['gh', 'pr', 'view', *ref, '--json',
+                               'number,baseRefName,headRefName,url,statusCheckRollup,mergeStateStatus'],
+                              cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return 1, [f'pr-guard: gh pr view did not answer within {timeout:g} s'], False
     if view.returncode != 0:
-        return 1, [f'pr-guard: gh pr view failed: {view.stdout.strip()}']
+        return 1, [f'pr-guard: gh pr view failed: {view.stdout.strip()}'], False
     info = json.loads(view.stdout)
     number = info.get('number', '?')
     actual_base = info.get('baseRefName', '')
@@ -194,7 +208,7 @@ def check_pr(root: Path = ROOT, pr: str | None = None, now: datetime | None = No
         lines.append(f'BEHIND: {actual_base} has newer commits and requires up-to-date branches — rebase PR #{number} '
                      f'onto origin/{actual_base}, then push')
     rows = info.get('statusCheckRollup') or []
-    not_green, skipped, passed = [], [], 0
+    not_green, skipped, passed, running = [], [], 0, 0
     waits = load_config(root).get('no_runner_wait_minutes') or {}
     now = now or datetime.now(UTC)
     for row in rows:
@@ -212,6 +226,7 @@ def check_pr(root: Path = ROOT, pr: str | None = None, now: datetime | None = No
             skipped.append(f'{name} ({why})')
             continue
         not_green.append(f'{name} ({conclusion or status or "PENDING"})')
+        running += status not in ('COMPLETED', 'FAILURE', 'ERROR')
     if not_green:
         problems = True
         lines.append('CHECKS NOT GREEN: ' + ', '.join(not_green) + ' — do not merge')
@@ -228,7 +243,27 @@ def check_pr(root: Path = ROOT, pr: str | None = None, now: datetime | None = No
         lines.append('SKIPPED, no runner: ' + ', '.join(skipped) + ' — say so in the PR')
     if not problems:
         lines.append(f'OK: PR #{number} base={actual_base} checks=green')
-    return (1 if problems else 0), lines
+    settled = (expected_base and actual_base != expected_base) or info.get('mergeStateStatus') == 'BEHIND'
+    waiting = not settled and (not rows or (bool(not_green) and running == len(not_green)))
+    return (1 if problems else 0), lines, waiting
+
+
+def wait_pr(root: Path, pr: str | None, base_branch: str | None, minutes: float, interval: float = 20,
+            sleep: Callable[[float], object] = time.sleep,
+            clock: Callable[[], float] = time.monotonic) -> tuple[int, list[str]]:
+    """check_pr again every interval seconds while waiting can change its result (no check registered yet right after
+    a push, or checks still running), for at most minutes: each gh call gets only the time left (at least 1 s); a
+    wrong base, BEHIND, a failed check or a gh error ends it at once."""
+    deadline = clock() + minutes * 60
+    while True:
+        code, lines, waiting = pr_state(root, pr, base_branch=base_branch,
+                                        timeout=max(1.0, min(60.0, deadline - clock())))
+        if not waiting:
+            return code, lines
+        remaining = deadline - clock()
+        if remaining < 1:
+            return 1, [*lines, f'TIMEOUT: checks still not done after {minutes:g} min — run --check-pr again later']
+        sleep(min(interval, remaining))
 
 
 def git(root: Path, *args: str) -> subprocess.CompletedProcess:
@@ -380,6 +415,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--pr-base', action='store_true', help='print the resolved PR base branch and exit')
     parser.add_argument('--check-pr', nargs='?', const='', metavar='PR',
                         help='check PR baseRefName and gh pr checks (current branch PR when omitted)')
+    parser.add_argument('--wait', nargs='?', type=float, const=30.0, metavar='MINUTES',
+                        help='with --check-pr: wait until the checks are registered and done, at most MINUTES '
+                             '(default 30); exit 1 on the deadline')
     parser.add_argument('--conflicts', action='store_true',
                         help='trial-merge HEAD with origin/<pr_base> and every other open PR into that base; exit 1 on a base conflict')
     parser.add_argument('--review-needed', nargs='?', const='', metavar='PR',
@@ -392,6 +430,8 @@ def main(argv: list[str] | None = None) -> int:
                                                                          and args.review_needed is None)
     if args.base is not None and (not args.base or args.pr_base or not base_fits):
         parser.error('--base needs a branch name and either --review-needed without a PR number or --check-pr')
+    if args.wait is not None and (args.check_pr is None or not math.isfinite(args.wait) or args.wait <= 0):
+        parser.error('--wait needs --check-pr and a positive number of minutes')
     try:
         root = args.root.resolve()
         if args.pr_base:
@@ -403,7 +443,8 @@ def main(argv: list[str] | None = None) -> int:
             print(review_needed(root, args.review_needed or None, args.base))
             return 0
         if args.check_pr is not None:
-            code, lines = check_pr(root, args.check_pr or None, base_branch=args.base)
+            code, lines = (wait_pr(root, args.check_pr or None, args.base, args.wait) if args.wait is not None
+                           else check_pr(root, args.check_pr or None, base_branch=args.base))
             for line in lines:
                 print(line)
             return code

@@ -156,6 +156,58 @@ class PreflightTests(unittest.TestCase):
             self.assertTrue(lines[0].startswith('BEHIND: staging has newer commits'), lines)
 
 
+    def test_wait_polls_until_the_checks_are_done_and_stops_at_its_deadline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'config').mkdir()
+            (root / 'config/ci-checks.json').write_text(json.dumps({'pr_base': 'main', 'checks': []}))
+            states = [[], [{'name': 'checks', 'status': 'IN_PROGRESS', 'conclusion': ''}],
+                      [{'name': 'checks', 'status': 'COMPLETED', 'conclusion': 'SUCCESS'}]]
+
+            def view(rows, base='main'):
+                def run(argv, **kwargs):
+                    return subprocess.CompletedProcess(argv, 0, json.dumps({
+                        'number': 7, 'baseRefName': base, 'headRefName': 'x', 'url': 'u', 'statusCheckRollup': rows}))
+                return run
+
+            # Registered late, then running, then green: three views, two waits.
+            slept = []
+            with patch.object(preflight.subprocess, 'run', side_effect=lambda argv, **kw: view(states.pop(0))(argv)):
+                code, lines = preflight.wait_pr(root, '7', None, 30, sleep=slept.append, clock=lambda: 0)
+            self.assertEqual((code, lines[-1], slept), (0, 'OK: PR #7 base=main checks=green', [20, 20]))
+            # A failed check, a wrong base or BEHIND ends the wait at once.
+            for rows, base in (([{'name': 'checks', 'status': 'COMPLETED', 'conclusion': 'FAILURE'},
+                                 {'name': 'lint', 'status': 'QUEUED', 'conclusion': ''}], 'main'), ([], 'dev')):
+                slept = []
+                with patch.object(preflight.subprocess, 'run', side_effect=view(rows, base)):
+                    code, _ = preflight.wait_pr(root, '7', None, 30, sleep=slept.append, clock=lambda: 0)
+                self.assertEqual((code, slept), (1, []))
+            # Still running at the deadline: exit 1 with TIMEOUT.
+            now, timeouts = [0.0], []
+            queued = view([{'name': 'c', 'status': 'QUEUED'}])
+
+            def timed(argv, **kwargs):
+                timeouts.append(kwargs['timeout'])
+                return queued(argv)
+            with patch.object(preflight.subprocess, 'run', side_effect=timed):
+                code, lines = preflight.wait_pr(root, '7', None, 1, sleep=lambda s: now.__setitem__(0, now[0] + s),
+                                                clock=lambda: now[0])
+            # Each gh call gets only the time left: 60, 40, 20 s, then at least 1 s at the deadline.
+            self.assertEqual(timeouts, [60, 40, 20, 1])
+            self.assertEqual(code, 1)
+            self.assertTrue(lines[-1].startswith('TIMEOUT: checks still not done after 1 min'), lines)
+            self.assertEqual(now[0], 60)
+            # gh pr view failing ends the wait at once with its error.
+            with patch.object(preflight.subprocess, 'run',
+                              side_effect=lambda argv, **kw: subprocess.CompletedProcess(argv, 1, 'no PR')):
+                self.assertEqual(preflight.wait_pr(root, '7', None, 30, sleep=self.fail, clock=lambda: 0),
+                                 (1, ['pr-guard: gh pr view failed: no PR']))
+            with self.assertRaises(SystemExit):
+                preflight.main(['--wait', '5'])   # --wait needs --check-pr
+            for minutes in ('nan', 'inf', '0'):
+                with self.assertRaises(SystemExit):
+                    preflight.main(['--check-pr', '7', '--wait', minutes])
+
     def test_a_check_without_a_runner_stops_blocking_after_its_wait(self):
         """GitHub often finds no macOS runner: the job queues and is cancelled after 15 min, while a started one takes
         about 1.5 min. A check named in no_runner_wait_minutes blocks at most that long (user decision 2026-12-08)."""

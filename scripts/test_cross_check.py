@@ -136,6 +136,8 @@ if step == 'secret':
     text += 'Found GITHUB_TOKEN=ghp_' + 'a' * 36 + ' in the env file.\n'
 if counts:
     text += '```cross-check-status\n' + json.dumps(dict(zip(('open', 'new', 'decisions'), counts))) + '\n```\n'
+if step == 'findings':
+    text += '**Findings: 1 blocking, 0 fix before deploy, 2 low**\n'
 if 'End of review.' in stdin and step != 'unfinished':
     text += '\nEnd of review.\n'  # a review that ran to its end
 if name == 'agy':
@@ -1990,7 +1992,7 @@ class ReviewTests(CrossCheckTestCase):
         text = self.output.read_text()
         self.assertIn('# agy answer', text)
         self.assertNotIn('End of review.', text)
-        self.assertIn('End your answer with the line `End of review.`', self.calls('codex')[0]['stdin'])
+        self.assertIn('then the line `End of review.` alone', self.calls('codex')[0]['stdin'])
 
     def test_it_falls_back_along_the_chain_and_ends_in_the_subagent(self):
         self.agents()
@@ -2012,6 +2014,39 @@ class ReviewTests(CrossCheckTestCase):
         self.assertIn('skipped opencode free model opencode/b-free: opencode exited 1', out)
         self.assertIn('run the subagent ap-reviewer', out)
         self.assertFalse(self.output.exists())
+
+    def test_it_prints_the_pr_comment_line_with_the_answer_s_counts(self):
+        self.agents()
+        self.behave(codex=['findings'])
+        code, out = self.main('--author', 'codex')
+        self.assertEqual(code, 0, out)
+        self.assertRegex(out, r'pr-comment: Review: codex, not independent, [0-9a-f]{40}, 1 blocking, 0 fix before '
+                              r'deploy, 2 low\n')
+        self.assertIn('Findings: N blocking, N fix before deploy, N low', self.calls('codex')[0]['stdin'])
+        self.behave()
+        code, out = self.main()
+        self.assertIn('Review: codex, ', out)
+        self.assertIn('counts unknown (no Findings line in the answer)', out)
+        with patch.object(cc, 'git', return_value='b' * 40) as git:
+            start = cc.review_start(Path('.'), 'abc', base='main')
+        git.assert_called_once_with(Path('.'), 'merge-base', 'origin/main', 'abc')
+        line = cc.comment_line({'agent': 'codex', 'sha': 'a' * 40, 'counts': (0, 1, 3)}, start)
+        self.assertEqual(line, f"Review: codex, origin/main {'b' * 40}..{'a' * 40}, 0 blocking, 1 fix before deploy, 3 low")
+        # A fixup's review starts after the reviewed head; uncommitted changes are named.
+        with patch.object(cc, 'git', return_value='c' * 40):
+            start = cc.review_start(Path('.'), since='HEAD~1')
+        self.assertIn(f"{'c' * 40}..{'a' * 40} with uncommitted changes,",
+                      cc.comment_line({'agent': 'codex', 'sha': 'a' * 40, 'counts': None}, start, with_changes=True))
+        with self.assertRaises(cc.RunError):
+            cc.review_start(Path('.'), base='main', since='HEAD~1')
+        # A missing base fails before any agent runs.
+        before = len(self.calls('codex'))
+        code, out = self.main('--base', 'no-such-branch')
+        self.assertEqual(code, 1, out)
+        self.assertEqual(len(self.calls('codex')), before)
+        # Only a last Findings line counts, not counts quoted in the body.
+        self.assertIsNone(cc.findings_counts('Example: Findings: 0 blocking, 0 fix before deploy, 0 low.\nDone.'))
+        self.assertEqual(cc.findings_counts('x\n`Findings: 2 blocking, 0 fix before deploy, 1 low`\n'), (2, 0, 1))
 
     def test_a_review_by_the_author_s_own_agent_is_marked_not_independent(self):
         self.agents()
