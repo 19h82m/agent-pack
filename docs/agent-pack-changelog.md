@@ -6,6 +6,7 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ### Changed
 
+- The pack's CI (`pack-ci.yml`) runs each job once per change (user decision 2026-12-11): a pull request runs the Linux jobs (changelog, `checks` on 3.11 and 3.14, fleet-board-tsx), the push to main after the merge runs only `checks-macos`, and `workflow_dispatch` runs all but the changelog. Before, the merge re-ran the Linux jobs on main and every pull request waited for macOS, which often had no runner. The pack's `config/ci-checks.json` sets `no_runner_wait_minutes` to `{}`, since no pull request check waits for a macOS runner now. Why: 79 of 300 runs since 2026-12-08 were push-to-main repeats; projects are not affected (the workflow is not a pack file).
 - `scripts/run_progress.py` joins `local_ci.TYPED`, so mypy checks it too (backlog #20, 11 modules): annotations for the eleven functions that lacked them (`args: argparse.Namespace`, the two lock context managers as `Iterator`, `main`'s `argv`); behaviour unchanged.
 
 ## [2.3.0] - 2026-12-11

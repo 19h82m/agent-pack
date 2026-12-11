@@ -3,7 +3,5 @@
   "workflow": null,
   "checks": [],
   "review_before_merge": "code",
-  "no_runner_wait_minutes": {
-    "checks-macos": 10
-  }
+  "no_runner_wait_minutes": {}
 }
