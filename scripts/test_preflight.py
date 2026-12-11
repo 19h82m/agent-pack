@@ -203,7 +203,18 @@ class PreflightTests(unittest.TestCase):
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
                 code = preflight.main(['--root', str(root), '--review-needed', *([pr] if pr else [])])
-            return code, buf.getvalue().strip()
+            out = buf.getvalue().strip()
+            if pr is None and code == 0:
+                # Without a PR the line names this checkout's merge base and HEAD, the range a review brief names.
+                head = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=root, capture_output=True, text=True).stdout.strip()
+                base = subprocess.run(['git', 'merge-base', 'HEAD', 'origin/main'], cwd=root, capture_output=True,
+                                      text=True).stdout.strip()
+                at = f', merge base {base} head {head}'
+                if at in out:
+                    out = out.replace(at, '')
+                elif not out.startswith('review: off'):
+                    self.fail(f'{at!r} not in {out!r}')
+            return code, out
 
         with tempfile.TemporaryDirectory() as tmp:
             origin, root, admin = Path(tmp) / 'origin.git', Path(tmp) / 'work', Path(tmp) / 'admin'
@@ -221,7 +232,11 @@ class PreflightTests(unittest.TestCase):
                                                'config/ci-checks.json on origin/main)'))
             self.assertEqual(needed(root, 'off'), (0, 'review: off (review_before_merge is off on origin/main)'))
             self.assertEqual(needed(root, 'code'), (0, 'review: skipped, documentation only (2 files)'))
-            self.assertEqual(needed(root, 'all'), (0, 'review: needed (2 files changed against origin/main)'))
+            # Without a PR number the base is fetched first: a setting pushed since this clone last fetched counts.
+            git(admin, 'pull', '-q', '--rebase', 'origin', 'main')
+            commit(admin, 'config/ci-checks.json', json.dumps({'review_before_merge': 'all'}))
+            git(admin, 'push', '-q', 'origin', 'main')
+            self.assertEqual(needed(root), (0, 'review: needed (2 files changed against origin/main)'))
             needed(root, 'code')
             commit(root, 'AGENTS.md')
             # A branch that turns its own review off does not skip it.
@@ -247,6 +262,18 @@ class PreflightTests(unittest.TestCase):
             git(root, 'push', '-q', 'origin', 'release')
             commit(root, 'scripts/new.py')
             pr_head = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=root, capture_output=True, text=True).stdout.strip()
+            # Before the push, --base names the branch the PR will target (an /ap-parallel run's base), whose setting
+            # counts: origin/main's setting is malformed now, release's is code.
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+                code = preflight.main(['--root', str(root), '--review-needed', '--base', 'release'])
+                for wrong in (['--review-needed', '7', '--base', 'release'], ['--review-needed', '7', '--base', ''],
+                              ['--review-needed', '--base', ''], ['--pr-base', '--base', 'release']):
+                    with self.assertRaises(SystemExit):  # --base: a branch, with --review-needed without a PR only
+                        preflight.main(['--root', str(root), *wrong])
+            self.assertEqual(code, 0)
+            self.assertTrue(buf.getvalue().startswith('review: needed (1 files changed against origin/release, merge base '),
+                            buf.getvalue())
             git(root, 'checkout', '-q', '-b', 'local-docs', 'origin/release')
             commit(root, 'docs/more.md')
             real_run = subprocess.run

@@ -299,15 +299,21 @@ def is_documentation(rel: str) -> bool:
     return matches_paths(list(DOC_PATHS), [rel])
 
 
-def review_needed(root: Path = ROOT, pr: str | None = None) -> str:
+def review_needed(root: Path = ROOT, pr: str | None = None, base_branch: str | None = None) -> str:
     """Whether a branch needs an external review before its pull request merges, by review_before_merge of the
     project's own config/ci-checks.json as the base branch has it (off, code or all; not set is off). Read from the
     base, so a branch cannot turn off its own review, and the pack template's value does not turn it on in a project
     that never chose it. code skips a branch that changes documentation only. With pr, the pull request's own base
-    and head (gh pr view) are compared, not this checkout's HEAD and pr_base."""
+    and head (gh pr view) are compared, not this checkout's HEAD and pr_base; without one (the review before the
+    push) HEAD against origin/<base_branch or pr_base>, fetched first; base_branch is the branch the PR will target
+    when it is not pr_base (an /ap-parallel run's base). Both print the merge base and head a review brief names."""
     head = 'HEAD'
     if pr is None:
-        base = f'origin/{resolved_pr_base(root) or "main"}'
+        name = base_branch or resolved_pr_base(root) or 'main'
+        base = f'origin/{name}'
+        if git(root, 'fetch', '-q', 'origin', f'+refs/heads/{name}:refs/remotes/origin/{name}').returncode != 0:
+            raise ValueError(f'git fetch origin {name} failed')
+        head = git(root, 'rev-parse', 'HEAD').stdout.strip()
     else:
         viewed = subprocess.run(['gh', 'pr', 'view', pr, '--json', 'baseRefName,headRefOid'], cwd=root,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -348,7 +354,8 @@ def review_needed(root: Path = ROOT, pr: str | None = None) -> str:
     changed = [rel for rel in found.stdout.split('\0') if rel]
     code_files = [rel for rel in changed if not is_documentation(rel)]
     merge_base = git(root, 'merge-base', base, head).stdout.strip()
-    at = '' if pr is None else f', PR #{pr} merge base {merge_base} head {head}'
+    pr_name = '' if pr is None else f' PR #{pr}'
+    at = f',{pr_name} merge base {merge_base} head {head}'
     if setting == 'code' and not code_files:
         return f'review: skipped, documentation only ({len(changed)} files{at})'
     line = f'review: needed ({len(changed)} files changed against {base}{at}'
@@ -368,7 +375,11 @@ def main(argv: list[str] | None = None) -> int:
                         help='trial-merge HEAD with origin/<pr_base> and every other open PR into that base; exit 1 on a base conflict')
     parser.add_argument('--review-needed', nargs='?', const='', metavar='PR',
                         help='say whether a PR (or, without one, this branch) needs an external review before merge')
+    parser.add_argument('--base', metavar='BRANCH',
+                        help='with --review-needed and no PR: the branch the PR will target (default: pr_base)')
     args = parser.parse_args(argv)
+    if args.base is not None and (args.review_needed != '' or not args.base or args.pr_base):
+        parser.error('--base needs a branch name and --review-needed without a PR number')
     try:
         root = args.root.resolve()
         if args.pr_base:
@@ -377,7 +388,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(base)
             return 0
         if args.review_needed is not None:
-            print(review_needed(root, args.review_needed or None))
+            print(review_needed(root, args.review_needed or None, args.base))
             return 0
         if args.check_pr is not None:
             code, lines = check_pr(root, args.check_pr or None)

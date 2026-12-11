@@ -3,7 +3,7 @@
 Status: approved
 Created: 2026-12-10
 Updated: 2026-12-11
-Source: User decisions 2026-12-10 (review on commit as variant B; review only the fixup; mixed coverage); #138, #139, #141, #145, #146 (`preflight.py --review-needed`, step 7a of the ap-docs-sync-before-push skill)
+Source: User decisions 2026-12-10 (review on commit as variant B; review only the fixup; mixed coverage) and 2026-12-11 (review before the push); #138, #139, #141, #145, #146 (`preflight.py --review-needed`, step 7a of the ap-docs-sync-before-push skill)
 Paths: `scripts/preflight.py`, `.agents/skills/ap-docs-sync-before-push/SKILL.md`
 
 ## Validation
@@ -12,14 +12,15 @@ Paths: `scripts/preflight.py`, `.agents/skills/ap-docs-sync-before-push/SKILL.md
 - 2026-12-10: User decision on mixed review coverage, recorded in #145 (step 7a and the changelog).
 - 2026-12-10: Checked against #146: step 7a carries a review over only on the reviewed base branch, which the PR comment records; the decisions below still hold (user yes to fixing the retarget gap).
 - 2026-12-11: Checked #166 (f0bb77a) against this note (user asked for the re-check 2026-12-11): scripts/preflight.py only gains a type annotation on the load_config defaults; `--review-needed` and the decisions still hold.
+- 2026-12-11: User decision (session analysis of CI runs: 35 of 114 PR pushes in agent-pack and 33 of 121 in a project with self-hosted runners since 2026-12-07/08 were repeats, mostly review fixups): review before the push; recorded in step 7a and the changelog; the user approved this note change.
 
 ## What exists
 
-`preflight.py --review-needed <N>` decides by `review_before_merge` in `config/ci-checks.json` (`code`, `all`, `off`); step 7a of the ap-docs-sync-before-push skill runs `cross_check.py review` on the PR's range and blocks the merge on blocking or fix-before-deploy findings. Details live in the skill and in docs/cross-check.md.
+`preflight.py --review-needed <N>` decides by `review_before_merge` in `config/ci-checks.json` (`code`, `all`, `off`); step 7a of the ap-docs-sync-before-push skill runs `cross_check.py review` on the branch's range before the push (`--review-needed` without a number: HEAD against `origin/<pr_base>`) and blocks the push, or the merge, on blocking or fix-before-deploy findings. Details live in the skill and in docs/cross-check.md.
 
 ## Decisions (why)
 
-- Review at the PR, from the session (variant B), not a commit hook, review queue or worker: the 2026-12-08 outside brief's commit-triggered review would need an orchestration runtime, which [Orchestration boundaries](orchestration-boundaries.md) rejects. A setting: `code` (every PR that changes more than documentation, instruction files such as AGENTS.md included) for the pack and new projects, `all` also for documentation-only PRs; existing projects off until they set it.
+- Review from the session (variant B), before the push since 2026-12-11 (user decision: fixups pushed after the PR's CI ran made CI run two or three times per PR; the merge still checks that the PR's head is the reviewed one), not a commit hook, review queue or worker: the 2026-12-08 outside brief's commit-triggered review would need an orchestration runtime, which [Orchestration boundaries](orchestration-boundaries.md) rejects. A setting: `code` (every PR that changes more than documentation, instruction files such as AGENTS.md included) for the pack and new projects, `all` also for documentation-only PRs; existing projects off until they set it.
 - The setting is read from the PR's base branch, so a branch cannot turn off its own review.
 - A review that is not independent (the author's own agent, or the `ap-reviewer` subagent) counts, marked so in the PR comment.
 - Blocking and fix-before-deploy findings block the merge; low findings are listed in the PR comment.
