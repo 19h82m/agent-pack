@@ -8,6 +8,8 @@ the context first reaches a level of AGENT_PACK_HANDOFF_AT (percent, default "40
 gets added context. At the lowest level: if the task is finished, update the handoff and suggest /clear or a
 new session from its Resume text; mid-task, go on. At a higher level: run /ap-handoff now, updating the
 handoff this session already wrote today.
+With AGENT_PACK_NEW_SESSION set (a command, see scripts/new_session.py), both texts tell the agent to
+start the next session itself with scripts/new_session.py once the task is finished and nothing is in flight.
 Each level is named once per session; when the context drops below the lowest level again (after
 a compaction), the levels start over. State: a 0600 file in the temp directory.
 
@@ -124,13 +126,25 @@ def context(event):
         return None
     write_state(state, fired | set(reached))
     size_note = f"Context is at about {percent:.0f} % ({tokens:,} of {size:,} tokens). "
+    relaunch = bool(os.environ.get("AGENT_PACK_NEW_SESSION", "").strip())
     if max(reached) == marks[0]:
+        if relaunch:
+            return (size_note + "If the current task is finished (e.g. its PR merged) and nothing is in flight (no "
+                    "running subagents or background shell tasks, no wait on CI or a merge), update the session's "
+                    "handoff (/ap-handoff) and start the next session from it: python3 -B scripts/new_session.py "
+                    "--handoff <file> (AGENT_PACK_NEW_SESSION is set; it closes this session). Mid-task, go on; at "
+                    "the next such point update the handoff first, then start the next session.")
         return (size_note + "If the current task is finished (e.g. its PR merged), update the session's handoff "
                 "(/ap-handoff) and suggest the person run /clear or start a new session from its Resume text; "
                 "mid-task, go on.")
-    return (size_note + "Per /ap-handoff, write or update the session's handoff now: update the file this session "
+    text = (size_note + "Per /ap-handoff, write or update the session's handoff now: update the file this session "
             "already wrote today in docs/agent-memory/sessions/, never another session's. Say so in one line, "
             "then go on with the task.")
+    if relaunch:
+        text += (" Once the task is finished and nothing is in flight, update that handoff again (Work in flight "
+                 "None., current Resume text), then start the next session with python3 -B "
+                 "scripts/new_session.py --handoff <file>.")
+    return text
 
 
 def main():
