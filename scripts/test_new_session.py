@@ -53,7 +53,7 @@ class NewSessionTests(unittest.TestCase):
         self.addCleanup(os.chdir, cwd)
         self.real_close = new_session.schedule_close
         self.close = patch.object(new_session, "schedule_close").start()
-        self.tmux = patch.object(new_session, "tmux_session", return_value="old-session").start()
+        self.tmux = patch.object(new_session, "tmux_session", return_value=("$7", "old-session")).start()
         self.addCleanup(patch.stopall)
 
     def handoff(self, flight="None.", name="2026-12-11-topic.md"):
@@ -91,7 +91,7 @@ class NewSessionTests(unittest.TestCase):
         self.assertEqual(seen["argv"][1], 'Project /tmp/x. Read "this" file.\nSecond line with $HOME.')
         self.assertEqual(Path(seen["cwd"]).resolve(), self.root.resolve())
         self.assertIn("started new-session", out)
-        self.close.assert_called_once_with("old-session", 30)
+        self.close.assert_called_once_with("$7", 30)
 
     def test_keep_old_and_outside_tmux_leave_the_session(self):
         self.handoff()
@@ -116,14 +116,32 @@ class NewSessionTests(unittest.TestCase):
         code, out, _ = self.run_main("--dry-run", "--handoff", "2026-12-10-older.md")
         self.assertEqual(code, 0)
         self.assertIn("2026-12-10-older.md", out)
-        self.assertIn("would close tmux session old-session after 90 s", out)
+        self.assertIn("would close tmux session old-session ($7) after 90 s", out)
         self.assertFalse(self.record.exists())
 
-    def test_close_command_quotes_the_session_name(self):
+    def test_default_handoff_checks_the_same_file_it_launches(self):
+        self.handoff("- CI of #162 still running")
+        (self.root / "2026-12-11-topic.md").write_text(HANDOFF.format(flight="None."), encoding="utf-8")
+        code, _, err = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("work in flight", err)
+        self.assertFalse(self.record.exists())
+
+    def test_tmux_session_reads_id_and_name(self):
+        patch.stopall()
+        done = new_session.subprocess.CompletedProcess([], 0, stdout="$3 agent-pack 2026\n")
+        with patch.dict(os.environ, {"TMUX": "/tmp/tmux-1/default,1,0", "TMUX_PANE": "%5"}), \
+                patch.object(new_session.subprocess, "run", return_value=done) as run:
+            self.assertEqual(new_session.tmux_session(), ("$3", "agent-pack 2026"))
+        self.assertIn("#{session_id} #S", run.call_args.args[0])
+        with patch.dict(os.environ, {"TMUX": "", "TMUX_PANE": ""}):
+            self.assertIsNone(new_session.tmux_session())
+
+    def test_close_command_targets_the_session_id(self):
         with patch.object(new_session.subprocess, "Popen") as popen:
-            self.real_close("a b'c", 5)
+            self.real_close("$12", 5)
         script = popen.call_args.args[0][2]
-        self.assertEqual(script, "sleep 5; tmux kill-session -t '=a b'\"'\"'c'")
+        self.assertEqual(script, "sleep 5; tmux kill-session -t '$12'")
         self.assertTrue(popen.call_args.kwargs["start_new_session"])
 
 

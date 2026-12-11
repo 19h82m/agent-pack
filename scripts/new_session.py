@@ -6,10 +6,13 @@ current folder with the handoff's Resume text as its last argument, without a sh
 AGENT_PACK_NEW_SESSION="ap-launch --" for a launcher that passes the arguments after `--` to
 `claude`. Unset, the script stops with exit 2 and nothing happens.
 
-It refuses a handoff whose "Work in flight" is not "None.": background agents and shell tasks
-would end with the old session. After the command exits 0, and when this session runs in tmux
+The command must exit 0 only once the new session has started (ap-launch exits 1 when claude
+stops at once): exit 0 is the only signal this script trusts. It refuses a handoff whose "Work in
+flight" is not "None.": background agents and shell tasks would end with the old session. After
+the command exits 0, and when this session runs in tmux
 (TMUX and TMUX_PANE set), a detached process kills this tmux session after --close-after seconds
-(default 90), so the agent can still report the new session; --keep-old leaves it running.
+(default 90; by tmux session id, not name), so the agent can still report the new session;
+--keep-old leaves it running.
 
 Usage:
   python3 -B scripts/new_session.py [--handoff FILE] [--close-after SECONDS] [--keep-old] [--dry-run]
@@ -33,31 +36,31 @@ CLOSE_AFTER = 90
 LAUNCH_TIMEOUT = 180
 
 
-def in_flight(root: Path, name: str) -> str | None:
+def in_flight(path: Path) -> str | None:
     """The handoff's Work in flight text when it is not None., else None."""
-    path = Path(name) if Path(name).is_file() else root / MEMORY / "sessions" / name
     match = re.search(r"^## Work in flight[ \t]*\n(.*?)(?=^## |\Z)", path.read_text(encoding="utf-8"), re.M | re.S)
     body = match.group(1).strip() if match else ""
     return None if body in ("None.", "None") else (body or "missing section")
 
 
-def tmux_session() -> str | None:
-    """The name of the tmux session this process runs in, or None outside tmux."""
+def tmux_session() -> tuple[str, str] | None:
+    """The id ($N, unique while the tmux server runs) and name of the tmux session this process runs in, or None."""
     pane = os.environ.get("TMUX_PANE")
     if not (os.environ.get("TMUX") and pane):
         return None
     try:
-        done = subprocess.run(["tmux", "display-message", "-p", "-t", pane, "#S"], capture_output=True, text=True,
-                              timeout=10)
+        done = subprocess.run(["tmux", "display-message", "-p", "-t", pane, "#{session_id} #S"], capture_output=True,
+                              text=True, timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    name = done.stdout.strip()
-    return name if done.returncode == 0 and name else None
+    ident, _, name = done.stdout.strip().partition(" ")
+    return (ident, name) if done.returncode == 0 and ident.startswith("$") else None
 
 
-def schedule_close(name: str, delay: int) -> None:
-    """Kill tmux session `name` after `delay` seconds from a process that outlives this one."""
-    script = f"sleep {int(delay)}; tmux kill-session -t {shlex.quote('=' + name)}"
+def schedule_close(ident: str, delay: int) -> None:
+    """Kill the tmux session with id `ident` ($N) after `delay` seconds from a process that outlives this one; by id,
+    not name, so a session that takes the old name meanwhile (a launcher's naming) is never the one killed."""
+    script = f"sleep {int(delay)}; tmux kill-session -t {shlex.quote(ident)}"
     subprocess.Popen(["sh", "-c", script], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, start_new_session=True)
 
@@ -77,11 +80,17 @@ def main(argv: list[str] | None = None) -> int:
         print(f"new_session: {ENV} is not set; nothing started", file=sys.stderr)
         return 2
     root = Path.cwd()
-    text, detail = resume_text(root, args.handoff)
+    folder = root / MEMORY / "sessions"
+    if args.handoff:
+        path = Path(args.handoff) if Path(args.handoff).is_file() else folder / args.handoff
+        text, detail = resume_text(root, str(path))
+    else:
+        text, detail = resume_text(root)
+        path = folder / detail
     if text is None:
         print(f"new_session: {detail}", file=sys.stderr)
         return 1
-    busy = in_flight(root, args.handoff or detail)
+    busy = in_flight(path)  # the same file the Resume text came from
     if busy is not None:
         print(f"new_session: {detail} has work in flight, so this session stays: {busy.splitlines()[0]}",
               file=sys.stderr)
@@ -89,7 +98,8 @@ def main(argv: list[str] | None = None) -> int:
     old = None if args.keep_old else tmux_session()
     if args.dry_run:
         print(shlex.join([*command, "<Resume text of " + detail + ">"]))
-        print(f"would close tmux session {old} after {args.close_after} s" if old else "would keep this session")
+        print(f"would close tmux session {old[1]} ({old[0]}) after {args.close_after} s" if old
+              else "would keep this session")
         return 0
     try:
         done = subprocess.run([*command, redact(text)], cwd=root, capture_output=True, text=True,
@@ -103,8 +113,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"new_session: {command[0]} exited {done.returncode}; this session stays", file=sys.stderr)
         return 1
     if old:
-        schedule_close(old, args.close_after)
-        print(f"new_session: started from {detail}; tmux session {old} closes in {args.close_after} s")
+        schedule_close(old[0], args.close_after)
+        print(f"new_session: started from {detail}; tmux session {old[1]} closes in {args.close_after} s")
     else:
         print(f"new_session: started from {detail}; this session stays open (close it yourself)")
     return 0

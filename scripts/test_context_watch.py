@@ -69,6 +69,7 @@ class ContextWatchTests(unittest.TestCase):
         self.write(reply(245_000))
         text = context_watch.context(self.event())
         self.assertIn("write or update the session's handoff now", text)
+        self.assertIn("update that handoff again", text)
         self.assertIn("scripts/new_session.py --handoff", text)
 
     def test_each_level_is_named_once(self):

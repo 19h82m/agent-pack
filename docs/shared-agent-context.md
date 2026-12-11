@@ -204,8 +204,9 @@ Antigravity get only the rule in /ap-handoff. Opt-in: with AGENT_PACK_NEW_SESSIO
 ~/.claude/settings.json), both texts tell the agent, once the task is finished and nothing is in flight, to start the
 next session itself with python3 -B scripts/new_session.py --handoff <file> (step 10 of /ap-handoff). The script refuses
 a handoff whose Work in flight is not None., runs the command in the current folder with the handoff's Resume text as
-its last argument (no shell; for a personal launcher such as ap-launch -- that starts claude --remote-control in tmux)
-and, after exit 0 inside tmux (TMUX, TMUX_PANE), kills this tmux session from a detached process after --close-after
+its last argument (no shell; for a personal launcher such as ap-launch -- that starts claude --remote-control in tmux;
+the command must exit 0 only once the new session started, the one signal the script trusts) and, after exit 0 inside
+tmux (TMUX, TMUX_PANE), kills this tmux session by its session id, not its name, from a detached process after --close-after
 seconds (default 90; --keep-old keeps it, --dry-run prints the command). Outside tmux the old session stays open. Claude PreToolUse for Agent and Task runs scripts/agent_model_guard.py:
 it denies, with a one-line reason, a general-purpose subagent (no subagent_type) without an explicit model, and a typed
 agent asked for a stronger model than the model: line of its .claude/agents/<name>.md (haiku < sonnet < opus; fable
