@@ -203,7 +203,18 @@ class PreflightTests(unittest.TestCase):
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
                 code = preflight.main(['--root', str(root), '--review-needed', *([pr] if pr else [])])
-            return code, buf.getvalue().strip()
+            out = buf.getvalue().strip()
+            if pr is None and code == 0:
+                # Without a PR the line names this checkout's merge base and HEAD, the range a review brief names.
+                head = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=root, capture_output=True, text=True).stdout.strip()
+                base = subprocess.run(['git', 'merge-base', 'HEAD', 'origin/main'], cwd=root, capture_output=True,
+                                      text=True).stdout.strip()
+                at = f', merge base {base} head {head}'
+                if at in out:
+                    out = out.replace(at, '')
+                elif not out.startswith('review: off'):
+                    self.fail(f'{at!r} not in {out!r}')
+            return code, out
 
         with tempfile.TemporaryDirectory() as tmp:
             origin, root, admin = Path(tmp) / 'origin.git', Path(tmp) / 'work', Path(tmp) / 'admin'
