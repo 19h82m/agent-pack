@@ -28,6 +28,8 @@ Every note requires these fields immediately below its title:
 
 When adding a Checked entry to Validation, drop the older Checked entries that only record that the note still holds. Keep the newest one, every user decision and every fact the repository does not show; a dropped entry stays in Git history.
 
+A re-check that leaves every claim and decision of the note as recorded (after a Paths warning, for example) needs no user approval: the agent records it as a Checked entry, naming the commits it checked, and sets Updated (user decision 2026-12-11). A change to a recorded claim, decision or status is shown to the user before it is written.
+
 New agent inferences start as `candidate`. A checked fact or an explicit user decision may be recorded directly as `approved` with its evidence. Materially changed claims need fresh validation; return an approved note to `candidate` until checked. Do not silently promote a candidate or resolve conflicting claims by timestamp. Record both sources and the unresolved question; verify against current evidence or ask the user when a decision is needed.
 
 The index repeats Status and Updated so agents can select relevant current notes without opening every file. It must match the note. Existing notes without metadata are unverified and fail the checker: add the fields before the next passing CI/commit check, preserve known dates, and use the migration date when the original creation date is unknown (state that in Validation). Never invent provenance or approval.
