@@ -2027,9 +2027,26 @@ class ReviewTests(CrossCheckTestCase):
         code, out = self.main()
         self.assertIn('Review: codex, ', out)
         self.assertIn('counts unknown (no Findings line in the answer)', out)
-        with patch.object(cc, 'git', return_value='b' * 40):
-            line = cc.comment_line(Path('.'), {'agent': 'codex', 'sha': 'a' * 40, 'counts': (0, 1, 3)}, 'main')
+        with patch.object(cc, 'git', return_value='b' * 40) as git:
+            start = cc.review_start(Path('.'), 'abc', base='main')
+        git.assert_called_once_with(Path('.'), 'merge-base', 'origin/main', 'abc')
+        line = cc.comment_line({'agent': 'codex', 'sha': 'a' * 40, 'counts': (0, 1, 3)}, start)
         self.assertEqual(line, f"Review: codex, origin/main {'b' * 40}..{'a' * 40}, 0 blocking, 1 fix before deploy, 3 low")
+        # A fixup's review starts after the reviewed head; uncommitted changes are named.
+        with patch.object(cc, 'git', return_value='c' * 40):
+            start = cc.review_start(Path('.'), since='HEAD~1')
+        self.assertIn(f"{'c' * 40}..{'a' * 40} with uncommitted changes,",
+                      cc.comment_line({'agent': 'codex', 'sha': 'a' * 40, 'counts': None}, start, with_changes=True))
+        with self.assertRaises(cc.RunError):
+            cc.review_start(Path('.'), base='main', since='HEAD~1')
+        # A missing base fails before any agent runs.
+        before = len(self.calls('codex'))
+        code, out = self.main('--base', 'no-such-branch')
+        self.assertEqual(code, 1, out)
+        self.assertEqual(len(self.calls('codex')), before)
+        # Only a last Findings line counts, not counts quoted in the body.
+        self.assertIsNone(cc.findings_counts('Example: Findings: 0 blocking, 0 fix before deploy, 0 low.\nDone.'))
+        self.assertEqual(cc.findings_counts('x\n`Findings: 2 blocking, 0 fix before deploy, 1 low`\n'), (2, 0, 1))
 
     def test_a_review_by_the_author_s_own_agent_is_marked_not_independent(self):
         self.agents()

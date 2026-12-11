@@ -7,6 +7,7 @@ import argparse
 import contextlib
 import fnmatch
 import json
+import math
 import os
 import signal
 import subprocess
@@ -185,8 +186,12 @@ def pr_state(root: Path = ROOT, pr: str | None = None, now: datetime | None = No
     every started check is green; a check named in no_runner_wait_minutes of config/ci-checks.json blocks only until
     no_runner() lets it go."""
     ref = [pr] if pr else []
-    view = subprocess.run(['gh', 'pr', 'view', *ref, '--json', 'number,baseRefName,headRefName,url,statusCheckRollup,mergeStateStatus'],
-                          cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        view = subprocess.run(['gh', 'pr', 'view', *ref, '--json',
+                               'number,baseRefName,headRefName,url,statusCheckRollup,mergeStateStatus'],
+                              cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        return 1, ['pr-guard: gh pr view did not answer within 60 s'], False
     if view.returncode != 0:
         return 1, [f'pr-guard: gh pr view failed: {view.stdout.strip()}'], False
     info = json.loads(view.stdout)
@@ -247,15 +252,17 @@ def wait_pr(root: Path, pr: str | None, base_branch: str | None, minutes: float,
             sleep: Callable[[float], object] = time.sleep,
             clock: Callable[[], float] = time.monotonic) -> tuple[int, list[str]]:
     """check_pr again every interval seconds while waiting can change its result (no check registered yet right after
-    a push, or checks still running), for at most minutes; a wrong base, BEHIND or a failed check ends it at once."""
+    a push, or checks still running), for at most minutes (plus one gh call of at most 60 s); a wrong base, BEHIND,
+    a failed check or a gh error ends it at once."""
     deadline = clock() + minutes * 60
     while True:
         code, lines, waiting = pr_state(root, pr, base_branch=base_branch)
         if not waiting:
             return code, lines
-        if clock() + interval > deadline:
+        remaining = deadline - clock()
+        if remaining <= 0:
             return 1, [*lines, f'TIMEOUT: checks still not done after {minutes:g} min — run --check-pr again later']
-        sleep(interval)
+        sleep(min(interval, remaining))
 
 
 def git(root: Path, *args: str) -> subprocess.CompletedProcess:
@@ -422,7 +429,7 @@ def main(argv: list[str] | None = None) -> int:
                                                                          and args.review_needed is None)
     if args.base is not None and (not args.base or args.pr_base or not base_fits):
         parser.error('--base needs a branch name and either --review-needed without a PR number or --check-pr')
-    if args.wait is not None and (args.check_pr is None or args.wait <= 0):
+    if args.wait is not None and (args.check_pr is None or not math.isfinite(args.wait) or args.wait <= 0):
         parser.error('--wait needs --check-pr and a positive number of minutes')
     try:
         root = args.root.resolve()

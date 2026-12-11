@@ -197,6 +197,9 @@ class PreflightTests(unittest.TestCase):
                                  (1, ['pr-guard: gh pr view failed: no PR']))
             with self.assertRaises(SystemExit):
                 preflight.main(['--wait', '5'])   # --wait needs --check-pr
+            for minutes in ('nan', 'inf', '0'):
+                with self.assertRaises(SystemExit):
+                    preflight.main(['--check-pr', '7', '--wait', minutes])
 
     def test_a_check_without_a_runner_stops_blocking_after_its_wait(self):
         """GitHub often finds no macOS runner: the job queues and is cancelled after 15 min, while a started one takes

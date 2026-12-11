@@ -358,19 +358,31 @@ FINDINGS = re.compile(r'findings:\s*(\d+)\s+blocking,\s*(\d+)\s+fix before deplo
 
 
 def findings_counts(answer):
-    """The counts (blocking, fix before deploy, low) of the last `Findings:` line templates/cross-check/review.md
-    asks for, or None when the answer has none."""
-    for line in reversed(answer.splitlines()):
-        if found := FINDINGS.search(line.strip().strip('*_`')):
-            return tuple(int(n) for n in found.groups())
+    """The counts (blocking, fix before deploy, low) of the `Findings:` line templates/cross-check/review.md asks
+    for as the answer's last line, or None when that line is not last (counts quoted in the body do not count)."""
+    lines = answer.strip().splitlines()
+    found = FINDINGS.fullmatch(lines[-1].strip().strip('*_`').strip()) if lines else None
+    return tuple(int(n) for n in found.groups()) if found else None
+
+
+def review_start(repo, ref=None, base=None, since=None):
+    """Where the reviewed range of the PR comment line starts: `origin/<base> <merge base>` with base, the commit of
+    since (a fixup's reviewed head) with since, else None (the head alone). Resolved before the review runs, so a
+    missing ref fails before an agent is paid for."""
+    if base and since:
+        raise RunError('--base and --since name the same thing; give one')
+    if since:
+        return git(repo, 'rev-parse', '--verify', f'{since}^{{commit}}')
+    if base:
+        return f'origin/{base} {git(repo, "merge-base", f"origin/{base}", ref or "HEAD")}'
     return None
 
 
-def comment_line(repo, found, base=None, author=None):
+def comment_line(found, start=None, author=None, with_changes=False):
     """The PR comment line of step 7a of the ap-docs-sync-before-push skill for an answered review: `Review: <agent>,
-    origin/<base> <merge base>..<head>, N blocking, N fix before deploy, N low` (without base only the head)."""
-    head = found['sha']
-    span = f'origin/{base} {git(repo, "merge-base", f"origin/{base}", head)}..{head}' if base else head
+    <start>..<head>, N blocking, N fix before deploy, N low` (review_start; without one only the head)."""
+    head = found['sha'] + (' with uncommitted changes' if with_changes else '')
+    span = f'{start}..{head}' if start else head
     counts = found.get('counts')
     ranks = (f'{counts[0]} blocking, {counts[1]} fix before deploy, {counts[2]} low' if counts
              else 'counts unknown (no Findings line in the answer)')
@@ -514,6 +526,8 @@ def main(argv=None):
     one.add_argument('--with-changes', action='store_true')
     one.add_argument('--base', metavar='BRANCH',
                      help='the PR\'s base branch: the printed PR comment line names origin/BRANCH and the merge base')
+    one.add_argument('--since', metavar='REF',
+                     help='a fixup\'s review: the reviewed head it starts after, for the printed PR comment line')
     one.add_argument('--author', choices=AGENTS,
                      help='the agent that wrote the work (/ap-parallel: claude); a review by it is marked not '
                           'independent')
@@ -535,6 +549,7 @@ def main(argv=None):
         if args.command == 'review':
             config = load_config(repo, args.second, args.fallback, args.step, review=True)
             brief = Path(args.task_file).read_text() if args.task_file else sys.stdin.read()
+            review_from = review_start(repo, args.ref, args.base, args.since)
             found = review(repo, config, brief, args.output, args.ref, args.with_changes, author=args.author)
             print('\n'.join(f'skipped {line}' for line in found['tried']))
             if not found['answered']:
@@ -553,7 +568,7 @@ def main(argv=None):
             if found['agent'] == args.author:
                 print(f"review: not independent: {NAMES[args.author]} reviewed work written by {NAMES[args.author]}; "
                       'say so with its findings')
-            print('pr-comment: ' + comment_line(repo, found, args.base, args.author))
+            print('pr-comment: ' + comment_line(found, review_from, args.author, args.with_changes))
             return 0
         if args.command == 'check' and args.review:
             config = load_config(repo, args.second, args.fallback, args.step, review=True, pair=args.pair)
