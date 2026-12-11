@@ -9,7 +9,7 @@ import json
 import os
 import subprocess
 import sys
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -242,7 +242,7 @@ def dependency_met(task: dict, dep: dict) -> bool:
         dep.get('status') in SAME_LINE_STATES and bool(task.get('line')) and dep.get('line') == task['line'])
 
 
-def _blockers(data: dict, task: dict, limit: int, taken_lines: Iterable[str] | None = None,
+def _blockers(data: dict, task: dict, limit: int, taken_lines: Collection[str] | None = None,
               taken_writes: Iterable[str] | None = None) -> list[str]:
     """Why a queued or fixup task cannot run now; empty when it can."""
     tasks = data.get('tasks', [])
