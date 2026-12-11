@@ -21,7 +21,7 @@ class ContextWatchTests(unittest.TestCase):
         env = patch.dict(os.environ, {"AGENT_PACK_CONTEXT_WINDOW": "400000"})
         env.start()
         self.addCleanup(env.stop)
-        for key in ("AGENT_PACK_HANDOFF_AT", "AGENT_PACK_CONTEXT_WATCH"):
+        for key in ("AGENT_PACK_HANDOFF_AT", "AGENT_PACK_CONTEXT_WATCH", "AGENT_PACK_NEW_SESSION"):
             os.environ.pop(key, None)
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -56,6 +56,20 @@ class ContextWatchTests(unittest.TestCase):
         text = context_watch.context(self.event())
         self.assertIn("write or update the session's handoff now", text)
         self.assertNotIn("/clear", text)
+
+    def test_a_new_session_command_names_new_session_py_at_both_levels(self):
+        self.write(reply(165_000))
+        self.assertNotIn("new_session.py", context_watch.context(self.event()))
+        os.environ["AGENT_PACK_NEW_SESSION"] = "ap-launch --"
+        self.session += "-relaunch"
+        text = context_watch.context(self.event())
+        self.assertIn("scripts/new_session.py --handoff", text)
+        self.assertIn("nothing is in flight", text)
+        self.assertNotIn("/clear", text)
+        self.write(reply(245_000))
+        text = context_watch.context(self.event())
+        self.assertIn("write or update the session's handoff now", text)
+        self.assertIn("scripts/new_session.py --handoff", text)
 
     def test_each_level_is_named_once(self):
         self.write(reply(205_000))

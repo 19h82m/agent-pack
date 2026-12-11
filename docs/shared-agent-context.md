@@ -200,7 +200,13 @@ counts input, cache read, cache creation and output tokens; Claude Code's synthe
 none and are skipped. Each level is named once per session (a 0600 file in the temp directory); when the context falls
 below the lowest level again, after a compaction, the levels start over. Hooks inside subagents (agent_id in the input)
 are ignored, AGENT_PACK_CONTEXT_WATCH=0 turns it off, and it never blocks (prints {} on any error). Codex, OpenCode and
-Antigravity get only the rule in /ap-handoff. Claude PreToolUse for Agent and Task runs scripts/agent_model_guard.py:
+Antigravity get only the rule in /ap-handoff. Opt-in: with AGENT_PACK_NEW_SESSION set (a command, for example in the env of
+~/.claude/settings.json), both texts tell the agent, once the task is finished and nothing is in flight, to start the
+next session itself with python3 -B scripts/new_session.py --handoff <file> (step 10 of /ap-handoff). The script refuses
+a handoff whose Work in flight is not None., runs the command in the current folder with the handoff's Resume text as
+its last argument (no shell; for a personal launcher such as ap-launch -- that starts claude --remote-control in tmux)
+and, after exit 0 inside tmux (TMUX, TMUX_PANE), kills this tmux session from a detached process after --close-after
+seconds (default 90; --keep-old keeps it, --dry-run prints the command). Outside tmux the old session stays open. Claude PreToolUse for Agent and Task runs scripts/agent_model_guard.py:
 it denies, with a one-line reason, a general-purpose subagent (no subagent_type) without an explicit model, and a typed
 agent asked for a stronger model than the model: line of its .claude/agents/<name>.md (haiku < sonnet < opus; fable
 and unknown values count as strongest). Forks, a weaker or equal model and agents without such a file or line pass;
