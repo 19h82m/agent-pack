@@ -36,6 +36,12 @@ class LocalCiTests(unittest.TestCase):
         # GitHub runs the public check with the deny list of the PRIVATE_WORDS secret, never printing a word.
         self.assertIn('secrets.PRIVATE_WORDS', ci)
         self.assertIn('ci/check_public.py --hide-words', ci)
+        # The push to main skips the Linux checks job, so its own Linux job repeats the deny-list scan (a fork's pull
+        # request runs it without the secret, and checks-macos may get no runner).
+        scan = jobs[0].split('\n  public-check:')[1]
+        self.assertIn("if: github.event_name == 'push'", scan)
+        self.assertIn('secrets.PRIVATE_WORDS', scan)
+        self.assertIn('ci/check_public.py --hide-words', scan)
 
     def test_a_python_stops_at_its_first_failing_step(self):
         calls = []
