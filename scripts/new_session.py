@@ -42,15 +42,18 @@ MODES = ("manual", "propose", "auto")  # sync_agents.NEW_SESSION_MODES checks th
 
 
 def session_mode(root: Path) -> str:
-    """invocation.new_session of root's config/agent-pack.json: manual (also when missing or unreadable), propose or
-    auto."""
+    """invocation.new_session of root's config/agent-pack.json: manual (also when missing, unreadable or rejected by
+    sync_agents.auto_commands), propose or auto."""
+    from sync_agents import auto_commands  # the same check as the sync, which rejects such a config
     try:
         config = json.loads((root / "config/agent-pack.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        invocation = config.get("invocation", {})
+        if not isinstance(invocation, dict):
+            return "manual"
+        auto_commands(config, {path.stem for path in (root / "config/commands").glob("*.md")})
+    except (OSError, ValueError, AttributeError):
         return "manual"
-    invocation = config.get("invocation") if isinstance(config, dict) else None
-    mode = invocation.get("new_session", "manual") if isinstance(invocation, dict) else "manual"
-    return mode if mode in MODES else "manual"
+    return invocation.get("new_session", "manual")
 
 
 def in_flight(path: Path) -> str | None:

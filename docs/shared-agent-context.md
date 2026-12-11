@@ -30,7 +30,8 @@ synchronize private chats or session histories, credentials, account settings or
   .agents/skills/NAME/ with disable-model-invocation: true and a Codex agents/openai.yaml that disables implicit
   invocation, so Claude and Antigravity run it as /NAME and Codex as $NAME, never on their own. OpenCode runs commands
   as /NAME and skills only as @skill-id, so opencode.json gets a native command NAME and a permission rule that denies
-  the duplicate skill. $ARGUMENTS means the user's task input; Codex reads it as an instruction, not shell substitution.
+  the duplicate skill. A command named in invocation.auto_commands of config/agent-pack.json gets neither the flag,
+  the Codex block nor the deny rule, so a model may start it on its own. $ARGUMENTS means the user's task input; Codex reads it as an instruction, not shell substitution.
   A command must not share a name with an existing skill. Shell expansion, client-specific agent/model fields and file
   directives are not portable. A long command keeps the text of one mode or case in config/commands/NAME/*.md and names
   it by that path (the agent reads it only when it applies, as /ap-parallel does with ap-parallel/queue.md); sync reads
@@ -201,8 +202,10 @@ none and are skipped. Each level is named once per session (a 0600 file in the t
 below the lowest level again, after a compaction, the levels start over. Hooks inside subagents (agent_id in the input)
 are ignored, AGENT_PACK_CONTEXT_WATCH=0 turns it off, and it never blocks (prints {} on any error). Codex, OpenCode and
 Antigravity get only the rule in /ap-handoff. Opt-in: with AGENT_PACK_NEW_SESSION set (a command, for example in the env of
-~/.claude/settings.json), both texts tell the agent, once the task is finished and nothing is in flight, to start the
-next session itself with python3 -B scripts/new_session.py --handoff <file> (step 10 of /ap-handoff). The script refuses
+~/.claude/settings.json) and invocation.new_session of config/agent-pack.json at auto, both texts tell the agent, once
+the task is finished and nothing is in flight, to start the next session itself with python3 -B scripts/new_session.py
+--handoff <file> (step 10 of /ap-handoff); at propose, to ask the person first and add --confirmed after their yes; at
+manual (the default) the script refuses. The script refuses
 a handoff whose Work in flight is not None., runs the command in the current folder with the handoff's Resume text as
 its last argument (no shell; for a personal launcher such as ap-launch -- that starts claude --remote-control in tmux;
 the command must exit 0 only once the new session started, the one signal the script trusts) and, after exit 0 inside

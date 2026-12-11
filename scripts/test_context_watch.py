@@ -78,10 +78,19 @@ class ContextWatchTests(unittest.TestCase):
         self.write(reply(245_000))
         self.assertIn("--confirmed", context_watch.context(self.event(cwd=str(self.dir))))
 
+    def test_a_failing_mode_lookup_still_gives_the_reminder(self):
+        os.environ["AGENT_PACK_NEW_SESSION"] = "ap-launch --"
+        self.mode("auto")
+        self.write(reply(165_000))
+        with patch("new_session.session_mode", side_effect=ImportError("boom")):
+            text = context_watch.context(self.event(cwd=str(self.dir)))
+        self.assertIn("/clear", text)
+        self.assertNotIn("new_session.py", text)
+
     def test_auto_names_new_session_py_at_both_levels(self):
         self.mode("auto")
         self.write(reply(165_000))
-        self.assertNotIn("new_session.py", context_watch.context(self.event(cwd=str(self.dir))))
+        self.assertNotIn("new_session.py", context_watch.context(self.event(cwd=str(self.dir))))   # no launcher
         os.environ["AGENT_PACK_NEW_SESSION"] = "ap-launch --"
         self.session += "-relaunch"
         text = context_watch.context(self.event(cwd=str(self.dir)))

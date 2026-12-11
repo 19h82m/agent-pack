@@ -110,8 +110,12 @@ def relaunch_mode(event):
     invocation.new_session not manual), else None."""
     if not os.environ.get("AGENT_PACK_NEW_SESSION", "").strip():
         return None
-    from new_session import session_mode  # only here: the hook runs after every tool
-    mode = session_mode(Path(event.get("cwd") or os.getcwd()))
+    try:  # the levels are already marked as fired: a failure here gives the manual text, never no reminder
+        sys.dont_write_bytecode = True
+        from new_session import session_mode  # only here: the hook runs after every tool
+        mode = session_mode(Path(event.get("cwd") or os.getcwd()))
+    except Exception:
+        return None
     return None if mode == "manual" else mode
 
 

@@ -92,7 +92,9 @@ class NewSessionTests(unittest.TestCase):
         self.assertIn("closes in 90 s", out)
 
     def test_session_mode_falls_back_to_manual(self):
-        for text in ("not json", "[]", '{"invocation": []}', '{"invocation": {"new_session": "always"}}'):
+        for text in ("not json", "[]", '{"invocation": []}', '{"invocation": {"new_session": "always"}}',
+                     '{"invocation": {"new_session": "auto", "other": 1}}',
+                     '{"invocation": {"new_session": "auto", "auto_commands": ["missing"]}}'):
             (self.root / "config/agent-pack.json").write_text(text)
             self.assertEqual(new_session.session_mode(self.root), "manual", text)
         (self.root / "config/agent-pack.json").unlink()
