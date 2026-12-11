@@ -23,7 +23,7 @@ DEFAULT_TIMEOUT = 900
 
 def load_config(root: Path = ROOT) -> dict:
     """Load config/ci-checks.json with defaults from templates/ci-checks.json."""
-    defaults = {'pr_base': None, 'workflow': None, 'checks': []}
+    defaults: dict = {'pr_base': None, 'workflow': None, 'checks': []}
     for rel in (TEMPLATE_REL, CONFIG_REL):
         path = root / rel
         if path.is_file():

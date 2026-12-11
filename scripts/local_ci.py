@@ -29,7 +29,8 @@ TYPESCRIPT = 'typescript@5.8.3'
 MYPY = 'mypy@2.4.1'
 MYPY_ARGS = ('--python-version', '3.11', '--follow-imports=silent', '--check-untyped-defs', '--disallow-untyped-defs')
 TYPED = ('scripts/bootstrap_claude_memory.py', 'scripts/check_memory.py', 'scripts/clients.py',
-         'scripts/cross_check_config.py', 'scripts/new_session.py', 'scripts/sessions.py')
+         'scripts/cross_check_config.py', 'scripts/new_session.py', 'scripts/preflight.py', 'scripts/sessions.py',
+         'scripts/worktrees.py')
 # pytest with pytest-xdist runs the unittest suites in parallel (-n auto: about 55 s to 11 s for scripts/); uv adds
 # them to each Python's run, so the pack and the projects stay standard library only. pack-ci.yml repeats these pins.
 PYTEST = ('pytest==9.2.0', 'pytest-xdist==3.8.0')
