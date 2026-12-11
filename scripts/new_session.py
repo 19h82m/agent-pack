@@ -11,7 +11,7 @@ stops at once): exit 0 is the only signal this script trusts. It refuses a hando
 flight" is not "None.": background agents and shell tasks would end with the old session. After
 the command exits 0, and when this session runs in tmux
 (TMUX and TMUX_PANE set), a detached process kills this tmux session after --close-after seconds
-(default 90; by tmux session id, not name), so the agent can still report the new session;
+(default 90; by tmux session id, and only while that session keeps its name), so the agent can still report the new session;
 --keep-old leaves it running.
 
 Usage:
@@ -57,10 +57,13 @@ def tmux_session() -> tuple[str, str] | None:
     return (ident, name) if done.returncode == 0 and ident.startswith("$") else None
 
 
-def schedule_close(ident: str, delay: int) -> None:
-    """Kill the tmux session with id `ident` ($N) after `delay` seconds from a process that outlives this one; by id,
-    not name, so a session that takes the old name meanwhile (a launcher's naming) is never the one killed."""
-    script = f"sleep {int(delay)}; tmux kill-session -t {shlex.quote(ident)}"
+def schedule_close(ident: str, name: str, delay: int) -> None:
+    """Kill the tmux session with id `ident` ($N) after `delay` seconds from a process that outlives this one, only if
+    that session still has `name`: the id spares a session that took the old name meanwhile, the name a session that
+    got the same id from a restarted tmux server. A renamed old session stays open."""
+    target = shlex.quote(ident)
+    script = (f"sleep {int(delay)}; [ \"$(tmux display-message -p -t {target} '#S' 2>/dev/null)\" = {shlex.quote(name)} ]"
+              f" && tmux kill-session -t {target}")
     subprocess.Popen(["sh", "-c", script], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, start_new_session=True)
 
@@ -113,7 +116,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"new_session: {command[0]} exited {done.returncode}; this session stays", file=sys.stderr)
         return 1
     if old:
-        schedule_close(old[0], args.close_after)
+        schedule_close(old[0], old[1], args.close_after)
         print(f"new_session: started from {detail}; tmux session {old[1]} closes in {args.close_after} s")
     else:
         print(f"new_session: started from {detail}; this session stays open (close it yourself)")

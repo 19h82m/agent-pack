@@ -91,7 +91,7 @@ class NewSessionTests(unittest.TestCase):
         self.assertEqual(seen["argv"][1], 'Project /tmp/x. Read "this" file.\nSecond line with $HOME.')
         self.assertEqual(Path(seen["cwd"]).resolve(), self.root.resolve())
         self.assertIn("started new-session", out)
-        self.close.assert_called_once_with("$7", 30)
+        self.close.assert_called_once_with("$7", "old-session", 30)
 
     def test_keep_old_and_outside_tmux_leave_the_session(self):
         self.handoff()
@@ -139,9 +139,10 @@ class NewSessionTests(unittest.TestCase):
 
     def test_close_command_targets_the_session_id(self):
         with patch.object(new_session.subprocess, "Popen") as popen:
-            self.real_close("$12", 5)
+            self.real_close("$12", "it's old", 5)
         script = popen.call_args.args[0][2]
-        self.assertEqual(script, "sleep 5; tmux kill-session -t '$12'")
+        self.assertEqual(script, "sleep 5; [ \"$(tmux display-message -p -t '$12' '#S' 2>/dev/null)\" = "
+                                 "'it'\"'\"'s old' ] && tmux kill-session -t '$12'")
         self.assertTrue(popen.call_args.kwargs["start_new_session"])
 
 
