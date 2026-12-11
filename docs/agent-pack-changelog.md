@@ -4,6 +4,8 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-11
+
 ### Upgrade
 
 - Starting the next session is no longer on just because `AGENT_PACK_NEW_SESSION` is set: `invocation.new_session` in `config/agent-pack.json` (project-owned, so an upgrade does not set it) now decides, and its default is `manual`. To keep the earlier behaviour, add `"invocation": {"new_session": "auto"}`; `"propose"` makes the agent ask first.
