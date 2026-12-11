@@ -6,7 +6,7 @@ Section 7 of the shared command `/ap-parallel` (config/commands/ap-parallel.md),
 
 ## 7. Queue mode (`--queue`)
 
-Run a long numbered task list unattended: clear tasks one commit each on an integration branch, risky tasks on held branches for a later cross-check, and every question collected for the end. Who starts it: only the user, by typing `/ap-parallel --queue <source>` (Codex `$ap-parallel --queue <source>`). Shared commands are generated as explicit-only skills, so a model cannot start this mode by itself; when a long list would fit it, the model proposes it in one line (number of tasks, lines, how many look risky, roughly how many agents) and waits for the user to type the command. Never start it unasked, and never treat silence as a yes.
+Run a long numbered task list unattended: clear tasks one commit each on an integration branch, risky tasks on held branches for a later cross-check, and every question collected for the end. Who starts it: only the user, by typing `/ap-parallel --queue <source>` (Codex `$ap-parallel --queue <source>`). Shared commands are generated as explicit-only skills, so a model cannot start this mode by itself (even where `invocation.auto_commands` lets it start `ap-parallel`, the queue mode waits for the user's command); when a long list would fit it, the model proposes it in one line (number of tasks, lines, how many look risky, roughly how many agents) and waits for the user to type the command. Never start it unasked, and never treat silence as a yes.
 
 ### 7.1 Settings
 

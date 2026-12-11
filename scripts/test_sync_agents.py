@@ -368,6 +368,30 @@ class PackTests(unittest.TestCase):
         self.assertFalse((self.root / '.agents/skills/review').exists())
         self.assertNotIn('commands', json.loads((self.root / 'opencode.json').read_text()))
 
+    def test_auto_commands_may_be_started_by_the_model(self):
+        (self.root / 'config/commands/review.md').write_text('---\ndescription: Review\n---\nReview.\n')
+        (self.root / 'config/commands/ship.md').write_text('---\ndescription: Ship\n---\nShip.\n')
+        self.configure({'invocation': {'auto_commands': ['review'], 'new_session': 'propose'}})
+        sa.sync_pack(self.root)
+        skills = self.root / '.agents/skills'
+        self.assertNotIn('disable-model-invocation', (skills / 'review/SKILL.md').read_text())
+        self.assertIn('allow_implicit_invocation: true', (skills / 'review/agents/openai.yaml').read_text())
+        self.assertIn('disable-model-invocation: true', (skills / 'ship/SKILL.md').read_text())
+        self.assertIn('allow_implicit_invocation: false', (skills / 'ship/agents/openai.yaml').read_text())
+        oc = json.loads((self.root / 'opencode.json').read_text())
+        self.assertEqual(set(oc['commands']), {'review', 'ship'})
+        self.assertEqual(oc['permissions'], [sa.rule('external_directory', '*', 'ask'), sa.rule('skill', 'ship', 'deny')])
+
+    def test_invalid_invocation_is_rejected(self):
+        (self.root / 'config/commands/review.md').write_text('Review.\n')
+        for invocation, error in (({'auto_commands': ['nope']}, 'names no command in config/commands: nope'),
+                                  ({'auto_commands': 'review'}, 'must be a list'),
+                                  ({'new_session': 'always'}, 'new_session is one of'),
+                                  ({'other': 1}, 'auto_commands and new_session only')):
+            self.configure({'invocation': invocation})
+            with self.assertRaisesRegex(ValueError, error):
+                sa.sync_pack(self.root)
+
     def test_command_cannot_overwrite_a_skill(self):
         (self.root / '.agents/skills/review').mkdir()
         (self.root / '.agents/skills/review/SKILL.md').write_text('---\nname: review\n---\nMine.\n')

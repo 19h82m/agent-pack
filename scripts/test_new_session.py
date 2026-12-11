@@ -38,6 +38,7 @@ class NewSessionTests(unittest.TestCase):
         self.root = Path(folder.name)
         self.sessions = self.root / "docs/agent-memory/sessions"
         self.sessions.mkdir(parents=True)
+        self.mode("auto")
         self.record = self.root / "argv.json"
         fake = self.root / "fake_launch.py"
         fake.write_text("import json, os, sys\n"
@@ -56,6 +57,10 @@ class NewSessionTests(unittest.TestCase):
         self.tmux = patch.object(new_session, "tmux_session", return_value=("$7", "old-session")).start()
         self.addCleanup(patch.stopall)
 
+    def mode(self, mode):
+        (self.root / "config").mkdir(exist_ok=True)
+        (self.root / "config/agent-pack.json").write_text(json.dumps({"invocation": {"new_session": mode}}))
+
     def handoff(self, flight="None.", name="2026-12-11-topic.md"):
         (self.sessions / name).write_text(HANDOFF.format(flight=flight), encoding="utf-8")
 
@@ -64,6 +69,36 @@ class NewSessionTests(unittest.TestCase):
         with redirect_stdout(out), redirect_stderr(err):
             code = new_session.main(list(argv))
         return code, out.getvalue(), err.getvalue()
+
+    def test_manual_mode_starts_nothing(self):
+        self.handoff()
+        (self.root / "config/agent-pack.json").write_text("{}")   # the default
+        code, _, err = self.run_main()
+        self.assertEqual(code, 2)
+        self.assertIn("invocation.new_session is manual", err)
+        self.assertFalse(self.record.exists())
+        self.close.assert_not_called()
+
+    def test_propose_mode_needs_the_users_yes(self):
+        self.handoff()
+        self.mode("propose")
+        code, _, err = self.run_main()
+        self.assertEqual(code, 2)
+        self.assertIn("--confirmed", err)
+        self.assertFalse(self.record.exists())
+        code, out, _ = self.run_main("--confirmed")
+        self.assertEqual(code, 0)
+        self.assertTrue(self.record.exists())
+        self.assertIn("closes in 90 s", out)
+
+    def test_session_mode_falls_back_to_manual(self):
+        for text in ("not json", "[]", '{"invocation": []}', '{"invocation": {"new_session": "always"}}',
+                     '{"invocation": {"new_session": "auto", "other": 1}}',
+                     '{"invocation": {"new_session": "auto", "auto_commands": ["missing"]}}'):
+            (self.root / "config/agent-pack.json").write_text(text)
+            self.assertEqual(new_session.session_mode(self.root), "manual", text)
+        (self.root / "config/agent-pack.json").unlink()
+        self.assertEqual(new_session.session_mode(self.root), "manual")
 
     def test_unset_command_starts_nothing(self):
         self.handoff()

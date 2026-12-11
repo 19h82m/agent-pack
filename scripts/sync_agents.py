@@ -314,15 +314,36 @@ def context_warn_percent(config):
     return value
 
 
+NEW_SESSION_MODES = ("manual", "propose", "auto")
+
+
+def auto_commands(config, names):
+    """The shared commands an agent may start on its own (invocation.auto_commands; default none: every command is
+    explicit-only), after checking the invocation object; names are the commands in config/commands."""
+    invocation = config.get("invocation", {})
+    if set(invocation) - {"auto_commands", "new_session"}:
+        raise ValueError("invocation supports auto_commands and new_session only")
+    auto = invocation.get("auto_commands", [])
+    if not isinstance(auto, list) or not all(isinstance(name, str) for name in auto):
+        raise ValueError("invocation.auto_commands must be a list of command names")
+    unknown = sorted(set(auto) - set(names))
+    if unknown:
+        raise ValueError("invocation.auto_commands names no command in config/commands: " + ", ".join(unknown))
+    if invocation.get("new_session", "manual") not in NEW_SESSION_MODES:
+        raise ValueError("invocation.new_session is one of " + ", ".join(NEW_SESSION_MODES))
+    return set(auto)
+
+
 def desired(root, pack=None):
     """Generated files for root. With pack (bootstrap's check before copying), a prompt_file under config/subagents/
     that root lacks is read from pack, since the install or upgrade copies it there first."""
     config = json.loads((root / "config/agent-pack.json").read_text())
     if not isinstance(config, dict):
         raise ValueError("Agent-pack configuration must be an object")
-    if not all(isinstance(config.get(key, {}), dict) for key in ("mcpServers", "agents", "clients", "context")):
-        raise ValueError("mcpServers, agents, clients and context must be objects")
-    if set(config) - {"mcpServers", "agents", "clients", "context"}:
+    if not all(isinstance(config.get(key, {}), dict) for key in ("mcpServers", "agents", "clients", "context",
+                                                                 "invocation")):
+        raise ValueError("mcpServers, agents, clients, context and invocation must be objects")
+    if set(config) - {"mcpServers", "agents", "clients", "context", "invocation"}:
         raise ValueError("Unknown agent-pack configuration keys")
     context_warn_percent(config)
     clients = config.get("clients", {})
@@ -389,7 +410,9 @@ def desired(root, pack=None):
             *(f"{codex_keys[key]} = {toml_value(value)}" for key, value in models.get("codex", {}).items()),
             "developer_instructions = " + toml_value(prompt), ""])
     commands = {}
-    for path in sorted((root / "config/commands").glob("*.md")):
+    paths = sorted((root / "config/commands").glob("*.md"))
+    auto = auto_commands(config, {path.stem for path in paths})
+    for path in paths:
         name = path.stem
         if not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", name):
             raise ValueError(f"Invalid command name: {path.name}")
@@ -404,11 +427,15 @@ def desired(root, pack=None):
                 if not line.startswith("description:"):
                     raise ValueError(f"{path}: portable command frontmatter supports only description")
                 description = line.partition(":")[2].strip().strip('"').strip("'")
-        # One explicit-only skill for Claude, Codex and Antigravity; OpenCode gets a native command instead.
+        # One skill for Claude, Codex and Antigravity, explicit-only unless invocation.auto_commands names it;
+        # OpenCode gets a native command instead (and a skill deny rule below when explicit-only).
+        manual = name not in auto
         files[f".agents/skills/{name}/SKILL.md"] = (
-            "---\nname: " + name + "\ndescription: " + json.dumps(description) + "\ndisable-model-invocation: true\n---\n\n"
+            "---\nname: " + name + "\ndescription: " + json.dumps(description) + "\n"
+            + ("disable-model-invocation: true\n" if manual else "") + "---\n\n"
             + "Use the user's task input as command arguments; interpret $ARGUMENTS as that input.\n\n" + body.strip() + "\n")
-        files[f".agents/skills/{name}/agents/openai.yaml"] = "policy:\n  allow_implicit_invocation: false\n"
+        files[f".agents/skills/{name}/agents/openai.yaml"] = ("policy:\n  allow_implicit_invocation: "
+                                                              + ("false" if manual else "true") + "\n")
         commands[name] = {"description": description, "template": body.strip()}
     oc = {"$schema": "https://opencode.ai/config.json", "mcp": {"servers": opencode}}
     if commands:
@@ -426,8 +453,9 @@ def desired(root, pack=None):
                                             and all(isinstance(v, str) for v in r.values()) for r in own):
         raise ValueError("clients.opencode.permissions must be a list of {action, resource, effect} rules")
     # The last matching rule wins: OpenCode allows paths outside the project by default, so the pack asks first and the
-    # project's rules may change that; its denied command skills come last, so they cannot be allowed again.
-    oc["permissions"] = [rule("external_directory", "*", "ask"), *own, *(rule("skill", name, "deny") for name in commands)]
+    # project's rules may change that; its denied explicit-only command skills come last, so they cannot be allowed again.
+    oc["permissions"] = [rule("external_directory", "*", "ask"), *own,
+                         *(rule("skill", name, "deny") for name in commands if name not in auto)]
     files["opencode.json"] = json_text(merge(oc, settings, "clients.opencode"))
     sections = [START, "", "Generated from .agents/rules and the Paths of docs/agent-memory notes. Edit those, "
                            "then run python3 scripts/sync_agents.py.", ""]

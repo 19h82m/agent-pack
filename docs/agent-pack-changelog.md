@@ -4,6 +4,14 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+### Upgrade
+
+- Starting the next session is no longer on just because `AGENT_PACK_NEW_SESSION` is set: `invocation.new_session` in `config/agent-pack.json` (project-owned, so an upgrade does not set it) now decides, and its default is `manual`. To keep the earlier behaviour, add `"invocation": {"new_session": "auto"}`; `"propose"` makes the agent ask first.
+
+### Added
+
+- `invocation` in `config/agent-pack.json` says which shared commands an agent may start on its own and who starts the next session (user decision 2026-12-11). `auto_commands` (default `[]`) lists commands the model may invoke: `sync_agents.py` leaves out `disable-model-invocation: true` from their skill, writes Codex `allow_implicit_invocation: true` and adds no OpenCode skill deny rule; every other command stays explicit-only, and a name with no `config/commands/NAME.md` fails the sync. `new_session` is `manual` (default; `scripts/new_session.py` refuses with exit 2), `propose` (the agent asks in one line; the script needs `--confirmed`) or `auto`; `context_watch.py` (which now imports `new_session`, added to pyproject `py-modules`) and step 10 of `/ap-handoff` follow it. The pack's `config/agent-pack.json` sets `propose`, which a new install copies (user decision 2026-12-11). Hand-written skills keep their own frontmatter. Tests: 2 new (sync_agents), 3 new (new_session), 2 new and 1 changed (context_watch).
+
 ### Changed
 
 - `scripts/queue_state.py` and `scripts/tidy.py` join `local_ci.TYPED`, so mypy checks them too (backlog #20, 10 modules): annotations for the four functions that lacked them (`locked_queue`, `_blockers`, `choose`, `tidy.main`) and for five local variables; behaviour unchanged.
