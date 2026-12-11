@@ -74,7 +74,14 @@ class LocalCiTests(unittest.TestCase):
         with patch.object(local_ci, 'job', side_effect=found[:2]), patch.object(local_ci, 'lint', return_value=found[2]), \
                 patch.object(local_ci, 'tsx_check', return_value=found[3]), \
                 patch.object(local_ci.subprocess, 'run'), patch('builtins.print'):
-            self.assertEqual(local_ci.main([]), 1)
+            self.assertEqual(local_ci.main(['--all']), 1)
+        # By default only the oldest Python runs here; CI and --all run each one.
+        with patch.object(local_ci, 'job', return_value=found[0]) as job, \
+                patch.object(local_ci, 'lint', return_value=found[2]), \
+                patch.object(local_ci, 'tsx_check', return_value=found[3]), \
+                patch.object(local_ci.subprocess, 'run'), patch('builtins.print'):
+            self.assertEqual(local_ci.main([]), 0)
+        self.assertEqual([call.args[0] for call in job.call_args_list], [local_ci.VERSIONS[0]])
 
     def test_a_project_without_the_pack_tests_runs_doctor_instead(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -163,6 +170,14 @@ class LocalCiTests(unittest.TestCase):
                 self.assertEqual(local_ci.typecheck(Path(tmp))[1], 'NOT RUN')
             with patch.object(local_ci.shutil, 'which', return_value='/bin/uv'), \
                     patch.object(local_ci, 'step', return_value=(False, 'scripts/x.py:1: error\n')) as step:
+                # a module not yet committed is named, not reported as an unreadable file by mypy
+                status, detail = local_ci.typecheck(Path(tmp))[1:]
+                self.assertEqual(status, 'FAILED')
+                self.assertTrue(detail.startswith('not in the checked commit (commit it first): '), detail)
+                step.assert_not_called()
+                for module in local_ci.TYPED:
+                    (Path(tmp) / module).parent.mkdir(parents=True, exist_ok=True)
+                    (Path(tmp) / module).write_text('')
                 self.assertEqual(local_ci.typecheck(Path(tmp)), ('mypy', 'FAILED', 'scripts/x.py:1: error'))
         argv = step.call_args[0][0]
         self.assertEqual(argv[:4], ['/bin/uv', 'tool', 'run', local_ci.MYPY])

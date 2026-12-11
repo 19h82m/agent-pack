@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """The pack's CI checks on this machine, before a push. From a clean checkout of HEAD (what a push sends, not the working
-tree), each Python in VERSIONS (the oldest supported and the newest stable, through uv, which fetches them) runs the
+tree), the oldest supported Python (VERSIONS[0], through uv, which fetches it; --all: each Python in VERSIONS, the
+oldest supported and the newest stable, as CI does: about 33 s against 59 s on the pack, user decision 2026-12-11) runs the
 unit tests (in parallel, with pytest-xdist through uv; a project without them skips this), then doctor.py, the memory checker, the synchronization check and a check that the checkout stayed clean, as
 .github/workflows/pack-ci.yml does; the versions run side by side, each in its own checkout. ruff and mypy run where
 the project has ruff.toml; --lint runs only those two, in the working tree, and is how pack-ci.yml runs them, so their
@@ -107,6 +108,9 @@ def typecheck(checkout):
     uv = shutil.which('uv')
     if not uv:
         return 'mypy', 'NOT RUN', 'uv is not installed'
+    missing = [path for path in TYPED if not (checkout / path).is_file()]
+    if missing:   # the checkout is HEAD: a new module is checked once committed
+        return 'mypy', 'FAILED', 'not in the checked commit (commit it first): ' + ', '.join(missing)
     passed, output = step([uv, 'tool', 'run', MYPY, *MYPY_ARGS, *TYPED], checkout)
     return 'mypy', 'OK' if passed else 'FAILED', f'{len(TYPED)} modules' if passed else output.rstrip()
 
@@ -135,6 +139,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     parser.add_argument('--ref', default='HEAD', help='the commit to check (default HEAD)')
     parser.add_argument('--lint', action='store_true', help='run only ruff and mypy, in the working tree (what CI runs)')
+    parser.add_argument('--all', action='store_true', help='each Python in VERSIONS, not only the oldest (CI runs all)')
     args = parser.parse_args(argv)
     if args.lint:
         found = [lint(ROOT), typecheck(ROOT)]
@@ -142,17 +147,18 @@ def main(argv=None):
             print(f'{status:8} {label}: {detail}')
         return 1 if any(status in ('FAILED', 'NOT RUN') for _, status, _ in found) else 0
     base = Path(tempfile.mkdtemp(prefix='agent-pack-ci-'))
-    checkouts = [base / version for version in VERSIONS]
+    versions = VERSIONS if args.all else VERSIONS[:1]
+    checkouts = [base / version for version in versions]
     try:
         for checkout in checkouts:
             subprocess.run(['git', '-C', str(ROOT), 'worktree', 'add', '-q', '--detach', str(checkout), args.ref],
                            check=True)
-        with ThreadPoolExecutor(len(VERSIONS) + 4) as pool:
+        with ThreadPoolExecutor(len(versions) + 4) as pool:
             linted = pool.submit(lint, checkouts[0])
             checked = pool.submit(typecheck, checkouts[0])
             typed = pool.submit(tsx_check, checkouts[0])
             logged = pool.submit(changelog_check, checkouts[0])
-            found = [*pool.map(job, VERSIONS, checkouts), linted.result(), checked.result(), typed.result(),
+            found = [*pool.map(job, versions, checkouts), linted.result(), checked.result(), typed.result(),
                      logged.result()]
     finally:
         for checkout in checkouts:

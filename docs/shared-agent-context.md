@@ -357,7 +357,7 @@ The commit hook is optional and installed separately (pre-commit install or prek
 `check_memory.py --staged`, also reads the added lines of the staged diff and refuses a private key or a known token
 shape (the two narrow patterns of scripts/redact.py; its key=value shape would match ordinary code); a line with
 `allow-secret` or a `<placeholder>` is skipped. Before a push, scripts/local_ci.py runs the unit tests, doctor.py, the memory
-checker and --check from a fresh checkout of HEAD with Python 3.11 and the newest stable Python (through uv) and fails
+checker and --check from a fresh checkout of HEAD with Python 3.11 (through uv; --all adds the newest stable one) and fails
 on any generated drift; the pack's CI (.github/workflows/pack-ci.yml) repeats that, with ruff and the public-content
 guard, once per change: on Linux for a pull request and on macOS for the push to main after its merge (both on
 workflow_dispatch), where a small Linux job repeats only the public-content guard with its private deny list (a
