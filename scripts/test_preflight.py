@@ -232,7 +232,11 @@ class PreflightTests(unittest.TestCase):
                                                'config/ci-checks.json on origin/main)'))
             self.assertEqual(needed(root, 'off'), (0, 'review: off (review_before_merge is off on origin/main)'))
             self.assertEqual(needed(root, 'code'), (0, 'review: skipped, documentation only (2 files)'))
-            self.assertEqual(needed(root, 'all'), (0, 'review: needed (2 files changed against origin/main)'))
+            # Without a PR number the base is fetched first: a setting pushed since this clone last fetched counts.
+            git(admin, 'pull', '-q', '--rebase', 'origin', 'main')
+            commit(admin, 'config/ci-checks.json', json.dumps({'review_before_merge': 'all'}))
+            git(admin, 'push', '-q', 'origin', 'main')
+            self.assertEqual(needed(root), (0, 'review: needed (2 files changed against origin/main)'))
             needed(root, 'code')
             commit(root, 'AGENTS.md')
             # A branch that turns its own review off does not skip it.

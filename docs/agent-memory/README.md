@@ -19,7 +19,7 @@ Add `docs/agent-memory/<topic>.md` and a row here.
 | [OpenCode 2 compatibility](opencode-2-compatibility.md) | Pack generates the native 2.x format (2.3.2+), no 1.x; sessions, probe and external_directory | approved | 2026-11-25 |
 | [Orchestration boundaries](orchestration-boundaries.md) | No orchestration runtime, the session coordinates and any two agents argue, split big files when touched | approved | 2026-12-11 |
 | [Pack file ownership](pack-file-ownership.md) | Pack-managed vs project-owned files; lock as upgrade base | approved | 2026-12-10 |
-| [Review before merge](review-before-merge.md) | External review at the PR by `review_before_merge` (no hook or worker), setting from the base, only the fixup after the first review | approved | 2026-12-11 |
+| [Review before merge](review-before-merge.md) | External review before the push by `review_before_merge`, checked again at the merge (no hook or worker), setting from the base, only the fixup after the first review | approved | 2026-12-11 |
 | [Session handoffs](session-handoffs.md) | Handoffs in Git (not in this public pack), written by the explicit ap-handoff command; long-lived items go to issues; opt-in start of the next session | approved | 2026-12-11 |
 
 ## Session handoffs

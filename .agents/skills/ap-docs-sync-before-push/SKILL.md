@@ -22,7 +22,7 @@ Pre-push docs sync:
 - [ ] Agent pack synchronization check passes
 - [ ] Tests pass
 - [ ] No conflict with the base (`preflight.py --conflicts`); overlaps with open PRs named
-- [ ] External review of HEAD done with no open blocking or fix-before-deploy finding, or `skipped` or `off` (step 7a)
+- [ ] External review of HEAD done (or of an earlier head plus a review or a named small-fixup exemption of every commit since, as in step 7a) with no open blocking or fix-before-deploy finding, or `skipped` or `off`
 - [ ] Sync committed
 Ready to push: yes / no
 
