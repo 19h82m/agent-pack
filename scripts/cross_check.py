@@ -349,7 +349,8 @@ def review(repo, config, brief, output, ref=None, with_changes=False, now=None, 
     output; logs go to the folder <output stem>-logs next to it. An agent whose run ends on a trigger of fallback_on
     hands over to the next; no usage limit is waited for. Returns {'agent', 'answered', 'tried', 'usage'}: answered
     False when the chain reached a `subagent:NAME` entry (agent), which the session then runs. With author, the agent
-    that wrote the work, an answer by that same agent is marked not independent in output's header."""
+    that wrote the work, an answer by that same agent is marked not independent in output's header. Paths into the
+    temporary worktree in the answer point to the project instead, since the worktree is removed."""
     if not brief.strip():
         raise RunError('the brief is empty')
     if with_changes and ref:
@@ -418,7 +419,7 @@ def review(repo, config, brief, output, ref=None, with_changes=False, now=None, 
                                   f"{section.get('effort') or 'default'}, commit {sha}"
                                   f"{', with uncommitted changes' if with_changes else ''}"
                                   f"{f', not independent: the author is also {entry}' if entry == author else ''} -->\n\n"
-                                  + redact(answer.strip()) + '\n').encode(), 0o644)
+                                  + redact(answer.strip().replace(str(worktree), str(repo.resolve()))) + '\n').encode(), 0o644)
             return {'agent': entry, 'answered': True, 'tried': tried, 'usage': used,
                     'warning': ar.model_mismatch(section['model'], reported)}
         raise RunError(f"no agent of step {config.get('step')} answered: " + ('; '.join(tried) or 'none is named'))

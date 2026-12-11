@@ -53,7 +53,7 @@ def tmux_session() -> tuple[str, str] | None:
                               text=True, timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    ident, _, name = done.stdout.strip().partition(" ")
+    ident, _, name = done.stdout.rstrip("\n").partition(" ")
     return (ident, name) if done.returncode == 0 and ident.startswith("$") else None
 
 
@@ -101,7 +101,7 @@ def main(argv: list[str] | None = None) -> int:
     old = None if args.keep_old else tmux_session()
     if args.dry_run:
         print(shlex.join([*command, "<Resume text of " + detail + ">"]))
-        print(f"would close tmux session {old[1]} ({old[0]}) after {args.close_after} s" if old
+        print(f"would close tmux session {old[1]} ({old[0]}) after {args.close_after} s unless renamed" if old
               else "would keep this session")
         return 0
     try:
@@ -117,7 +117,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     if old:
         schedule_close(old[0], old[1], args.close_after)
-        print(f"new_session: started from {detail}; tmux session {old[1]} closes in {args.close_after} s")
+        print(f"new_session: started from {detail}; tmux session {old[1]} closes in {args.close_after} s unless renamed")
     else:
         print(f"new_session: started from {detail}; this session stays open (close it yourself)")
     return 0
