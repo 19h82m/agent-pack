@@ -13,7 +13,7 @@ Paths: `scripts/preflight.py`, `.agents/skills/ap-docs-sync-before-push/SKILL.md
 - 2026-12-10: Checked against #146: step 7a carries a review over only on the reviewed base branch, which the PR comment records; the decisions below still hold (user yes to fixing the retarget gap).
 - 2026-12-11: User decision (session analysis of CI runs: 35 of 114 PR pushes in agent-pack and 33 of 121 in a project with self-hosted runners since 2026-12-07/08 were repeats, mostly review fixups): review before the push; recorded in step 7a and the changelog; the user approved this note change.
 - 2026-12-11: Checked #174 (45c0cfa, 07a109f, d3b69ec) and branch fix/check-pr-run-base (#175, with its review fixup: the no-runner exception covers only queued jobs, NO CHECK PASSED only GitHub skips) against this note (user asked for the re-check 2026-12-11): `--review-needed` without a number takes `--base BRANCH` for an `/ap-parallel` run's base and `--check-pr` now takes it too; the skill's checklist names the carry-over; What exists gains the `--base` form (user yes); the decisions still hold.
-- 2026-12-11: User decisions (items 3a and 5 of the 2026-12-11 handoff): step 7a of the skill is a short list and its full rules moved to docs/cross-check.md (Review before the push); after the first fixup only its own blocking or fix-before-deploy findings get another fixup.
+- 2026-12-11: User decisions (items 3a and 5 of the 2026-12-11 handoff): step 7a of the skill is a short list and its full rules moved to docs/cross-check.md (Review before the push); after the first fixup only blocking or fix-before-deploy findings in the branch's own changes get another fixup; the user approved this note change.
 
 ## What exists
 
@@ -26,7 +26,7 @@ Paths: `scripts/preflight.py`, `.agents/skills/ap-docs-sync-before-push/SKILL.md
 - A review that is not independent (the author's own agent, or the `ap-reviewer` subagent) counts, marked so in the PR comment.
 - Blocking and fix-before-deploy findings block the merge; low findings are listed in the PR comment.
 - After the first review, review only the fixup, and a small one not at all: #138 took three full rounds of about 600k tokens each with shrinking findings. docs/cross-check.md (Review before the push) defines when a fixup counts as small and when an earlier review carries over.
-- In the review of a fixup only a blocking or fix-before-deploy finding in the lines the fixup changed gets another fixup; low and pre-existing ones are listed for the user to put in an issue (user decision 2026-12-11: rounds that chase findings outside the fix).
+- In the review of a fixup only a blocking or fix-before-deploy finding in the branch's own changes gets another fixup; low and pre-existing ones are listed for the user to put in an issue (user decision 2026-12-11: rounds that chase pre-existing and low findings).
 - A range with mixed coverage (an `/ap-parallel` run whose low tasks got no review) gets a review of only the unreviewed commits; an earlier review counts when it would count at step 7a, the `ap-reviewer` fallback included (user decision 2026-12-10, #145). A retargeted PR (a changed base branch, even with the same SHAs) or a rewritten branch is still reviewed whole (#146).
 
 ## Working agreement

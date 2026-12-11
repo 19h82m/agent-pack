@@ -49,7 +49,7 @@ It checks out `HEAD` in a temporary worktree and runs Python 3.11 (via `uv`; `--
 
 - All repository content (code, comments, docs, rules, skills, commit messages, changelog) is written in English (see `.agents/rules/repository-language.md`).
 - Update existing docs and `docs/agent-pack-changelog.md` (`## [Unreleased]`) in the same change set when behavior or configuration changes.
-- Never commit secrets, tokens, personal e-mail addresses or private machine paths; `ci/check_public.py` enforces this in CI. Its deny list of private words is the untracked `.private-words` locally and the `PRIVATE_WORDS` repository secret in GitHub CI (same format, one word per line; set it with `gh secret set PRIVATE_WORDS < .private-words`); CI passes `--hide-words`, so a finding names the word's line in the list, not the word.
+- Never commit secrets, tokens, personal e-mail addresses or private machine paths; `ci/check_public.py` enforces this in CI (on a fork's pull request without the private words below, since forks get no secrets). Its deny list of private words is the untracked `.private-words` locally and the `PRIVATE_WORDS` repository secret in GitHub CI (same format, one word per line; set it with `gh secret set PRIVATE_WORDS < .private-words`); CI passes `--hide-words`, so a finding names the word's line in the list, not the word.
 
 ## Commit messages
 
@@ -62,10 +62,10 @@ Follow `.agents/skills/ap-docs-sync-before-push/SKILL.md`:
 
 1. Bump `config/agent-pack.version`.
 2. Move `## [Unreleased]` in `docs/agent-pack-changelog.md` to `## [X.Y.Z] - YYYY-MM-DD`.
-3. Run `python3 -B scripts/local_ci.py`, and after the release PR is merged run the macOS job, which runs only by hand: `gh workflow run pack-ci.yml --ref main`, then `gh run watch` on that run; tag only when it passed.
+3. Run `python3 -B scripts/local_ci.py`, and after the release PR is merged run the macOS job, which runs only by hand: `gh workflow run pack-ci.yml --ref main`, then `gh run watch` on that run; tag only when it passed, and tag the commit it tested (`gh run view <id> --json headSha`).
 4. Tag the release commit with a lightweight tag `vX.Y.Z`, push it, and create a GitHub release from the changelog section:
    ```bash
-   git tag vX.Y.Z
+   git tag vX.Y.Z <headSha of the macOS run>
    git push origin main vX.Y.Z
    gh release create vX.Y.Z --title vX.Y.Z --notes-file <notes.md>
    ```

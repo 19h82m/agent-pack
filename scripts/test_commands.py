@@ -56,8 +56,11 @@ class CommandTests(unittest.TestCase):
                      '`<reviewed head>..<new head>`', '`Review: <agent>, origin/<name> <merge base>..<head>, N blocking'):
             self.assertIn(text, step7a)
         # Fewer review rounds: after the first fixup only its own blocking or fix-before-deploy findings hold the push.
-        self.assertIn('only blocking and fix-before-deploy findings in the lines the fixup changed get another fixup', step7a)
-        self.assertIn('only a blocking or fix-before-deploy finding in the lines the fixup changed gets another fixup', step_7a_rules())
+        self.assertIn("only blocking and fix-before-deploy findings in the branch's own changes get another fixup", step7a)
+        self.assertIn("only a blocking or fix-before-deploy finding in the branch's own changes gets another fixup", step_7a_rules())
+        # The short list keeps the two checks that decide whether an earlier review counts.
+        self.assertIn("the commit in its answer's header is that head", step7a)
+        self.assertIn("unless the PR's base branch changed or the branch was rewritten", step7a)
 
     def test_the_gate_reviews_only_the_fixup_after_the_first_review(self):
         gate = (ROOT / '.agents/skills/ap-docs-sync-before-push/SKILL.md').read_text(encoding='utf-8')
