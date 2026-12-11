@@ -214,7 +214,8 @@ panes. It runs the command in the current folder with the handoff's Resume text 
 its last argument (no shell; for a personal launcher such as ap-launch -- that starts claude --remote-control in tmux;
 the command must exit 0 only once the new session started, the one signal the script trusts) and, after exit 0 inside
 tmux (TMUX, TMUX_PANE), kills this tmux session by its session id (only while it keeps its name and python3 -B scripts/session_work.py --tmux
-<id> still finds no running work, so work started meanwhile is not killed) from a detached process after --close-after
+<id> still finds no running work just before the kill; work started in the instant between that check and the kill
+is not covered, and a refusal then leaves the session open silently) from a detached process after --close-after
 seconds (default 90; --keep-old keeps it, --dry-run prints the command). Only a Claude Code session closes, since only
 its records cover both subagents and background shells; a Codex, OpenCode, Antigravity or other session stays open
 with the reason, and so does a Claude Code one whose records or tmux panes were not found or a machine without /proc. Outside tmux

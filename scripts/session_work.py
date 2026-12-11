@@ -24,7 +24,8 @@ start them.
 Only Claude Code's records cover both subagents and background shells, so only a Claude Code session can be closed
 after a clean check; any other client's session is left open, and so is one whose panes or processes cannot be listed.
 new_session.py checks before it starts the next session and, through this script's command line, again just before
-it kills the old tmux session, so work started in between is not killed:
+it kills the old tmux session, so work that runs by then is not killed (work started in the instant between that check
+and the kill still is):
 
   python3 -B scripts/session_work.py --tmux SESSION_ID    exit 0: nothing runs and the session may close
 """
@@ -215,22 +216,27 @@ def codex_work(env: Mapping[str, str], mine: set[int]) -> list[str] | None:
     if not rollouts:
         return None
     try:
-        found: list[str] = []
-        seen = {env["CODEX_THREAD_ID"]}
-        queue = codex_children(codex_events(rollouts[0]), seen)
-        while queue:
-            child = queue.pop(0)
-            files = sorted(home.glob(f"sessions/*/*/*/rollout-*-{child}.jsonl"))
-            if not files:
-                found.append(f"Codex subagent {child} (rollout not found)")
-                continue
-            events = codex_events(files[0])
-            turns = [event["type"] for event in events if event.get("type") in CODEX_TURN_EVENTS]
-            if turns[-1:] in (["task_started"], []):
-                found.append(f"Codex subagent {child}" + ("" if turns else " (no turn ended yet)"))
-            queue += codex_children(events, seen)
+        events = codex_events(rollouts[0])
     except OSError:
         return None
+    found: list[str] = []
+    seen = {env["CODEX_THREAD_ID"]}
+    queue = codex_children(events, seen)
+    while queue:   # a child that cannot be read counts as running, and keeps what was found before it
+        child = queue.pop(0)
+        files = sorted(home.glob(f"sessions/*/*/*/rollout-*-{child}.jsonl"))
+        if not files:
+            found.append(f"Codex subagent {child} (rollout not found)")
+            continue
+        try:
+            events = codex_events(files[0])
+        except OSError as error:
+            found.append(f"Codex subagent {child} (rollout unreadable: {error.strerror or error})")
+            continue
+        turns = [event["type"] for event in events if event.get("type") in CODEX_TURN_EVENTS]
+        if turns[-1:] in (["task_started"], []):
+            found.append(f"Codex subagent {child}" + ("" if turns else " (no turn ended yet)"))
+        queue += codex_children(events, seen)
     return found
 
 

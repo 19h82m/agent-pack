@@ -207,35 +207,34 @@ class NewSessionTests(unittest.TestCase):
         script = popen.call_args.args[0][2]
         check = shlex.join([sys.executable, "-B", str(Path(new_session.__file__).resolve().with_name("session_work.py")),
                             "--tmux", "$12"])
-        self.assertEqual(script, "sleep 5; [ \"$(tmux display-message -p -t '$12' '#S' 2>/dev/null)\" = "
-                                 f"'it'\"'\"'s old' ] && {check} && tmux kill-session -t '$12'")
+        self.assertEqual(script, f"sleep 5; {check} && [ \"$(tmux display-message -p -t '$12' '#S' 2>/dev/null)\" = "
+                                 "'it'\"'\"'s old' ] && tmux kill-session -t '$12'")
         self.assertTrue(popen.call_args.kwargs["start_new_session"])
 
     def test_close_script_kills_only_a_session_that_kept_its_name_and_runs_nothing(self):
         tmux = self.root / "bin/tmux"
         tmux.parent.mkdir()
+        names = self.root / "name.txt"
         tmux.write_text("#!/bin/sh\n"
                         f"log={shlex.quote(str(self.root / 'tmux.log'))}\n"
                         "echo \"$*\" >> \"$log\"\n"
-                        "[ \"$1\" = display-message ] && printf '%s\\n' \"$NAME\"\n"
+                        f"[ \"$1\" = display-message ] && cat {shlex.quote(str(names))}\n"
                         "exit 0\n")
         tmux.chmod(0o755)
-        scripts = {}
-        for idle in (True, False):   # the second check finds no work / work started after the first check
-            with patch.object(new_session.subprocess, "Popen") as popen:
-                self.real_close("$12", "it's old ", 0, ["true" if idle else "false"])
-            scripts[idle] = popen.call_args.args[0][2]
-        for name, idle, killed in (("it's old ", True, True), ("renamed", True, False), ("it's old", True, False),
-                                   ("it's old ", False, False)):
-            script = scripts[idle]
-            with self.subTest(name=name, idle=idle):
+        rename = ["sh", "-c", f"printf 'renamed\\n' > {shlex.quote(str(names))}"]   # a rename during the check
+        for name, check, killed in (("it's old ", ["true"], True), ("renamed", ["true"], False),
+                                    ("it's old", ["true"], False), ("it's old ", ["false"], False),
+                                    ("it's old ", rename, False)):
+            with self.subTest(name=name, check=check):
+                with patch.object(new_session.subprocess, "Popen") as popen:
+                    self.real_close("$12", "it's old ", 0, check)
                 (self.root / "tmux.log").unlink(missing_ok=True)
-                env = {**os.environ, "PATH": f"{tmux.parent}:{os.environ['PATH']}", "NAME": name}
-                new_session.subprocess.run(["sh", "-c", script], env=env, check=False, timeout=10)
-                calls = (self.root / "tmux.log").read_text().splitlines()
-                self.assertEqual(calls[0], "display-message -p -t $12 #S")
+                names.write_text(name + "\n")
+                env = {**os.environ, "PATH": f"{tmux.parent}:{os.environ['PATH']}"}
+                new_session.subprocess.run(["sh", "-c", popen.call_args.args[0][2]], env=env, check=False, timeout=10)
+                calls = (self.root / "tmux.log").read_text().splitlines() if (self.root / "tmux.log").exists() else []
+                self.assertEqual(calls[:1], [] if check == ["false"] else ["display-message -p -t $12 #S"])
                 self.assertEqual("kill-session -t $12" in calls, killed, calls)
-
 
 if __name__ == "__main__":
     unittest.main()

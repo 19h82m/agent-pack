@@ -130,6 +130,14 @@ class RecordTests(unittest.TestCase):
         self.assertEqual(work.codex_work(env, set()),
                          ["Codex subagent busy", "Codex subagent lost (rollout not found)",
                           "Codex subagent empty (no turn ended yet)", "Codex subagent grandchild"])
+        real = work.codex_events
+        def unreadable(path):
+            if "grandchild" in path.name:
+                raise PermissionError(13, "Permission denied")
+            return real(path)
+        with patch.object(work, "codex_events", side_effect=unreadable):   # keeps what it found before
+            self.assertEqual(work.codex_work(env, set())[-2:], ["Codex subagent empty (no turn ended yet)",
+                                                               "Codex subagent grandchild (rollout unreadable: Permission denied)"])
 
     def test_opencode_busy_child_sessions_at_any_depth(self):
         data = self.root / "data"

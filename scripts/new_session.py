@@ -87,8 +87,9 @@ def schedule_close(ident: str, name: str, delay: int, check: list[str] | None = 
     restarted tmux server, the check work started after the first check. A renamed old session stays open."""
     target = shlex.quote(ident)
     check = check or [sys.executable, "-B", str(Path(__file__).resolve().with_name("session_work.py")), "--tmux", ident]
-    script = (f"sleep {int(delay)}; [ \"$(tmux display-message -p -t {target} '#S' 2>/dev/null)\" = {shlex.quote(name)} ]"
-              f" && {shlex.join(check)} && tmux kill-session -t {target}")
+    # the check first: the name is compared right before the kill, so a rename during the check still spares it
+    script = (f"sleep {int(delay)}; {shlex.join(check)} && [ \"$(tmux display-message -p -t {target} '#S' 2>/dev/null)\""
+              f" = {shlex.quote(name)} ] && tmux kill-session -t {target}")
     subprocess.Popen(["sh", "-c", script], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, start_new_session=True)
 
