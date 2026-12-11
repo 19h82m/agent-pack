@@ -132,7 +132,7 @@ def context(event):
             return (size_note + "If the current task is finished (e.g. its PR merged) and nothing is in flight (no "
                     "running subagents or background shell tasks, no wait on CI or a merge), update the session's "
                     "handoff (/ap-handoff) and start the next session from it: python3 -B scripts/new_session.py "
-                    "--handoff <file> (AGENT_PACK_NEW_SESSION is set; it closes this session). Mid-task, go on; at "
+                    "--handoff <file> (AGENT_PACK_NEW_SESSION is set; it closes this session unless renamed). Mid-task, go on; at "
                     "the next such point update the handoff first, then start the next session.")
         return (size_note + "If the current task is finished (e.g. its PR merged), update the session's handoff "
                 "(/ap-handoff) and suggest the person run /clear or start a new session from its Resume text; "

@@ -2038,8 +2038,13 @@ class ReviewTests(CrossCheckTestCase):
         code, out = self.main()
         self.assertEqual(code, 0, out)
         text = self.output.read_text()
-        self.assertIn(f'See [app.py](file://{self.repo.resolve()}/app.py#L1).', text)
+        self.assertIn('See [app.py](app.py#L1).', text)
         self.assertNotIn(str(self.base()), text)
+
+    def test_relative_paths_handles_percent_encoding(self):
+        worktree = Path('/w/proj cross-check/review-1')
+        self.assertEqual(cc.relative_paths('[a](file:///w/proj%20cross-check/review-1/a.py#L2) and '
+                                           '/w/proj cross-check/review-1/b.py:3', worktree), '[a](a.py#L2) and b.py:3')
 
     def test_without_agents_json_the_reviewer_subagent_reviews_as_before(self):
         code, out = self.main()

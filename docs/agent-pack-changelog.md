@@ -10,8 +10,8 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ### Fixed
 
-- `cross_check.py review`: paths into the temporary review worktree in an answer (Antigravity writes `file://` links to it) now point to the project, since the worktree is removed after the run. Test: 1 new (cross_check).
-- `new_session.py`: the session name keeps a trailing space (it was stripped, so such a session never closed); its report and step 10 of `/ap-handoff` say that a renamed old session stays open. A new test runs the close script against a stub `tmux`. Tests: 1 new, 1 extended (new_session).
+- `cross_check.py review`: paths into the temporary review worktree in an answer (Antigravity writes `file://` links to it) become relative to the project root (also percent-encoded `file://` links), since the worktree is removed after the run; the saved review's header names the commit they refer to. Tests: 2 new (cross_check).
+- `new_session.py`: the session name keeps a trailing space (it was stripped, so such a session never closed); its report, the 40 % `context_watch.py` text, README and step 10 of `/ap-handoff` say that a renamed old session stays open. A new test runs the close script against a stub `tmux`. Tests: 1 new, 1 extended (new_session).
 
 ## [2.1.0] - 2026-12-11
 
