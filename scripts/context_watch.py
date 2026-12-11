@@ -4,13 +4,15 @@
 The pack's .claude/settings.json calls it on PostToolUse (every tool) and UserPromptSubmit. It reads
 the usage of the last main-conversation reply in the session's transcript (input, cache read, cache
 creation and output tokens: what the context holds now; synthetic replies with no usage are skipped) and compares it with the context window. When
-the context first reaches a level of AGENT_PACK_HANDOFF_AT (percent, default "40,60"), the agent
+the context first reaches a level of AGENT_PACK_HANDOFF_AT (percent, default "40,50"), the agent
 gets added context. At the lowest level: if the task is finished, update the handoff and suggest /clear or a
 new session from its Resume text; mid-task, go on. At a higher level: run /ap-handoff now, updating the
-handoff this session already wrote today.
+handoff this session already wrote today, and start no new work: finish only the step in progress, wait for
+what already runs, update the handoff and move to the next session (user decision 2026-12-11).
 With AGENT_PACK_NEW_SESSION set (a command, see scripts/new_session.py) and invocation.new_session of
 config/agent-pack.json (in the hook's cwd) at auto, both texts tell the agent to start the next session
-itself with scripts/new_session.py once the task is finished and nothing is in flight; at propose, to
+itself with scripts/new_session.py once the task (after the second level: the step in progress) is
+finished and nothing is in flight; at propose, to
 ask the person first and run it with --confirmed after their yes; at manual (the default), neither.
 Each level is named once per session; when the context drops below the lowest level again (after
 a compaction), the levels start over. State: a 0600 file in the temp directory.
@@ -34,7 +36,7 @@ import tempfile
 from pathlib import Path
 
 DEFAULT_WINDOW = 200_000
-DEFAULT_LEVELS = (40, 60)
+DEFAULT_LEVELS = (40, 50)
 TAIL_BYTES = 4 * 1024 * 1024
 
 
@@ -156,12 +158,13 @@ def context(event):
                 "(/ap-handoff) and suggest the person run /clear or start a new session from its Resume text; "
                 "mid-task, go on.")
     text = (size_note + "Per /ap-handoff, write or update the session's handoff now: update the file this session "
-            "already wrote today in docs/agent-memory/sessions/, never another session's. Say so in one line, "
-            "then go on with the task.")
-    if mode:
-        text += (" Once the task is finished and nothing is in flight, update that handoff again (Work in flight "
-                 f"None., current Resume text), then {run}.")
-    return text
+            "already wrote today in docs/agent-memory/sessions/, never another session's. Say so in one line. "
+            "From now on start no new work (no new task, subagent, background run, review, cross-check or pull "
+            "request): finish only the step in progress (such as the commit or pull request already started) and "
+            "wait for the work already running. Once nothing is in flight, update that handoff again (Work in "
+            "flight None., current Resume text), then ")
+    return text + (f"{run}." if mode else "tell the person in one line that the session stopped at a clean point "
+                                          "and the next one starts from the handoff's Resume text.")
 
 
 def main():

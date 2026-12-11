@@ -91,6 +91,6 @@
     }
   },
   "invocation": {
-    "new_session": "propose"
+    "new_session": "auto"
   }
 }

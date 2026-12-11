@@ -4,6 +4,10 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+### Changed
+
+- `scripts/context_watch.py` names its second level at 50 % instead of 60 % (`AGENT_PACK_HANDOFF_AT` default `40,50`), and from it the agent starts no new work (no new task, subagent, background run, review, cross-check or pull request): it finishes only the step in progress, waits for what already runs, updates the handoff (Work in flight None.) and moves to the next session, through `scripts/new_session.py` when `invocation.new_session` allows it, else by telling the person (user decision 2026-12-11). Before, the agent wrote the handoff at 60 % and went on with new work. The pack's own `config/agent-pack.json` sets `invocation.new_session` to `auto` instead of `propose` (user decision 2026-12-11), so a new install starts with `auto`; an existing project keeps its own value. `auto` acts only where `AGENT_PACK_NEW_SESSION` names a launcher. Tests: 3 changed (context_watch).
+
 ## [2.5.0] - 2026-12-11
 
 ### Upgrade

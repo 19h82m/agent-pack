@@ -191,19 +191,21 @@ nothing happens. It does nothing outside Linux or with AGENT_PACK_NOTIFY=0 (for 
 .claude/settings.local.json); AGENT_PACK_NOTIFY_SOUND=0 there rings the bell without the sound. It never blocks and
 prints nothing. Claude PostToolUse (every tool) and UserPromptSubmit run scripts/context_watch.py: it reads the usage of
 the last main-conversation reply in the session's transcript (input, cache read, cache creation and output tokens) and,
-the first time the context reaches a level of AGENT_PACK_HANDOFF_AT (percent, default 40,60) of
+the first time the context reaches a level of AGENT_PACK_HANDOFF_AT (percent, default 40,50) of
 AGENT_PACK_CONTEXT_WINDOW tokens (default 200000; the transcript does not record the window, so set it in the env of
 ~/.claude/settings.json when the account has another), gives the agent added context. At the lowest level: if the task is
 finished, update the handoff and suggest /clear or a new session from its Resume text, else go on; at a higher level
 (or a jump past both): write or update the session's handoff with /ap-handoff now, updating the file this session
-already wrote today (never another session's). The usage
+already wrote today (never another session's), then start no new work (no new task, subagent, background run, review,
+cross-check or pull request), finish only the step in progress, wait for what already runs, update the handoff again
+and move to the next session (user decision 2026-12-11). The usage
 counts input, cache read, cache creation and output tokens; Claude Code's synthetic replies (limits, API errors) have
 none and are skipped. Each level is named once per session (a 0600 file in the temp directory); when the context falls
 below the lowest level again, after a compaction, the levels start over. Hooks inside subagents (agent_id in the input)
 are ignored, AGENT_PACK_CONTEXT_WATCH=0 turns it off, and it never blocks (prints {} on any error; a failed invocation.new_session lookup gives the manual text). Codex, OpenCode and
 Antigravity get only the rule in /ap-handoff. Opt-in: with AGENT_PACK_NEW_SESSION set (a command, for example in the env of
 ~/.claude/settings.json) and invocation.new_session of config/agent-pack.json at auto, both texts tell the agent, once
-the task is finished and nothing is in flight, to start the next session itself with python3 -B scripts/new_session.py
+the task is finished (after the second level: the step in progress) and nothing is in flight, to start the next session itself with python3 -B scripts/new_session.py
 --handoff <file> (step 10 of /ap-handoff); at propose, to ask the person first and add --confirmed after their yes; at
 manual (the default) the script refuses. The script refuses
 a handoff whose Work in flight is not None., and work that scripts/session_work.py still finds running: the client's
