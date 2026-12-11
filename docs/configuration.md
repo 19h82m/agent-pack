@@ -71,7 +71,7 @@ the order or drop an agent in `steps`.
 | `agents` → `models` | none: the session's model | per client, `claude` and `codex` only: `{"model": ID, "effort": LEVEL}`; Claude effort `low`..`max`, Codex `minimal`..`xhigh`. Antigravity and OpenCode subagents use the session's model |
 | `clients` | none | `codex`: keys placed at the top of `.codex/config.toml`; `opencode`: merged into `opencode.json` (`permissions` as `{action, resource, effect}` rules) |
 | `invocation` → `auto_commands` | `[]` | shared commands (`config/commands/NAME.md`) the model may start on its own; every other command stays explicit-only: Claude Code and Antigravity `disable-model-invocation: true`, Codex `allow_implicit_invocation: false`, an OpenCode skill deny rule. A name with no command fails the sync |
-| `invocation` → `new_session` | `manual` | who starts the next session after a handoff (`scripts/new_session.py`, launcher command in `AGENT_PACK_NEW_SESSION`): `manual`, the user from the Resume text (the script refuses); `propose`, the agent asks in one line and runs it with `--confirmed` after the user's yes; `auto`, the agent runs it once the task is finished and nothing is in flight. The pack's own file sets `propose`, and a new install copies it, so a new project starts with `propose` |
+| `invocation` → `new_session` | `manual` | who starts the next session after a handoff (`scripts/new_session.py`, launcher command in `AGENT_PACK_NEW_SESSION`): `manual`, the user from the Resume text (the script refuses); `propose`, the agent asks in one line and runs it with `--confirmed` after the user's yes; `auto`, the agent runs it once the task is finished and nothing is in flight. The pack's own file sets `auto` (user decision 2026-12-11; `propose` before), and a new install copies it, so a new project starts with `auto`; an existing project keeps its own value |
 | `context` → `always_on_warn_percent` | 5 | doctor and `projects` warn when the always-on rules and AGENTS.md take more than this share of `AGENT_PACK_CONTEXT_WINDOW` |
 
 ## config/agents.json
@@ -172,7 +172,7 @@ project, not in Git).
 | Variable | Default | Meaning |
 |---|---|---|
 | `AGENT_PACK_CONTEXT_WINDOW` | 200000 | tokens of the model's context window, for the handoff hook and doctor's context share |
-| `AGENT_PACK_HANDOFF_AT` | `40,60` | context percentages at which the hook asks for a handoff |
+| `AGENT_PACK_HANDOFF_AT` | `40,50` | context percentages at which the hook asks for a handoff; from the second one the agent starts no new work and hands over once the running work ended |
 | `AGENT_PACK_CONTEXT_WATCH` | on | `0` turns the context hook off |
 | `AGENT_PACK_NEW_SESSION` | unset | a launcher command (for example `ap-launch --`) that `scripts/new_session.py` runs to start the next session when `invocation.new_session` allows it; it must exit 0 only once the new session started. What the script refuses and when it closes the old session: [shared context](shared-agent-context.md#synchronization-and-conflicts) |
 | `AGENT_PACK_MODEL_GUARD` | on | `0` turns off the subagent model guard |

@@ -101,20 +101,26 @@ class ContextWatchTests(unittest.TestCase):
         self.write(reply(245_000))
         text = context_watch.context(self.event(cwd=str(self.dir)))
         self.assertIn("write or update the session's handoff now", text)
+        self.assertIn("start no new work", text)
         self.assertIn("update that handoff again", text)
         self.assertIn("scripts/new_session.py --handoff", text)
+        self.assertNotIn("Resume text.", text)
 
     def test_each_level_is_named_once(self):
-        self.write(reply(205_000))
+        self.write(reply(180_000))
         first = context_watch.context(self.event())
         self.assertIn("If the current task is finished", first)
         self.assertIn("/clear", first)
-        self.assertIn("51 %", first)
+        self.assertIn("45 %", first)
         self.assertIsNone(context_watch.context(self.event()))
         self.write(reply(310_000))
         second = context_watch.context(self.event())
         self.assertIn("write or update the session's handoff now", second)
         self.assertNotIn("/clear", second)
+        # The second level stops new work and hands over once the running work ended (user decision 2026-12-11).
+        self.assertIn("start no new work", second)
+        self.assertIn("finish only the step in progress", second)
+        self.assertIn("the next one starts from the handoff's Resume text", second)
         self.assertIsNone(context_watch.context(self.event()))
 
     def test_a_compaction_starts_the_levels_over(self):
@@ -122,7 +128,7 @@ class ContextWatchTests(unittest.TestCase):
         self.assertIsNotNone(context_watch.context(self.event()))
         self.write(reply(40_000))
         self.assertIsNone(context_watch.context(self.event()))
-        self.write(reply(201_000))
+        self.write(reply(181_000))
         self.assertIn("/clear", context_watch.context(self.event()))
 
     def test_synthetic_replies_do_not_start_the_levels_over(self):
