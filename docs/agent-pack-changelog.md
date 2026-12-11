@@ -8,7 +8,7 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ### Upgrade
 
-- A project's `.github/workflows/agent-pack.yml` gains one `if:` line that skips its job in the pack's own repository; a copy the project edited is a conflict to merge by hand. Nothing else needs a hand edit.
+- A project's `.github/workflows/agent-pack.yml` gains one `if:` line that skips its job in the pack's own repository; a copy the project edited is a conflict to merge by hand. As with every upgrade, read `--upgrade --preview` first: any pack file the project edited (for example `config/commands/ap-preflight.md` or the ap-docs-sync-before-push skill, both changed here) is a CONFLICT to resolve, and project-owned files it marks REVIEW need a look. No project-owned setting changes.
 
 ### Changed
 
