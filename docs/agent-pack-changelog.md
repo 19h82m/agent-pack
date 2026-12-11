@@ -8,6 +8,10 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 - Opt-in hand-over to a new session: with `AGENT_PACK_NEW_SESSION` set to a launcher command (for example `ap-launch --` in the env of `~/.claude/settings.json`), `context_watch.py` at 40 % and 60 % and step 10 of `/ap-handoff` tell the agent, once the task is finished and nothing is in flight, to run the new `scripts/new_session.py --handoff <file>`. It refuses a handoff whose *Work in flight* is not `None.`, runs the command with the Resume text as its last argument (no shell; it must exit 0 only once the new session started) and, inside tmux, closes the old tmux session by its id after 90 s from a detached process (`--close-after`, `--keep-old`, `--dry-run`). Unset, nothing changes. `new_session.py` is fully annotated and joins `local_ci.TYPED`. Tests: 9 new (new_session), 1 new (context_watch).
 
+### Changed
+
+- `scripts/preflight.py` and `scripts/worktrees.py` join `local_ci.TYPED`, so mypy checks them too (backlog #20); each needed one local variable annotation, behaviour unchanged.
+
 ### Fixed
 
 - `cross_check.py review`: paths into the temporary review worktree in an answer (Antigravity writes `file://` links to it) become relative to the project root (also percent-encoded `file://` links), since the worktree is removed after the run; the saved review's header names the commit they refer to. Tests: 2 new (cross_check).

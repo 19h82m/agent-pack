@@ -48,7 +48,8 @@ def parse_worktrees(root: Path) -> list[dict]:
     done = git(root, 'worktree', 'list', '--porcelain')
     if done.returncode != 0:
         return []
-    items, current = [], {}
+    items: list[dict] = []
+    current: dict[str, str | bool] = {}
     for line in done.stdout.splitlines():
         if not line.strip():
             if current:
