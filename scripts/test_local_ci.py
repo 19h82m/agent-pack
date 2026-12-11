@@ -173,7 +173,7 @@ class LocalCiTests(unittest.TestCase):
                 # a module not yet committed is named, not reported as an unreadable file by mypy
                 status, detail = local_ci.typecheck(Path(tmp))[1:]
                 self.assertEqual(status, 'FAILED')
-                self.assertTrue(detail.startswith('not in the checked commit (commit it first): '), detail)
+                self.assertTrue(detail.startswith('missing from the checked tree'), detail)
                 step.assert_not_called()
                 for module in local_ci.TYPED:
                     (Path(tmp) / module).parent.mkdir(parents=True, exist_ok=True)

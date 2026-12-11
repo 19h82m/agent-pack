@@ -109,8 +109,8 @@ def typecheck(checkout):
     if not uv:
         return 'mypy', 'NOT RUN', 'uv is not installed'
     missing = [path for path in TYPED if not (checkout / path).is_file()]
-    if missing:   # the checkout is HEAD: a new module is checked once committed
-        return 'mypy', 'FAILED', 'not in the checked commit (commit it first): ' + ', '.join(missing)
+    if missing:   # a checkout of HEAD: a new module counts once committed; --lint reads the working tree
+        return 'mypy', 'FAILED', 'missing from the checked tree (a new module counts once committed): ' + ', '.join(missing)
     passed, output = step([uv, 'tool', 'run', MYPY, *MYPY_ARGS, *TYPED], checkout)
     return 'mypy', 'OK' if passed else 'FAILED', f'{len(TYPED)} modules' if passed else output.rstrip()
 
