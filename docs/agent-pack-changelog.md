@@ -14,8 +14,8 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 ### Fixed
 
 - `preflight.py --check-pr` takes `--base BRANCH`: an `/ap-parallel` run's pull request to the run's own base (not `pr_base`) was reported as `WRONG BASE` at the check after it opened (#175); queue mode passes the run's `pr_base`.
-- `preflight.py --check-pr` no longer calls a pull request green when every check was skipped: it prints `NO CHECK PASSED` and exits 1 (found in the #173 review).
-- `ci/check_public.py --hide-words` also hides a deny word inside a file name or address of a finding (`<#N>`); before, the CI log of the public repository showed it in the path (found in the #173 review).
+- `preflight.py --check-pr` no longer calls a pull request green when GitHub skipped every check: it prints `NO CHECK PASSED` and exits 1 (found in the #173 review); a check let go for want of a runner (`no_runner_wait_minutes`) still does not block (user decision 2026-12-11). That exception now covers only a job still queued for a runner; a started job (`IN_PROGRESS`) blocks until it ends.
+- `ci/check_public.py --hide-words` also hides a deny word inside a file name or address of a finding (`<#N>`, overlapping words as one `<#N,#M>`); before, the CI log of the public repository showed it in the path (found in the #173 review).
 
 ## [2.3.0] - 2026-12-11
 

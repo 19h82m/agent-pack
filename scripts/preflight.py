@@ -153,14 +153,15 @@ def resolved_pr_base(root: Path = ROOT) -> str | None:
 
 def no_runner(row: dict, waits: dict, now: datetime) -> str | None:
     """Why a check named in no_runner_wait_minutes no longer blocks: GitHub cancelled it (it found no runner) or it has
-    not completed that many minutes after it was queued (startedAt); None while it still blocks."""
+    still waits for a runner (queued, not started) that many minutes after it was queued (startedAt); None while it
+    still blocks. A job that started (IN_PROGRESS) found a runner and blocks until it ends."""
     name = row.get('name') or ''
     wait = next((minutes for prefix, minutes in waits.items() if name.startswith(prefix)), None)
     if wait is None:
         return None
     if (row.get('conclusion') or '').upper() == 'CANCELLED':
         return 'cancelled'
-    if (row.get('status') or '').upper() == 'COMPLETED':
+    if (row.get('status') or '').upper() not in ('QUEUED', 'PENDING', 'WAITING', 'REQUESTED'):
         return None
     try:
         queued = datetime.fromisoformat((row.get('startedAt') or '').replace('Z', '+00:00'))
@@ -218,8 +219,9 @@ def check_pr(root: Path = ROOT, pr: str | None = None, now: datetime | None = No
         # Right after a push GitHub has registered no check yet; an empty list is not a green one.
         problems = True
         lines.append(f'NO CHECKS YET: PR #{number} has no started check — wait and run --check-pr again')
-    elif not passed:
-        # Only skipped checks (or ones let go for want of a runner) proved nothing about this head.
+    elif not passed and not skipped:
+        # Only checks GitHub skipped prove nothing about this head; one let go for want of a runner is reported below
+        # and does not block (user decision 2026-12-08, kept 2026-12-11).
         problems = True
         lines.append(f'NO CHECK PASSED: every check of PR #{number} was skipped — find out why before merging')
     if skipped:

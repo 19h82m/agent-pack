@@ -118,5 +118,10 @@ class CheckPublicTests(unittest.TestCase):
         self.assertTrue(any('private word "acme"' in line for line in self.run_main(files)[1]))
 
 
+    def test_hide_words_masks_overlapping_words_from_the_original_text(self):
+        self.assertEqual(cp.hidden('docs/north-ridge-labs.md: north-ridge, ridge-labs', ['north-ridge', 'ridge-labs']),
+                         'docs/<#1,#2>.md: <#1>, <#2>')
+
+
 if __name__ == '__main__':
     unittest.main()
