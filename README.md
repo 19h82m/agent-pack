@@ -151,7 +151,7 @@ Shared commands from `config/commands/`: `/NAME` in Claude Code, OpenCode and An
 |------|--------------|
 | `sync_agents.py` (after Edit, Write, Bash) | synchronizes generated files and reports failures to the agent without blocking |
 | `note_context.py` (before Read and edits) | names the memory note whose `Paths` match the file, once per session |
-| `context_watch.py` (after every tool, on each prompt) | at 40 % of the context suggests updating the handoff and `/clear` once the task is finished; at 60 % asks the agent to write or update the session's handoff now; opt-in `AGENT_PACK_NEW_SESSION` (a launcher command) makes the agent start the next session from the handoff itself with `scripts/new_session.py` and close the old one in tmux once the launcher exits 0 (only after the new session started), unless it was renamed |
+| `context_watch.py` (after every tool, on each prompt) | at 40 % of the context suggests updating the handoff and `/clear` once the task is finished; at 60 % asks the agent to write or update the session's handoff now; with `AGENT_PACK_NEW_SESSION` (a launcher command) and `invocation.new_session` of `config/agent-pack.json` at `auto` the agent starts the next session from the handoff itself with `scripts/new_session.py` (`propose`: after the user's yes; `manual`, the default: never) and close the old one in tmux once the launcher exits 0 (only after the new session started), unless it was renamed |
 | `agent_model_guard.py` (before Agent calls) | denies a general-purpose subagent without an explicit `model` and a typed one asked for a stronger model than its own; `AGENT_PACK_MODEL_GUARD=0` turns it off |
 | `notify.py` (end of turn, questions, plan approval, permission prompts) | rings the terminal bell and plays a sound; Ghostty and similar terminals put 🔔 in front of the tab title. Linux only; `AGENT_PACK_NOTIFY=0` turns it off, `AGENT_PACK_NOTIFY_SOUND=0` only the sound |
 | `bootstrap_claude_memory.py` (session start) | creates only a private pointer to `docs/agent-memory/` |
@@ -164,7 +164,7 @@ Codex, OpenCode and Antigravity follow `AGENTS.md` and the commit and CI checks 
 |--------|-----------|
 | `.agents/rules/**/*.md` | Claude Code through generated links in `.claude/rules/`; generated `AGENTS.md` block for Codex, OpenCode and Antigravity |
 | `.agents/skills/` | Codex, OpenCode and Antigravity directly; Claude Code through `.claude/skills` link |
-| `config/commands/*.md` | Explicit-only skills for Claude and Antigravity (`/NAME`) and Codex (`$NAME`); `opencode.json` commands for OpenCode. `config/commands/NAME/` holds reference text a command reads on demand (for example `/ap-parallel --queue`, `/ap-cross-check --manual`) |
+| `config/commands/*.md` | Explicit-only skills for Claude and Antigravity (`/NAME`) and Codex (`$NAME`), unless `invocation.auto_commands` of `config/agent-pack.json` lets the model start them; `opencode.json` commands for OpenCode. `config/commands/NAME/` holds reference text a command reads on demand (for example `/ap-parallel --queue`, `/ap-cross-check --manual`) |
 | `config/agent-pack.json` | MCP servers (Antigravity: only those with `"antigravity": true`) and shared subagents for all four clients; project Codex/OpenCode settings under `clients` |
 | `config/subagents/*.md` | Prompts of the shipped subagents, named by `prompt_file` in `config/agent-pack.json`; pack-owned, so an upgrade updates them |
 | `docs/agent-memory/` | Shared decisions and working agreements: [index](docs/agent-memory/README.md) and [contract](docs/agent-memory/CONTRACT.md) |

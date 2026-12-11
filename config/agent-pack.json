@@ -89,5 +89,8 @@
         }
       }
     }
+  },
+  "invocation": {
+    "new_session": "propose"
   }
 }

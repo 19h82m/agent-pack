@@ -70,6 +70,8 @@ the order or drop an agent in `steps`.
 | `agents` → `readonly` | false | true: Claude Code, OpenCode and Antigravity get no writing tools; Antigravity keeps `run_command` to search, and Codex has no per-agent sandbox (a subagent inherits the parent's), so there it is the prompt only ([details](shared-agent-context.md#sources-and-adapters)) |
 | `agents` → `models` | none: the session's model | per client, `claude` and `codex` only: `{"model": ID, "effort": LEVEL}`; Claude effort `low`..`max`, Codex `minimal`..`xhigh`. Antigravity and OpenCode subagents use the session's model |
 | `clients` | none | `codex`: keys placed at the top of `.codex/config.toml`; `opencode`: merged into `opencode.json` (`permissions` as `{action, resource, effect}` rules) |
+| `invocation` → `auto_commands` | `[]` | shared commands (`config/commands/NAME.md`) the model may start on its own; every other command stays explicit-only: Claude Code and Antigravity `disable-model-invocation: true`, Codex `allow_implicit_invocation: false`, an OpenCode skill deny rule. A name with no command fails the sync |
+| `invocation` → `new_session` | `manual` | who starts the next session after a handoff (`scripts/new_session.py`, launcher command in `AGENT_PACK_NEW_SESSION`): `manual`, the user from the Resume text (the script refuses); `propose`, the agent asks in one line and runs it with `--confirmed` after the user's yes; `auto`, the agent runs it once the task is finished and nothing is in flight |
 | `context` → `always_on_warn_percent` | 5 | doctor and `projects` warn when the always-on rules and AGENTS.md take more than this share of `AGENT_PACK_CONTEXT_WINDOW` |
 
 ## config/agents.json

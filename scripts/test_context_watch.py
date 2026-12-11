@@ -57,17 +57,40 @@ class ContextWatchTests(unittest.TestCase):
         self.assertIn("write or update the session's handoff now", text)
         self.assertNotIn("/clear", text)
 
-    def test_a_new_session_command_names_new_session_py_at_both_levels(self):
+    def mode(self, mode):
+        (self.dir / "config").mkdir(exist_ok=True)
+        (self.dir / "config/agent-pack.json").write_text(json.dumps({"invocation": {"new_session": mode}}))
+
+    def test_a_new_session_command_alone_is_manual(self):
+        os.environ["AGENT_PACK_NEW_SESSION"] = "ap-launch --"
         self.write(reply(165_000))
-        self.assertNotIn("new_session.py", context_watch.context(self.event()))
+        text = context_watch.context(self.event(cwd=str(self.dir)))
+        self.assertNotIn("new_session.py", text)
+        self.assertIn("/clear", text)
+
+    def test_propose_asks_the_person_before_new_session_py(self):
+        os.environ["AGENT_PACK_NEW_SESSION"] = "ap-launch --"
+        self.mode("propose")
+        self.write(reply(165_000))
+        text = context_watch.context(self.event(cwd=str(self.dir)))
+        self.assertIn("ask the person in one line", text)
+        self.assertIn("scripts/new_session.py --handoff <file> --confirmed", text)
+        self.write(reply(245_000))
+        self.assertIn("--confirmed", context_watch.context(self.event(cwd=str(self.dir))))
+
+    def test_auto_names_new_session_py_at_both_levels(self):
+        self.mode("auto")
+        self.write(reply(165_000))
+        self.assertNotIn("new_session.py", context_watch.context(self.event(cwd=str(self.dir))))
         os.environ["AGENT_PACK_NEW_SESSION"] = "ap-launch --"
         self.session += "-relaunch"
-        text = context_watch.context(self.event())
+        text = context_watch.context(self.event(cwd=str(self.dir)))
         self.assertIn("scripts/new_session.py --handoff", text)
         self.assertIn("nothing is in flight", text)
         self.assertNotIn("/clear", text)
+        self.assertNotIn("--confirmed", text)
         self.write(reply(245_000))
-        text = context_watch.context(self.event())
+        text = context_watch.context(self.event(cwd=str(self.dir)))
         self.assertIn("write or update the session's handoff now", text)
         self.assertIn("update that handoff again", text)
         self.assertIn("scripts/new_session.py --handoff", text)

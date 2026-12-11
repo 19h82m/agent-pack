@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Start the next agent session from a handoff's Resume text, then close this one (opt-in).
 
-AGENT_PACK_NEW_SESSION holds the command that starts a session; this script runs it in the
-current folder with the handoff's Resume text as its last argument, without a shell, for example
-AGENT_PACK_NEW_SESSION="ap-launch --" for a launcher that passes the arguments after `--` to
-`claude`. Unset, the script stops with exit 2 and nothing happens.
+invocation.new_session in config/agent-pack.json says who starts the next session: manual (the
+default: the user, from the Resume text; this script stops with exit 2), propose (the agent asks in
+one line and runs this script with --confirmed only after the user's yes) or auto (the agent runs it
+once the task is finished). AGENT_PACK_NEW_SESSION holds the command that starts a session; this
+script runs it in the current folder with the handoff's Resume text as its last argument, without a
+shell, for example AGENT_PACK_NEW_SESSION="ap-launch --" for a launcher that passes the arguments
+after `--` to `claude`. Unset, the script stops with exit 2 and nothing happens.
 
 The command must exit 0 only once the new session has started (ap-launch exits 1 when claude
 stops at once): exit 0 is the only signal this script trusts. It refuses a handoff whose "Work in
@@ -15,11 +18,12 @@ the command exits 0, and when this session runs in tmux
 --keep-old leaves it running.
 
 Usage:
-  python3 -B scripts/new_session.py [--handoff FILE] [--close-after SECONDS] [--keep-old] [--dry-run]
+  python3 -B scripts/new_session.py [--handoff FILE] [--confirmed] [--close-after SECONDS] [--keep-old] [--dry-run]
 """
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import shlex
@@ -34,6 +38,19 @@ from sessions import MEMORY, resume_text  # noqa: E402
 ENV = "AGENT_PACK_NEW_SESSION"
 CLOSE_AFTER = 90
 LAUNCH_TIMEOUT = 180
+MODES = ("manual", "propose", "auto")  # sync_agents.NEW_SESSION_MODES checks the setting
+
+
+def session_mode(root: Path) -> str:
+    """invocation.new_session of root's config/agent-pack.json: manual (also when missing or unreadable), propose or
+    auto."""
+    try:
+        config = json.loads((root / "config/agent-pack.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return "manual"
+    invocation = config.get("invocation") if isinstance(config, dict) else None
+    mode = invocation.get("new_session", "manual") if isinstance(invocation, dict) else "manual"
+    return mode if mode in MODES else "manual"
 
 
 def in_flight(path: Path) -> str | None:
@@ -71,6 +88,8 @@ def schedule_close(ident: str, name: str, delay: int) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--handoff", help="handoff file name in docs/agent-memory/sessions/ or a path (default: newest)")
+    parser.add_argument("--confirmed", action="store_true",
+                        help="the user said yes to starting the next session (required when new_session is propose)")
     parser.add_argument("--close-after", type=int, default=CLOSE_AFTER, metavar="SECONDS",
                         help=f"seconds before this tmux session is closed (default {CLOSE_AFTER})")
     parser.add_argument("--keep-old", action="store_true", help="leave this session running")
@@ -78,11 +97,20 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.close_after < 0:
         parser.error("--close-after must be 0 or more")
+    root = Path.cwd()
+    mode = session_mode(root)
+    if mode == "manual":
+        print("new_session: invocation.new_session is manual in config/agent-pack.json: the user starts the next "
+              "session from the Resume text; nothing started", file=sys.stderr)
+        return 2
+    if mode == "propose" and not args.confirmed:
+        print("new_session: invocation.new_session is propose: ask the user first and rerun with --confirmed after "
+              "their yes; nothing started", file=sys.stderr)
+        return 2
     command = shlex.split(os.environ.get(ENV, ""))
     if not command:
         print(f"new_session: {ENV} is not set; nothing started", file=sys.stderr)
         return 2
-    root = Path.cwd()
     folder = root / MEMORY / "sessions"
     if args.handoff:
         path = Path(args.handoff) if Path(args.handoff).is_file() else folder / args.handoff

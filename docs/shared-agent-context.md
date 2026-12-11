@@ -626,8 +626,8 @@ in the line's worktree): `"line_setup": "createdb -T app_test_template app_test_
 database name from that variable and a template database migrated once (or a `line_setup` script that creates and
 migrates it). The tests that use only that database then need no `test_lock`; tests that still share something (a port,
 an external service) keep it. Shared commands are generated as explicit-only skills (`disable-model-invocation: true`,
-Codex `allow_implicit_invocation: false`, denied in OpenCode) and the pack has no per-command switch, so the model only
-proposes the queue mode in one line (tasks, lines, risky count, rough number of agents) and the user starts it by typing
+Codex `allow_implicit_invocation: false`, denied in OpenCode) unless `invocation.auto_commands` names them; with
+`ap-parallel` not named there, the model only proposes the queue mode in one line (tasks, lines, risky count, rough number of agents) and the user starts it by typing
 the command.
 
 Worker worktrees start from the current `HEAD` only with the Claude Code setting `worktree.baseRef: "head"`. Put it in
