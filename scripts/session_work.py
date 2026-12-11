@@ -7,11 +7,13 @@ CLAUDE_CODE_SESSION_ID, so their own variables come first):
 - Claude Code (CLAUDE_CODE_SESSION_ID): each background task has <tmp>/claude-<uid>/<project>/<session>/tasks/<id>.output.
   A background agent's file is a link to its transcript; it still runs until a <task-notification> for its id with a
   <status> reaches the session's transcript (projects/<project>/<session>.jsonl). A background shell's file is a plain
-  file that its shell holds open while it runs; the foreground command running this script is excluded, since only
-  this script's ancestors hold it.
+  file that its shell holds open while it runs (read from /proc); the foreground command running this script is
+  excluded, since only this script's ancestors hold it. Only a transcript record whose origin is a task notification
+  counts (a user record, or a queued_command attachment when it came during a turn), so text that quotes one does not.
 - Codex (CODEX_THREAD_ID): a subagent shows in the thread's rollout (sessions/**/rollout-*-<thread>.jsonl) as a
-  SubAgentActivity item with agent_thread_id; it still runs while its own rollout's last turn event is task_started
-  (not task_complete or turn_aborted). Background terminals leave no running record.
+  SubAgentActivity item with agent_thread_id, and a subagent's own subagents in its rollout; one still runs while
+  its rollout's last turn event is task_started or it has none (not task_complete or turn_aborted). Background
+  terminals leave no running record.
 - OpenCode (OPENCODE_SESSION_ID): a subagent is a child session (session_v2.parent_id, at any depth) in opencode.db,
   busy while time_busy is set and later than time_idle. Background shells leave no record.
 - Antigravity and other clients: no record to read.
@@ -20,19 +22,27 @@ the tmux session's panes, other than this script's ancestors, still runs: cross_
 start them.
 
 Only Claude Code's records cover both subagents and background shells, so only a Claude Code session can be closed
-after a clean check; any other client's session is left open.
+after a clean check; any other client's session is left open, and so is one whose panes or processes cannot be listed.
+new_session.py checks before it starts the next session and, through this script's command line, again just before
+it kills the old tmux session, so work started in between is not killed:
+
+  python3 -B scripts/session_work.py --tmux SESSION_ID    exit 0: nothing runs and the session may close
 """
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import re
 import sqlite3
+import subprocess
+import sys
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
 PROC = Path("/proc")
-NOTIFIED = re.compile(r"<task-id>([\w-]+)</task-id>.{0,800}?<status>(\w+)</status>")
+NOTIFIED = re.compile(r"\A<task-notification>\s*<task-id>([\w-]+)</task-id>.*?<status>(\w+)</status>", re.S)
+FINISHED = ("completed", "failed", "killed", "stopped")
 CODEX_TURN_EVENTS = ("task_started", "task_complete", "turn_aborted")
 OPENCODE_BUSY = """
 WITH RECURSIVE tree(id) AS (
@@ -141,15 +151,15 @@ def claude_work(env: Mapping[str, str], mine: set[int]) -> list[str] | None:
     transcripts = sorted(config.glob(f"projects/*/{session}.jsonl"))
     tmp = Path(env.get("CLAUDE_CODE_TMPDIR") or "/tmp")
     folders = sorted(tmp.glob(f"claude-{os.getuid()}/*/{session}/tasks"))
-    if not transcripts or not PROC.is_dir():
+    if not transcripts:
         return None
     try:
-        text = transcripts[0].read_text(encoding="utf-8", errors="replace")
+        finished = notified(transcripts[0])
     except OSError:
         return None
-    finished = {task for task, status in NOTIFIED.findall(text) if status != "running"}
     tasks = [path for folder in folders for path in sorted(folder.glob("*.output"))]
-    held = open_files(mine) if any(not path.is_symlink() for path in tasks) else set()
+    proc = PROC.is_dir()   # without it (macOS) shells are not checked, and in_flight_work keeps the session
+    held = open_files(mine) if proc and any(not path.is_symlink() for path in tasks) else set()
     found = []
     for path in tasks:
         if path.is_symlink():
@@ -158,6 +168,32 @@ def claude_work(env: Mapping[str, str], mine: set[int]) -> list[str] | None:
         elif str(path) in held:
             found.append(f"Claude Code background shell {path.stem}")
     return found
+
+
+def notified(transcript: Path) -> set[str]:
+    """Task ids whose last task notification in the transcript has a final status."""
+    last: dict[str, str] = {}
+    with transcript.open(encoding="utf-8", errors="replace") as lines:
+        for line in lines:
+            if "task-notification" not in line:
+                continue
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(record, dict):
+                continue
+            # delivered as its own turn: a user record; delivered during a turn: a queued_command attachment
+            if record.get("type") == "user" and isinstance(record.get("message"), dict):
+                origin, text = record.get("origin"), record["message"].get("content")
+            elif record.get("type") == "attachment" and isinstance(record.get("attachment"), dict):
+                origin, text = record["attachment"].get("origin"), record["attachment"].get("prompt")
+            else:
+                continue
+            if isinstance(origin, dict) and origin.get("kind") == "task-notification" and isinstance(text, str) \
+                    and (match := NOTIFIED.match(text)):
+                last[match.group(1)] = match.group(2)
+    return {task for task, status in last.items() if status in FINISHED}
 
 
 def codex_events(path: Path) -> list[dict]:
@@ -179,25 +215,36 @@ def codex_work(env: Mapping[str, str], mine: set[int]) -> list[str] | None:
     if not rollouts:
         return None
     try:
-        children = []
-        for event in codex_events(rollouts[0]):
-            item = event.get("item")
-            if isinstance(item, dict) and item.get("type") == "SubAgentActivity":
-                child = str(item.get("agent_thread_id") or "")
-                if child and child not in children:
-                    children.append(child)
-        found = []
-        for child in children:
+        found: list[str] = []
+        seen = {env["CODEX_THREAD_ID"]}
+        queue = codex_children(codex_events(rollouts[0]), seen)
+        while queue:
+            child = queue.pop(0)
             files = sorted(home.glob(f"sessions/*/*/*/rollout-*-{child}.jsonl"))
             if not files:
                 found.append(f"Codex subagent {child} (rollout not found)")
                 continue
-            turns = [event["type"] for event in codex_events(files[0]) if event.get("type") in CODEX_TURN_EVENTS]
-            if turns[-1:] == ["task_started"]:
-                found.append(f"Codex subagent {child}")
+            events = codex_events(files[0])
+            turns = [event["type"] for event in events if event.get("type") in CODEX_TURN_EVENTS]
+            if turns[-1:] in (["task_started"], []):
+                found.append(f"Codex subagent {child}" + ("" if turns else " (no turn ended yet)"))
+            queue += codex_children(events, seen)
     except OSError:
         return None
     return found
+
+
+def codex_children(events: list[dict], seen: set[str]) -> list[str]:
+    """New subagent thread ids in a rollout's SubAgentActivity items, in order; adds them to seen."""
+    children = []
+    for event in events:
+        item = event.get("item")
+        if isinstance(item, dict) and item.get("type") == "SubAgentActivity":
+            child = str(item.get("agent_thread_id") or "")
+            if child and child not in seen:
+                seen.add(child)
+                children.append(child)
+    return children
 
 
 def opencode_work(env: Mapping[str, str], mine: set[int]) -> list[str] | None:
@@ -221,9 +268,20 @@ READERS: dict[str, Callable[[Mapping[str, str], set[int]], list[str] | None]] = 
     "claude": claude_work, "codex": codex_work, "opencode": opencode_work}
 
 
-def in_flight_work(env: Mapping[str, str], panes: list[int]) -> tuple[list[str], str | None]:
+def tmux_panes(ident: str) -> list[int] | None:
+    """The pids of the panes of tmux session `ident` ($N), None when tmux cannot list them."""
+    try:
+        done = subprocess.run(["tmux", "list-panes", "-s", "-t", ident, "-F", "#{pane_pid}"], capture_output=True,
+                              text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    panes = [int(line) for line in done.stdout.split() if line.isdigit()]
+    return panes if done.returncode == 0 and panes else None
+
+
+def in_flight_work(env: Mapping[str, str], panes: list[int] | None) -> tuple[list[str], str | None]:
     """The work that still runs here, and why this session must stay open even without any (None: it may close).
-    panes are the pids of the tmux session's panes (empty outside tmux)."""
+    panes are the pids of the tmux session's panes (empty outside tmux, None when tmux could not list them)."""
     kind = client(env)
     parents = parent_map()
     mine = ancestors(parents, os.getpid()) if parents is not None else set()
@@ -231,8 +289,10 @@ def in_flight_work(env: Mapping[str, str], panes: list[int]) -> tuple[list[str],
     own = reader(env, mine) if reader else None
     found = list(own or [])
     if parents is not None:
-        found += agent_processes(panes, parents, mine)
-    if parents is None:
+        found += agent_processes(panes or [], parents, mine)
+    if panes is None:
+        keep = "the tmux session's panes could not be listed"
+    elif parents is None:
         keep = "processes cannot be listed here (no /proc)"
     elif kind == "unknown":
         keep = "the client is not Claude Code, Codex or OpenCode, so its subagents cannot be checked"
@@ -243,3 +303,18 @@ def in_flight_work(env: Mapping[str, str], panes: list[int]) -> tuple[list[str],
     else:
         keep = None
     return found, keep
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Exit 0 when nothing runs in tmux session SESSION_ID and it may close.")
+    parser.add_argument("--tmux", required=True, metavar="SESSION_ID", help="the tmux session id ($N)")
+    args = parser.parse_args(argv)
+    found, keep = in_flight_work(os.environ, tmux_panes(args.tmux))
+    if found or keep:
+        print(f"session_work: {args.tmux} stays: {'; '.join(found) or keep}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -176,7 +176,7 @@ class NewSessionTests(unittest.TestCase):
         code, out, _ = self.run_main("--dry-run", "--handoff", "2026-12-10-older.md")
         self.assertEqual(code, 0)
         self.assertIn("2026-12-10-older.md", out)
-        self.assertIn("would close tmux session old-session ($7) after 90 s unless renamed", out)
+        self.assertIn("would close tmux session old-session ($7) after 90 s unless renamed or work runs then", out)
         self.assertFalse(self.record.exists())
 
     def test_default_handoff_checks_the_same_file_it_launches(self):
@@ -205,11 +205,13 @@ class NewSessionTests(unittest.TestCase):
         with patch.object(new_session.subprocess, "Popen") as popen:
             self.real_close("$12", "it's old", 5)
         script = popen.call_args.args[0][2]
+        check = shlex.join([sys.executable, "-B", str(Path(new_session.__file__).resolve().with_name("session_work.py")),
+                            "--tmux", "$12"])
         self.assertEqual(script, "sleep 5; [ \"$(tmux display-message -p -t '$12' '#S' 2>/dev/null)\" = "
-                                 "'it'\"'\"'s old' ] && tmux kill-session -t '$12'")
+                                 f"'it'\"'\"'s old' ] && {check} && tmux kill-session -t '$12'")
         self.assertTrue(popen.call_args.kwargs["start_new_session"])
 
-    def test_close_script_kills_only_a_session_that_kept_its_name(self):
+    def test_close_script_kills_only_a_session_that_kept_its_name_and_runs_nothing(self):
         tmux = self.root / "bin/tmux"
         tmux.parent.mkdir()
         tmux.write_text("#!/bin/sh\n"
@@ -218,11 +220,15 @@ class NewSessionTests(unittest.TestCase):
                         "[ \"$1\" = display-message ] && printf '%s\\n' \"$NAME\"\n"
                         "exit 0\n")
         tmux.chmod(0o755)
-        with patch.object(new_session.subprocess, "Popen") as popen:
-            self.real_close("$12", "it's old ", 0)
-        script = popen.call_args.args[0][2]
-        for name, killed in (("it's old ", True), ("renamed", False), ("it's old", False)):
-            with self.subTest(name=name):
+        scripts = {}
+        for idle in (True, False):   # the second check finds no work / work started after the first check
+            with patch.object(new_session.subprocess, "Popen") as popen:
+                self.real_close("$12", "it's old ", 0, ["true" if idle else "false"])
+            scripts[idle] = popen.call_args.args[0][2]
+        for name, idle, killed in (("it's old ", True, True), ("renamed", True, False), ("it's old", True, False),
+                                   ("it's old ", False, False)):
+            script = scripts[idle]
+            with self.subTest(name=name, idle=idle):
                 (self.root / "tmux.log").unlink(missing_ok=True)
                 env = {**os.environ, "PATH": f"{tmux.parent}:{os.environ['PATH']}", "NAME": name}
                 new_session.subprocess.run(["sh", "-c", script], env=env, check=False, timeout=10)

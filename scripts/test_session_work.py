@@ -1,10 +1,12 @@
 """session_work.py finds the background work of a Claude Code, Codex or OpenCode session and agent commands under the
 tmux panes, and keeps every session but a cleanly checked Claude Code one open."""
+import io
 import json
 import os
 import sqlite3
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 from unittest.mock import patch
 
@@ -70,11 +72,22 @@ class RecordTests(unittest.TestCase):
         self.assertIsNone(work.claude_work(env, set()))   # no transcript yet
         projects = self.root / "config/projects/-w"
         projects.mkdir(parents=True)
-        notified = '<task-notification>\\n<task-id>adone</task-id>\\n<output-file>x</output-file>\\n<status>completed</status>'
-        (projects / f"{SESSION}.jsonl").write_text(json.dumps({"content": notified}) + "\n")
+        def note(task, status, kind="task-notification", kind_type="user"):
+            content = f"<task-notification>\n<task-id>{task}</task-id>\n<output-file>x</output-file>\n<status>{status}</status>"
+            return json.dumps({"type": kind_type, "origin": {"kind": kind}, "message": {"content": content}})
+        absorbed = json.dumps({"type": "attachment", "attachment": {
+            "type": "queued_command", "origin": {"kind": "task-notification"},
+            "prompt": "<task-notification>\n<task-id>amidturn</task-id>\n<status>killed</status>"}})
+        queued = json.dumps({"type": "queue-operation", "operation": "enqueue",   # typed by a person: not proof
+                             "content": "<task-notification>\n<task-id>aqueued</task-id>\n<status>completed</status>"})
+        quoted = json.dumps({"type": "user", "message": {"content": "<task-id>aquoted</task-id> <status>completed</status>"}})
+        (projects / f"{SESSION}.jsonl").write_text("\n".join([
+            note("adone", "completed"), note("aagain", "completed"), note("aagain", "running"),
+            note("aforged", "completed", kind="human"), note("ablob", "completed", kind_type="api-request-blob"),
+            absorbed, queued, quoted, "not json <task-notification>", "[]"]) + "\n")
         tasks = self.root / f"tmp/claude-{os.getuid()}/-w/{SESSION}/tasks"
         tasks.mkdir(parents=True)
-        for agent in ("adone", "arun"):
+        for agent in ("adone", "arun", "aagain", "aforged", "ablob", "aquoted", "amidturn", "aqueued"):
             target = projects / f"agent-{agent}.jsonl"
             target.write_text("")
             (tasks / f"{agent}.output").symlink_to(target)
@@ -83,7 +96,14 @@ class RecordTests(unittest.TestCase):
         with patch.object(work, "open_files", return_value={str(tasks / "bheld.output")}) as held:
             found = work.claude_work(env, {7})
         held.assert_called_once_with({7})
-        self.assertEqual(found, ["Claude Code background agent arun", "Claude Code background shell bheld"])
+        self.assertEqual(found, ["Claude Code background agent aagain", "Claude Code background agent ablob",
+                                 "Claude Code background agent aforged", "Claude Code background agent aqueued",
+                                 "Claude Code background agent aquoted",
+                                 "Claude Code background agent arun", "Claude Code background shell bheld"])
+        with patch.object(work, "PROC", self.root / "missing"), patch.object(work, "open_files") as held:
+            # without /proc (macOS) agents are still checked; shells are not, and in_flight_work keeps the session
+            self.assertEqual(work.claude_work(env, set())[0], "Claude Code background agent aagain")
+        held.assert_not_called()
 
     def codex_rollout(self, thread, *payloads):
         folder = self.root / "codex/sessions/2026/12/11"
@@ -96,13 +116,20 @@ class RecordTests(unittest.TestCase):
         self.assertIsNone(work.codex_work(env, set()))
         activity = [{"type": "item_completed", "item": {"type": "SubAgentActivity", "kind": kind, "agent_thread_id": child}}
                     for child, kind in (("busy", "started"), ("done", "started"), ("aborted", "started"),
-                                        ("busy", "interacted"), ("lost", "started"))]
+                                        ("busy", "interacted"), ("lost", "started"), ("empty", "started"),
+                                        ("nested", "started"))]
         self.codex_rollout("parent", {"type": "task_started"}, *activity)
         self.codex_rollout("busy", {"type": "task_started"}, {"type": "task_complete"}, {"type": "task_started"})
         self.codex_rollout("done", {"type": "task_started"}, {"type": "task_complete"})
         self.codex_rollout("aborted", {"type": "task_started"}, {"type": "turn_aborted"})
+        self.codex_rollout("empty")
+        grandchild = {"type": "item_completed", "item": {"type": "SubAgentActivity", "agent_thread_id": "grandchild"}}
+        back = {"type": "item_completed", "item": {"type": "SubAgentActivity", "agent_thread_id": "parent"}}
+        self.codex_rollout("nested", {"type": "task_started"}, grandchild, back, {"type": "task_complete"})
+        self.codex_rollout("grandchild", {"type": "task_started"})
         self.assertEqual(work.codex_work(env, set()),
-                         ["Codex subagent busy", "Codex subagent lost (rollout not found)"])
+                         ["Codex subagent busy", "Codex subagent lost (rollout not found)",
+                          "Codex subagent empty (no turn ended yet)", "Codex subagent grandchild"])
 
     def test_opencode_busy_child_sessions_at_any_depth(self):
         data = self.root / "data"
@@ -138,6 +165,25 @@ class DecisionTests(unittest.TestCase):
         self.assertEqual(self.decide(claude, None)[1], "the claude session's records were not found")
         self.assertEqual(self.decide({"CODEX_THREAD_ID": "t"}, [])[1], "codex leaves no record of background shells")
         self.assertIn("not Claude Code, Codex or OpenCode", self.decide({}, None)[1])
+        with patch.dict(work.READERS, {"claude": lambda e, m: []}), \
+                patch.object(work, "parent_map", return_value={1: 0}):
+            self.assertEqual(work.in_flight_work(claude, None), ([], "the tmux session's panes could not be listed"))
+
+    def test_tmux_panes_and_the_command_line(self):
+        done = work.subprocess.CompletedProcess([], 0, stdout="101\n202\n")
+        with patch.object(work.subprocess, "run", return_value=done) as run:
+            self.assertEqual(work.tmux_panes("$3"), [101, 202])
+        self.assertEqual(run.call_args.args[0][:5], ["tmux", "list-panes", "-s", "-t", "$3"])
+        for result in (work.subprocess.CompletedProcess([], 1, stdout="101\n"), work.subprocess.CompletedProcess([], 0, stdout="")):
+            with patch.object(work.subprocess, "run", return_value=result):
+                self.assertIsNone(work.tmux_panes("$3"))
+        with patch.object(work.subprocess, "run", side_effect=OSError("no tmux")):
+            self.assertIsNone(work.tmux_panes("$3"))
+        for outcome, code in ((([], None), 0), ((["codex exec (pid 4)"], None), 1), (([], "reason"), 1)):
+            with self.subTest(outcome=outcome), patch.object(work, "tmux_panes", return_value=[1]) as panes, \
+                    patch.object(work, "in_flight_work", return_value=outcome), redirect_stderr(io.StringIO()):
+                self.assertEqual(work.main(["--tmux", "$3"]), code)
+            panes.assert_called_once_with("$3")
 
     def test_without_proc_nothing_closes(self):
         with patch.object(work, "parent_map", return_value=None), \

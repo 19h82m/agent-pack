@@ -213,10 +213,11 @@ and known agent commands (claude -p, codex exec, opencode run, agy --print, cros
 panes. It runs the command in the current folder with the handoff's Resume text as
 its last argument (no shell; for a personal launcher such as ap-launch -- that starts claude --remote-control in tmux;
 the command must exit 0 only once the new session started, the one signal the script trusts) and, after exit 0 inside
-tmux (TMUX, TMUX_PANE), kills this tmux session by its session id (only while it keeps its name) from a detached process after --close-after
+tmux (TMUX, TMUX_PANE), kills this tmux session by its session id (only while it keeps its name and python3 -B scripts/session_work.py --tmux
+<id> still finds no running work, so work started meanwhile is not killed) from a detached process after --close-after
 seconds (default 90; --keep-old keeps it, --dry-run prints the command). Only a Claude Code session closes, since only
 its records cover both subagents and background shells; a Codex, OpenCode, Antigravity or other session stays open
-with the reason, and so does a Claude Code one whose records were not found or a machine without /proc. Outside tmux
+with the reason, and so does a Claude Code one whose records or tmux panes were not found or a machine without /proc. Outside tmux
 the old session stays open. Claude PreToolUse for Agent and Task runs scripts/agent_model_guard.py:
 it denies, with a one-line reason, a general-purpose subagent (no subagent_type) without an explicit model, and a typed
 agent asked for a stronger model than the model: line of its .claude/agents/<name>.md (haiku < sonnet < opus; fable
