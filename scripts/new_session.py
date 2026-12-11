@@ -38,7 +38,6 @@ from sessions import MEMORY, resume_text  # noqa: E402
 ENV = "AGENT_PACK_NEW_SESSION"
 CLOSE_AFTER = 90
 LAUNCH_TIMEOUT = 180
-MODES = ("manual", "propose", "auto")  # sync_agents.NEW_SESSION_MODES checks the setting
 
 
 def session_mode(root: Path) -> str:

@@ -21,7 +21,7 @@ paths:
 - Skills: edit .agents/skills/. .claude/skills is a link; Codex, OpenCode and Antigravity discover .agents/skills natively.
 - MCP, shared subagents and Codex/OpenCode project settings: edit config/agent-pack.json, then synchronize. Never edit generated outputs directly.
 - Shipped subagent prompts: config/subagents/*.md (named by prompt_file), pack-owned and replaced on upgrade. A project's own prompt goes inline (prompt) or in its own file outside config/subagents/.
-- Commands: edit config/commands/*.md, then synchronize. They become explicit-only skills for Claude, Codex and Antigravity (unless invocation.auto_commands in config/agent-pack.json names them) and opencode.json commands for OpenCode.
+- Commands: edit config/commands/*.md, then synchronize. They become explicit-only skills for Claude, Codex and Antigravity (unless invocation.auto_commands in config/agent-pack.json names them) and opencode.json commands for OpenCode. invocation.new_session (manual, propose, auto) says who starts the next session after a handoff.
 - New/renamed rules or skills: update AGENTS.md outside its generated block.
 - Layout/bootstrap changes: update README.md and docs/shared-agent-context.md.
 
