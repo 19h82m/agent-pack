@@ -172,6 +172,7 @@ project, not in Git).
 | `AGENT_PACK_CONTEXT_WINDOW` | 200000 | tokens of the model's context window, for the handoff hook and doctor's context share |
 | `AGENT_PACK_HANDOFF_AT` | `40,60` | context percentages at which the hook asks for a handoff |
 | `AGENT_PACK_CONTEXT_WATCH` | on | `0` turns the context hook off |
+| `AGENT_PACK_NEW_SESSION` | unset | a launcher command (for example `ap-launch --`); when set, the agent starts the next session from the handoff with `scripts/new_session.py` and the old tmux session closes |
 | `AGENT_PACK_MODEL_GUARD` | on | `0` turns off the subagent model guard |
 | `AGENT_PACK_NOTIFY` | on | `0` turns off the terminal bell when Claude Code waits for you (Linux) |
 | `AGENT_PACK_NOTIFY_SOUND` | on | `0` keeps the bell but drops the sound |
