@@ -4,9 +4,12 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+## [2.5.0] - 2026-12-11
+
 ### Upgrade
 
 - A project's `.github/workflows/agent-pack.yml` changes its `if:` line again (the pack's own repository now runs it on `workflow_dispatch`); nothing changes for a project, and a copy the project edited is a conflict to merge by hand.
+- As with every upgrade, read `--upgrade --preview` first: any pack file the project edited (for example the ap-docs-sync-before-push skill or `templates/cross-check/review.md`, both changed here) is a CONFLICT to resolve, and project-owned files it marks REVIEW need a look. No project-owned setting changes.
 
 ### Changed
 
