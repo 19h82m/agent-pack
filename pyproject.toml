@@ -43,6 +43,7 @@ py-modules = [
   "queue_state",
   "redact",
   "run_progress",
+  "session_work",
   "sessions",
   "sync_agents",
   "sync_backups",

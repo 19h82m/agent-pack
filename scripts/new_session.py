@@ -11,11 +11,14 @@ after `--` to `claude`. Unset, the script stops with exit 2 and nothing happens.
 
 The command must exit 0 only once the new session has started (ap-launch exits 1 when claude
 stops at once): exit 0 is the only signal this script trusts. It refuses a handoff whose "Work in
-flight" is not "None.": background agents and shell tasks would end with the old session. After
-the command exits 0, and when this session runs in tmux
-(TMUX and TMUX_PANE set), a detached process kills this tmux session after --close-after seconds
-(default 90; by tmux session id, and only while that session keeps its name), so the agent can still report the new session;
---keep-old leaves it running.
+flight" is not "None.", and work that session_work.py still finds running (the client's background
+agents and shells, known agent commands under this tmux session's panes): both would end with the old
+session. After the command exits 0, and when this session runs in tmux (TMUX and TMUX_PANE set), a
+detached process kills this tmux session after --close-after seconds (default 90; by tmux session
+id, only while that session keeps its name and session_work.py --tmux still finds no running work),
+so the agent can still report the new session; only
+a Claude Code session is closed, since only its records cover subagents and background shells
+(session_work.py); --keep-old leaves it running.
 
 Usage:
   python3 -B scripts/new_session.py [--handoff FILE] [--confirmed] [--close-after SECONDS] [--keep-old] [--dry-run]
@@ -33,6 +36,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 from redact import redact  # noqa: E402 (after dont_write_bytecode)
+from session_work import in_flight_work, tmux_panes  # noqa: E402
 from sessions import MEMORY, resume_text  # noqa: E402
 
 ENV = "AGENT_PACK_NEW_SESSION"
@@ -76,13 +80,16 @@ def tmux_session() -> tuple[str, str] | None:
     return (ident, name) if done.returncode == 0 and ident.startswith("$") else None
 
 
-def schedule_close(ident: str, name: str, delay: int) -> None:
+def schedule_close(ident: str, name: str, delay: int, check: list[str] | None = None) -> None:
     """Kill the tmux session with id `ident` ($N) after `delay` seconds from a process that outlives this one, only if
-    that session still has `name`: the id spares a session that took the old name meanwhile, the name a session that
-    got the same id from a restarted tmux server. A renamed old session stays open."""
+    that session still has `name` and `check` (default: session_work.py --tmux ident) still finds no running work:
+    the id spares a session that took the old name meanwhile, the name a session that got the same id from a
+    restarted tmux server, the check work started after the first check. A renamed old session stays open."""
     target = shlex.quote(ident)
-    script = (f"sleep {int(delay)}; [ \"$(tmux display-message -p -t {target} '#S' 2>/dev/null)\" = {shlex.quote(name)} ]"
-              f" && tmux kill-session -t {target}")
+    check = check or [sys.executable, "-B", str(Path(__file__).resolve().with_name("session_work.py")), "--tmux", ident]
+    # the check first: the name is compared right before the kill, so a rename during the check still spares it
+    script = (f"sleep {int(delay)}; {shlex.join(check)} && [ \"$(tmux display-message -p -t {target} '#S' 2>/dev/null)\""
+              f" = {shlex.quote(name)} ] && tmux kill-session -t {target}")
     subprocess.Popen(["sh", "-c", script], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, start_new_session=True)
 
@@ -128,11 +135,19 @@ def main(argv: list[str] | None = None) -> int:
         print(f"new_session: {detail} has work in flight, so this session stays: {busy.splitlines()[0]}",
               file=sys.stderr)
         return 1
-    old = None if args.keep_old else tmux_session()
+    here = tmux_session()
+    running, keep = in_flight_work(os.environ, tmux_panes(here[0]) if here else [])   # outside tmux nothing closes
+    if running:
+        print(f"new_session: work still runs in this session, so nothing started and it stays: {'; '.join(running)}",
+              file=sys.stderr)
+        return 1
+    old = None if args.keep_old or keep else here
+    stays = f"this session stays open ({keep}; close it yourself)" if keep and here and not args.keep_old \
+        else "this session stays open (close it yourself)"
     if args.dry_run:
         print(shlex.join([*command, "<Resume text of " + detail + ">"]))
-        print(f"would close tmux session {old[1]} ({old[0]}) after {args.close_after} s unless renamed" if old
-              else "would keep this session")
+        print(f"would close tmux session {old[1]} ({old[0]}) after {args.close_after} s unless renamed or work runs then" if old
+              else f"would start; {stays}")
         return 0
     try:
         done = subprocess.run([*command, redact(text)], cwd=root, capture_output=True, text=True,
@@ -147,9 +162,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     if old:
         schedule_close(old[0], old[1], args.close_after)
-        print(f"new_session: started from {detail}; tmux session {old[1]} closes in {args.close_after} s unless renamed")
+        print(f"new_session: started from {detail}; tmux session {old[1]} closes in {args.close_after} s unless renamed or work runs then")
     else:
-        print(f"new_session: started from {detail}; this session stays open (close it yourself)")
+        print(f"new_session: started from {detail}; {stays}")
     return 0
 
 

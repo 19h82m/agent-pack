@@ -55,6 +55,8 @@ class NewSessionTests(unittest.TestCase):
         self.real_close = new_session.schedule_close
         self.close = patch.object(new_session, "schedule_close").start()
         self.tmux = patch.object(new_session, "tmux_session", return_value=("$7", "old-session")).start()
+        self.work = patch.object(new_session, "in_flight_work", return_value=([], None)).start()
+        self.panes = patch.object(new_session, "tmux_panes", return_value=[101]).start()
         self.addCleanup(patch.stopall)
 
     def mode(self, mode):
@@ -117,6 +119,28 @@ class NewSessionTests(unittest.TestCase):
         self.assertFalse(self.record.exists())
         self.close.assert_not_called()
 
+    def test_running_work_keeps_the_session(self):
+        self.handoff()
+        self.work.return_value = (["Claude Code background agent a1", "codex exec (pid 9)"], None)
+        code, _, err = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("work still runs in this session, so nothing started and it stays: "
+                      "Claude Code background agent a1; codex exec (pid 9)", err)
+        self.assertEqual(self.work.call_args.args[1], [101])
+        self.panes.assert_called_once_with("$7")
+        self.assertFalse(self.record.exists())
+        self.close.assert_not_called()
+
+    def test_unchecked_client_starts_but_keeps_the_old_session(self):
+        self.handoff()
+        self.work.return_value = ([], "codex leaves no record of background shells")
+        code, out, _ = self.run_main()
+        self.assertEqual(code, 0)
+        self.assertTrue(self.record.exists())
+        self.assertIn("this session stays open (codex leaves no record of background shells; close it yourself)", out)
+        self.close.assert_not_called()
+        self.assertIn("would start; this session stays open (codex", self.run_main("--dry-run")[1])
+
     def test_starts_with_the_resume_text_and_closes_the_old_session(self):
         self.handoff()
         code, out, _ = self.run_main("--close-after", "30")
@@ -136,6 +160,7 @@ class NewSessionTests(unittest.TestCase):
         self.tmux.return_value = None
         self.assertEqual(self.run_main()[0], 0)
         self.close.assert_not_called()
+        self.assertEqual(self.work.call_args.args[1], [])   # outside tmux no panes are searched
 
     def test_failed_start_keeps_the_session(self):
         self.handoff()
@@ -151,7 +176,7 @@ class NewSessionTests(unittest.TestCase):
         code, out, _ = self.run_main("--dry-run", "--handoff", "2026-12-10-older.md")
         self.assertEqual(code, 0)
         self.assertIn("2026-12-10-older.md", out)
-        self.assertIn("would close tmux session old-session ($7) after 90 s unless renamed", out)
+        self.assertIn("would close tmux session old-session ($7) after 90 s unless renamed or work runs then", out)
         self.assertFalse(self.record.exists())
 
     def test_default_handoff_checks_the_same_file_it_launches(self):
@@ -180,31 +205,36 @@ class NewSessionTests(unittest.TestCase):
         with patch.object(new_session.subprocess, "Popen") as popen:
             self.real_close("$12", "it's old", 5)
         script = popen.call_args.args[0][2]
-        self.assertEqual(script, "sleep 5; [ \"$(tmux display-message -p -t '$12' '#S' 2>/dev/null)\" = "
+        check = shlex.join([sys.executable, "-B", str(Path(new_session.__file__).resolve().with_name("session_work.py")),
+                            "--tmux", "$12"])
+        self.assertEqual(script, f"sleep 5; {check} && [ \"$(tmux display-message -p -t '$12' '#S' 2>/dev/null)\" = "
                                  "'it'\"'\"'s old' ] && tmux kill-session -t '$12'")
         self.assertTrue(popen.call_args.kwargs["start_new_session"])
 
-    def test_close_script_kills_only_a_session_that_kept_its_name(self):
+    def test_close_script_kills_only_a_session_that_kept_its_name_and_runs_nothing(self):
         tmux = self.root / "bin/tmux"
         tmux.parent.mkdir()
+        names = self.root / "name.txt"
         tmux.write_text("#!/bin/sh\n"
                         f"log={shlex.quote(str(self.root / 'tmux.log'))}\n"
                         "echo \"$*\" >> \"$log\"\n"
-                        "[ \"$1\" = display-message ] && printf '%s\\n' \"$NAME\"\n"
+                        f"[ \"$1\" = display-message ] && cat {shlex.quote(str(names))}\n"
                         "exit 0\n")
         tmux.chmod(0o755)
-        with patch.object(new_session.subprocess, "Popen") as popen:
-            self.real_close("$12", "it's old ", 0)
-        script = popen.call_args.args[0][2]
-        for name, killed in (("it's old ", True), ("renamed", False), ("it's old", False)):
-            with self.subTest(name=name):
+        rename = ["sh", "-c", f"printf 'renamed\\n' > {shlex.quote(str(names))}"]   # a rename during the check
+        for name, check, killed in (("it's old ", ["true"], True), ("renamed", ["true"], False),
+                                    ("it's old", ["true"], False), ("it's old ", ["false"], False),
+                                    ("it's old ", rename, False)):
+            with self.subTest(name=name, check=check):
+                with patch.object(new_session.subprocess, "Popen") as popen:
+                    self.real_close("$12", "it's old ", 0, check)
                 (self.root / "tmux.log").unlink(missing_ok=True)
-                env = {**os.environ, "PATH": f"{tmux.parent}:{os.environ['PATH']}", "NAME": name}
-                new_session.subprocess.run(["sh", "-c", script], env=env, check=False, timeout=10)
-                calls = (self.root / "tmux.log").read_text().splitlines()
-                self.assertEqual(calls[0], "display-message -p -t $12 #S")
+                names.write_text(name + "\n")
+                env = {**os.environ, "PATH": f"{tmux.parent}:{os.environ['PATH']}"}
+                new_session.subprocess.run(["sh", "-c", popen.call_args.args[0][2]], env=env, check=False, timeout=10)
+                calls = (self.root / "tmux.log").read_text().splitlines() if (self.root / "tmux.log").exists() else []
+                self.assertEqual(calls[:1], [] if check == ["false"] else ["display-message -p -t $12 #S"])
                 self.assertEqual("kill-session -t $12" in calls, killed, calls)
-
 
 if __name__ == "__main__":
     unittest.main()
