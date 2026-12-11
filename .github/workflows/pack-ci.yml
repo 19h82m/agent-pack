@@ -5,7 +5,8 @@ name: Pack CI
 # Linux jobs (changelog, checks, fleet-board-tsx); the merge into main runs nothing. workflow_dispatch runs all but
 # changelog, checks-macos included, before each release (CONTRIBUTING.md). Before a push, scripts/local_ci.py runs the
 # same steps on this machine. Not a pack file: bootstrap copies only .github/workflows/agent-pack.yml into projects,
-# which skips this repository (user decision 2026-12-11), since this workflow already runs its steps here.
+# which runs in this repository only by hand before each release (user decisions 2026-12-11), since this workflow
+# already runs its steps here on each pull request.
 on:
   pull_request:
   workflow_dispatch:

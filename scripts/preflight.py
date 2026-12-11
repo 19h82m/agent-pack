@@ -156,9 +156,9 @@ def resolved_pr_base(root: Path = ROOT) -> str | None:
 
 
 def no_runner(row: dict, waits: dict, now: datetime) -> str | None:
-    """Why a check named in no_runner_wait_minutes no longer blocks: GitHub cancelled it (it found no runner), or it
-    still waits for a runner (queued, not started) that many minutes after it was queued (startedAt); None while it
-    still blocks. A job that started (IN_PROGRESS) found a runner and blocks until it ends. The rollup cannot tell a
+    """Why a check named in no_runner_wait_minutes no longer blocks: GitHub cancelled it (most often for want of a
+    runner), or it still waits for a runner (queued, not started) that many minutes after it was queued (startedAt);
+    None while it still blocks. A job that started (IN_PROGRESS) found a runner and blocks until it ends. The rollup cannot tell a
     job cancelled in the queue from one cancelled after it started (startedAt is set when it is queued), so every
     cancelled one is let go."""
     name = row.get('name') or ''

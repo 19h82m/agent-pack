@@ -62,10 +62,10 @@ Follow `.agents/skills/ap-docs-sync-before-push/SKILL.md`:
 
 1. Bump `config/agent-pack.version`.
 2. Move `## [Unreleased]` in `docs/agent-pack-changelog.md` to `## [X.Y.Z] - YYYY-MM-DD`.
-3. Run `python3 -B scripts/local_ci.py`, and after the release PR is merged run the macOS job and the shipped `agent-pack.yml`, which run only by hand in the pack: `gh workflow run pack-ci.yml --ref main` and `gh workflow run agent-pack.yml --ref main`, then `gh run watch` on each run; tag only when both passed, and tag the commit they tested (`gh run view <id> --json headSha`).
+3. Run `python3 -B scripts/local_ci.py`, and after the release PR is merged run the macOS job and the shipped `agent-pack.yml`, which run only by hand in the pack: `gh workflow run pack-ci.yml --ref main` and `gh workflow run agent-pack.yml --ref main`, then `gh run watch` on each run; tag only when both passed on the same commit, the release PR's merge commit (`gh run view <id> --json headSha` of each run must name it; when another merge came between the two, run both again).
 4. Tag the release commit with a lightweight tag `vX.Y.Z`, push it, and create a GitHub release from the changelog section:
    ```bash
-   git tag vX.Y.Z <headSha of the macOS run>
+   git tag vX.Y.Z <headSha of both runs>
    git push origin main vX.Y.Z
    gh release create vX.Y.Z --title vX.Y.Z --notes-file <notes.md>
    ```
