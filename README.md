@@ -220,7 +220,7 @@ python3 -B scripts/sessions.py stats [--since YYYY-MM-DD] [--until YYYY-MM-DD]  
 
 ## Verify
 
-Before pushing, run `python3 -B scripts/local_ci.py`: it runs the same checks as CI from a clean checkout of `HEAD`. The single steps are listed in [CONTRIBUTING.md](CONTRIBUTING.md#development-checks).
+Before pushing, run `python3 -B scripts/local_ci.py`: it runs the same checks as CI from a clean checkout of `HEAD`, on Python 3.11 (`--all` adds the newest, as CI does). The single steps are listed in [CONTRIBUTING.md](CONTRIBUTING.md#development-checks).
 
 For full bootstrap, migration, upgrade, hook and client details, see [docs/install-and-upgrade.md](docs/install-and-upgrade.md), [docs/configuration.md](docs/configuration.md), [docs/shared-agent-context.md](docs/shared-agent-context.md), [docs/compatibility.md](docs/compatibility.md) and [docs/agent-pack-changelog.md](docs/agent-pack-changelog.md).
 
