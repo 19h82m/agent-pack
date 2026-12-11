@@ -197,6 +197,27 @@ class PreflightTests(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertTrue(lines[-1].startswith('TIMEOUT: checks still not done after 1 min'), lines)
             self.assertEqual(now[0], 60)
+            # A gh call that the deadline cut short and that did not answer is the TIMEOUT, not a gh error; one that
+            # had its full 60 s is a gh error.
+            now[0], calls = 0.0, []
+
+            def slow_last(argv, **kwargs):
+                calls.append(kwargs['timeout'])
+                if len(calls) == 4:
+                    raise subprocess.TimeoutExpired(argv, kwargs['timeout'])
+                return queued(argv)
+            with patch.object(preflight.subprocess, 'run', side_effect=slow_last):
+                code, lines = preflight.wait_pr(root, '7', None, 1, sleep=lambda s: now.__setitem__(0, now[0] + s),
+                                                clock=lambda: now[0])
+            self.assertEqual(code, 1)
+            self.assertEqual(lines[0], 'pr-guard: gh pr view did not answer within 1 s')
+            self.assertTrue(lines[-1].startswith('TIMEOUT: checks still not done after 1 min'), lines)
+
+            def silent(argv, **kwargs):
+                raise subprocess.TimeoutExpired(argv, kwargs['timeout'])
+            with patch.object(preflight.subprocess, 'run', side_effect=silent):
+                self.assertEqual(preflight.wait_pr(root, '7', None, 30, sleep=self.fail, clock=lambda: 0),
+                                 (1, ['pr-guard: gh pr view did not answer within 60 s']))
             # gh pr view failing ends the wait at once with its error.
             with patch.object(preflight.subprocess, 'run',
                               side_effect=lambda argv, **kw: subprocess.CompletedProcess(argv, 1, 'no PR')):

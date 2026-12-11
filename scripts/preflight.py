@@ -22,6 +22,7 @@ CONFIG_REL = 'config/ci-checks.json'
 TEMPLATE_REL = 'templates/ci-checks.json'
 # Each install step and each check command gets this long unless the check sets timeout_seconds.
 DEFAULT_TIMEOUT = 900
+GH_TIMEOUT = 'pr-guard: gh pr view did not answer within'
 
 
 def load_config(root: Path = ROOT) -> dict:
@@ -155,9 +156,11 @@ def resolved_pr_base(root: Path = ROOT) -> str | None:
 
 
 def no_runner(row: dict, waits: dict, now: datetime) -> str | None:
-    """Why a check named in no_runner_wait_minutes no longer blocks: GitHub cancelled it (it found no runner) or it has
-    still waits for a runner (queued, not started) that many minutes after it was queued (startedAt); None while it
-    still blocks. A job that started (IN_PROGRESS) found a runner and blocks until it ends."""
+    """Why a check named in no_runner_wait_minutes no longer blocks: GitHub cancelled it (most often for want of a
+    runner), or it still waits for a runner (queued, not started) that many minutes after it was queued (startedAt);
+    None while it still blocks. A job that started (IN_PROGRESS) found a runner and blocks until it ends. The rollup cannot tell a
+    job cancelled in the queue from one cancelled after it started (startedAt is set when it is queued), so every
+    cancelled one is let go."""
     name = row.get('name') or ''
     wait = next((minutes for prefix, minutes in waits.items() if name.startswith(prefix)), None)
     if wait is None:
@@ -191,7 +194,7 @@ def pr_state(root: Path = ROOT, pr: str | None = None, now: datetime | None = No
                                'number,baseRefName,headRefName,url,statusCheckRollup,mergeStateStatus'],
                               cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
-        return 1, [f'pr-guard: gh pr view did not answer within {timeout:g} s'], False
+        return 1, [f'{GH_TIMEOUT} {timeout:g} s'], False
     if view.returncode != 0:
         return 1, [f'pr-guard: gh pr view failed: {view.stdout.strip()}'], False
     info = json.loads(view.stdout)
@@ -253,16 +256,20 @@ def wait_pr(root: Path, pr: str | None, base_branch: str | None, minutes: float,
             clock: Callable[[], float] = time.monotonic) -> tuple[int, list[str]]:
     """check_pr again every interval seconds while waiting can change its result (no check registered yet right after
     a push, or checks still running), for at most minutes: each gh call gets only the time left (at least 1 s); a
-    wrong base, BEHIND, a failed check or a gh error ends it at once."""
+    wrong base, BEHIND, a failed check or a gh error ends it at once, except a gh call cut short by the deadline,
+    which is the TIMEOUT."""
     deadline = clock() + minutes * 60
+    timeout_line = f'TIMEOUT: checks still not done after {minutes:g} min — run --check-pr again later'
     while True:
-        code, lines, waiting = pr_state(root, pr, base_branch=base_branch,
-                                        timeout=max(1.0, min(60.0, deadline - clock())))
+        timeout = max(1.0, min(60.0, deadline - clock()))
+        code, lines, waiting = pr_state(root, pr, base_branch=base_branch, timeout=timeout)
         if not waiting:
+            if timeout < 60 and lines[0].startswith(GH_TIMEOUT):
+                return 1, [*lines, timeout_line]
             return code, lines
         remaining = deadline - clock()
         if remaining < 1:
-            return 1, [*lines, f'TIMEOUT: checks still not done after {minutes:g} min — run --check-pr again later']
+            return 1, [*lines, timeout_line]
         sleep(min(interval, remaining))
 
 

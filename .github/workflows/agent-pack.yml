@@ -25,8 +25,9 @@ permissions:
   contents: read
 jobs:
   validate:
-    # Not in the pack's own repository, whose Pack CI already runs these steps on each pull request.
-    if: github.repository != '19h82m/agent-pack'
+    # In the pack's own repository only by hand (once before each release), since its Pack CI already runs these
+    # steps on each pull request.
+    if: github.repository != '19h82m/agent-pack' || github.event_name == 'workflow_dispatch'
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:

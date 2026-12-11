@@ -4,6 +4,20 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+### Upgrade
+
+- A project's `.github/workflows/agent-pack.yml` changes its `if:` line again (the pack's own repository now runs it on `workflow_dispatch`); nothing changes for a project, and a copy the project edited is a conflict to merge by hand.
+
+### Changed
+
+- Cheaper external reviews (user decision 2026-12-11; Codex `gpt-6.2-sol` took 350k to 720k tokens per review after the 2.4.0 prompt change, 721k for the 5-file 2.4.0 release, which it checked by simulating an upgrade): step 7a of `ap-docs-sync-before-push` and docs/cross-check.md send a range that changes only documentation, the changelog and the version files (a release) to `parallel.review-low` (the cheaper models) instead of `queue.task-review`, when the project's `config/agents.json` has that step; `templates/cross-check/review.md` asks the reviewer not to install, build, upgrade or simulate a release, and to keep to about 15 commands, the riskiest hunks first, naming the rest as unchecked. A soft limit only: a run cut off by a hard one would lack `End of review.` and hand over to the next agent. Tests: 1 changed (commands).
+- The shipped `.github/workflows/agent-pack.yml` runs in the pack's own repository on `workflow_dispatch` (user decision 2026-12-11), so it is checked once before each release; CONTRIBUTING.md's release steps start it next to the macOS job. Since 2.4.0 it ran nowhere before projects got it.
+
+### Fixed
+
+- `preflight.py --check-pr --wait` ends with `TIMEOUT` when the last `gh pr view`, given only the time left before the deadline, does not answer; before, it ended with the gh error alone. A call that had its full 60 s still ends the wait with the gh error. Tests: 1 changed (preflight).
+- 2.4.0's entry said the no-runner exception of `--check-pr` covers only a job still queued; it also lets go a cancelled one, which the check rollup cannot tell from one cancelled after it started (its `startedAt` is set when it is queued). The code is unchanged (user decision 2026-12-08); its docstring now says so.
+
 ## [2.4.0] - 2026-12-11
 
 ### Upgrade
