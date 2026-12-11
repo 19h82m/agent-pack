@@ -150,8 +150,8 @@ def context(event):
         if mode:
             return (size_note + "If the current task is finished (e.g. its PR merged) and nothing is in flight (no "
                     "running subagents or background shell tasks, no wait on CI or a merge), update the session's "
-                    f"handoff (/ap-handoff), then {run} (invocation.new_session is {mode}; it closes this session "
-                    "unless renamed). Mid-task, go on; at the next such point update the handoff first.")
+                    f"handoff (/ap-handoff), then {run} (invocation.new_session is {mode}; it refuses while work still runs and "
+                    "closes this session only in Claude Code, unless renamed). Mid-task, go on; at the next such point update the handoff first.")
         return (size_note + "If the current task is finished (e.g. its PR merged), update the session's handoff "
                 "(/ap-handoff) and suggest the person run /clear or start a new session from its Resume text; "
                 "mid-task, go on.")

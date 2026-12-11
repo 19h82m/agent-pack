@@ -174,7 +174,7 @@ project, not in Git).
 | `AGENT_PACK_CONTEXT_WINDOW` | 200000 | tokens of the model's context window, for the handoff hook and doctor's context share |
 | `AGENT_PACK_HANDOFF_AT` | `40,60` | context percentages at which the hook asks for a handoff |
 | `AGENT_PACK_CONTEXT_WATCH` | on | `0` turns the context hook off |
-| `AGENT_PACK_NEW_SESSION` | unset | a launcher command (for example `ap-launch --`); when set and `invocation.new_session` of `config/agent-pack.json` is `auto` (or `propose`, after the user's yes), the agent starts the next session from the handoff with `scripts/new_session.py`; once the command exits 0 (it must do so only after the new session started), the old tmux session closes after 90 s unless it was renamed |
+| `AGENT_PACK_NEW_SESSION` | unset | a launcher command (for example `ap-launch --`); when set and `invocation.new_session` of `config/agent-pack.json` is `auto` (or `propose`, after the user's yes), the agent starts the next session from the handoff with `scripts/new_session.py`; once the command exits 0 (it must do so only after the new session started), the old tmux session closes after 90 s unless it was renamed; it refuses while background work still runs (`scripts/session_work.py`) and closes only a Claude Code session, leaving a Codex, OpenCode or Antigravity one open |
 | `AGENT_PACK_MODEL_GUARD` | on | `0` turns off the subagent model guard |
 | `AGENT_PACK_NOTIFY` | on | `0` turns off the terminal bell when Claude Code waits for you (Linux) |
 | `AGENT_PACK_NOTIFY_SOUND` | on | `0` keeps the bell but drops the sound |

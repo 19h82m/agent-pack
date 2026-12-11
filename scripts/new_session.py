@@ -11,11 +11,13 @@ after `--` to `claude`. Unset, the script stops with exit 2 and nothing happens.
 
 The command must exit 0 only once the new session has started (ap-launch exits 1 when claude
 stops at once): exit 0 is the only signal this script trusts. It refuses a handoff whose "Work in
-flight" is not "None.": background agents and shell tasks would end with the old session. After
-the command exits 0, and when this session runs in tmux
-(TMUX and TMUX_PANE set), a detached process kills this tmux session after --close-after seconds
-(default 90; by tmux session id, and only while that session keeps its name), so the agent can still report the new session;
---keep-old leaves it running.
+flight" is not "None.", and work that session_work.py still finds running (the client's background
+agents and shells, known agent commands under this tmux session's panes): both would end with the old
+session. After the command exits 0, and when this session runs in tmux (TMUX and TMUX_PANE set), a
+detached process kills this tmux session after --close-after seconds (default 90; by tmux session
+id, and only while that session keeps its name), so the agent can still report the new session; only
+a Claude Code session is closed, since only its records cover subagents and background shells
+(session_work.py); --keep-old leaves it running.
 
 Usage:
   python3 -B scripts/new_session.py [--handoff FILE] [--confirmed] [--close-after SECONDS] [--keep-old] [--dry-run]
@@ -33,6 +35,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 from redact import redact  # noqa: E402 (after dont_write_bytecode)
+from session_work import in_flight_work  # noqa: E402
 from sessions import MEMORY, resume_text  # noqa: E402
 
 ENV = "AGENT_PACK_NEW_SESSION"
@@ -74,6 +77,16 @@ def tmux_session() -> tuple[str, str] | None:
         return None
     ident, _, name = done.stdout.rstrip("\n").partition(" ")
     return (ident, name) if done.returncode == 0 and ident.startswith("$") else None
+
+
+def tmux_panes(ident: str) -> list[int]:
+    """The pids of the panes of tmux session `ident` ($N), empty when tmux cannot list them."""
+    try:
+        done = subprocess.run(["tmux", "list-panes", "-s", "-t", ident, "-F", "#{pane_pid}"], capture_output=True,
+                              text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    return [int(line) for line in done.stdout.split() if line.isdigit()] if done.returncode == 0 else []
 
 
 def schedule_close(ident: str, name: str, delay: int) -> None:
@@ -128,11 +141,19 @@ def main(argv: list[str] | None = None) -> int:
         print(f"new_session: {detail} has work in flight, so this session stays: {busy.splitlines()[0]}",
               file=sys.stderr)
         return 1
-    old = None if args.keep_old else tmux_session()
+    here = tmux_session()
+    running, keep = in_flight_work(os.environ, tmux_panes(here[0]) if here else [])
+    if running:
+        print(f"new_session: work still runs in this session, so nothing started and it stays: {'; '.join(running)}",
+              file=sys.stderr)
+        return 1
+    old = None if args.keep_old or keep else here
+    stays = f"this session stays open ({keep}; close it yourself)" if keep and here and not args.keep_old \
+        else "this session stays open (close it yourself)"
     if args.dry_run:
         print(shlex.join([*command, "<Resume text of " + detail + ">"]))
         print(f"would close tmux session {old[1]} ({old[0]}) after {args.close_after} s unless renamed" if old
-              else "would keep this session")
+              else f"would start; {stays}")
         return 0
     try:
         done = subprocess.run([*command, redact(text)], cwd=root, capture_output=True, text=True,
@@ -149,7 +170,7 @@ def main(argv: list[str] | None = None) -> int:
         schedule_close(old[0], old[1], args.close_after)
         print(f"new_session: started from {detail}; tmux session {old[1]} closes in {args.close_after} s unless renamed")
     else:
-        print(f"new_session: started from {detail}; this session stays open (close it yourself)")
+        print(f"new_session: started from {detail}; {stays}")
     return 0
 
 

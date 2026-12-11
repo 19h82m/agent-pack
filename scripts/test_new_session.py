@@ -55,6 +55,8 @@ class NewSessionTests(unittest.TestCase):
         self.real_close = new_session.schedule_close
         self.close = patch.object(new_session, "schedule_close").start()
         self.tmux = patch.object(new_session, "tmux_session", return_value=("$7", "old-session")).start()
+        self.work = patch.object(new_session, "in_flight_work", return_value=([], None)).start()
+        self.panes = patch.object(new_session, "tmux_panes", return_value=[101]).start()
         self.addCleanup(patch.stopall)
 
     def mode(self, mode):
@@ -117,6 +119,28 @@ class NewSessionTests(unittest.TestCase):
         self.assertFalse(self.record.exists())
         self.close.assert_not_called()
 
+    def test_running_work_keeps_the_session(self):
+        self.handoff()
+        self.work.return_value = (["Claude Code background agent a1", "codex exec (pid 9)"], None)
+        code, _, err = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("work still runs in this session, so nothing started and it stays: "
+                      "Claude Code background agent a1; codex exec (pid 9)", err)
+        self.assertEqual(self.work.call_args.args[1], [101])
+        self.panes.assert_called_once_with("$7")
+        self.assertFalse(self.record.exists())
+        self.close.assert_not_called()
+
+    def test_unchecked_client_starts_but_keeps_the_old_session(self):
+        self.handoff()
+        self.work.return_value = ([], "codex leaves no record of background shells")
+        code, out, _ = self.run_main()
+        self.assertEqual(code, 0)
+        self.assertTrue(self.record.exists())
+        self.assertIn("this session stays open (codex leaves no record of background shells; close it yourself)", out)
+        self.close.assert_not_called()
+        self.assertIn("would start; this session stays open (codex", self.run_main("--dry-run")[1])
+
     def test_starts_with_the_resume_text_and_closes_the_old_session(self):
         self.handoff()
         code, out, _ = self.run_main("--close-after", "30")
@@ -136,6 +160,7 @@ class NewSessionTests(unittest.TestCase):
         self.tmux.return_value = None
         self.assertEqual(self.run_main()[0], 0)
         self.close.assert_not_called()
+        self.assertEqual(self.work.call_args.args[1], [])   # outside tmux no panes are searched
 
     def test_failed_start_keeps_the_session(self):
         self.handoff()

@@ -206,11 +206,18 @@ Antigravity get only the rule in /ap-handoff. Opt-in: with AGENT_PACK_NEW_SESSIO
 the task is finished and nothing is in flight, to start the next session itself with python3 -B scripts/new_session.py
 --handoff <file> (step 10 of /ap-handoff); at propose, to ask the person first and add --confirmed after their yes; at
 manual (the default) the script refuses. The script refuses
-a handoff whose Work in flight is not None., runs the command in the current folder with the handoff's Resume text as
+a handoff whose Work in flight is not None., and work that scripts/session_work.py still finds running: the client's
+background agents and shells (Claude Code: tasks/<id>.output without a <task-notification> status, or held open by a
+shell; Codex: a SubAgentActivity child whose last turn has not ended; OpenCode: a busy child session in opencode.db)
+and known agent commands (claude -p, codex exec, opencode run, agy --print, cross_check.py) under this tmux session's
+panes. It runs the command in the current folder with the handoff's Resume text as
 its last argument (no shell; for a personal launcher such as ap-launch -- that starts claude --remote-control in tmux;
 the command must exit 0 only once the new session started, the one signal the script trusts) and, after exit 0 inside
 tmux (TMUX, TMUX_PANE), kills this tmux session by its session id (only while it keeps its name) from a detached process after --close-after
-seconds (default 90; --keep-old keeps it, --dry-run prints the command). Outside tmux the old session stays open. Claude PreToolUse for Agent and Task runs scripts/agent_model_guard.py:
+seconds (default 90; --keep-old keeps it, --dry-run prints the command). Only a Claude Code session closes, since only
+its records cover both subagents and background shells; a Codex, OpenCode, Antigravity or other session stays open
+with the reason, and so does a Claude Code one whose records were not found or a machine without /proc. Outside tmux
+the old session stays open. Claude PreToolUse for Agent and Task runs scripts/agent_model_guard.py:
 it denies, with a one-line reason, a general-purpose subagent (no subagent_type) without an explicit model, and a typed
 agent asked for a stronger model than the model: line of its .claude/agents/<name>.md (haiku < sonnet < opus; fable
 and unknown values count as strongest). Forks, a weaker or equal model and agents without such a file or line pass;
