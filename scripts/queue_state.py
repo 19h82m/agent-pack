@@ -9,8 +9,10 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Callable, Collection, Iterable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import preflight
 from check_memory import glob_regex
@@ -109,7 +111,7 @@ def parallel_errors(config: dict, template: dict | None = None) -> list[str]:
 
 
 @contextlib.contextmanager
-def locked_queue(path: Path):
+def locked_queue(path: Path) -> Iterator[None]:
     path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = path.with_name(f'.{path.name}.lock')
     with open(lock_path, 'a', encoding='utf-8') as handle:
@@ -240,7 +242,8 @@ def dependency_met(task: dict, dep: dict) -> bool:
         dep.get('status') in SAME_LINE_STATES and bool(task.get('line')) and dep.get('line') == task['line'])
 
 
-def _blockers(data: dict, task: dict, limit: int, taken_lines=None, taken_writes=None) -> list[str]:
+def _blockers(data: dict, task: dict, limit: int, taken_lines: Collection[str] | None = None,
+              taken_writes: Iterable[str] | None = None) -> list[str]:
     """Why a queued or fixup task cannot run now; empty when it can."""
     tasks = data.get('tasks', [])
     by_id = {t['id']: t for t in tasks}
@@ -272,7 +275,9 @@ def next_runnable(data: dict, max_lines: int | None = None) -> list[dict]:
     """Return queued tasks whose dependencies are done, waits_for is clear, write-sets do not overlap active tasks,
     within max_lines free slots."""
     limit = max_lines if max_lines is not None else int(data.get('max_lines', 6))
-    runnable, lines, writes = [], [], []
+    runnable: list[dict] = []
+    lines: list[str] = []
+    writes: list[str] = []
     for task in data.get('tasks', []):
         if task['status'] != 'queued':
             continue
@@ -489,7 +494,9 @@ def wave_check(repo: Path, branches: list[str], checks: list[str], timeout: floa
     if dirty:
         problems.append('uncommitted changes of tracked files: ' + '; '.join(dirty))
     declared = preflight.load_config(repo).get('checks', [])
-    runs = [(item.get('name') or item.get('command', '<unnamed>'), preflight.run_check, item) for item in declared]
+    # (name, runner, its argument): a declared check's dict or a --check command string.
+    runs: list[tuple[str, Callable[[Path, Any], tuple[bool, str]], Any]] = [
+        (item.get('name') or item.get('command', '<unnamed>'), preflight.run_check, item) for item in declared]
     runs += [(cmd, lambda _repo, cmd: _shell_check(cmd, repo, timeout), cmd) for cmd in checks]
     for name, run, what in runs:
         ok, output = run(repo, what)

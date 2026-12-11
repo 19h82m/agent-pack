@@ -14,7 +14,9 @@ import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from worktrees import default_base, git, inspect_worktrees, parse_worktrees
 
@@ -124,8 +126,8 @@ def make_plan(start: Path, fetch: bool = True) -> dict:
     here = Path(out(start, 'rev-parse', '--show-toplevel') or start).resolve()
     entries = parse_worktrees(here)
     root = Path(entries[0]['worktree']).resolve() if entries else here  # always the main checkout
-    plan = {'root': root, 'here': str(here), 'base': '', 'error': '', 'warnings': [], 'worktrees': [], 'kept': [],
-            'branches': [], 'main': None, 'remote': []}
+    plan: dict[str, Any] = {'root': root, 'here': str(here), 'base': '', 'error': '', 'warnings': [], 'worktrees': [],
+                            'kept': [], 'branches': [], 'main': None, 'remote': []}
     if fetch and 'origin' in out(root, 'remote').split():
         done = git(root, 'fetch', '--prune', '--quiet', 'origin')
         if done.returncode:
@@ -199,7 +201,7 @@ def show(plan: dict) -> None:
               f"`git push origin --delete NAME`): {', '.join(plan['remote'])}")
 
 
-def choose(ask, prompt: str, count: int) -> list[int]:
+def choose(ask: Callable[[str], str], prompt: str, count: int) -> list[int]:
     """Indexes the user picked: y = all, n or empty = none, or numbers such as `1 3`."""
     for _ in range(3):
         reply = ask(f'{prompt} [y = all, n = none, or numbers like 1 3]: ').strip().lower()
@@ -291,7 +293,7 @@ def apply(plan: dict, picks: dict) -> int:
     return 1 if failed else 0
 
 
-def main(argv: list[str] | None = None, ask=None) -> int:
+def main(argv: list[str] | None = None, ask: Callable[[str], str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog='agent-pack tidy', description=__doc__.splitlines()[0])
     parser.add_argument('--root', type=Path, default=Path.cwd(), help='project or worktree (default: the current folder)')
     parser.add_argument('--no-fetch', action='store_true', help='use the last fetched state of origin')
@@ -310,7 +312,7 @@ def main(argv: list[str] | None = None, ask=None) -> int:
     if ask is None:
         print('No terminal: nothing changed. Run `agent-pack tidy` in a terminal to choose what to do.')
         return 0
-    picks = {key: [] for key in groups}
+    picks: dict[str, list[int]] = {key: [] for key in groups}
     if groups['worktrees']:
         picks['worktrees'] = choose(ask, 'Remove worktrees?', groups['worktrees'])
     if groups['branches']:
