@@ -262,6 +262,16 @@ class PreflightTests(unittest.TestCase):
             git(root, 'push', '-q', 'origin', 'release')
             commit(root, 'scripts/new.py')
             pr_head = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=root, capture_output=True, text=True).stdout.strip()
+            # Before the push, --base names the branch the PR will target (an /ap-parallel run's base), whose setting
+            # counts: origin/main's setting is malformed now, release's is code.
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+                code = preflight.main(['--root', str(root), '--review-needed', '--base', 'release'])
+                with self.assertRaises(SystemExit):  # --base is for the form without a PR number only
+                    preflight.main(['--root', str(root), '--review-needed', '7', '--base', 'release'])
+            self.assertEqual(code, 0)
+            self.assertTrue(buf.getvalue().startswith('review: needed (1 files changed against origin/release, merge base '),
+                            buf.getvalue())
             git(root, 'checkout', '-q', '-b', 'local-docs', 'origin/release')
             commit(root, 'docs/more.md')
             real_run = subprocess.run

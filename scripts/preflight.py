@@ -299,16 +299,17 @@ def is_documentation(rel: str) -> bool:
     return matches_paths(list(DOC_PATHS), [rel])
 
 
-def review_needed(root: Path = ROOT, pr: str | None = None) -> str:
+def review_needed(root: Path = ROOT, pr: str | None = None, base_branch: str | None = None) -> str:
     """Whether a branch needs an external review before its pull request merges, by review_before_merge of the
     project's own config/ci-checks.json as the base branch has it (off, code or all; not set is off). Read from the
     base, so a branch cannot turn off its own review, and the pack template's value does not turn it on in a project
     that never chose it. code skips a branch that changes documentation only. With pr, the pull request's own base
     and head (gh pr view) are compared, not this checkout's HEAD and pr_base; without one (the review before the
-    push) HEAD against origin/<pr_base>, fetched first. Both print the merge base and head a review brief names."""
+    push) HEAD against origin/<base_branch or pr_base>, fetched first; base_branch is the branch the PR will target
+    when it is not pr_base (an /ap-parallel run's base). Both print the merge base and head a review brief names."""
     head = 'HEAD'
     if pr is None:
-        name = resolved_pr_base(root) or 'main'
+        name = base_branch or resolved_pr_base(root) or 'main'
         base = f'origin/{name}'
         if git(root, 'fetch', '-q', 'origin', f'+refs/heads/{name}:refs/remotes/origin/{name}').returncode != 0:
             raise ValueError(f'git fetch origin {name} failed')
@@ -374,6 +375,8 @@ def main(argv: list[str] | None = None) -> int:
                         help='trial-merge HEAD with origin/<pr_base> and every other open PR into that base; exit 1 on a base conflict')
     parser.add_argument('--review-needed', nargs='?', const='', metavar='PR',
                         help='say whether a PR (or, without one, this branch) needs an external review before merge')
+    parser.add_argument('--base', metavar='BRANCH',
+                        help='with --review-needed and no PR: the branch the PR will target (default: pr_base)')
     args = parser.parse_args(argv)
     try:
         root = args.root.resolve()
@@ -382,8 +385,10 @@ def main(argv: list[str] | None = None) -> int:
             if base:
                 print(base)
             return 0
+        if args.base and not (args.review_needed == ''):
+            parser.error('--base needs --review-needed without a PR number')
         if args.review_needed is not None:
-            print(review_needed(root, args.review_needed or None))
+            print(review_needed(root, args.review_needed or None, args.base))
             return 0
         if args.check_pr is not None:
             code, lines = check_pr(root, args.check_pr or None)
