@@ -121,6 +121,7 @@ class CheckPublicTests(unittest.TestCase):
     def test_hide_words_masks_overlapping_words_from_the_original_text(self):
         self.assertEqual(cp.hidden('docs/north-ridge-labs.md: north-ridge, ridge-labs', ['north-ridge', 'ridge-labs']),
                          'docs/<#1,#2>.md: <#1>, <#2>')
+        self.assertEqual(cp.hidden('docs/red-red-red.md', ['red-red']), 'docs/<#1>.md')
 
 
 if __name__ == '__main__':

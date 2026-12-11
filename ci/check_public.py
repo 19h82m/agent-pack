@@ -95,8 +95,13 @@ def shown(word, index, hide):
 def hidden(text, words):
     """text with every deny word replaced by its line in the list; overlapping words (north-ridge, ridge-labs in
     north-ridge-labs) become one mark naming both, found in the original text so one cannot hide the other."""
-    spans = sorted((match.start(), match.end(), index) for index, word_re in enumerate(word_patterns(words), 1)
-                   for match in word_re.finditer(text))
+    spans = []
+    for index, word_re in enumerate(word_patterns(words), 1):
+        position = 0   # a search from each match's next character, so a word overlapping itself (red-red-red) shows
+        while match := word_re.search(text, position):
+            spans.append((match.start(), match.end(), index))
+            position = match.start() + 1
+    spans.sort()
     merged = []
     for start, end, index in spans:
         if merged and start < merged[-1][1]:
