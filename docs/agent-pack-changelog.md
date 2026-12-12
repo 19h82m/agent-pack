@@ -4,6 +4,10 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+### Changed
+
+- `/ap-parallel` task briefs (waves, and both queue briefs of section 7.6) carry `Decision` (the full text of each recorded decision the task applies, quoted) and `Boundaries` (the edge cases its tests must cover), and `ap-task-implementer` checks its diff against each acceptance criterion and boundary before the commit and lists them in its report, met or unverified. A token-usage analysis of 2026-12-12 found 8 of 20 Opus implementer runs (about $22) only fixed review or cross-check findings.
+
 ### Fixed
 
 - `/ap-cross-check`: an Antigravity quota limit failed the run with no fallback (agy 1.5.30, exit 3, 2026-12-12): `agent_runners.LIMIT` did not know "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 11h51m56s." nor `RESOURCE_EXHAUSTED`, so the error was `nonzero` instead of `limit`. It now is `limit`, so a `fallback_on` with `limit` hands the side to its fallback; `limit_reset` also reads the compact "11h51m56s" form. The real output is the new fixture `scripts/fixtures/client-output/antigravity-limit.json`.
