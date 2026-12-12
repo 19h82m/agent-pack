@@ -157,8 +157,8 @@ def subagent_context(event, session, transcript):
         return None
     except OSError:
         pass  # no writable temp directory: warn without a marker, as the main session's levels do
-    return (f"Your context is at {tokens:,} tokens. Finish only the step in progress and start no new exploration. "
-            "Do not commit: leave the edits uncommitted, or save them as the patch your brief names. Then end with "
+    return (f"Your context is at {tokens:,} tokens. If your task's final commit is already made, finish and report "
+            "as usual. Otherwise finish only the step in progress and start no new exploration. Do not commit: leave the edits uncommitted, or save them as the patch your brief names. Then end with "
             "STATUS: PARTIAL and a short handoff in your final report (done, left, next "
             "step, files and branch), so the parent can start a fresh subagent with it. A read-only agent "
             "(reviewer, explorer) ends with its findings so far and what it did not cover.")

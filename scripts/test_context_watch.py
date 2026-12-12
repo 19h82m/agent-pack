@@ -1,4 +1,5 @@
-"""The context hook asks for a handoff once per level, only for the main conversation, and never blocks."""
+"""The context hook asks for a handoff once per level in the main conversation, tells a subagent once to end with
+STATUS: PARTIAL, and never blocks."""
 import io
 import json
 import os
@@ -186,7 +187,9 @@ class ContextWatchTests(unittest.TestCase):
     def test_subagent_is_told_not_to_commit(self):
         self.write(reply(1_000))
         self.sub_write(reply(210_000, sidechain=True))
-        self.assertIn("Do not commit", context_watch.context(self.event(agent_id="a1")))
+        text = context_watch.context(self.event(agent_id="a1"))
+        self.assertIn("Do not commit", text)
+        self.assertIn("final commit is already made, finish and report as usual", text)
 
     def test_subagent_without_transcript_or_usage_says_nothing(self):
         self.write(reply(390_000))
