@@ -19,8 +19,14 @@ a compaction), the levels start over. State: a 0600 file in the temp directory.
 
 The window is AGENT_PACK_CONTEXT_WINDOW tokens (default 200000), for example 400000 in the env of
 ~/.claude/settings.json; the transcript does not record it. AGENT_PACK_CONTEXT_WATCH=0 turns the
-hook off. Hooks inside subagents (agent_id in the input) are ignored. Codex, OpenCode and
-Antigravity have no such hook; /ap-handoff tells them to write one at about 40 %.
+hook off, subagents included. The pack ships this hook for Claude Code only; for Codex, OpenCode and
+Antigravity /ap-handoff tells the agent to write a handoff at about 40 %.
+A hook event inside a Claude Code subagent (agent_id in the input) is checked on its own: its tokens come from
+<transcript_path without .jsonl>/subagents/agent-<agent_id>.jsonl, and once the count reaches
+AGENT_PACK_SUBAGENT_HANDOFF_AT tokens (default 200000; invalid or <= 0 gives the default) the subagent is told to
+finish the step in progress, commit what is done if its brief allows, and end with STATUS: PARTIAL and a handoff
+so the parent can start a fresh subagent. Named once per subagent (state keyed by session and agent), apart
+from the main session's levels.
 The hook never blocks: on any problem it prints {} and exits 0.
 
 Usage:
@@ -37,6 +43,7 @@ from pathlib import Path
 
 DEFAULT_WINDOW = 200_000
 DEFAULT_LEVELS = (40, 50)
+DEFAULT_SUBAGENT_AT = 200_000
 TAIL_BYTES = 4 * 1024 * 1024
 
 
@@ -46,6 +53,14 @@ def window():
     except ValueError:
         return DEFAULT_WINDOW
     return value if value > 0 else DEFAULT_WINDOW
+
+
+def subagent_threshold():
+    try:
+        value = int(os.environ.get("AGENT_PACK_SUBAGENT_HANDOFF_AT", DEFAULT_SUBAGENT_AT))
+    except ValueError:
+        return DEFAULT_SUBAGENT_AT
+    return value if value > 0 else DEFAULT_SUBAGENT_AT
 
 
 def levels():
@@ -59,8 +74,9 @@ def levels():
     return tuple(level for level in found if 0 < level < 100) or DEFAULT_LEVELS
 
 
-def used_tokens(transcript):
-    """Tokens in the context after the last main-conversation reply, or None when unknown."""
+def used_tokens(transcript, sidechain=False):
+    """Tokens in the context after the last main-conversation reply, or None when unknown.
+    A subagent's own transcript (sidechain=True) holds only sidechain entries, which count there."""
     path = Path(transcript)
     with path.open("rb") as stream:
         size = stream.seek(0, os.SEEK_END)
@@ -71,7 +87,8 @@ def used_tokens(transcript):
             entry = json.loads(line)
         except ValueError:
             continue  # the first line of the tail may be cut
-        if not isinstance(entry, dict) or entry.get("type") != "assistant" or entry.get("isSidechain"):
+        if not isinstance(entry, dict) or entry.get("type") != "assistant" or (
+                entry.get("isSidechain") and not sidechain):
             continue
         usage = (entry.get("message") or {}).get("usage")
         if not isinstance(usage, dict):
@@ -83,8 +100,9 @@ def used_tokens(transcript):
     return None
 
 
-def state_file(session):
-    name = hashlib.sha256(f"context-watch\0{session}".encode()).hexdigest()[:32]
+def state_file(session, agent=None):
+    key = f"context-watch\0{session}" + (f"\0{agent}" if agent else "")
+    name = hashlib.sha256(key.encode()).hexdigest()[:32]
     return Path(tempfile.gettempdir()) / f"agent-pack-context-{name}.json"
 
 
@@ -121,13 +139,38 @@ def relaunch_mode(event):
     return None if mode == "manual" else mode
 
 
+def subagent_context(event, session, transcript):
+    """additionalContext telling a subagent whose context passed the threshold to wrap up, once per subagent."""
+    agent = event.get("agent_id")
+    if not (isinstance(agent, str) and agent):
+        return None
+    base = transcript[:-len(".jsonl")] if transcript.endswith(".jsonl") else transcript
+    own = Path(base) / "subagents" / f"agent-{agent}.jsonl"
+    if not own.is_file():
+        return None
+    tokens = used_tokens(own, sidechain=True)
+    if tokens is None or tokens < subagent_threshold():
+        return None
+    state = state_file(session, agent)
+    if read_state(state):
+        return None
+    write_state(state, {1})
+    return (f"Your context is at {tokens:,} tokens. Finish only the step in progress and start no new exploration. "
+            "If your brief lets you commit, commit the work that is done and passes its checks (never a half-done "
+            "change). Then end with STATUS: PARTIAL and a short handoff in your final report (done, left, next "
+            "step, files and branch), so the parent can start a fresh subagent with it. A read-only agent "
+            "(reviewer, explorer) ends with its findings so far and what it did not cover.")
+
+
 def context(event):
     """additionalContext for this event, or None; records the levels already named."""
-    if os.environ.get("AGENT_PACK_CONTEXT_WATCH") == "0" or event.get("agent_id"):
+    if os.environ.get("AGENT_PACK_CONTEXT_WATCH") == "0":
         return None
     session, transcript = event.get("session_id"), event.get("transcript_path")
     if not (isinstance(session, str) and session and isinstance(transcript, str) and transcript):
         return None
+    if event.get("agent_id"):
+        return subagent_context(event, session, transcript)
     tokens = used_tokens(transcript)
     if tokens is None:
         return None

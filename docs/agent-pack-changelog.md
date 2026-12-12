@@ -6,6 +6,7 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ### Changed
 
+- `scripts/context_watch.py` also watches Claude Code subagents: from the subagent's own transcript (`<transcript_path without .jsonl>/subagents/agent-<agent_id>.jsonl`), once its context reaches `AGENT_PACK_SUBAGENT_HANDOFF_AT` tokens (default 200000) it is told once to finish the step in progress, commit finished work if its brief allows, and end with `STATUS: PARTIAL` and a handoff, so the parent starts a fresh subagent instead of letting it grow to 240-290k. The main session's levels are unchanged. `ap-task-implementer` knows `STATUS: PARTIAL` (commits finished work only; the rest goes into the handoff or `patches/<ID>-partial.patch`), and `/ap-parallel` (waves and queue) continues a PARTIAL task with a fresh implementer on the same worktree and branch (not a new start for `max_task_starts`; at most 2 continuations, then failed).
 - `/ap-parallel` task briefs (waves, and both queue briefs of section 7.6) carry `Decision` (the full text of each recorded decision the task applies, quoted) and `Boundaries` (the edge cases its tests must cover), and `ap-task-implementer` checks its diff against each acceptance criterion and boundary before the commit and lists them in its report, met or unverified. A token-usage analysis of 2026-12-12 found 8 of 20 Opus implementer runs (about $22) only fixed review or cross-check findings.
 
 ### Fixed
