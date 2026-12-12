@@ -523,6 +523,9 @@ class OutputTests(unittest.TestCase):
                               ("You've hit your usage limit. Try again in 1 day 2 hours.", 93600),
                               ('5-hour limit reached ∙ resets 3pm (Europe/Sofia)', 10800),
                               ('limit reached, resets 9:30am (UTC)', 84600),
+                              ('Individual quota reached. Please upgrade your subscription to increase your limits.'
+                               ' Resets in 11h51m56s.', 42716),
+                              ('RESOURCE_EXHAUSTED (code 429)', None),
                               ('Rate limit reached', None)):
             with self.subTest(text=text):
                 self.assertTrue(ar.LIMIT.search(text))

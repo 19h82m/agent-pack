@@ -2,7 +2,7 @@
 
 Each fixture was recorded with the pack's own command for a cross-check run, on the client version it names, by
 provoking a failure that costs no model work (an unknown model, no login). A usage limit cannot be provoked on
-purpose, so the limit texts stay in test_agent_runners.py. When a client update changes its messages, record the
+purpose, so the limit texts stay in test_agent_runners.py; antigravity-limit.json is a real run that hit agy's quota. When a client update changes its messages, record the
 case again and add the new file next to the old one: both versions must keep classifying."""
 import json
 import unittest

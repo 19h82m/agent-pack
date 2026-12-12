@@ -45,7 +45,7 @@ VARIANT = re.compile(r'[a-z0-9][a-z0-9-]{0,19}')
 # so an agent's own text about rate limiting does not count.
 LIMIT = re.compile(r'(?i)usage limit|hit your (?:usage )?limit|limit reached|usage_limit_reached|rate_limit_error'
                    r'|rate limit (?:reached|exceeded)|429 too many requests|insufficient_quota|quota exceeded'
-                   r'|exhausted your quota')
+                   r'|exhausted your quota|quota reached|resource_exhausted')
 # How long a run waits when a client reports a limit without saying when it resets.
 LIMIT_WAIT = 1800
 UNITS = {'d': 86400, 'h': 3600, 'm': 60, 's': 1}
@@ -77,7 +77,8 @@ def json_event(line):
 
 def limit_reset(text, now=None):
     """Seconds until the limit a client reported resets, or None when its message does not say. Reads the forms Claude
-    Code and Codex print: an epoch after "|", resets_in_seconds or resets_at, "try again in 2 hours 13 minutes" and
+    Code, Codex and agy print: an epoch after "|", resets_in_seconds or resets_at, "try again in 2 hours 13 minutes",
+    agy's "Resets in 11h51m56s" and
     "resets 3pm (Europe/Sofia)" or "try again at 3:07 PM" (the next such time, in the named zone or the local one)."""
     now = now or datetime.now(UTC)
     found = re.search(r'\|(\d{10})\b|"?resets?_at"?\s*[:=]\s*(\d{10})', text)
@@ -87,7 +88,7 @@ def limit_reset(text, now=None):
     if found:
         return int(found.group(1))
     found = re.search(r'(?i)(?:try again|resets?) in ((?:[\s,]*(?:and\s+)?\d+\s*(?:days?|d|hours?|hrs?|h|minutes?|mins?|m'
-                      r'|seconds?|secs?|s)\b)+)', text)
+                      r'|seconds?|secs?|s)(?![a-z]))+)', text)
     if found:
         return sum(int(n) * UNITS[unit[0].lower()]
                    for n, unit in re.findall(r'(\d+)\s*([a-zA-Z]+)', found.group(1)))
