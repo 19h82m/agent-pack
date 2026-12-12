@@ -4,6 +4,12 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+## [2.7.0] - 2026-12-12
+
+### Upgrade
+
+- The subagent warning comes with `scripts/context_watch.py` and applies at once in Claude Code; set `AGENT_PACK_SUBAGENT_HANDOFF_AT` (tokens, default 200000) to move it, or `AGENT_PACK_CONTEXT_WATCH=0` to turn the hook off. `/ap-parallel` and `ap-task-implementer` come with the upgrade; a project that edited them merges the `PARTIAL` and Decision/Boundaries lines by hand. Codex, OpenCode and Antigravity get no subagent warning yet.
+
 ### Changed
 
 - `scripts/context_watch.py` also watches Claude Code subagents: from the subagent's own transcript (`<transcript_path without .jsonl>/subagents/agent-<agent_id>.jsonl`), once its context reaches `AGENT_PACK_SUBAGENT_HANDOFF_AT` tokens (default 200000) it is told once (an O_EXCL marker, so overlapping hooks warn once) to finish the step in progress without committing and end with `STATUS: PARTIAL` (a worker whose final commit is already made reports as usual) and a handoff, so the parent starts a fresh subagent instead of letting it grow to 240-290k. The main session's levels are unchanged. `ap-task-implementer` and the full queue brief know `STATUS: PARTIAL`: nothing is committed; in a queue the edits go into `<run folder>/patches/<ID>-partial.patch` (written atomically; with no edits any earlier patch is deleted and the handoff says so) and the worktree is reset only after that save, in a wave they stay uncommitted in the group's worktree. `/ap-parallel` continues a PARTIAL task with a fresh worker of the same kind and model tier on the same worktree and branch, which applies the queue's patch (or, in a wave, finds the edits in place) and makes the task's one commit (not a new start for `max_task_starts`, verified against the same base; at most 2 continuations, then failed with nothing of the task on the line; the yes that started a held task covers its continuations).
