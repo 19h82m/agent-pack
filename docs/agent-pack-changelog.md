@@ -4,6 +4,10 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+### Fixed
+
+- `scripts/local_ci.py --ref <older commit>` runs mypy on the `TYPED` list of that commit's own `scripts/local_ci.py`, not on this checkout's: before, a module added to `TYPED` later failed as missing from the checked tree, and one annotated only later was checked against its older, unannotated code. A commit without `TYPED` (from before mypy, #131) gets mypy SKIP; a `TYPED` that is not a literal tuple fails the mypy step (backlog #20). Tests: 1 new, 1 changed (local_ci).
+
 ## [2.6.0] - 2026-12-12
 
 ### Upgrade
