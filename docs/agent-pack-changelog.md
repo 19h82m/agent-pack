@@ -11,6 +11,7 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ### Fixed
 
+- `scripts/local_ci.py --ref <older commit>` runs mypy on the `TYPED` list of that commit's own `scripts/local_ci.py`, not on this checkout's: before, a module added to `TYPED` later failed as missing from the checked tree, and one annotated only later was checked against its older, unannotated code. A commit without `TYPED` (from before mypy, #131) gets mypy SKIP; a `TYPED` that is not a literal tuple of path strings, or a checked `local_ci.py` that cannot be read or parsed, fails the mypy step instead of skipping it (backlog #20). Tests: 1 new, 1 changed (local_ci).
 - `/ap-cross-check`: an Antigravity quota limit failed the run with no fallback (agy 1.5.30, exit 3, 2026-12-12): `agent_runners.LIMIT` did not know "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 11h51m56s." nor `RESOURCE_EXHAUSTED`, so the error was `nonzero` instead of `limit`. It now is `limit`, so a `fallback_on` with `limit` hands the side to its fallback; `limit_reset` also reads the compact "11h51m56s" form. The real output is the new fixture `scripts/fixtures/client-output/antigravity-limit.json`.
 
 ## [2.6.0] - 2026-12-12
