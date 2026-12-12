@@ -113,8 +113,8 @@ def typecheck(checkout):
         return 'mypy', 'NOT RUN', 'uv is not installed'
     try:
         typed = checked_typed(checkout)
-    except ValueError:
-        return 'mypy', 'FAILED', 'TYPED in the checked scripts/local_ci.py is not a literal tuple'
+    except ValueError as error:   # literal_eval of a non-literal raises ValueError too
+        return 'mypy', 'FAILED', f'TYPED in the checked scripts/local_ci.py: {error or "not a literal tuple"}'
     if typed is None:
         return 'mypy', 'SKIP', 'no TYPED in the checked scripts/local_ci.py'
     missing = [path for path in typed if not (checkout / path).is_file()]
@@ -127,15 +127,20 @@ def typecheck(checkout):
 def checked_typed(checkout):
     """The TYPED list of checkout's own scripts/local_ci.py, so --ref <older commit> checks the modules that commit
     listed, not this checkout's; None when the file or its TYPED is missing (a commit from before mypy, #131).
-    ValueError when TYPED is not a literal."""
+    ValueError when the file cannot be read or parsed, or TYPED is not a literal tuple of path strings."""
     try:
         tree = ast.parse((checkout / 'scripts' / 'local_ci.py').read_text(encoding='utf-8'))
-    except (OSError, SyntaxError):
+    except FileNotFoundError:
         return None
+    except (OSError, SyntaxError, UnicodeDecodeError) as error:
+        raise ValueError(f'cannot read it: {error}') from error
     for node in tree.body:
         targets = node.targets if isinstance(node, ast.Assign) else [node.target] if isinstance(node, ast.AnnAssign) else []
         if any(isinstance(t, ast.Name) and t.id == 'TYPED' for t in targets) and node.value:
-            return tuple(ast.literal_eval(node.value))
+            value = ast.literal_eval(node.value)
+            if not (isinstance(value, tuple) and all(isinstance(path, str) for path in value)):
+                raise ValueError('TYPED is not a tuple of path strings')
+            return value
     return None
 
 

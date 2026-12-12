@@ -197,6 +197,10 @@ class LocalCiTests(unittest.TestCase):
             self.assertEqual(local_ci.typecheck(Path(tmp))[1], 'SKIP')
             (Path(tmp) / 'scripts' / 'local_ci.py').write_text("TYPED = BASE + ('scripts/old.py',)\n")
             self.assertEqual(local_ci.typecheck(Path(tmp))[1], 'FAILED')
+            # not a tuple of strings, or a file that does not parse: FAILED, never mypy and never SKIP
+            for bad in ("TYPED = 1\n", "TYPED = (1,)\n", "TYPED = ['scripts/old.py']\n", "TYPED = ('scripts/old.py',\n"):
+                (Path(tmp) / 'scripts' / 'local_ci.py').write_text(bad)
+                self.assertEqual(local_ci.typecheck(Path(tmp))[1], 'FAILED', bad)
             step.assert_not_called()
             (Path(tmp) / 'scripts' / 'local_ci.py').write_text("TYPED: tuple[str, ...] = ('scripts/old.py',)\n")
             (Path(tmp) / 'scripts' / 'old.py').write_text('')
