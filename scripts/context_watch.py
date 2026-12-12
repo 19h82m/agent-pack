@@ -24,9 +24,9 @@ Antigravity /ap-handoff tells the agent to write a handoff at about 40 %.
 A hook event inside a Claude Code subagent (agent_id in the input) is checked on its own: its tokens come from
 <transcript_path without .jsonl>/subagents/agent-<agent_id>.jsonl, and once the count reaches
 AGENT_PACK_SUBAGENT_HANDOFF_AT tokens (default 200000; invalid or <= 0 gives the default) the subagent is told to
-finish the step in progress, commit what is done if its brief allows, and end with STATUS: PARTIAL and a handoff
-so the parent can start a fresh subagent. Named once per subagent (state keyed by session and agent), apart
-from the main session's levels.
+finish the step in progress without committing, and end with STATUS: PARTIAL and a handoff so the parent can
+start a fresh subagent on the uncommitted edits. Named once per subagent (a marker keyed by session and agent,
+created with O_EXCL so overlapping hooks warn once), apart from the main session's levels.
 The hook never blocks: on any problem it prints {} and exits 0.
 
 Usage:
@@ -151,13 +151,15 @@ def subagent_context(event, session, transcript):
     tokens = used_tokens(own, sidechain=True)
     if tokens is None or tokens < subagent_threshold():
         return None
-    state = state_file(session, agent)
-    if read_state(state):
+    try:  # O_EXCL: of two hooks of one subagent that overlap, only one creates the marker and warns
+        os.close(os.open(state_file(session, agent), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    except FileExistsError:
         return None
-    write_state(state, {1})
+    except OSError:
+        pass  # no writable temp directory: warn without a marker, as the main session's levels do
     return (f"Your context is at {tokens:,} tokens. Finish only the step in progress and start no new exploration. "
-            "If your brief lets you commit, commit the work that is done and passes its checks (never a half-done "
-            "change). Then end with STATUS: PARTIAL and a short handoff in your final report (done, left, next "
+            "Do not commit: leave the edits uncommitted, or save them as the patch your brief names. Then end with "
+            "STATUS: PARTIAL and a short handoff in your final report (done, left, next "
             "step, files and branch), so the parent can start a fresh subagent with it. A read-only agent "
             "(reviewer, explorer) ends with its findings so far and what it did not cover.")
 
