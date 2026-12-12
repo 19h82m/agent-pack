@@ -204,7 +204,7 @@ none and are skipped. Each level is named once per session (a 0600 file in the t
 below the lowest level again, after a compaction, the levels start over. A hook event inside a Claude Code subagent (agent_id in the input) is
 checked on its own, from the subagent's transcript (<transcript_path without .jsonl>/subagents/agent-<agent_id>.jsonl): at
 AGENT_PACK_SUBAGENT_HANDOFF_AT tokens (default 200000; invalid or <= 0 gives the default) the subagent is told once to finish the
-step in progress without committing (the edits stay uncommitted or go into the patch its brief names) and end with STATUS: PARTIAL and a handoff for a fresh subagent; overlapping hooks of one subagent warn once (an O_EXCL marker); the
+step in progress without committing, unless its final commit is already made (the edits stay uncommitted or go into the patch its brief names) and end with STATUS: PARTIAL and a handoff for a fresh subagent; overlapping hooks of one subagent warn once (an O_EXCL marker); the
 main session's levels are unaffected. AGENT_PACK_CONTEXT_WATCH=0 turns it all off, and it never blocks (prints {} on any error; a failed invocation.new_session lookup gives the manual text). Codex, OpenCode and
 Antigravity get only the rule in /ap-handoff: the pack ships no hook for them yet, although their current versions
 have tool hooks that could carry one (Codex 0.177 PostToolUse with agent_id and additionalContext, OpenCode 2.5 V2 plugins,
