@@ -9,6 +9,7 @@ versions (RUFF, MYPY) and paths are set here alone. In the pack's repository ci/
 origin/<PR base>. Exit 0 when every step passed; a step that could not
 run (no uv) is NOT RUN and fails the run. Standard library only."""
 import argparse
+import ast
 import os
 import shutil
 import subprocess
@@ -25,7 +26,8 @@ VERSIONS = ('3.11', '3.14')
 # The one ruff pin: pack-ci.yml runs ruff through --lint, so a new ruff release does not fail an unchanged commit.
 RUFF = 'ruff@0.15.0'
 TYPESCRIPT = 'typescript@5.8.3'
-# mypy checks only the fully annotated modules (#20); add a module here once it passes these flags. Imported modules
+# mypy checks only the fully annotated modules (#20); add a module here once it passes these flags. typecheck reads
+# this list from the checked commit's copy of this file (checked_typed), so keep it a literal tuple. Imported modules
 # are read for their types but not reported (--follow-imports=silent), since most scripts are not annotated yet.
 MYPY = 'mypy@2.4.1'
 MYPY_ARGS = ('--python-version', '3.11', '--follow-imports=silent', '--check-untyped-defs', '--disallow-untyped-defs')
@@ -102,17 +104,39 @@ def lint(checkout):
 
 
 def typecheck(checkout):
-    """mypy on the annotated modules in TYPED, where the project has ruff.toml (the pack's repository only)."""
+    """mypy on the annotated modules in the checked commit's TYPED, where the project has ruff.toml (the pack's
+    repository only)."""
     if not (checkout / 'ruff.toml').is_file():
         return 'mypy', 'SKIP', 'no ruff.toml'
     uv = shutil.which('uv')
     if not uv:
         return 'mypy', 'NOT RUN', 'uv is not installed'
-    missing = [path for path in TYPED if not (checkout / path).is_file()]
+    try:
+        typed = checked_typed(checkout)
+    except ValueError:
+        return 'mypy', 'FAILED', 'TYPED in the checked scripts/local_ci.py is not a literal tuple'
+    if typed is None:
+        return 'mypy', 'SKIP', 'no TYPED in the checked scripts/local_ci.py'
+    missing = [path for path in typed if not (checkout / path).is_file()]
     if missing:   # a checkout of HEAD: a new module counts once committed; --lint reads the working tree
         return 'mypy', 'FAILED', 'missing from the checked tree (a new module counts once committed): ' + ', '.join(missing)
-    passed, output = step([uv, 'tool', 'run', MYPY, *MYPY_ARGS, *TYPED], checkout)
-    return 'mypy', 'OK' if passed else 'FAILED', f'{len(TYPED)} modules' if passed else output.rstrip()
+    passed, output = step([uv, 'tool', 'run', MYPY, *MYPY_ARGS, *typed], checkout)
+    return 'mypy', 'OK' if passed else 'FAILED', f'{len(typed)} modules' if passed else output.rstrip()
+
+
+def checked_typed(checkout):
+    """The TYPED list of checkout's own scripts/local_ci.py, so --ref <older commit> checks the modules that commit
+    listed, not this checkout's; None when the file or its TYPED is missing (a commit from before mypy, #131).
+    ValueError when TYPED is not a literal."""
+    try:
+        tree = ast.parse((checkout / 'scripts' / 'local_ci.py').read_text(encoding='utf-8'))
+    except (OSError, SyntaxError):
+        return None
+    for node in tree.body:
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target] if isinstance(node, ast.AnnAssign) else []
+        if any(isinstance(t, ast.Name) and t.id == 'TYPED' for t in targets) and node.value:
+            return tuple(ast.literal_eval(node.value))
+    return None
 
 
 def tsx_check(checkout):
