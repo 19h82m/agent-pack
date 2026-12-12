@@ -201,9 +201,14 @@ cross-check or pull request), finish only the step in progress, wait for what al
 and move to the next session (user decision 2026-12-11). The usage
 counts input, cache read, cache creation and output tokens; Claude Code's synthetic replies (limits, API errors) have
 none and are skipped. Each level is named once per session (a 0600 file in the temp directory); when the context falls
-below the lowest level again, after a compaction, the levels start over. Hooks inside subagents (agent_id in the input)
-are ignored, AGENT_PACK_CONTEXT_WATCH=0 turns it off, and it never blocks (prints {} on any error; a failed invocation.new_session lookup gives the manual text). Codex, OpenCode and
-Antigravity get only the rule in /ap-handoff. Opt-in: with AGENT_PACK_NEW_SESSION set (a command, for example in the env of
+below the lowest level again, after a compaction, the levels start over. A hook event inside a Claude Code subagent (agent_id in the input) is
+checked on its own, from the subagent's transcript (<transcript_path without .jsonl>/subagents/agent-<agent_id>.jsonl): at
+AGENT_PACK_SUBAGENT_HANDOFF_AT tokens (default 200000; invalid or <= 0 gives the default) the subagent is told once to finish the
+step in progress without committing, unless its final commit is already made (the edits stay uncommitted or go into the patch its brief names) and end with STATUS: PARTIAL and a handoff for a fresh subagent; overlapping hooks of one subagent warn once (an O_EXCL marker); the
+main session's levels are unaffected. AGENT_PACK_CONTEXT_WATCH=0 turns it all off, and it never blocks (prints {} on any error; a failed invocation.new_session lookup gives the manual text). Codex, OpenCode and
+Antigravity get only the rule in /ap-handoff: the pack ships no hook for them yet, although their current versions
+have tool hooks that could carry one (Codex 0.177 PostToolUse with agent_id and additionalContext, OpenCode 2.5 V2 plugins,
+agy 1.5 PostInvocation injectSteps; checked in docs and schemas on 2026-12-12, not run). Opt-in: with AGENT_PACK_NEW_SESSION set (a command, for example in the env of
 ~/.claude/settings.json) and invocation.new_session of config/agent-pack.json at auto, both texts tell the agent, once
 the task is finished (after the second level: the step in progress) and nothing is in flight, to start the next session itself with python3 -B scripts/new_session.py
 --handoff <file> (step 10 of /ap-handoff); at propose, to ask the person first and add --confirmed after their yes; at
@@ -585,7 +590,7 @@ probably interrupted.
 `/ap-parallel --queue <source>` is the queue mode for a long task list the user does not want to approve item by item.
 It classifies each task as CLEAR, RISKY, BLOCKED (needs a user decision not recorded) or EXTERNAL (needs another person,
 data or production access). CLEAR tasks run unattended in lines: one worktree and branch per line, created by the
-session with `git worktree add`, one background subagent and one commit per task, a review of each commit by its review tier
+session with `git worktree add`, one background subagent (and at most two continuations when its context fills up, `STATUS: PARTIAL`) and one commit per task, a review of each commit by its review tier
 (low: one review on the cheaper models of the step `parallel.review-low`, or only the ap-reviewer subagent (another client: its own reading) in a project without config/agents.json; normal: the first ready external agent of the step `queue.task-review`, `scripts/cross_check.py review`;
 Codex, then Antigravity, then OpenCode in the template, or else the ap-reviewer subagent; high: also a second review on
 `parallel.review-2` by another agent), blocking findings fixed as the next commit of the line. RISKY

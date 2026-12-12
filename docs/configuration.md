@@ -173,6 +173,7 @@ project, not in Git).
 |---|---|---|
 | `AGENT_PACK_CONTEXT_WINDOW` | 200000 | tokens of the model's context window, for the handoff hook and doctor's context share |
 | `AGENT_PACK_HANDOFF_AT` | `40,50` | context percentages at which the hook asks for a handoff; from the second one the agent starts no new work and hands over once the running work ended |
+| `AGENT_PACK_SUBAGENT_HANDOFF_AT` | `200000` | tokens in a Claude Code subagent's own context at which the hook tells it once, unless its final commit is already made, to finish the step without committing and end with `STATUS: PARTIAL` and a handoff |
 | `AGENT_PACK_CONTEXT_WATCH` | on | `0` turns the context hook off |
 | `AGENT_PACK_NEW_SESSION` | unset | a launcher command (for example `ap-launch --`) that `scripts/new_session.py` runs to start the next session when `invocation.new_session` allows it; it must exit 0 only once the new session started. What the script refuses and when it closes the old session: [shared context](shared-agent-context.md#synchronization-and-conflicts) |
 | `AGENT_PACK_MODEL_GUARD` | on | `0` turns off the subagent model guard |

@@ -1,4 +1,5 @@
-"""The context hook asks for a handoff once per level, only for the main conversation, and never blocks."""
+"""The context hook asks for a handoff once per level in the main conversation, tells a subagent once to end with
+STATUS: PARTIAL, and never blocks."""
 import io
 import json
 import os
@@ -21,7 +22,8 @@ class ContextWatchTests(unittest.TestCase):
         env = patch.dict(os.environ, {"AGENT_PACK_CONTEXT_WINDOW": "400000"})
         env.start()
         self.addCleanup(env.stop)
-        for key in ("AGENT_PACK_HANDOFF_AT", "AGENT_PACK_CONTEXT_WATCH", "AGENT_PACK_NEW_SESSION"):
+        for key in ("AGENT_PACK_HANDOFF_AT", "AGENT_PACK_CONTEXT_WATCH", "AGENT_PACK_NEW_SESSION",
+                    "AGENT_PACK_SUBAGENT_HANDOFF_AT"):
             os.environ.pop(key, None)
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -144,11 +146,73 @@ class ContextWatchTests(unittest.TestCase):
         self.write(reply(212_000))
         self.assertIsNone(context_watch.context(self.event()))
 
-    def test_subagent_replies_and_hooks_are_ignored(self):
+    def test_subagent_replies_in_the_main_transcript_are_ignored(self):
         self.write(reply(100_000), reply(390_000, sidechain=True))
         self.assertIsNone(context_watch.context(self.event()))
+
+    def sub_write(self, *entries, agent="a1"):
+        folder = self.dir / "session" / "subagents"
+        folder.mkdir(parents=True, exist_ok=True)
+        with (folder / f"agent-{agent}.jsonl").open("a") as stream:
+            for entry in entries:
+                stream.write(json.dumps(entry) + "\n")
+
+    def test_subagent_is_told_to_wrap_up_at_the_threshold_once(self):
+        self.write(reply(1_000))
+        self.sub_write(reply(199_999, sidechain=True))
+        self.assertIsNone(context_watch.context(self.event(agent_id="a1")))
+        self.sub_write(reply(200_000, sidechain=True))
+        text = context_watch.context(self.event(agent_id="a1"))
+        self.assertIn("200,000 tokens", text)
+        self.assertIn("STATUS: PARTIAL", text)
+        self.assertIsNone(context_watch.context(self.event(agent_id="a1")))
+        self.sub_write(reply(250_000, sidechain=True))
+        self.assertIsNone(context_watch.context(self.event(agent_id="a1")))
+
+    def test_subagent_event_leaves_the_main_state_alone(self):
+        self.write(reply(165_000))
+        self.sub_write(reply(210_000, sidechain=True))
+        self.assertIn("STATUS: PARTIAL", context_watch.context(self.event(agent_id="a1")))
+        self.assertIn("41 %", context_watch.context(self.event()))
+        self.assertIsNone(context_watch.context(self.event()))
+        self.sub_write(reply(210_000, sidechain=True), agent="a2")
+        self.assertIn("STATUS: PARTIAL", context_watch.context(self.event(agent_id="a2")))
+
+    def test_subagent_marker_already_claimed_says_nothing(self):
+        self.write(reply(1_000))
+        self.sub_write(reply(210_000, sidechain=True))
+        context_watch.state_file(self.session, "a1").touch()  # an overlapping hook created it first
+        self.assertIsNone(context_watch.context(self.event(agent_id="a1")))
+
+    def test_subagent_is_told_not_to_commit(self):
+        self.write(reply(1_000))
+        self.sub_write(reply(210_000, sidechain=True))
+        text = context_watch.context(self.event(agent_id="a1"))
+        self.assertIn("Do not commit", text)
+        self.assertIn("final commit is already made, finish and report as usual", text)
+
+    def test_subagent_without_transcript_or_usage_says_nothing(self):
         self.write(reply(390_000))
         self.assertIsNone(context_watch.context(self.event(agent_id="a1")))
+        zero = {"type": "assistant", "isSidechain": True, "message": {"usage": {"input_tokens": 0, "output_tokens": 0}}}
+        self.sub_write(zero)
+        self.assertIsNone(context_watch.context(self.event(agent_id="a1")))
+
+    def test_subagent_threshold_setting_and_switch(self):
+        self.write(reply(1_000))
+        self.sub_write(reply(60_000, sidechain=True))
+        with patch.dict(os.environ, {"AGENT_PACK_SUBAGENT_HANDOFF_AT": "50000"}):
+            self.assertIn("60,000 tokens", context_watch.context(self.event(agent_id="a1")))
+        for bad in ("abc", "0", "-5"):  # each on a fresh agent: an invalid value gives the default, 200000
+            agent = f"bad{bad}"
+            with patch.dict(os.environ, {"AGENT_PACK_SUBAGENT_HANDOFF_AT": bad}):
+                self.sub_write(reply(199_999, sidechain=True), agent=agent)
+                self.assertIsNone(context_watch.context(self.event(agent_id=agent)), bad)
+                self.sub_write(reply(200_000, sidechain=True), agent=agent)
+                self.assertIn("200,000 tokens", context_watch.context(self.event(agent_id=agent)), bad)
+        self.sub_write(reply(300_000, sidechain=True), agent="a4")
+        with patch.dict(os.environ, {"AGENT_PACK_CONTEXT_WATCH": "0"}):
+            self.assertIsNone(context_watch.context(self.event(agent_id="a4")))
 
     def test_settings_change_the_window_the_levels_and_turn_it_off(self):
         self.write(reply(120_000))
