@@ -167,6 +167,8 @@ class LocalCiTests(unittest.TestCase):
                 self.assertEqual(local_ci.typecheck(Path(tmp))[1], 'NOT RUN')
             with patch.object(local_ci.shutil, 'which', return_value='/bin/uv'), \
                     patch.object(local_ci, 'step', return_value=(False, 'scripts/x.py:1: error\n')) as step:
+                (Path(tmp) / 'scripts').mkdir()
+                (Path(tmp) / 'scripts' / 'local_ci.py').write_text(f'TYPED = {local_ci.TYPED!r}\n')
                 # a module not yet committed is named, not reported as an unreadable file by mypy
                 status, detail = local_ci.typecheck(Path(tmp))[1:]
                 self.assertEqual(status, 'FAILED')
@@ -183,6 +185,25 @@ class LocalCiTests(unittest.TestCase):
                      '--disallow-untyped-defs'):
             self.assertIn(flag, argv)
         self.assertEqual(argv[-len(local_ci.TYPED):], list(local_ci.TYPED))
+
+    def test_mypy_checks_the_typed_list_of_the_checked_commit(self):
+        # --ref <older commit>: that commit's TYPED, not this checkout's; none at all (before #131) skips mypy
+        with tempfile.TemporaryDirectory() as tmp, patch.object(local_ci.shutil, 'which', return_value='/bin/uv'), \
+                patch.object(local_ci, 'step', return_value=(True, '')) as step:
+            (Path(tmp) / 'ruff.toml').write_text('')
+            (Path(tmp) / 'scripts').mkdir()
+            self.assertEqual(local_ci.typecheck(Path(tmp)), ('mypy', 'SKIP', 'no TYPED in the checked scripts/local_ci.py'))
+            (Path(tmp) / 'scripts' / 'local_ci.py').write_text('VERSIONS = ()\n')
+            self.assertEqual(local_ci.typecheck(Path(tmp))[1], 'SKIP')
+            (Path(tmp) / 'scripts' / 'local_ci.py').write_text("TYPED = BASE + ('scripts/old.py',)\n")
+            self.assertEqual(local_ci.typecheck(Path(tmp))[1], 'FAILED')
+            step.assert_not_called()
+            (Path(tmp) / 'scripts' / 'local_ci.py').write_text("TYPED: tuple[str, ...] = ('scripts/old.py',)\n")
+            (Path(tmp) / 'scripts' / 'old.py').write_text('')
+            self.assertEqual(local_ci.typecheck(Path(tmp)), ('mypy', 'OK', '1 modules'))
+            step.assert_called_once()
+            self.assertEqual(step.call_args[0][0][-1], 'scripts/old.py')
+        self.assertEqual(local_ci.checked_typed(local_ci.ROOT), local_ci.TYPED)
 
     def test_new_untracked_files_fail_the_clean_tree_step(self):
         with patch.object(local_ci.subprocess, 'run') as run:
