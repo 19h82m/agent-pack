@@ -19,7 +19,7 @@ a compaction), the levels start over. State: a 0600 file in the temp directory.
 
 The window is AGENT_PACK_CONTEXT_WINDOW tokens (default 200000), for example 400000 in the env of
 ~/.claude/settings.json; the transcript does not record it. AGENT_PACK_CONTEXT_WATCH=0 turns the
-hook off, subagents included. The pack ships this hook for Claude Code only; for Codex, OpenCode and
+hook off, subagents included. The main-session levels are Claude Code only; for Codex, OpenCode and
 Antigravity /ap-handoff tells the agent to write a handoff at about 40 %.
 A hook event inside a Claude Code subagent (agent_id in the input) is checked on its own: its tokens come from
 <transcript_path without .jsonl>/subagents/agent-<agent_id>.jsonl, and once the count reaches
@@ -89,7 +89,7 @@ def used_tokens(transcript, sidechain=False):
     for line in reversed(lines):
         try:
             entry = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):  # also a deeply nested line
             continue  # the first line of the tail may be cut
         if not isinstance(entry, dict) or entry.get("type") != "assistant" or (
                 entry.get("isSidechain") and not sidechain):
@@ -113,7 +113,7 @@ def codex_tokens(rollout):
     for line in reversed(lines):
         try:
             entry = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):  # also a deeply nested line
             continue  # the first line of the tail may be cut
         if not isinstance(entry, dict) or entry.get("type") != "event_msg":
             continue
