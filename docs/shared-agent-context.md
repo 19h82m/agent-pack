@@ -210,7 +210,10 @@ subagents get the same warning from the generated .codex/hooks.json (PostToolUse
 codex`): a Codex subagent's hook input carries agent_id and its own rollout as transcript_path, whose last token_count
 event gives the context (last_token_usage.total_tokens); the main Codex session keeps the /ap-handoff rule. Codex runs
 project hooks only in a trusted project and only after the user trusted the hook in /hooks (again after each change of
-the file); the command finds the project root with git rev-parse --show-toplevel. Live test with Codex 0.177.3 on
+the file); the command finds the project root with git rev-parse --show-toplevel. That trust covers the declaration
+in .codex/hooks.json, not scripts/context_watch.py: the script runs from the checkout, outside Codex's sandbox, and a
+later change of it runs without a new prompt, as the Claude Code hooks in .claude/settings.json do (user decision
+2026-12-13: accepted; the script is reviewed in git like the rest of the pack). Live test with Codex 0.177.3 on
 2026-12-13: the hook fired inside a subagent and its additionalContext reached it. OpenCode and Antigravity get only
 the rule in /ap-handoff: the pack ships no hook for them yet, although their current versions have tool hooks that
 could carry one (OpenCode 2.5 V2 plugins, agy 1.5 PostInvocation injectSteps; checked in docs and schemas on
