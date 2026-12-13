@@ -2,6 +2,7 @@
   ".mcp.json": "d8e397af03b5b032f21d0aa967086f0c78b33c87b76f2e9898ae0a144df7de02",
   ".agents/mcp_config.json": "d8e397af03b5b032f21d0aa967086f0c78b33c87b76f2e9898ae0a144df7de02",
   ".codex/config.toml": "1df4e9a9ae0b5d94066c6537097fb5d21e344419eabf27f7cb830465d38f562d",
+  ".codex/hooks.json": "0b2ef57ff83f7829097789df2fd8d7c839ad43f04331187a9fa86adfad9f6721",
   ".claude/agents/ap-reviewer.md": "6acbf9a71584f6a679db52ceeccffc252de88e0851221d8ffb383816f1a1b211",
   ".opencode/agents/ap-reviewer.md": "00b982591731cf0ba7a79423ee5cd4f5647711edf7650a7dd6388abea18fdeb2",
   ".agents/agents/ap-reviewer.md": "73ee92088c5228aa9c0ac2603f5223e216f8db207fdbed2c8897ff6d98be91af",

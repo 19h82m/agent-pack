@@ -178,6 +178,58 @@ class ContextWatchTests(unittest.TestCase):
         self.sub_write(reply(210_000, sidechain=True), agent="a2")
         self.assertIn("STATUS: PARTIAL", context_watch.context(self.event(agent_id="a2")))
 
+    def codex_rollout(self, *totals, name="rollout-sub.jsonl"):
+        path = self.dir / name
+        with path.open("a") as stream:
+            stream.write(json.dumps({"type": "session_meta", "payload": {"id": "sub"}}) + "\n")
+            for total in totals:
+                usage = {"input_tokens": total - 10, "cached_input_tokens": total // 2, "output_tokens": 10,
+                         "total_tokens": total}
+                stream.write(json.dumps({"type": "event_msg", "payload": {"type": "token_count", "info": {
+                    "total_token_usage": {"total_tokens": total * 3}, "last_token_usage": usage}}}) + "\n")
+        return str(path)
+
+    def test_codex_subagent_reads_its_own_rollout_once(self):
+        # Codex 0.177.3 (live test 2026-12-13): a subagent's PostToolUse has agent_id and its own rollout as
+        # transcript_path; the context is last_token_usage.total_tokens, not the running total
+        rollout = self.codex_rollout(120_000, 199_999)
+        event = {"session_id": self.session, "transcript_path": rollout, "hook_event_name": "PostToolUse",
+                 "agent_id": "c1", "agent_type": "default"}
+        self.assertIsNone(context_watch.context(event, "codex"))
+        self.codex_rollout(200_000)
+        text = context_watch.context(event, "codex")
+        self.assertIn("200,000 tokens", text)
+        self.assertIn("STATUS: PARTIAL", text)
+        self.assertIsNone(context_watch.context(event, "codex"))
+
+    def test_codex_main_session_and_missing_usage_say_nothing(self):
+        rollout = self.codex_rollout(390_000, name="rollout-main.jsonl")
+        main = {"session_id": self.session, "transcript_path": rollout, "hook_event_name": "PostToolUse"}
+        self.assertIsNone(context_watch.context(main, "codex"))  # the main Codex session keeps the /ap-handoff rule
+        empty = self.dir / "rollout-empty.jsonl"
+        empty.write_text(json.dumps({"type": "event_msg", "payload": {"type": "token_count", "info": None}}) + "\n")
+        self.assertIsNone(context_watch.context({**main, "agent_id": "c2", "transcript_path": str(empty)}, "codex"))
+        broken = Path(self.codex_rollout(250_000, name="rollout-broken.jsonl"))
+        with broken.open("a") as stream:  # malformed records after a valid one: skipped, not an error
+            stream.write("42\n" + json.dumps({"type": "event_msg", "payload": {"type": "token_count", "info": {
+                "last_token_usage": {"total_tokens": "many"}}}}) + "\n")
+        self.assertIn("250,000 tokens", context_watch.context({**main, "agent_id": "c5", "transcript_path": str(broken)},
+                                                              "codex"))
+        self.assertIsNone(context_watch.context({**main, "agent_id": "c3",
+                                                 "transcript_path": str(self.dir / "absent.jsonl")}, "codex"))
+
+    def test_codex_hook_prints_codex_output(self):
+        rollout = self.codex_rollout(250_000)
+        event = {"session_id": self.session, "transcript_path": rollout, "hook_event_name": "PostToolUse",
+                 "agent_id": "c4"}
+        with patch.object(context_watch.sys, "argv", ["context_watch.py", "--hook", "--client", "codex"]), \
+                patch.object(context_watch.sys, "stdin", io.StringIO(json.dumps(event))), \
+                patch("sys.stdout", new_callable=io.StringIO) as out:
+            self.assertEqual(context_watch.main(), 0)
+        output = json.loads(out.getvalue())["hookSpecificOutput"]
+        self.assertEqual(output["hookEventName"], "PostToolUse")
+        self.assertIn("STATUS: PARTIAL", output["additionalContext"])
+
     def test_subagent_marker_already_claimed_says_nothing(self):
         self.write(reply(1_000))
         self.sub_write(reply(210_000, sidechain=True))

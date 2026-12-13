@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Claude Code hook: ask the agent to write or update its handoff when the context fills up.
+"""Claude Code and Codex hook: ask the agent to write or update its handoff when the context fills up.
 
 The pack's .claude/settings.json calls it on PostToolUse (every tool) and UserPromptSubmit. It reads
 the usage of the last main-conversation reply in the session's transcript (input, cache read, cache
@@ -19,7 +19,7 @@ a compaction), the levels start over. State: a 0600 file in the temp directory.
 
 The window is AGENT_PACK_CONTEXT_WINDOW tokens (default 200000), for example 400000 in the env of
 ~/.claude/settings.json; the transcript does not record it. AGENT_PACK_CONTEXT_WATCH=0 turns the
-hook off, subagents included. The pack ships this hook for Claude Code only; for Codex, OpenCode and
+hook off, subagents included. The main-session levels are Claude Code only; for Codex, OpenCode and
 Antigravity /ap-handoff tells the agent to write a handoff at about 40 %.
 A hook event inside a Claude Code subagent (agent_id in the input) is checked on its own: its tokens come from
 <transcript_path without .jsonl>/subagents/agent-<agent_id>.jsonl, and once the count reaches
@@ -27,10 +27,14 @@ AGENT_PACK_SUBAGENT_HANDOFF_AT tokens (default 200000; invalid or <= 0 gives the
 finish the step in progress without committing, and end with STATUS: PARTIAL and a handoff so the parent can
 start a fresh subagent on the uncommitted edits. Named once per subagent (a marker keyed by session and agent,
 created with O_EXCL so overlapping hooks warn once), apart from the main session's levels.
+Codex (--client codex, from the generated .codex/hooks.json on PostToolUse) watches only its subagents: a
+Codex subagent's hook input carries agent_id and a transcript_path to its own rollout, whose last token_count
+event gives the context (last_token_usage.total_tokens; live test with Codex 0.177.3, 2026-12-13). The same
+threshold, text and marker apply. The main Codex session keeps the /ap-handoff rule.
 The hook never blocks: on any problem it prints {} and exits 0.
 
 Usage:
-  python3 scripts/context_watch.py --hook   # stdin: the hook's JSON input
+  python3 scripts/context_watch.py --hook [--client codex]   # stdin: the hook's JSON input
 """
 from __future__ import annotations
 
@@ -85,7 +89,7 @@ def used_tokens(transcript, sidechain=False):
     for line in reversed(lines):
         try:
             entry = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):  # also a deeply nested line
             continue  # the first line of the tail may be cut
         if not isinstance(entry, dict) or entry.get("type") != "assistant" or (
                 entry.get("isSidechain") and not sidechain):
@@ -96,6 +100,28 @@ def used_tokens(transcript, sidechain=False):
         keys = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens")
         total = sum(int(usage.get(key) or 0) for key in keys)
         if total:  # Claude Code's synthetic replies (limits, API errors) carry zero usage
+            return total
+    return None
+
+
+def codex_tokens(rollout):
+    """Tokens in a Codex rollout's context: total_tokens of the last token_count event, or None when unknown."""
+    with Path(rollout).open("rb") as stream:
+        size = stream.seek(0, os.SEEK_END)
+        stream.seek(max(0, size - TAIL_BYTES))
+        lines = stream.read().splitlines()
+    for line in reversed(lines):
+        try:
+            entry = json.loads(line)
+        except (ValueError, RecursionError):  # also a deeply nested line
+            continue  # the first line of the tail may be cut
+        if not isinstance(entry, dict) or entry.get("type") != "event_msg":
+            continue
+        payload = entry.get("payload")
+        info = payload.get("info") if isinstance(payload, dict) and payload.get("type") == "token_count" else None
+        usage = info.get("last_token_usage") if isinstance(info, dict) else None
+        total = usage.get("total_tokens") if isinstance(usage, dict) else None
+        if isinstance(total, int) and not isinstance(total, bool) and total > 0:  # a malformed record is skipped
             return total
     return None
 
@@ -139,16 +165,19 @@ def relaunch_mode(event):
     return None if mode == "manual" else mode
 
 
-def subagent_context(event, session, transcript):
+def subagent_context(event, session, transcript, client="claude"):
     """additionalContext telling a subagent whose context passed the threshold to wrap up, once per subagent."""
     agent = event.get("agent_id")
     if not (isinstance(agent, str) and agent):
         return None
-    base = transcript[:-len(".jsonl")] if transcript.endswith(".jsonl") else transcript
-    own = Path(base) / "subagents" / f"agent-{agent}.jsonl"
+    if client == "codex":  # a Codex subagent's transcript_path is its own rollout
+        own = Path(transcript)
+    else:
+        base = transcript[:-len(".jsonl")] if transcript.endswith(".jsonl") else transcript
+        own = Path(base) / "subagents" / f"agent-{agent}.jsonl"
     if not own.is_file():
         return None
-    tokens = used_tokens(own, sidechain=True)
+    tokens = codex_tokens(own) if client == "codex" else used_tokens(own, sidechain=True)
     if tokens is None or tokens < subagent_threshold():
         return None
     try:  # O_EXCL: of two hooks of one subagent that overlap, only one creates the marker and warns
@@ -164,15 +193,15 @@ def subagent_context(event, session, transcript):
             "(reviewer, explorer) ends with its findings so far and what it did not cover.")
 
 
-def context(event):
+def context(event, client="claude"):
     """additionalContext for this event, or None; records the levels already named."""
     if os.environ.get("AGENT_PACK_CONTEXT_WATCH") == "0":
         return None
     session, transcript = event.get("session_id"), event.get("transcript_path")
     if not (isinstance(session, str) and session and isinstance(transcript, str) and transcript):
         return None
-    if event.get("agent_id"):
-        return subagent_context(event, session, transcript)
+    if event.get("agent_id") or client == "codex":  # Codex: subagents only
+        return subagent_context(event, session, transcript, client)
     tokens = used_tokens(transcript)
     if tokens is None:
         return None
@@ -213,13 +242,13 @@ def context(event):
 
 
 def main():
-    if sys.argv[1:] != ["--hook"]:
+    if sys.argv[1:] not in (["--hook"], ["--hook", "--client", "codex"]):
         print(__doc__.strip(), file=sys.stderr)
         return 2
     output = {}
     try:
         event = json.loads(sys.stdin.read() or "{}")
-        text = context(event) if isinstance(event, dict) else None
+        text = context(event, "codex" if "codex" in sys.argv else "claude") if isinstance(event, dict) else None
         if text:
             name = event.get("hook_event_name") or "PostToolUse"
             output = {"hookSpecificOutput": {"hookEventName": name, "additionalContext": text}}

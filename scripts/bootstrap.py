@@ -191,8 +191,11 @@ def unmanaged_outputs(source, target):
         wanted = desired(target, pack=source)
     except (ValueError, OSError):
         wanted = {}
+    # A legacy Claude hook in .codex/hooks.json (Codex's import from Claude) is no conflict: sync --migrate archives it
+    # and writes the pack's Codex hook in its place.
     return [('conflict', rel) for rel in outputs if rel not in known and (found := node(target, rel)) is not None
-            and not (rel in wanted and found[0] == 'file' and found[1] == wanted[rel].encode())]
+            and not (rel in wanted and found[0] == 'file' and found[1] == wanted[rel].encode())
+            and not (rel == '.codex/hooks.json' and found[0] == 'file' and b'CLAUDE_PROJECT_DIR' in found[1])]
 
 
 def inventory(source, target):
