@@ -4,6 +4,14 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+### Upgrade
+
+- Sync now generates `.codex/hooks.json`. A project that keeps its own `.codex/hooks.json` gets "Unmanaged file would be overwritten" from sync: move its hooks to `~/.codex/hooks.json` or `[hooks]` in `~/.codex/config.toml` first. A legacy one with `CLAUDE_PROJECT_DIR` is replaced by `--migrate` or bootstrap (it was deleted before). Codex asks each user to trust the new hook in `/hooks`; until then it does not run.
+
+### Changed
+
+- Codex subagents get the subagent context warning (user decision 2026-12-12): sync generates `.codex/hooks.json` with one `PostToolUse` hook, `python3 "$(git rev-parse --show-toplevel)/scripts/context_watch.py" --hook --client codex`, and `context_watch.py` reads a Codex subagent's own rollout (its `transcript_path`; the last `token_count` event's `last_token_usage.total_tokens`), so at `AGENT_PACK_SUBAGENT_HANDOFF_AT` tokens it is told once to end with `STATUS: PARTIAL`, as in Claude Code. The main Codex session is not watched (it keeps the /ap-handoff rule). Live test with Codex 0.177.3 (2026-12-13): `PostToolUse` fires inside a subagent with `agent_id` and its own rollout, and `additionalContext` reaches it. Before, the pack installed no Codex hook and sync deleted a legacy `.codex/hooks.json`. Tests: 5 new, 1 changed (context_watch, sync_agents, preview_sync).
+
 ## [2.7.0] - 2026-12-12
 
 ### Upgrade

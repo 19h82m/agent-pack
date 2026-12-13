@@ -134,7 +134,9 @@ class PreviewTests(unittest.TestCase):
         changes = self.preview(migrate=True)
         plan = {rel: (op, before, after) for op, rel, before, after in changes}
         self.assertEqual(plan['.claude/skills'][1][0], 'directory')
-        self.assertEqual(plan['.codex/hooks.json'][0], 'delete')
+        # the legacy Claude hook is replaced by the pack's Codex hook, not deleted
+        self.assertEqual(plan['.codex/hooks.json'][0], 'update')
+        self.assertIn('--client codex', plan['.codex/hooks.json'][2][1])
         self.assert_matches_apply(changes, migrate=True)
 
     def test_diff_output_and_missing_final_newline(self):

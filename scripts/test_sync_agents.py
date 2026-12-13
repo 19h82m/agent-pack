@@ -134,6 +134,22 @@ class PackTests(unittest.TestCase):
             sa.sync_pack(self.root)
         self.assertFalse((self.root / '.codex').exists())
 
+    def test_codex_hooks_run_the_subagent_context_watch(self):
+        sa.sync_pack(self.root)
+        hooks = json.loads((self.root / '.codex/hooks.json').read_text())['hooks']
+        self.assertEqual(list(hooks), ['PostToolUse'])
+        command = hooks['PostToolUse'][0]['hooks'][0]['command']
+        self.assertIn('$(git rev-parse --show-toplevel)/scripts/context_watch.py', command)
+        self.assertTrue(command.endswith('--hook --client codex'))
+        self.assertNotIn('CLAUDE_PROJECT_DIR', command)  # else sync would take it for the legacy Claude hook
+        self.assertIn('.codex/hooks.json', json.loads((self.root / sa.STATE).read_text()))
+
+    def test_projects_own_codex_hooks_are_not_overwritten(self):
+        (self.root / '.codex').mkdir(exist_ok=True)
+        (self.root / '.codex/hooks.json').write_text('{"hooks": {}}\n')
+        with self.assertRaisesRegex(ValueError, 'Unmanaged file would be overwritten: .codex/hooks.json'):
+            sa.sync_pack(self.root)
+
     def test_unicode_and_escaped_text_round_trip_in_codex_outputs(self):
         text = 'Преглед 🔎 "quoted"\\path\nnext\tline\x7f'
         self.configure({'agents': {'reviewer': {'description': text, 'prompt': text}},

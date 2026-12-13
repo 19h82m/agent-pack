@@ -109,7 +109,7 @@ The template has no MCP servers or client settings. Example format:
       "context": {"always_on_warn_percent": 5}
     }
 
-Outputs: .mcp.json, .codex/config.toml, opencode.json, .agents/mcp_config.json and the agent files. Env references
+Outputs: .mcp.json, .codex/config.toml, .codex/hooks.json, opencode.json, .agents/mcp_config.json and the agent files. Env references
 become each client's placeholder (Codex: env_vars or env_http_headers); the generator never reads or resolves secrets. A
 server goes to Antigravity only with `"antigravity": true` (user decision 2026-11-25): agy starts every server of
 .agents/mcp_config.json, also headless in a project that is not trusted and also one with `"disabled": true`.
@@ -151,7 +151,7 @@ and --fail-on-change. Directory migrations appear as type changes and are not ex
 
 Check, preview and apply derive their paths from one operation plan; there is no local baseline, so a fresh checkout
 passes --check when the tracked outputs match. Check and preview write no project files. A legacy hook is reported as
-.codex/hooks.json; preview its removal with --migrate. Sync and --check refuse any Codex execpolicy file in the
+.codex/hooks.json; preview its replacement by the pack's Codex hook with --migrate. Sync and --check refuse any Codex execpolicy file in the
 repository (.codex/rules/**/*.rules): Codex loads them for everyone who opens the project, and a rule that allows a
 command (the default decision) runs that command outside Codex's sandbox (checked with Codex 0.166.0, also for a project
 that is not trusted), so an agent or a cloned repository could add one that later sessions obey. Keep personal rules in
@@ -205,10 +205,16 @@ below the lowest level again, after a compaction, the levels start over. A hook 
 checked on its own, from the subagent's transcript (<transcript_path without .jsonl>/subagents/agent-<agent_id>.jsonl): at
 AGENT_PACK_SUBAGENT_HANDOFF_AT tokens (default 200000; invalid or <= 0 gives the default) the subagent is told once to finish the
 step in progress without committing, unless its final commit is already made (the edits stay uncommitted or go into the patch its brief names) and end with STATUS: PARTIAL and a handoff for a fresh subagent; overlapping hooks of one subagent warn once (an O_EXCL marker); the
-main session's levels are unaffected. AGENT_PACK_CONTEXT_WATCH=0 turns it all off, and it never blocks (prints {} on any error; a failed invocation.new_session lookup gives the manual text). Codex, OpenCode and
-Antigravity get only the rule in /ap-handoff: the pack ships no hook for them yet, although their current versions
-have tool hooks that could carry one (Codex 0.177 PostToolUse with agent_id and additionalContext, OpenCode 2.5 V2 plugins,
-agy 1.5 PostInvocation injectSteps; checked in docs and schemas on 2026-12-12, not run). Opt-in: with AGENT_PACK_NEW_SESSION set (a command, for example in the env of
+main session's levels are unaffected. AGENT_PACK_CONTEXT_WATCH=0 turns it all off, and it never blocks (prints {} on any error; a failed invocation.new_session lookup gives the manual text). Codex
+subagents get the same warning from the generated .codex/hooks.json (PostToolUse, `context_watch.py --hook --client
+codex`): a Codex subagent's hook input carries agent_id and its own rollout as transcript_path, whose last token_count
+event gives the context (last_token_usage.total_tokens); the main Codex session keeps the /ap-handoff rule. Codex runs
+project hooks only in a trusted project and only after the user trusted the hook in /hooks (again after each change of
+the file); the command finds the project root with git rev-parse --show-toplevel. Live test with Codex 0.177.3 on
+2026-12-13: the hook fired inside a subagent and its additionalContext reached it. OpenCode and Antigravity get only
+the rule in /ap-handoff: the pack ships no hook for them yet, although their current versions have tool hooks that
+could carry one (OpenCode 2.5 V2 plugins, agy 1.5 PostInvocation injectSteps; checked in docs and schemas on
+2026-12-12, not run). Opt-in: with AGENT_PACK_NEW_SESSION set (a command, for example in the env of
 ~/.claude/settings.json) and invocation.new_session of config/agent-pack.json at auto, both texts tell the agent, once
 the task is finished (after the second level: the step in progress) and nothing is in flight, to start the next session itself with python3 -B scripts/new_session.py
 --handoff <file> (step 10 of /ap-handoff); at propose, to ask the person first and add --confirmed after their yes; at
@@ -231,8 +237,10 @@ it denies, with a one-line reason, a general-purpose subagent (no subagent_type)
 agent asked for a stronger model than the model: line of its .claude/agents/<name>.md (haiku < sonnet < opus; fable
 and unknown values count as strongest). Forks, a weaker or equal model and agents without such a file or line pass;
 AGENT_PACK_MODEL_GUARD=0 turns it off, and it allows the call on any error. The always-on subagent-models rule says
-which model fits which work. Codex and OpenCode use AGENTS.md plus commit/CI checks; no undocumented
-hook format is installed. Bootstrap archives and removes a legacy .codex/hooks.json that uses CLAUDE_PROJECT_DIR. Codex
+which model fits which work. Codex and OpenCode use AGENTS.md plus commit/CI checks; Codex also gets the generated
+.codex/hooks.json with the subagent context watch only (user decision 2026-12-12). A project's own .codex/hooks.json
+stops sync (an unmanaged file would be overwritten). Bootstrap and sync --migrate archive a legacy .codex/hooks.json
+that uses CLAUDE_PROJECT_DIR and replace it with the pack's hook. Codex
 writes such a file again while its import from Claude is on (external-agent-import-sync-enabled in
 ~/.codex/config.toml); the sync error names that setting.
 
