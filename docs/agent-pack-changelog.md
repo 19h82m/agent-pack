@@ -6,7 +6,7 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ### Upgrade
 
-- Sync now generates `.codex/hooks.json`. A project that keeps its own `.codex/hooks.json` gets "Unmanaged file would be overwritten" from sync: move its hooks to `~/.codex/hooks.json` or `[hooks]` in `~/.codex/config.toml` first. A legacy one with `CLAUDE_PROJECT_DIR` is replaced by `--migrate` or bootstrap (it was deleted before). Codex asks each user to trust the new hook in `/hooks`; until then it does not run.
+- Sync now generates `.codex/hooks.json`. A project that keeps its own `.codex/hooks.json` gets "Unmanaged file would be overwritten" from sync: move its hooks first, for example to `~/.codex/hooks.json`; hooks there run in every repository the user opens, also untrusted ones, so a hook meant for one project checks its root (`git rev-parse --show-toplevel`) before it acts. A legacy one with `CLAUDE_PROJECT_DIR` is replaced by `--migrate` or bootstrap (it was deleted before). Codex asks each user to trust the new hook in `/hooks`; until then it does not run.
 
 ### Changed
 

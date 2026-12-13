@@ -115,12 +115,13 @@ def codex_tokens(rollout):
             entry = json.loads(line)
         except ValueError:
             continue  # the first line of the tail may be cut
-        payload = entry.get("payload") if isinstance(entry, dict) else None
-        if entry.get("type") != "event_msg" or not isinstance(payload, dict) or payload.get("type") != "token_count":
+        if not isinstance(entry, dict) or entry.get("type") != "event_msg":
             continue
-        usage = (payload.get("info") or {}).get("last_token_usage")
-        total = int(usage.get("total_tokens") or 0) if isinstance(usage, dict) else 0
-        if total:
+        payload = entry.get("payload")
+        info = payload.get("info") if isinstance(payload, dict) and payload.get("type") == "token_count" else None
+        usage = info.get("last_token_usage") if isinstance(info, dict) else None
+        total = usage.get("total_tokens") if isinstance(usage, dict) else None
+        if isinstance(total, int) and not isinstance(total, bool) and total > 0:  # a malformed record is skipped
             return total
     return None
 

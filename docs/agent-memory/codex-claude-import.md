@@ -25,8 +25,8 @@ The sync error names the import and the setting, and sync_agents.py --migrate or
 
 ## Working agreement
 
-Where the pack is used, keep Codex's import from Claude off; if the file reappears, remove it and check the setting before anything else.
+Where the pack is used, keep Codex's import from Claude off; if a .codex/hooks.json with CLAUDE_PROJECT_DIR reappears, run sync_agents.py --migrate (it puts the pack's hook back) and check the setting before anything else.
 
 ## Open
 
-- After the next Codex Desktop update, check that the setting and its key name survive and .codex/hooks.json stays absent.
+- After the next Codex Desktop update, check that the setting and its key name survive and .codex/hooks.json keeps the pack's generated content (no CLAUDE_PROJECT_DIR).

@@ -209,6 +209,12 @@ class ContextWatchTests(unittest.TestCase):
         empty = self.dir / "rollout-empty.jsonl"
         empty.write_text(json.dumps({"type": "event_msg", "payload": {"type": "token_count", "info": None}}) + "\n")
         self.assertIsNone(context_watch.context({**main, "agent_id": "c2", "transcript_path": str(empty)}, "codex"))
+        broken = Path(self.codex_rollout(250_000, name="rollout-broken.jsonl"))
+        with broken.open("a") as stream:  # malformed records after a valid one: skipped, not an error
+            stream.write("42\n" + json.dumps({"type": "event_msg", "payload": {"type": "token_count", "info": {
+                "last_token_usage": {"total_tokens": "many"}}}}) + "\n")
+        self.assertIn("250,000 tokens", context_watch.context({**main, "agent_id": "c5", "transcript_path": str(broken)},
+                                                              "codex"))
         self.assertIsNone(context_watch.context({**main, "agent_id": "c3",
                                                  "transcript_path": str(self.dir / "absent.jsonl")}, "codex"))
 

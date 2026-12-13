@@ -81,6 +81,12 @@ class ExistingProjectTests(unittest.TestCase):
         self.assertEqual(plan['AGENTS.md'], 'project-owned')
         self.assertEqual(plan['.mcp.json'], 'conflict')
         self.assertEqual(plan['.claude/skills'], 'replaced')
+        self.assertNotIn(('conflict', '.codex/hooks.json'), bootstrap.unmanaged_outputs(self.source, self.project))
+        (self.project / '.codex').mkdir()
+        (self.project / '.codex/hooks.json').write_text('{"command": "${CLAUDE_PROJECT_DIR}/x"}')  # Codex's import
+        self.assertNotIn(('conflict', '.codex/hooks.json'), bootstrap.unmanaged_outputs(self.source, self.project))
+        (self.project / '.codex/hooks.json').write_text('{"hooks": {}}')  # the project's own hooks
+        self.assertIn(('conflict', '.codex/hooks.json'), bootstrap.unmanaged_outputs(self.source, self.project))
         self.assertNotIn('README.md', plan)
 
     def test_preview_writes_nothing_and_conflicts_refuse_apply(self):
