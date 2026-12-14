@@ -224,7 +224,7 @@ tokens of the session's last assistant message (ctx.session.context) and calls `
 opencode`, which holds the text and the threshold. A push in OpenCode's context hook lasts only that request, so the
 warning comes on every request past the threshold, and the threshold is read in the OpenCode server's environment
 (with `opencode serve --service`, the service's, not the shell's). The plugin waits at most 5 s per request, then
-lets it go without the warning, and does nothing before OpenCode 2.4.4, whose token counts could exceed the context. Live test with OpenCode 2.5.1 on 2026-12-14: the
+lets it go without the warning, and does nothing on OpenCode versions before 2.4.4, which could report token counts above the context. Live test with OpenCode 2.5.1 on 2026-12-14: the
 subagent got the warning and ended with STATUS: PARTIAL. Antigravity gets only the rule in /ap-handoff: agy 1.5
 PostInvocation injectSteps could carry one (checked in docs and schemas on 2026-12-12, not run). Opt-in: with AGENT_PACK_NEW_SESSION set (a command, for example in the env of
 ~/.claude/settings.json) and invocation.new_session of config/agent-pack.json at auto, both texts tell the agent, once
