@@ -266,6 +266,66 @@ class ContextWatchTests(unittest.TestCase):
         self.assertEqual(output["hookEventName"], "PostToolUse")
         self.assertIn("STATUS: PARTIAL", output["additionalContext"])
 
+    def agy_transcript(self, *calls, name="transcript_full.jsonl"):
+        """An agy 1.5 transcript: a system message, then per model call a PLANNER_RESPONSE with token counts."""
+        path = self.dir / name
+        with path.open("w") as stream:
+            stream.write(json.dumps({"step_index": 0, "type": "SYSTEM_MESSAGE", "content": "task"}) + "\n")
+            for index, (fresh, cached) in enumerate(calls, 1):
+                stream.write(json.dumps({"step_index": index, "type": "PLANNER_RESPONSE", "input_tokens": fresh,
+                                         "cache_read_tokens": cached, "output_tokens": 100}) + "\n")
+                stream.write(json.dumps({"step_index": index, "type": "GENERIC", "content": "out"}) + "\n")
+        return str(path)
+
+    def test_antigravity_subagent_is_warned_once(self):
+        # agy 1.5.30 (live test 2026-12-14): PreInvocation of a subagent carries its own conversationId and transcript,
+        # and the root conversation's id; an injected systemMessage stays in the conversation, so once is enough
+        event = {"conversationId": "sub", "rootConversationId": "root", "hookEventName": "PreInvocation",
+                 "transcriptPath": self.agy_transcript((9_000, 0), (2_000, 197_799))}
+        self.assertIsNone(context_watch.context(event, "antigravity"))
+        self.agy_transcript((9_000, 0), (2_000, 197_900))
+        text = context_watch.context(event, "antigravity")
+        self.assertIn("200,000 tokens", text)
+        self.assertIn("STATUS: PARTIAL", text)
+        self.assertIsNone(context_watch.context(event, "antigravity"))
+        other = {**event, "conversationId": "sub2"}  # another subagent of the same root has its own marker
+        self.assertIn("200,000 tokens", context_watch.context(other, "antigravity"))
+
+    def test_antigravity_main_conversation_and_missing_data_say_nothing(self):
+        transcript = self.agy_transcript((2_000, 300_000))
+        main = {"conversationId": "root", "rootConversationId": "root", "transcriptPath": transcript}
+        self.assertIsNone(context_watch.context(main, "antigravity"))  # the main session keeps the /ap-handoff rule
+        sub = {**main, "conversationId": "sub"}
+        for bad in ({**sub, "rootConversationId": None}, {**sub, "conversationId": ""},
+                    {**sub, "transcriptPath": str(self.dir / "absent.jsonl")}):  # no transcript before the first call
+            self.assertIsNone(context_watch.context(bad, "antigravity"))
+        broken = Path(self.agy_transcript((2_000, 300_000), name="broken.jsonl"))
+        with broken.open("a") as stream:  # malformed records after a valid one: skipped, not an error
+            stream.write("42\n" + json.dumps({"input_tokens": "many", "cache_read_tokens": 1}) + "\n")
+        self.assertIn("302,100 tokens", context_watch.context({**sub, "conversationId": "s3",
+                                                               "transcriptPath": str(broken)}, "antigravity"))
+        empty = self.dir / "empty.jsonl"
+        empty.write_text(json.dumps({"input_tokens": None, "cache_read_tokens": None, "output_tokens": None}) + "\n")
+        self.assertIsNone(context_watch.context({**sub, "conversationId": "s4", "transcriptPath": str(empty)},
+                                                "antigravity"))
+
+    def test_antigravity_hook_prints_inject_steps_only(self):
+        event = {"conversationId": "sub", "rootConversationId": "root2",
+                 "transcriptPath": self.agy_transcript((2_000, 250_000))}
+        for payload, injected in ((event, True), ({**event, "conversationId": "root2"}, False)):
+            with patch.object(context_watch.sys, "argv", ["context_watch.py", "--hook", "--client", "antigravity"]), \
+                    patch.object(context_watch.sys, "stdin", io.StringIO(json.dumps(payload))), \
+                    patch("sys.stdout", new_callable=io.StringIO) as out:
+                self.assertEqual(context_watch.main(), 0)
+            output = json.loads(out.getvalue())
+            if not injected:
+                self.assertEqual(output, {})
+                continue
+            self.assertEqual(list(output), ["injectSteps"])  # agy parses the output strictly
+            message = output["injectSteps"][0]["systemMessage"]
+            self.assertEqual(list(message), ["systemMessage"])
+            self.assertIn("252,100 tokens", message["systemMessage"])
+
     def test_subagent_marker_already_claimed_says_nothing(self):
         self.write(reply(1_000))
         self.sub_write(reply(210_000, sidechain=True))

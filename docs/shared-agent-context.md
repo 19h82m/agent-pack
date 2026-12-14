@@ -225,8 +225,16 @@ opencode`, which holds the text and the threshold. A push in OpenCode's context 
 warning comes on every request past the threshold, and the threshold is read in the OpenCode server's environment
 (with `opencode serve --service`, the service's, not the shell's). The plugin waits at most 5 s per request, then
 lets it go without the warning, and does nothing on OpenCode versions before 2.4.4, which could report token counts above the context. Live test with OpenCode 2.5.1 on 2026-12-14: the
-subagent got the warning and ended with STATUS: PARTIAL. Antigravity gets only the rule in /ap-handoff: agy 1.5
-PostInvocation injectSteps could carry one (checked in docs and schemas on 2026-12-12, not run). Opt-in: with AGENT_PACK_NEW_SESSION set (a command, for example in the env of
+subagent got the warning and ended with STATUS: PARTIAL. Antigravity subagents get it from the generated
+.agents/hooks.json: a PreInvocation hook (before every model call) runs `context_watch.py --hook --client antigravity`
+from .agents/ (agy runs a hook in the folder that holds hooks.json; elsewhere it prints {}), which acts only where
+conversationId differs from rootConversationId, reads the subagent's own transcript (input, cache read and output
+tokens of its last model call) and returns the text once per subagent as an injectSteps systemMessage, which stays in
+the conversation. The main Antigravity session keeps the rule in /ap-handoff. Live test with agy 1.5.30 on
+2026-12-14: the hook ran inside the subagent and the injected text reached it; whether a subagent then ends with
+STATUS: PARTIAL is not yet observed. agy runs workspace hooks without a trust prompt, so a change of
+scripts/context_watch.py runs at once, as with the Claude Code hooks; doctor warns about a .agents/hooks.json that
+differs from the generated one. Opt-in: with AGENT_PACK_NEW_SESSION set (a command, for example in the env of
 ~/.claude/settings.json) and invocation.new_session of config/agent-pack.json at auto, both texts tell the agent, once
 the task is finished (after the second level: the step in progress) and nothing is in flight, to start the next session itself with python3 -B scripts/new_session.py
 --handoff <file> (step 10 of /ap-handoff); at propose, to ask the person first and add --confirmed after their yes; at
@@ -254,7 +262,8 @@ which model fits which work. Codex and OpenCode use AGENTS.md plus commit/CI che
 stops sync (an unmanaged file would be overwritten). Bootstrap and sync --migrate archive a legacy .codex/hooks.json
 that uses CLAUDE_PROJECT_DIR and replace it with the pack's hook. Codex
 writes such a file again while its import from Claude is on (external-agent-import-sync-enabled in
-~/.codex/config.toml); the sync error names that setting.
+~/.codex/config.toml); the sync error names that setting. Antigravity gets the generated .agents/hooks.json with the
+same watch only; a project's own .agents/hooks.json stops sync the same way (move its hooks to ~/.gemini/config/hooks.json or a plugin).
 
 ## Backup and rollback
 

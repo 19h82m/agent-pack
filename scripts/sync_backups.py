@@ -12,7 +12,7 @@ from pathlib import Path
 
 BACKUPS = '.agents/sync-backups'
 FIXED = {'AGENTS.md', '.mcp.json', 'opencode.json', '.codex/config.toml', '.codex/hooks.json', '.agents/mcp_config.json',
-         '.agents/agent-pack-state.json', '.claude/skills', '.claude/commands', '.opencode/commands'}
+         '.agents/hooks.json', '.agents/agent-pack-state.json', '.claude/skills', '.claude/commands', '.opencode/commands'}
 
 
 def safe_path(root, relative):

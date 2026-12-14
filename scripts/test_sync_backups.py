@@ -82,7 +82,7 @@ class BackupTests(unittest.TestCase):
         sa.sync_pack(self.root, rollback=folder.name)
         self.assertEqual((self.root / '.agents/mcp_config.json').read_text(), original)
         self.assertFalse((self.root / '.agents/agents/reviewer.md').exists())
-        for path in ('.agents/agents/a/agent.md', '.agents/hooks.json', '.agents/agents/../x.md'):
+        for path in ('.agents/agents/a/agent.md', '.agents/settings.json', '.agents/agents/../x.md'):
             with self.assertRaises(ValueError):
                 sb.safe_path(self.root, path)
 

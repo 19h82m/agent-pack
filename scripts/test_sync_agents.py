@@ -167,6 +167,30 @@ class PackTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Unmanaged file would be overwritten: .codex/hooks.json'):
             sa.sync_pack(self.root)
 
+    def test_antigravity_hooks_run_the_subagent_context_watch(self):
+        # agy runs a workspace hook with sh -c in the folder that holds hooks.json (.agents/)
+        sa.sync_pack(self.root)
+        hooks = json.loads((self.root / '.agents/hooks.json').read_text())
+        self.assertEqual(list(hooks), ['agent-pack-context'])
+        self.assertEqual(list(hooks['agent-pack-context']), ['PreInvocation'])
+        command = hooks['agent-pack-context']['PreInvocation'][0]['command']
+        self.assertIn('.agents/hooks.json', json.loads((self.root / sa.STATE).read_text()))
+        run = subprocess.run(['sh', '-c', command], cwd=self.root / '.agents', input='{}', capture_output=True,
+                             text=True)
+        self.assertEqual((run.returncode, run.stdout.strip(), run.stderr), (0, '{}', ''))  # no script: {}
+        (self.root / 'scripts').mkdir(exist_ok=True)
+        (self.root / 'scripts/context_watch.py').write_text('import sys; print(sys.stdin.read(), sys.argv[1:])\n')
+        run = subprocess.run(['sh', '-c', command], cwd=self.root / '.agents', input='{"a": 1}', capture_output=True,
+                             text=True)
+        self.assertEqual((run.returncode, run.stdout.strip(), run.stderr),
+                         (0, "{\"a\": 1} ['--hook', '--client', 'antigravity']", ''))
+
+    def test_projects_own_antigravity_hooks_are_not_overwritten(self):
+        (self.root / '.agents').mkdir(exist_ok=True)
+        (self.root / '.agents/hooks.json').write_text('{}\n')
+        with self.assertRaisesRegex(ValueError, 'Unmanaged file would be overwritten: .agents/hooks.json'):
+            sa.sync_pack(self.root)
+
     def test_unicode_and_escaped_text_round_trip_in_codex_outputs(self):
         text = 'Преглед 🔎 "quoted"\\path\nnext\tline\x7f'
         self.configure({'agents': {'reviewer': {'description': text, 'prompt': text}},

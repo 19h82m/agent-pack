@@ -63,8 +63,14 @@ class DoctorTests(DoctorTestCase):
 
     def test_antigravity_hooks_in_the_project_warn(self):
         self.assertEqual([detail for _, detail in self.levels('antigravity')], ['not installed or --version failed'])
-        (self.root / '.agents/hooks.json').symlink_to('missing.json')
-        self.assertIn('.agents/hooks.json: agy runs its commands', self.levels('antigravity')[1][1])
+        hooks = self.root / '.agents/hooks.json'
+        hooks.write_text(doctor.json_text(doctor.ANTIGRAVITY_HOOKS))  # the pack's generated file: no warning
+        self.assertEqual([detail for _, detail in self.levels('antigravity')], ['not installed or --version failed'])
+        hooks.write_text('{}\n')
+        self.assertIn('.agents/hooks.json differs from the pack', self.levels('antigravity')[1][1])
+        hooks.unlink()
+        hooks.symlink_to('missing.json')
+        self.assertIn('agy runs its commands', self.levels('antigravity')[1][1])
 
     def test_candidate_notes_are_listed_for_review(self):
         self.assertFalse([detail for _, detail in self.levels('memory') if 'candidate' in detail])

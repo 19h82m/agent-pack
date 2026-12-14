@@ -9,6 +9,7 @@ Review after: 2027-01-31
 
 ## Validation
 
+- 2026-12-14: Branch feat/antigravity-subagent-context: .agents/hooks.json joins the generated CONFIGS (sync_agents.py), so bootstrap.unmanaged_outputs reports a project's own file there as a conflict; it is generated, not a pack file, and PROJECT_OWNED, PACK_FILES and PACK_TREES are unchanged. The note still holds.
 - 2026-12-14: Checked b725a74 (branch feat/opencode-subagent-context): `.opencode/plugins/agent-pack-context/index.ts` joins PACK_FILES, pack-owned (not PROJECT_OWNED), so an upgrade adds and replaces it; PROJECT_OWNED and PACK_TREES are unchanged. The note still holds.
 - 2026-12-13: Checked d0ae05e (branch feat/codex-subagent-context): bootstrap.unmanaged_outputs treats a legacy .codex/hooks.json (CLAUDE_PROJECT_DIR) as no conflict, since sync --migrate archives it and writes the pack's generated .codex/hooks.json; a project's own hooks file stays a conflict; .codex/hooks.json joins the generated CONFIGS. Ownership rules unchanged; the note still holds.
 - 2026-12-10: Checked 66146da (#133), the only commit since 0c83591 that changed scripts/bootstrap.py: `pack_paths()` drops files Git ignores in a Git checkout of the pack (`git_ignored()`), so build output and caches never become pack-managed files; PROJECT_OWNED, PACK_FILES and PACK_TREES are unchanged. The decisions below still hold.
