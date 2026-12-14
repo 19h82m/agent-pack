@@ -119,7 +119,9 @@ class Runner:
             if found == ar.MISSING:
                 self.fresh(agent, round_no, f'opencode has no session {session} any more')
                 return None
-            self.homes[agent] = session, found
+            if found or self.homes.get(agent, (None, None))[0] != session:
+                # An inconclusive lookup keeps the folder an earlier run of this session recorded.
+                self.homes[agent] = session, found
         return session
 
     def home_of(self, agent, session):
@@ -200,6 +202,7 @@ class Runner:
                                             'again')
                 session, baseline = None, None
                 text = prompt(self.folder, self.status, self.config, side, agent, round_no, worktree, resumed=False)
+                text += INVALID.format(why=retried_why) if retried else ''
                 start = None
             try:
                 result, answer, spent, changed = launch(self.repo, self.config, agent, worktree, text, log, self.started,
@@ -213,7 +216,8 @@ class Runner:
             if agent == 'opencode' and self.config['opencode']['model'] == ar.AUTO_FREE:
                 self.free_model(round_no, result)
             found = ar.session_id(result.argv[0], result.stdout) if keep else None
-            if found and agent == 'opencode':
+            if found and found != session and agent == 'opencode':
+                # This run started the session, in its own folder.
                 self.homes[agent] = found, getattr(result, 'home', None)
             spent, totals = self.own_usage(agent, spent, baseline, not result.error and not changed)
             if found and totals:

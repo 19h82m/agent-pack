@@ -18,6 +18,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
 
+import agent_runners as ar
 import bootstrap
 import cross_check as cc
 import cross_check_launch as ccl
@@ -727,9 +728,10 @@ class SessionTests(CrossCheckTestCase):
         (self.bin / 'export-broken').write_text('')
         status = self.start(max_rounds=1)
         self.assertEqual(status['status'], 'done')
+        self.assertNotIn('session_fallback', status)
+        # The folder the run that started the session recorded is made again.
         self.assertIn('--session', self.calls('opencode')[1]['argv'])
-        # Without the lookup the session's folder is not made again: OpenCode 2.5.1 refuses, the round starts afresh.
-        self.assertIn('Location not found', status['session_fallback'][0]['why'])
+        self.assertEqual(self.calls('opencode')[1]['cwd'], self.calls('opencode')[0]['cwd'])
 
     def test_an_opencode_session_goes_on_in_the_folder_it_began_in(self):
         self.config.update(second='opencode', fallbacks=[], opencode={'model': 'opencode/free', 'effort': None})
@@ -752,6 +754,31 @@ class SessionTests(CrossCheckTestCase):
         first, again = self.calls('opencode')[:2]
         self.assertIn('--session', again['argv'])
         self.assertEqual(again['cwd'], first['cwd'])
+        self.assertIn('without a valid cross-check-status block', again['stdin'])
+
+    def test_an_inconclusive_lookup_keeps_the_folder_the_session_began_in(self):
+        self.config.update(second='opencode', fallbacks=[], opencode={'model': 'opencode/free', 'effort': None})
+        real = ar.opencode_session
+        looked = []
+
+        def flaky(*args, **kwargs):
+            looked.append(args[0])
+            return None if len(looked) == 2 else real(*args, **kwargs)
+        with patch.object(ar, 'opencode_session', flaky):
+            status = self.start(max_rounds=2)
+        self.assertEqual(status['status'], 'done')
+        self.assertNotIn('session_fallback', status)
+        self.assertEqual(len({c['cwd'] for c in self.calls('opencode')}), 1)
+
+    def test_a_folder_that_cannot_be_made_again_keeps_the_correction(self):
+        self.config.update(second='opencode', fallbacks=[], opencode={'model': 'opencode/free', 'effort': None})
+        self.behave(opencode=['noblock', 'ok'])
+        with patch.object(ccr.Runner, 'home_of', lambda runner, agent, session: False if session else None):
+            status = self.start(max_rounds=0)
+        self.assertEqual(status['status'], 'done')
+        self.assertIn('cannot be made again', status['session_fallback'][0]['why'])
+        again = self.calls('opencode')[1]
+        self.assertNotIn('--session', again['argv'])
         self.assertIn('without a valid cross-check-status block', again['stdin'])
 
     def test_a_failure_before_the_run_removes_the_folder_made_again(self):
@@ -781,10 +808,15 @@ class SessionTests(CrossCheckTestCase):
         self.assertTrue((taken / 'opencode.json').exists())
 
     def test_an_opencode_session_whose_folder_is_gone_starts_afresh(self):
-        # No folder from the lookup: the run fails with "Location not found" and the round starts a new session.
+        # Resume in a new process with no folder from the lookup: the run fails with "Location not found" and the
+        # round starts a new session.
         self.config.update(second='opencode', fallbacks=[], opencode={'model': 'opencode/free', 'effort': None})
-        (self.bin / 'export-location').write_text('')
+        self.behave(opencode=['ok', 'fail', 'ok'])
         status = self.start(max_rounds=1)
+        self.assertEqual((status['status'], status['completed_round']), ('failed', 0))
+        (self.bin / 'export-location').write_text('')
+        with contextlib.redirect_stdout(io.StringIO()):
+            status = cc.resume(self.repo, self.config, status['run'], sleep=self.slept.append)
         self.assertEqual(status['status'], 'done')
         self.assertIn('Location not found', status['session_fallback'][0]['why'])
         self.assertNotIn('--session', self.calls('opencode')[-1]['argv'])
