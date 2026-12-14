@@ -3,6 +3,7 @@ next fallback and keeps status.json current; rounds() runs the rounds left in a 
 end."""
 import os
 import signal
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -22,7 +23,7 @@ from cross_check_config import (
     triggers_of,
     worktrees_dir,
 )
-from cross_check_launch import changed_text, launch, over_budget
+from cross_check_launch import START_PREFIX, changed_text, launch, over_budget
 from cross_check_prompts import prompt
 from cross_check_status import combine, duration, parse_block, process_started, result_name, write_status
 from cross_check_worktree import add_worktree, remove_worktree
@@ -39,6 +40,8 @@ class Runner:
         self.lock = threading.Lock()
         self.pids = set()
         self.stopping = False
+        # The folder each continued OpenCode session began in (OpenCode continues it only while that folder exists).
+        self.homes = {}
 
     def save(self, **changes):
         with self.lock:
@@ -107,13 +110,30 @@ class Runner:
     def session_of(self, agent, round_no, worktree):
         """The session agent continues in this round, or None for a new one: with reuse_sessions, from round 1 on, the
         one it recorded in an earlier round of this run. A fallback that just took over has none. OpenCode makes a new,
-        empty session under an id it does not know, so its session is looked up first."""
+        empty session under an id it does not know, so its session is looked up first, with the folder it began in."""
         session = (self.status.get('sessions') or {}).get(agent) if self.status.get('reuse_sessions') and round_no else None
-        if session and agent == 'opencode' and ar.opencode_session_missing(session, worktree,
-                                                                           self.config['env_allowlist']):
-            self.fresh(agent, round_no, f'opencode has no session {session} any more')
-            return None
+        if session and agent == 'opencode':
+            found = ar.opencode_session(session, worktree, self.config['env_allowlist'])
+            if found == ar.MISSING:
+                self.fresh(agent, round_no, f'opencode has no session {session} any more')
+                return None
+            self.homes[agent] = found
         return session
+
+    def home_of(self, agent, session):
+        """The folder a continued OpenCode session began in, made again empty and private for its run; None when it is
+        not known (the run then finds out). False when it cannot be made: it exists, so it is not this run's to use."""
+        home = self.homes.get(agent) if session and agent == 'opencode' else None
+        if not home:
+            return None
+        path = Path(home)
+        if os.path.realpath(path.parent) != os.path.realpath(tempfile.gettempdir()) or not path.name.startswith(START_PREFIX):
+            return False
+        try:
+            path.mkdir(mode=0o700)
+        except OSError:
+            return False
+        return path
 
     def free_model(self, round_no, result):
         """Record which free model an OpenCode run with auto-free answered with (None when none did) and the ones it
@@ -172,8 +192,14 @@ class Runner:
                 raise RunError(f'{agent}: stopped')
             attempt = waits + retried + restarts
             log = logs / f"{round_no:02d}-{agent}{f'-{attempt}' if attempt else ''}.log"
+            start = self.home_of(agent, session)
+            if start is False:
+                self.fresh(agent, round_no, f'the folder its session began in ({self.homes[agent]}) cannot be made again')
+                session, baseline = None, None
+                text = prompt(self.folder, self.status, self.config, side, agent, round_no, worktree, resumed=False)
+                start = None
             result, answer, spent, changed = launch(self.repo, self.config, agent, worktree, text, log, self.started,
-                                                    session, keep, free_state, lambda: self.stopping)
+                                                    session, keep, free_state, lambda: self.stopping, start)
             # The log of the attempt that gave this result (a later free model's own log).
             log = Path(result.log or log)
             if agent == 'opencode' and self.config['opencode']['model'] == ar.AUTO_FREE:

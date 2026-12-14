@@ -13,6 +13,9 @@ from cross_check_status import combine
 from redact import redact
 from sync_backups import atomic_bytes
 
+# The start folder of an agent of APART, one level below the temp directory, so the runner can make it again.
+START_PREFIX = 'cross-check-start-'
+
 
 def command(repo, config, agent, worktree, output, prompt_file=None, session=None, keep=False, model=None):
     """The argument list of one read-only run of agent on worktree; session: continue that session of the agent, with
@@ -46,21 +49,22 @@ def free_order(models, state):
 
 
 def launch(repo, config, agent, worktree, text, log, on_start=None, session=None, keep=False, free_state=None,
-           stopped=None):
+           stopped=None, start=None):
     """One read-only run of agent on worktree with the prompt text: (result, answer, usage, files the run changed). An
     agent of APART starts in a new empty folder, never in the worktree; the worktree's files are compared before and
     after its run, since it is not sandboxed. OpenCode with auto-free tries the free models (free_order(), free_state
     kept by the caller across one round's runs), continuing the session an earlier model of the run started; when
     every one failed and some hit a limit, the result is the limit that resets first. stopped(): checked before each
-    start; RunError when it says so."""
+    start; RunError when it says so. An agent of APART starts in a folder of its own in the temp directory (OpenCode
+    continues a session only while that folder exists), or in start, the folder a continued session began in, which
+    the caller made again; launch removes it afterwards."""
     before = tree_state(worktree) if agent in APART else None
     scratch = Path(tempfile.mkdtemp(prefix='cross-check-'))
     output = scratch / 'final.md'
-    cwd, stdin, extra, prompt_file = worktree, text, None, None
+    cwd, stdin, extra, prompt_file, home = worktree, text, None, None, None
     try:
         if agent in APART:
-            cwd = scratch / 'start'
-            cwd.mkdir()
+            cwd = home = Path(start) if start else Path(tempfile.mkdtemp(prefix=START_PREFIX))
         if agent == 'antigravity':
             stdin = ar.antigravity_message(text)
             (cwd / '.agents/agents').mkdir(parents=True)
@@ -122,6 +126,8 @@ def launch(repo, config, agent, worktree, text, log, on_start=None, session=None
                 used['model_unknown'] = why
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
+        if home:
+            shutil.rmtree(home, ignore_errors=True)
     after = tree_state(worktree) if before is not None else None
     changed = sorted(name for name in {*before, *after} if before.get(name) != after.get(name)) if after != before else []
     return result, answer, used, changed

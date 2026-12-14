@@ -20,6 +20,7 @@ from unittest.mock import patch
 
 import bootstrap
 import cross_check as cc
+import cross_check_launch as ccl
 import cross_check_prompts as ccp
 import cross_check_runner as ccr
 import cross_check_worktree as ccw
@@ -60,7 +61,12 @@ lost = (here / f'lost-{name}').exists()
 if sys.argv[1:3] == ['session', 'export']:
     if (here / 'export-broken').exists():
         print('database is locked', file=sys.stderr); sys.exit(1)
-    print(f'Session not found: {sys.argv[-1]}', file=sys.stderr) if lost else print('{}'); sys.exit(1 if lost else 0)
+    if lost:
+        print(f'Session not found: {sys.argv[-1]}', file=sys.stderr); sys.exit(1)
+    # As OpenCode 2.5.1: the folder the session began in; export-location reports another one ('' none).
+    home = here / 'export-location' if (here / 'export-location').exists() else here / f'home-{sys.argv[-1]}'
+    found = home.read_text() if home.exists() else ''
+    print(json.dumps({'info': {'id': sys.argv[-1], 'location': {'directory': found}}} if found else {})); sys.exit(0)
 stdin = sys.stdin.read()
 import os, time
 if name == 'opencode':
@@ -76,6 +82,14 @@ if resumed and lost:
     print(f'error: conversation "{resumed}" not found' if name == 'agy' else
           f'No conversation found with session ID: {resumed}', file=sys.stderr); sys.exit(1)
 session = resumed or f"{name}-{len((here / 'calls.log').read_text().splitlines())}"
+if name == 'opencode':
+    # OpenCode 2.5.1 continues a session only while the folder it began in exists.
+    home = here / f'home-{session}'
+    if not resumed:
+        home.write_text(os.getcwd())
+    elif not Path(home.read_text()).is_dir():
+        print(json.dumps({'type': 'error', 'sessionID': '', 'error': {'type': 'unknown',
+                          'message': f'Location not found: {home.read_text()}'}})); sys.exit(1)
 # Claude Code's cost, Codex's and agy's usage are the session's totals: each answered turn of the session so far.
 counter = here / f'turns-{session}'
 try:
@@ -713,8 +727,41 @@ class SessionTests(CrossCheckTestCase):
         (self.bin / 'export-broken').write_text('')
         status = self.start(max_rounds=1)
         self.assertEqual(status['status'], 'done')
-        self.assertNotIn('session_fallback', status)
         self.assertIn('--session', self.calls('opencode')[1]['argv'])
+        # Without the lookup the session's folder is not made again: OpenCode 2.5.1 refuses, the round starts afresh.
+        self.assertIn('Location not found', status['session_fallback'][0]['why'])
+
+    def test_an_opencode_session_goes_on_in_the_folder_it_began_in(self):
+        self.config.update(second='opencode', fallbacks=[], opencode={'model': 'opencode/free', 'effort': None})
+        status = self.start(max_rounds=2)
+        self.assertEqual(status['status'], 'done')
+        self.assertNotIn('session_fallback', status)
+        runs = self.calls('opencode')
+        self.assertTrue(all('--session' in c['argv'] for c in runs[1:]))
+        self.assertEqual({c['cwd'] for c in runs}, {runs[0]['cwd']})
+        self.assertTrue(Path(runs[0]['cwd']).name.startswith(ccl.START_PREFIX))
+        self.assertFalse(Path(runs[0]['cwd']).exists())
+
+    def test_an_opencode_session_folder_that_exists_is_not_used(self):
+        self.config.update(second='opencode', fallbacks=[], opencode={'model': 'opencode/free', 'effort': None})
+        taken = Path(tempfile.mkdtemp(prefix=ccl.START_PREFIX))
+        self.addCleanup(shutil.rmtree, taken, ignore_errors=True)
+        (taken / 'opencode.json').write_text('{}')
+        (self.bin / 'export-location').write_text(str(taken))
+        status = self.start(max_rounds=1)
+        self.assertEqual(status['status'], 'done')
+        self.assertIn('cannot be made again', status['session_fallback'][0]['why'])
+        self.assertTrue(all(c['cwd'] != str(taken) for c in self.calls('opencode')))
+        self.assertTrue((taken / 'opencode.json').exists())
+
+    def test_an_opencode_session_whose_folder_is_gone_starts_afresh(self):
+        # No folder from the lookup: the run fails with "Location not found" and the round starts a new session.
+        self.config.update(second='opencode', fallbacks=[], opencode={'model': 'opencode/free', 'effort': None})
+        (self.bin / 'export-location').write_text('')
+        status = self.start(max_rounds=1)
+        self.assertEqual(status['status'], 'done')
+        self.assertIn('Location not found', status['session_fallback'][0]['why'])
+        self.assertNotIn('--session', self.calls('opencode')[-1]['argv'])
 
     def test_a_lost_opencode_session_is_found_before_the_run(self):
         # OpenCode would make a new, empty session under an id it does not know.

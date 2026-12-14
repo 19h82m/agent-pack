@@ -31,7 +31,9 @@ MODEL = re.compile(r'(?i)model_not_found|model ?not ?found|invalid model selecti
                    r'|issue with the selected model')
 # A session to continue that the client no longer has: Claude Code 2.1 "No conversation found with session ID", Codex
 # 0.172 "no rollout found for thread id", agy 1.5 'conversation "ID" not found' (scripts/fixtures/client-output/).
-NO_SESSION = re.compile(r'(?i)no conversation found|no rollout found|conversation "[^"\n]*" not found')
+# OpenCode 2.5.1 continues a session only while the folder it started in exists: "Location not found: <folder>".
+NO_SESSION = re.compile(r'(?i)no conversation found|no rollout found|conversation "[^"\n]*" not found'
+                        r'|location not found: /')
 # The length of one step's text, and the colour codes to leave out.
 ACTION_TEXT = 300
 ANSI = re.compile(r'\x1b\[[0-9;]*m')
@@ -711,22 +713,31 @@ def opencode_models(env_allowlist, timeout=60):
         shutil.rmtree(scratch, ignore_errors=True)
 
 
-def opencode_session_missing(session, worktree, env_allowlist, timeout=60):
-    """Whether OpenCode says it no longer has that session (`opencode session export` exits 1 with "Session not found:
-    ID", OpenCode 2.3.2), run as isolated as a reader of worktree, in an empty folder. Any other outcome (another error,
-    a timeout, no opencode) says nothing about the session: False, and the run itself finds out."""
+MISSING = 'missing'
+
+
+def opencode_session(session, worktree, env_allowlist, timeout=60):
+    """What `opencode session export` says about that session, run as isolated as a reader of worktree, in an empty
+    folder: MISSING when OpenCode no longer has it (exit 1 with "Session not found: ID", OpenCode 2.3.2), else the
+    folder the session started in (info.location.directory, OpenCode 2.5.1), which must exist for the session to go on.
+    None when it says nothing (another error, a timeout, no opencode, no folder): the run itself finds out."""
     scratch = Path(tempfile.mkdtemp(prefix='cross-check-session-'))
     try:
         (scratch / 'config').mkdir()
         env = {**environment(env_allowlist), **opencode_env(worktree, scratch / 'config')}
         executable = shutil.which('opencode', path=env.get('PATH'))
         if executable is None:
-            return False
+            return None
         done = subprocess.run([executable, 'session', 'export', '--standalone', session], cwd=scratch, env=env,
                               stdin=subprocess.DEVNULL, capture_output=True, text=True, errors='replace',
                               timeout=timeout)
-        return done.returncode != 0 and bool(re.search(r'(?i)session not found', done.stderr))
+        if done.returncode:
+            return MISSING if re.search(r'(?i)session not found', done.stderr) else None
+        info = json_event(done.stdout).get('info')
+        location = info.get('location') if isinstance(info, dict) else None
+        directory = location.get('directory') if isinstance(location, dict) else None
+        return directory if isinstance(directory, str) and os.path.isabs(directory) else None
     except (OSError, subprocess.TimeoutExpired):
-        return False
+        return None
     finally:
         shutil.rmtree(scratch, ignore_errors=True)

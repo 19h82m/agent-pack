@@ -1,0 +1,15 @@
+{
+ "client": "opencode",
+ "cli": "opencode",
+ "version": "opencode v2.5.1",
+ "recorded": "2026-12-14",
+ "how": "opencode run --session of a session whose start folder was removed, from another folder; it fails before any model call (folder path shortened)",
+ "case": "no-session",
+ "expect": {
+  "error": "nonzero",
+  "session_lost": true
+ },
+ "code": 1,
+ "stdout": "{\"type\":\"error\",\"timestamp\":1797242850872,\"sessionID\":\"\",\"error\":{\"type\":\"unknown\",\"message\":\"Location not found: /tmp/cross-check-0000/start\"}}\n",
+ "stderr": ""
+}
