@@ -29,7 +29,7 @@ start a fresh subagent on the uncommitted edits. Named once per subagent (a mark
 created with O_EXCL so overlapping hooks warn once), apart from the main session's levels.
 Codex (--client codex, from the generated .codex/hooks.json on PostToolUse) watches only its subagents: a
 Codex subagent's hook input carries agent_id and a transcript_path to its own rollout, whose last usage record
-gives the context: token_usage_record (usage.total_tokens, written before the tool runs) or event_msg token_count
+gives the context: token_usage_record (usage.total_tokens, written before the tool output) or event_msg token_count
 (last_token_usage.total_tokens, written after the tool output; live tests with Codex 0.177.3, 2026-12-13/14). The same
 threshold, text and marker apply. The main Codex session keeps the /ap-handoff rule.
 The hook never blocks: on any problem it prints {} and exits 0.
@@ -119,7 +119,7 @@ def codex_tokens(rollout):
         payload = entry.get("payload") if isinstance(entry, dict) else None
         if not isinstance(payload, dict):
             continue
-        if entry.get("type") == "token_usage_record":  # written before the tool runs, so a subagent's first hook sees it
+        if entry.get("type") == "token_usage_record":  # written before the tool output, so a hook sees it
             usage = payload.get("usage")
         elif entry.get("type") == "event_msg" and payload.get("type") == "token_count":  # written after the tool output
             info = payload.get("info")
