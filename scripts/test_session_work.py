@@ -78,16 +78,24 @@ class RecordTests(unittest.TestCase):
         absorbed = json.dumps({"type": "attachment", "attachment": {
             "type": "queued_command", "origin": {"kind": "task-notification"},
             "prompt": "<task-notification>\n<task-id>amidturn</task-id>\n<status>killed</status>"}})
+        def peer(task, handback):   # a subagent's report or message to the parent, delivered during a turn
+            origin = {"kind": "peer", "from": task, "senderTaskId": task, "body": "report"}
+            if handback:
+                origin["handbackToolUseId"] = "toolu_1"
+            return json.dumps({"type": "attachment", "attachment": {
+                "type": "queued_command", "origin": origin, "prompt": f'<agent-message from="{task}">\nreport'}})
         queued = json.dumps({"type": "queue-operation", "operation": "enqueue",   # typed by a person: not proof
                              "content": "<task-notification>\n<task-id>aqueued</task-id>\n<status>completed</status>"})
         quoted = json.dumps({"type": "user", "message": {"content": "<task-id>aquoted</task-id> <status>completed</status>"}})
         (projects / f"{SESSION}.jsonl").write_text("\n".join([
             note("adone", "completed"), note("aagain", "completed"), note("aagain", "running"),
             note("aforged", "completed", kind="human"), note("ablob", "completed", kind_type="api-request-blob"),
-            absorbed, queued, quoted, "not json <task-notification>", "[]"]) + "\n")
+            absorbed, queued, quoted, peer("ahandback", True), peer("apeer", False),
+            "not json <task-notification>", "[]"]) + "\n")
         tasks = self.root / f"tmp/claude-{os.getuid()}/-w/{SESSION}/tasks"
         tasks.mkdir(parents=True)
-        for agent in ("adone", "arun", "aagain", "aforged", "ablob", "aquoted", "amidturn", "aqueued"):
+        for agent in ("adone", "arun", "aagain", "aforged", "ablob", "aquoted", "amidturn", "aqueued", "ahandback",
+                      "apeer"):
             target = projects / f"agent-{agent}.jsonl"
             target.write_text("")
             (tasks / f"{agent}.output").symlink_to(target)
@@ -102,7 +110,8 @@ class RecordTests(unittest.TestCase):
             found = work.claude_work(env, {7})
         held.assert_called_once_with({7})
         self.assertEqual(found, ["Claude Code background agent aagain", "Claude Code background agent ablob",
-                                 "Claude Code background agent aforged", "Claude Code background agent aqueued",
+                                 "Claude Code background agent aforged", "Claude Code background agent apeer",
+                                 "Claude Code background agent aqueued",
                                  "Claude Code background agent aquoted",
                                  "Claude Code background agent arun", "Claude Code background shell bheld"])
         with patch.object(work, "PROC", self.root / "missing"), patch.object(work, "open_files") as held:

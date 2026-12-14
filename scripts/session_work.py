@@ -6,11 +6,13 @@ The client is the innermost one in the environment (a Codex or OpenCode run star
 CLAUDE_CODE_SESSION_ID, so their own variables come first):
 - Claude Code (CLAUDE_CODE_SESSION_ID): each background task has <tmp>/claude-<uid>/<project>/<session>/tasks/<id>.output.
   A background agent's file is a link to its transcript; it still runs until a <task-notification> for its id with a
-  <status> reaches the session's transcript (projects/<project>/<session>.jsonl). A background shell's file is a plain
+  <status> or its hand-back (a subagent that ended with SubagentHandback: a peer message whose origin carries
+  handbackToolUseId and its senderTaskId) reaches the session's transcript (projects/<project>/<session>.jsonl). A
+  background shell's file is a plain
   file that its shell holds open while it runs (read from /proc); the foreground command running this script is
   excluded: its file is the stdout or stderr of one of this script's ancestors, even when a sibling in the same
-  command (`new_session.py ... | tail`) holds it too. Only a transcript record whose origin is a task notification
-  counts (a user record, or a queued_command attachment when it came during a turn), so text that quotes one does not.
+  command (`new_session.py ... | tail`) holds it too. Only a transcript record whose origin is a task notification or
+  a hand-back counts (a user record, or a queued_command attachment when it came during a turn), so text that quotes one does not.
 - Codex (CODEX_THREAD_ID): a subagent shows in the thread's rollout (sessions/**/rollout-*-<thread>.jsonl) as a
   SubAgentActivity item with agent_thread_id, and a subagent's own subagents in its rollout; one still runs while
   its rollout's last turn event is task_started or it has none (not task_complete or turn_aborted). Background
@@ -187,11 +189,11 @@ def claude_work(env: Mapping[str, str], mine: set[int]) -> list[str] | None:
 
 
 def notified(transcript: Path) -> set[str]:
-    """Task ids whose last task notification in the transcript has a final status."""
+    """Task ids whose last task notification in the transcript has a final status, or that handed back their report."""
     last: dict[str, str] = {}
     with transcript.open(encoding="utf-8", errors="replace") as lines:
         for line in lines:
-            if "task-notification" not in line:
+            if "task-notification" not in line and "handbackToolUseId" not in line:
                 continue
             try:
                 record = json.loads(line)
@@ -206,9 +208,14 @@ def notified(transcript: Path) -> set[str]:
                 origin, text = record["attachment"].get("origin"), record["attachment"].get("prompt")
             else:
                 continue
-            if isinstance(origin, dict) and origin.get("kind") == "task-notification" and isinstance(text, str) \
-                    and (match := NOTIFIED.match(text)):
+            if not isinstance(origin, dict):
+                continue
+            if origin.get("kind") == "task-notification" and isinstance(text, str) and (match := NOTIFIED.match(text)):
                 last[match.group(1)] = match.group(2)
+            # a subagent's SubagentHandback ends it; its report comes as a peer message, not a task notification
+            elif origin.get("kind") == "peer" and isinstance(origin.get("handbackToolUseId"), str) \
+                    and isinstance(sender := origin.get("senderTaskId"), str) and sender:
+                last[sender] = "completed"
     return {task for task, status in last.items() if status in FINISHED}
 
 
