@@ -18,6 +18,7 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ### Fixed
 
+- A legacy `.codex/hooks.json` is now one whose hook command runs one of the pack's Claude hook scripts as the Claude settings write it (`python3 "${CLAUDE_PROJECT_DIR}/scripts/<script>.py"`) (`scripts/sync_agents.py` `legacy_codex_hook`); before, any mention of the variable counted, so `--migrate` and bootstrap replaced a project's own hooks file. The bootstrap preview now lists the replacement as LEGACY HOOK instead of hiding it (issue #195). Tests: 1 new, 5 changed (preview_sync, bootstrap, doctor, sync_backups).
 - `scripts/session_work.py` counts a Claude Code background agent that ended with `SubagentHandback` as finished. Its report reaches the parent as a `queued_command` attachment whose origin is `{"kind": "peer", "senderTaskId": <id>, "handbackToolUseId": ...}` with an `<agent-message from="<id>">` prompt, never a `<task-notification>`, so `new_session.py` refused to start the next session ("work still runs in this session"; seen 2026-12-13 with a web-fetch agent). Only a `queued_command` attachment (or a user record) counts, and the last record per task decides: a later `running` notification means the agent was resumed, while a later peer message without `handbackToolUseId` changes nothing. Tests: 1 changed (session_work).
 
 ## [2.7.0] - 2026-12-12

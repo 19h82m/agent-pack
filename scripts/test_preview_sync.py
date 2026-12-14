@@ -9,6 +9,8 @@ from pathlib import Path
 
 import sync_agents as sa
 
+LEGACY_HOOK = '{"hooks": [{"command": "python3 \\"${CLAUDE_PROJECT_DIR}/scripts/context_watch.py\\" --hook"}]}'
+
 
 class PreviewTests(unittest.TestCase):
     def setUp(self):
@@ -72,7 +74,7 @@ class PreviewTests(unittest.TestCase):
     def test_check_reports_legacy_hook_using_the_preview_path(self):
         sa.sync_pack(self.root)
         legacy = self.root / '.codex/hooks.json'
-        legacy.write_text('CLAUDE_PROJECT_DIR')
+        legacy.write_text(LEGACY_HOOK)
         self.assertEqual(sa.sync_pack(self.root, check=True), ['.codex/hooks.json'])
         # Codex's import from Claude writes this file again, so the error names the setting.
         with self.assertRaisesRegex(ValueError, 'external-agent-import-sync-enabled = false'):
@@ -122,13 +124,24 @@ class PreviewTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Edited generated file'):
             sa.sync_pack(self.root, preview=True)
 
+    def test_own_hook_mentioning_claude_variable_is_not_legacy(self):
+        hooks = self.root / '.codex/hooks.json'
+        hooks.parent.mkdir()
+        hooks.write_text('{"command": "echo ${CLAUDE_PROJECT_DIR}/tools/lint.py"}')
+        self.assertFalse(sa.legacy_codex_hook(hooks.read_text()))
+        self.assertFalse(sa.legacy_codex_hook('CLAUDE_PROJECT_DIR/scripts/notify.py'))  # not JSON
+        self.assertTrue(sa.legacy_codex_hook(LEGACY_HOOK))
+        self.assertFalse(sa.legacy_codex_hook('{"command": "echo \\"${CLAUDE_PROJECT_DIR}/scripts/notify.py\\""}'))
+        with self.assertRaisesRegex(ValueError, 'Unmanaged file would be overwritten: .codex/hooks.json'):
+            sa.sync_pack(self.root, migrate=True)
+
     def test_migration_preview_preserves_directory_and_legacy_hook(self):
         path = self.root / '.claude/skills'
         path.mkdir(parents=True)
         (path / 'personal.md').write_text('Keep me')
         legacy = self.root / '.codex/hooks.json'
         legacy.parent.mkdir()
-        legacy.write_text('CLAUDE_PROJECT_DIR')
+        legacy.write_text(LEGACY_HOOK)
         with self.assertRaisesRegex(ValueError, 'use --migrate'):
             sa.sync_pack(self.root, preview=True)
         changes = self.preview(migrate=True)
