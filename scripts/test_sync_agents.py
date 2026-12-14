@@ -4,6 +4,7 @@ import io
 import json
 import re
 import shutil
+import subprocess
 import tempfile
 import tomllib
 import unittest
@@ -139,10 +140,26 @@ class PackTests(unittest.TestCase):
         hooks = json.loads((self.root / '.codex/hooks.json').read_text())['hooks']
         self.assertEqual(list(hooks), ['PostToolUse'])
         command = hooks['PostToolUse'][0]['hooks'][0]['command']
-        self.assertIn('$(git rev-parse --show-toplevel)/scripts/context_watch.py', command)
-        self.assertTrue(command.endswith('--hook --client codex'))
+        self.assertIn('r="$(git rev-parse --show-toplevel 2>/dev/null)" && ', command)
+        self.assertIn('exec python3 "$r/scripts/context_watch.py" --hook --client codex', command)
         self.assertNotIn('CLAUDE_PROJECT_DIR', command)  # else sync would take it for the legacy Claude hook
         self.assertIn('.codex/hooks.json', json.loads((self.root / sa.STATE).read_text()))
+
+    def test_codex_hook_command_outside_a_pack_checkout_prints_empty_output(self):
+        # live test 2026-12-14: Codex also ran the hook from ~/.codex/memories, a git repository without the script
+        command = sa.CODEX_HOOKS['hooks']['PostToolUse'][0]['hooks'][0]['command']
+        other = self.root / 'other repo'  # a space in the path: the command quotes it
+        other.mkdir()
+        subprocess.run(['git', 'init', '-q', str(other)], check=True)
+        for cwd in (other, self.root):  # self.root is no git repository either
+            run = subprocess.run(['sh', '-c', command], cwd=cwd, input='{}', capture_output=True, text=True)
+            self.assertEqual((run.returncode, run.stdout.strip(), run.stderr), (0, '{}', ''))
+        (other / 'scripts').mkdir()  # a checkout with the script: it runs, with the hook's stdin and arguments
+        (other / 'scripts/context_watch.py').write_text('import sys; print(sys.stdin.read(), sys.argv[1:])\n')
+        run = subprocess.run(['sh', '-c', command], cwd=other / 'scripts', input='{"a": 1}', capture_output=True,
+                             text=True)
+        self.assertEqual((run.returncode, run.stdout.strip(), run.stderr),
+                         (0, "{\"a\": 1} ['--hook', '--client', 'codex']", ''))
 
     def test_projects_own_codex_hooks_are_not_overwritten(self):
         (self.root / '.codex').mkdir(exist_ok=True)

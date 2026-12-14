@@ -6,7 +6,7 @@
           {
             "type": "command",
             "timeout": 10,
-            "command": "python3 \"$(git rev-parse --show-toplevel)/scripts/context_watch.py\" --hook --client codex"
+            "command": "r=\"$(git rev-parse --show-toplevel 2>/dev/null)\" && [ -f \"$r/scripts/context_watch.py\" ] && exec python3 \"$r/scripts/context_watch.py\" --hook --client codex; echo \"{}\""
           }
         ]
       }
