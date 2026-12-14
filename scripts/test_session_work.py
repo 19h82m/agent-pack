@@ -78,24 +78,26 @@ class RecordTests(unittest.TestCase):
         absorbed = json.dumps({"type": "attachment", "attachment": {
             "type": "queued_command", "origin": {"kind": "task-notification"},
             "prompt": "<task-notification>\n<task-id>amidturn</task-id>\n<status>killed</status>"}})
-        def peer(task, handback):   # a subagent's report or message to the parent, delivered during a turn
+        def peer(task, handback, kind_type="queued_command"):   # a subagent's report or message to the parent
             origin = {"kind": "peer", "from": task, "senderTaskId": task, "body": "report"}
             if handback:
                 origin["handbackToolUseId"] = "toolu_1"
             return json.dumps({"type": "attachment", "attachment": {
-                "type": "queued_command", "origin": origin, "prompt": f'<agent-message from="{task}">\nreport'}})
+                "type": kind_type, "origin": origin, "prompt": f'<agent-message from="{task}">\nreport'}})
         queued = json.dumps({"type": "queue-operation", "operation": "enqueue",   # typed by a person: not proof
                              "content": "<task-notification>\n<task-id>aqueued</task-id>\n<status>completed</status>"})
         quoted = json.dumps({"type": "user", "message": {"content": "<task-id>aquoted</task-id> <status>completed</status>"}})
         (projects / f"{SESSION}.jsonl").write_text("\n".join([
             note("adone", "completed"), note("aagain", "completed"), note("aagain", "running"),
             note("aforged", "completed", kind="human"), note("ablob", "completed", kind_type="api-request-blob"),
-            absorbed, queued, quoted, peer("ahandback", True), peer("apeer", False),
+            absorbed, queued, quoted, peer("ahandback", True), peer("apeer", False), peer("aother", True, "other"),
+            peer("aresumed", True), note("aresumed", "running"),   # the last record counts: resumed after it
+            peer("alater", True), peer("alater", False),            # a plain message after the hand-back: still done
             "not json <task-notification>", "[]"]) + "\n")
         tasks = self.root / f"tmp/claude-{os.getuid()}/-w/{SESSION}/tasks"
         tasks.mkdir(parents=True)
         for agent in ("adone", "arun", "aagain", "aforged", "ablob", "aquoted", "amidturn", "aqueued", "ahandback",
-                      "apeer"):
+                      "apeer", "aother", "aresumed", "alater"):
             target = projects / f"agent-{agent}.jsonl"
             target.write_text("")
             (tasks / f"{agent}.output").symlink_to(target)
@@ -110,9 +112,9 @@ class RecordTests(unittest.TestCase):
             found = work.claude_work(env, {7})
         held.assert_called_once_with({7})
         self.assertEqual(found, ["Claude Code background agent aagain", "Claude Code background agent ablob",
-                                 "Claude Code background agent aforged", "Claude Code background agent apeer",
-                                 "Claude Code background agent aqueued",
-                                 "Claude Code background agent aquoted",
+                                 "Claude Code background agent aforged", "Claude Code background agent aother",
+                                 "Claude Code background agent apeer", "Claude Code background agent aqueued",
+                                 "Claude Code background agent aquoted", "Claude Code background agent aresumed",
                                  "Claude Code background agent arun", "Claude Code background shell bheld"])
         with patch.object(work, "PROC", self.root / "missing"), patch.object(work, "open_files") as held:
             # without /proc (macOS) agents are still checked; shells are not, and in_flight_work keeps the session

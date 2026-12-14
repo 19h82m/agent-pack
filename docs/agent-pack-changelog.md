@@ -14,7 +14,7 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ### Fixed
 
-- `scripts/session_work.py` counts a Claude Code background agent that ended with `SubagentHandback` as finished. Its report reaches the parent as a `queued_command` attachment whose origin is `{"kind": "peer", "senderTaskId": <id>, "handbackToolUseId": ...}` with an `<agent-message from="<id>">` prompt, never a `<task-notification>`, so `new_session.py` refused to start the next session ("work still runs in this session"; seen 2026-12-13 with a web-fetch agent). A peer message without `handbackToolUseId` still counts as running. Tests: 1 changed (session_work).
+- `scripts/session_work.py` counts a Claude Code background agent that ended with `SubagentHandback` as finished. Its report reaches the parent as a `queued_command` attachment whose origin is `{"kind": "peer", "senderTaskId": <id>, "handbackToolUseId": ...}` with an `<agent-message from="<id>">` prompt, never a `<task-notification>`, so `new_session.py` refused to start the next session ("work still runs in this session"; seen 2026-12-13 with a web-fetch agent). Only a `queued_command` attachment (or a user record) counts, and the last record per task decides: a later `running` notification means the agent was resumed, while a later peer message without `handbackToolUseId` changes nothing. Tests: 1 changed (session_work).
 
 ## [2.7.0] - 2026-12-12
 

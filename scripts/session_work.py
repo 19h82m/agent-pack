@@ -7,7 +7,7 @@ CLAUDE_CODE_SESSION_ID, so their own variables come first):
 - Claude Code (CLAUDE_CODE_SESSION_ID): each background task has <tmp>/claude-<uid>/<project>/<session>/tasks/<id>.output.
   A background agent's file is a link to its transcript; it still runs until a <task-notification> for its id with a
   <status> or its hand-back (a subagent that ended with SubagentHandback: a peer message whose origin carries
-  handbackToolUseId and its senderTaskId) reaches the session's transcript (projects/<project>/<session>.jsonl). A
+  handbackToolUseId and its senderTaskId) reaches the session's transcript; the last of these records per task counts (projects/<project>/<session>.jsonl). A
   background shell's file is a plain
   file that its shell holds open while it runs (read from /proc); the foreground command running this script is
   excluded: its file is the stdout or stderr of one of this script's ancestors, even when a sibling in the same
@@ -203,17 +203,20 @@ def notified(transcript: Path) -> set[str]:
                 continue
             # delivered as its own turn: a user record; delivered during a turn: a queued_command attachment
             if record.get("type") == "user" and isinstance(record.get("message"), dict):
-                origin, text = record.get("origin"), record["message"].get("content")
+                origin, text, queued = record.get("origin"), record["message"].get("content"), True
             elif record.get("type") == "attachment" and isinstance(record.get("attachment"), dict):
-                origin, text = record["attachment"].get("origin"), record["attachment"].get("prompt")
+                attachment = record["attachment"]
+                origin, text = attachment.get("origin"), attachment.get("prompt")
+                queued = attachment.get("type") == "queued_command"
             else:
                 continue
             if not isinstance(origin, dict):
                 continue
             if origin.get("kind") == "task-notification" and isinstance(text, str) and (match := NOTIFIED.match(text)):
                 last[match.group(1)] = match.group(2)
-            # a subagent's SubagentHandback ends it; its report comes as a peer message, not a task notification
-            elif origin.get("kind") == "peer" and isinstance(origin.get("handbackToolUseId"), str) \
+            # a subagent's SubagentHandback ends it; its report comes as a peer message, not a task notification.
+            # The last record per task counts: a later running notification means the agent was resumed.
+            elif queued and origin.get("kind") == "peer" and isinstance(origin.get("handbackToolUseId"), str) \
                     and isinstance(sender := origin.get("senderTaskId"), str) and sender:
                 last[sender] = "completed"
     return {task for task, status in last.items() if status in FINISHED}
