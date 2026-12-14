@@ -131,6 +131,7 @@ class PreviewTests(unittest.TestCase):
         self.assertFalse(sa.legacy_codex_hook(hooks.read_text()))
         self.assertFalse(sa.legacy_codex_hook('CLAUDE_PROJECT_DIR/scripts/notify.py'))  # not JSON
         self.assertTrue(sa.legacy_codex_hook(LEGACY_HOOK))
+        self.assertFalse(sa.legacy_codex_hook('{"command": "echo \\"${CLAUDE_PROJECT_DIR}/scripts/notify.py\\""}'))
         with self.assertRaisesRegex(ValueError, 'Unmanaged file would be overwritten: .codex/hooks.json'):
             sa.sync_pack(self.root, migrate=True)
 

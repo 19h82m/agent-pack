@@ -63,10 +63,11 @@ CODEX_HOOKS = {"hooks": {"PostToolUse": [{"hooks": [{
     "type": "command", "timeout": 10,
     "command": 'r="$(git rev-parse --show-toplevel 2>/dev/null)" && [ -f "$r/scripts/context_watch.py" ] '
                '&& exec python3 "$r/scripts/context_watch.py" --hook --client codex; echo "{}"'}]}]}}
-# A legacy .codex/hooks.json (older packs, or Codex importing Claude settings) runs a pack script through Claude's
-# project variable; a project's own hook that merely mentions the variable is not one.
-PACK_CLAUDE_HOOK = re.compile(r'CLAUDE_PROJECT_DIR\}?"?/scripts/(?:sync_agents|context_watch|bootstrap_claude_memory'
-                              r'|note_context|agent_model_guard|notify)\.py\b')
+# A legacy .codex/hooks.json (older packs, or Codex importing Claude settings) holds a pack hook command as the Claude
+# settings write it, python3 "${CLAUDE_PROJECT_DIR}/scripts/<script>.py" ...; a project's own hook that merely mentions
+# the variable or the path is not one.
+PACK_CLAUDE_HOOK = re.compile(r'\s*python3 "\$\{CLAUDE_PROJECT_DIR\}/scripts/(?:sync_agents|context_watch'
+                              r'|bootstrap_claude_memory|note_context|agent_model_guard|notify)\.py"(?:\s|$)')
 
 
 def commands(value):
@@ -82,7 +83,7 @@ def legacy_codex_hook(text):
         data = json.loads(text)
     except ValueError:
         return False
-    return any(PACK_CLAUDE_HOOK.search(command) for command in commands(data))
+    return any(PACK_CLAUDE_HOOK.match(command) for command in commands(data))
 
 
 # Antigravity workspace hooks: the subagent context watch before every model call. agy runs a hook command with sh -c

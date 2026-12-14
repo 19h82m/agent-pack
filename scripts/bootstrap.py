@@ -180,11 +180,11 @@ def shadowed(source, target):
 
 
 def unmanaged_outputs(source, target):
-    """Conflicts: existing files at the paths of generated MCP and agent files that the project's state does not list;
-    their content must be migrated into config/agent-pack.json first. A legacy .codex/hooks.json is listed as
+    """Conflicts: existing files at the paths of generated MCP and agent files that the project's state does not list,
+    or that differ from the hash it records; their content must be migrated into config/agent-pack.json first. A legacy .codex/hooks.json is listed as
     legacy-hook instead."""
     state = node(target, STATE)
-    known = set(json.loads(state[1])) if state and state[0] == 'file' else set()
+    known = json.loads(state[1]) if state and state[0] == 'file' else {}
     config = target / 'config/agent-pack.json'
     agents = json.loads((config if config.exists() else source / 'config/agent-pack.json').read_text()).get('agents', {})
     outputs = [*CONFIGS] + [f'{d}/{name}.{ext}' for name in agents for d, ext in (
@@ -203,8 +203,8 @@ def unmanaged_outputs(source, target):
             continue
         if rel == '.codex/hooks.json' and found[0] == 'file' and legacy_codex_hook(found[1].decode(errors='replace')):
             plan.append(('legacy-hook', rel))
-        elif rel not in known:
-            plan.append(('conflict', rel))
+        elif rel not in known or found[0] != 'file' or hashlib.sha256(found[1]).hexdigest() != known[rel]:
+            plan.append(('conflict', rel))  # unmanaged, or a generated file edited in the project: sync refuses both
     return plan
 
 

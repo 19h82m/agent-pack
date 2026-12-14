@@ -70,7 +70,7 @@ python3 -B scripts/bootstrap.py --target /absolute/path/to/project --preview
 python3 scripts/bootstrap.py --target /absolute/path/to/project
 ```
 
-Resolve any reported `CONFLICT` or `MANUAL MERGE` items (`.gitignore`, Claude Code hooks, pre-commit). Fill `templates/project-profile.md`, copy it into `.agents/rules/`, and sync.
+Resolve any reported `CONFLICT` or `MANUAL MERGE` items (`.gitignore`, Claude Code hooks, pre-commit). A `LEGACY HOOK` (a `.codex/hooks.json` that Codex imported from the pack's Claude hooks) needs nothing: bootstrap archives it and writes the pack's Codex hook. Fill `templates/project-profile.md`, copy it into `.agents/rules/`, and sync.
 
 ### Configure
 
