@@ -232,8 +232,8 @@ from .agents/ (agy runs a hook in the folder that holds hooks.json; elsewhere it
 conversationId differs from rootConversationId, reads the subagent's own transcript (input, cache read and output
 tokens of its last model call) and returns the text once per subagent as an injectSteps systemMessage, which stays in
 the conversation. The main Antigravity session keeps the rule in /ap-handoff. Live test with agy 1.5.30 on
-2026-12-14: the hook ran inside the subagent and the injected text reached it; whether a subagent then ends with
-STATUS: PARTIAL is not yet observed. agy runs workspace hooks without a trust prompt, so a change of
+2026-12-14: the hook ran inside the subagent and the injected text reached it; in a second run (threshold 11000, a
+12-step task) the subagent got it once and ended with STATUS: PARTIAL after step 2. agy runs workspace hooks without a trust prompt, so a change of
 scripts/context_watch.py runs at once, as with the Claude Code hooks; doctor warns about a .agents/hooks.json that
 differs from the generated one. Opt-in: with AGENT_PACK_NEW_SESSION set (a command, for example in the env of
 ~/.claude/settings.json) and invocation.new_session of config/agent-pack.json at auto, both texts tell the agent, once
