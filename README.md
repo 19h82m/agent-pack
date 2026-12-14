@@ -156,7 +156,7 @@ Shared commands from `config/commands/`: `/NAME` in Claude Code, OpenCode and An
 | `notify.py` (end of turn, questions, plan approval, permission prompts) | rings the terminal bell and plays a sound; Ghostty and similar terminals put 🔔 in front of the tab title. Linux only; `AGENT_PACK_NOTIFY=0` turns it off, `AGENT_PACK_NOTIFY_SOUND=0` only the sound |
 | `bootstrap_claude_memory.py` (session start) | creates only a private pointer to `docs/agent-memory/` |
 
-Codex gets only the subagent context watch above (the generated `.codex/hooks.json`); otherwise Codex, OpenCode and Antigravity follow `AGENTS.md` and the commit and CI checks. Details: [docs/shared-agent-context.md](docs/shared-agent-context.md#synchronization-and-conflicts).
+Codex gets only the subagent context watch above (the generated `.codex/hooks.json`; outside the pack's checkout, for example when Codex runs it from `~/.codex/memories`, it prints `{}`); otherwise Codex, OpenCode and Antigravity follow `AGENTS.md` and the commit and CI checks. Details: [docs/shared-agent-context.md](docs/shared-agent-context.md#synchronization-and-conflicts).
 
 ## Where to edit
 
