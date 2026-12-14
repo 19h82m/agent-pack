@@ -211,7 +211,9 @@ codex`): a Codex subagent's hook input carries agent_id and its own rollout as t
 record gives the context (token_usage_record usage.total_tokens, written before the tool output, or token_count
 last_token_usage.total_tokens, written after the tool output); the main Codex session keeps the /ap-handoff rule. Codex runs
 project hooks only in a trusted project and only after the user trusted the hook in /hooks (again after each change of
-the file); the command finds the project root with git rev-parse --show-toplevel. That trust covers the declaration
+the file); the command finds the project root with git rev-parse --show-toplevel and prints {} where that root has
+no scripts/context_watch.py (Codex also ran it from ~/.codex/memories, a git repository of its own, live test
+2026-12-14). That trust covers the declaration
 in .codex/hooks.json, not scripts/context_watch.py: the script runs from the checkout, outside Codex's sandbox, and a
 later change of it runs without a new prompt, as the Claude Code hooks in .claude/settings.json do (user decision
 2026-12-13: accepted; the script is reviewed in git like the rest of the pack). Live test with Codex 0.177.3 on

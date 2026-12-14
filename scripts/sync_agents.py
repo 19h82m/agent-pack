@@ -55,9 +55,12 @@ CONFIGS = (".mcp.json", ".codex/config.toml", ".codex/hooks.json", "opencode.jso
 # Codex project hooks: the subagent context watch (scripts/context_watch.py). Codex runs a project hook only in a
 # trusted project and only after the user trusted the hook's hash (/hooks), and it has no project-root variable,
 # so the command finds the root with git (user decision 2026-12-12; live test with Codex 0.177.3, 2026-12-13).
+# Codex also ran it from ~/.codex/memories, a git repository of its own, around spawn_agent and wait_agent (live
+# test 2026-12-14): where the root has no scripts/context_watch.py the command prints {} instead of an error.
 CODEX_HOOKS = {"hooks": {"PostToolUse": [{"hooks": [{
     "type": "command", "timeout": 10,
-    "command": 'python3 "$(git rev-parse --show-toplevel)/scripts/context_watch.py" --hook --client codex'}]}]}}
+    "command": 'f="$(git rev-parse --show-toplevel 2>/dev/null)/scripts/context_watch.py"; '
+               'if [ -f "$f" ]; then exec python3 "$f" --hook --client codex; else echo "{}"; fi'}]}]}}
 MANAGED = re.compile(r"(?:\.claude/agents/[a-z][a-z0-9-]*\.md|\.opencode/agents/[a-z][a-z0-9-]*\.md|\.codex/agents/[a-z][a-z0-9-]*\.toml"
                      r"|\.agents/agents/[a-z][a-z0-9-]*\.md|\.agents/skills/[a-z0-9-]+/(?:SKILL\.md|agents/openai\.yaml))")
 LOCK = "config/agent-pack.lock.json"
