@@ -57,14 +57,16 @@ def launch(repo, config, agent, worktree, text, log, on_start=None, session=None
     every one failed and some hit a limit, the result is the limit that resets first. stopped(): checked before each
     start; RunError when it says so. An agent of APART starts in a folder of its own in the temp directory (OpenCode
     continues a session only while that folder exists), or in start, the folder a continued session began in, which
-    the caller made again; launch removes it afterwards."""
-    before = tree_state(worktree) if agent in APART else None
-    scratch = Path(tempfile.mkdtemp(prefix='cross-check-'))
-    output = scratch / 'final.md'
-    cwd, stdin, extra, prompt_file, home = worktree, text, None, None, None
+    the caller made again; launch removes it exactly once, also when it fails before the agent runs."""
+    home = Path(start) if start else None
+    scratch = None
     try:
+        before = tree_state(worktree) if agent in APART else None
+        scratch = Path(tempfile.mkdtemp(prefix='cross-check-'))
+        output = scratch / 'final.md'
+        cwd, stdin, extra, prompt_file = worktree, text, None, None
         if agent in APART:
-            cwd = home = Path(start) if start else Path(tempfile.mkdtemp(prefix=START_PREFIX))
+            cwd = home = home or Path(tempfile.mkdtemp(prefix=START_PREFIX))
         if agent == 'antigravity':
             stdin = ar.antigravity_message(text)
             (cwd / '.agents/agents').mkdir(parents=True)
@@ -127,7 +129,8 @@ def launch(repo, config, agent, worktree, text, log, on_start=None, session=None
             if not used['model'] and (why := ar.unreported_why(result)):
                 used['model_unknown'] = why
     finally:
-        shutil.rmtree(scratch, ignore_errors=True)
+        if scratch:
+            shutil.rmtree(scratch, ignore_errors=True)
         if home:
             shutil.rmtree(home, ignore_errors=True)
     after = tree_state(worktree) if before is not None else None

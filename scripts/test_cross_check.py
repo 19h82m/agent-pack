@@ -783,15 +783,19 @@ class SessionTests(CrossCheckTestCase):
 
     def test_a_failure_before_the_run_removes_the_folder_made_again(self):
         self.config.update(second='opencode', fallbacks=[], opencode={'model': 'opencode/free', 'effort': None})
-        made = []
-        real = ccr.launch
+        made, real_home, real_state = [], ccr.Runner.home_of, ccl.tree_state
 
-        def failing(*args, **kwargs):
-            if args[-1]:
-                made.append(args[-1])
+        def home_of(runner, agent, session):
+            found = real_home(runner, agent, session)
+            made.extend([found] if found else [])
+            return found
+
+        def tree_state(worktree):
+            if made and made[-1].exists():  # launch's first step for the continued session fails
                 raise OSError('no worktree state')
-            return real(*args, **kwargs)
-        with patch.object(ccr, 'launch', failing), self.assertRaisesRegex(OSError, 'no worktree state'):
+            return real_state(worktree)
+        with patch.object(ccr.Runner, 'home_of', home_of), patch.object(ccl, 'tree_state', tree_state), \
+                self.assertRaisesRegex(OSError, 'no worktree state'):
             self.start(max_rounds=1)
         self.assertTrue(made and not made[0].exists())
 

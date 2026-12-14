@@ -2,7 +2,6 @@
 next fallback and keeps status.json current; rounds() runs the rounds left in a new worktree and removes it at the
 end."""
 import os
-import shutil
 import signal
 import tempfile
 import threading
@@ -204,13 +203,9 @@ class Runner:
                 text = prompt(self.folder, self.status, self.config, side, agent, round_no, worktree, resumed=False)
                 text += INVALID.format(why=retried_why) if retried else ''
                 start = None
-            try:
-                result, answer, spent, changed = launch(self.repo, self.config, agent, worktree, text, log, self.started,
-                                                        session, keep, free_state, lambda: self.stopping, start)
-            except BaseException:
-                if start:  # launch removes it once it runs the agent; a failure before that leaves it to us
-                    shutil.rmtree(start, ignore_errors=True)
-                raise
+            # launch removes start, the folder made again, on every path.
+            result, answer, spent, changed = launch(self.repo, self.config, agent, worktree, text, log, self.started,
+                                                    session, keep, free_state, lambda: self.stopping, start)
             # The log of the attempt that gave this result (a later free model's own log).
             log = Path(result.log or log)
             if agent == 'opencode' and self.config['opencode']['model'] == ar.AUTO_FREE:
