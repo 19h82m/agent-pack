@@ -612,6 +612,8 @@ def _sync_pack(root, *, check, migrate, preview=False, backups=None):
     legacy = legacy_hook.is_file() and "CLAUDE_PROJECT_DIR" in legacy_hook.read_text()
     for rel, text in files.items():  # a legacy Claude hook in .codex/hooks.json is reported below, not here
         path = root / rel
+        if path.is_symlink() and not path.exists():  # sync never writes a symlink here: a dangling one is the project's
+            raise ValueError(f"Unmanaged file would be overwritten: {rel}; preserve/migrate it first")
         current = path.read_text() if path.exists() else None
         if current != text and current is not None and rel != "AGENTS.md" and not (legacy and path == legacy_hook):
             if rel in previous and digest(current) != previous[rel]:

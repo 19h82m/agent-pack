@@ -76,8 +76,12 @@ def checks(root, timeout=10):
         if found['version'] and (why := too_old(client, found['version'])):
             results[-1] = ('WARN', client, f"{found['version']}; {login}; {why}")
     hooks = root / '.agents/hooks.json'  # the pack's generated file runs only scripts/context_watch.py
-    if os.path.lexists(hooks) and (hooks.is_symlink() or not hooks.is_file()
-                                   or hooks.read_bytes() != json_text(ANTIGRAVITY_HOOKS).encode()):
+    try:
+        generated = hooks.is_file() and not hooks.is_symlink() and hooks.read_bytes() == json_text(
+            ANTIGRAVITY_HOOKS).encode()
+    except OSError:  # unreadable: warn, as for any other file there
+        generated = False
+    if os.path.lexists(hooks) and not generated:
         results.append(('WARN', 'antigravity', '.agents/hooks.json differs from the pack\'s generated file: agy runs its '
                                                'commands, also in a project that is not trusted; keep it only if you '
                                                'know what they do'))

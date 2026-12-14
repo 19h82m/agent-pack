@@ -190,6 +190,11 @@ class PackTests(unittest.TestCase):
         (self.root / '.agents/hooks.json').write_text('{}\n')
         with self.assertRaisesRegex(ValueError, 'Unmanaged file would be overwritten: .agents/hooks.json'):
             sa.sync_pack(self.root)
+        (self.root / '.agents/hooks.json').unlink()
+        (self.root / '.agents/hooks.json').symlink_to('missing.json')  # a dangling link is the project's too
+        with self.assertRaisesRegex(ValueError, 'Unmanaged file would be overwritten: .agents/hooks.json'):
+            sa.sync_pack(self.root)
+        self.assertTrue((self.root / '.agents/hooks.json').is_symlink())
 
     def test_unicode_and_escaped_text_round_trip_in_codex_outputs(self):
         text = 'Преглед 🔎 "quoted"\\path\nnext\tline\x7f'

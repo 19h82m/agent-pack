@@ -68,6 +68,11 @@ class DoctorTests(DoctorTestCase):
         self.assertEqual([detail for _, detail in self.levels('antigravity')], ['not installed or --version failed'])
         hooks.write_text('{}\n')
         self.assertIn('.agents/hooks.json differs from the pack', self.levels('antigravity')[1][1])
+        hooks.chmod(0)
+        try:  # unreadable (a root user still reads it): a warning, not a crash
+            self.assertIn('.agents/hooks.json differs from the pack', self.levels('antigravity')[1][1])
+        finally:
+            hooks.chmod(0o644)
         hooks.unlink()
         hooks.symlink_to('missing.json')
         self.assertIn('agy runs its commands', self.levels('antigravity')[1][1])

@@ -109,7 +109,8 @@ The template has no MCP servers or client settings. Example format:
       "context": {"always_on_warn_percent": 5}
     }
 
-Outputs: .mcp.json, .codex/config.toml, .codex/hooks.json, opencode.json, .agents/mcp_config.json and the agent files. Env references
+Outputs: .mcp.json, .codex/config.toml, .codex/hooks.json, opencode.json, .agents/mcp_config.json, .agents/hooks.json and
+the agent files. Env references
 become each client's placeholder (Codex: env_vars or env_http_headers); the generator never reads or resolves secrets. A
 server goes to Antigravity only with `"antigravity": true` (user decision 2026-11-25): agy starts every server of
 .agents/mcp_config.json, also headless in a project that is not trusted and also one with `"disabled": true`.
@@ -355,8 +356,8 @@ section in its changelog and the upgrade preview command), the --version and log
 (`claude auth status`, `codex login status`, `opencode auth list`; `agy` has none, so its login is unknown; no model
 call), and a WARN that lists the commands your own ~/.codex/rules (or $CODEX_HOME/rules) allow, since Codex runs them
 outside its sandbox in your sessions (each "always allow" adds one; /ap-cross-check ignores them), and a WARN for an agy
-below 1.5.17 or an OpenCode below 2.3.2, for a .agents/hooks.json (agy runs its commands, also in a project that is not
-trusted) and for a left config/task-workflow.json. It also estimates the always-on context every session loads before
+below 1.5.17 or an OpenCode below 2.3.2, for a .agents/hooks.json that differs from the generated one (agy runs its commands, also in a project that is
+not trusted) and for a left config/task-workflow.json. It also estimates the always-on context every session loads before
 the first message (about four characters per token): for Claude Code CLAUDE.md plus the always-on rules, or AGENTS.md
 when CLAUDE.md imports it; for Codex, OpenCode and Antigravity AGENTS.md; plus the count and estimated tokens of skill frontmatter metadata under `.agents/skills/*/SKILL.md` when present (not the user's own files). It is OK up to `context.always_on_warn_percent` of config/agent-pack.json (default 5) of the window of AGENT_PACK_CONTEXT_WINDOW (default 200000, as for the handoff hook) and WARN above, naming the fix (scoped or on-demand rules, shorter CLAUDE.md and AGENTS.md); sync refuses a value that is not a number above 0 and below 100. When `mcpServers` in `config/agent-pack.json` is non-empty, doctor also lists the configured servers and warns on unpinned or floating `npx` (`@X.Y.Z`) and `uvx` (`==X.Y.Z` or `@X.Y.Z`) packages.
 Errors are FAIL and exit 1; gaps, warnings and missing clients are
