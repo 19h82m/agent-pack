@@ -641,6 +641,116 @@ class ExistingProjectTests(unittest.TestCase):
             self.run_upgrade()
         self.assertEqual(snapshot(self.project), before)
 
+    def test_a_symlinked_legacy_hook_is_replaced_as_sync_migrate_does(self):
+        rel = '.codex/hooks.json'
+        (self.project / '.codex').mkdir()
+        # A link to the project's own hook is a conflict.
+        (self.project / '.codex/own.json').write_text('{"hooks": {}}')
+        (self.project / rel).symlink_to('own.json')
+        self.assertIn(('conflict', rel), bootstrap.unmanaged_outputs(self.source, self.project))
+        # So is a legacy hook that is not UTF-8, which sync cannot read.
+        (self.project / '.codex/own.json').write_bytes(
+            b'{"command": "python3 \\"${CLAUDE_PROJECT_DIR}/scripts/notify.py\\" --hook", "x": "\xff"}')
+        self.assertIn(('conflict', rel), bootstrap.unmanaged_outputs(self.source, self.project))
+        (self.project / rel).unlink()
+        (self.project / '.codex/imported.json').write_text(
+            '{"command": "python3 \\"${CLAUDE_PROJECT_DIR}/scripts/notify.py\\" --hook"}')
+        (self.project / rel).symlink_to('imported.json')
+        plan = bootstrap.unmanaged_outputs(self.source, self.project)
+        self.assertIn(('legacy-hook', rel), plan)
+        self.assertNotIn(('conflict', rel), plan)
+        self.assertEqual(self.run_bootstrap()[0], 0)
+        self.assertFalse((self.project / rel).is_symlink())
+        self.assertEqual((self.project / rel).read_text(), sa.desired(self.project)[rel])
+
+    def test_an_edited_adapter_of_a_removed_agent_is_a_conflict_in_preview(self):
+        self.run_bootstrap()
+        rel, config = '.claude/agents/ap-explorer.md', 'config/agent-pack.json'
+        agents = json.loads((self.project / config).read_text())
+        del agents['agents']['ap-explorer']
+        (self.project / config).write_text(json.dumps(agents, indent=2) + '\n')
+        generated = (self.project / rel).read_text()
+        (self.project / rel).write_text(generated + 'Edited.\n')
+        before = snapshot(self.project)
+        code, out = self.run_upgrade(preview=True)
+        self.assertEqual(code, 1)
+        self.assertIn(rel, out)
+        with self.assertRaisesRegex(ValueError, r'Resolve conflicts first.*ap-explorer\.md'):
+            self.run_upgrade()
+        self.assertEqual(snapshot(self.project), before)
+        # A state file that is a list (sync reads it as a manifest without hashes) does not stop bootstrap.
+        state = self.project / sa.STATE
+        listed = state.read_text()
+        state.write_text('[]\n')
+        self.assertEqual(bootstrap.unmanaged_outputs(self.source, self.project), [])
+        # A list has no hashes, so a listed file that sync would delete is a conflict.
+        (self.project / rel).write_text(generated)
+        state.write_text(json.dumps([rel]))
+        self.assertIn(('conflict', rel), bootstrap.unmanaged_outputs(self.source, self.project))
+        (self.project / rel).write_text(generated + 'Edited.\n')
+        state.write_text(listed)
+        # An edited skill of a command the project deleted is a conflict too.
+        skill = next(path for path in json.loads(listed) if path.startswith('.agents/skills/'))
+        command = 'config/commands/' + skill.split('/')[2] + '.md'
+        (self.project / command).rename(self.project / 'command.bak')
+        skill_text = (self.project / skill).read_text()
+        (self.project / skill).write_text(skill_text + 'Edited.\n')
+        self.assertIn(('conflict', skill), bootstrap.unmanaged_outputs(self.source, self.project))
+        (self.project / 'command.bak').rename(self.project / command)
+        (self.project / skill).write_text(skill_text)
+        # Unedited, sync deletes it.
+        (self.project / rel).write_text(generated)
+        self.assertEqual(self.run_upgrade(preview=True)[0], 0)
+        self.run_upgrade()
+        self.assertFalse((self.project / rel).exists())
+
+    def test_an_unlisted_agent_file_is_compared_with_the_prompt_the_upgrade_leaves(self):
+        self.run_bootstrap()
+        rel, prompt = '.claude/agents/ap-reviewer.md', 'config/subagents/ap-reviewer.md'
+        old = (self.project / prompt).read_text().strip()
+        generated = (self.project / rel).read_text()
+        state = self.project / sa.STATE
+        unlisted = {path: value for path, value in json.loads(state.read_text()).items() if path != rel}
+
+        def unlist(text):
+            state.write_text(sa.json_text(unlisted))
+            (self.project / rel).write_text(generated.replace(old, text))
+        # The upgrade replaces the shipped prompt; a file that already matches the new output is no conflict.
+        (self.source / prompt).write_text('New reviewer prompt.\n')
+        unlist('New reviewer prompt.')
+        self.assertNotIn(('conflict', rel), bootstrap.upgrade_plan(self.source, self.project)[0])
+        unlist(old)
+        self.assertIn(('conflict', rel), bootstrap.upgrade_plan(self.source, self.project)[0])
+        unlist('New reviewer prompt.')
+        self.run_upgrade()
+        self.assertEqual(sa.sync_pack(self.project, check=True), [])
+        # An edited prompt the pack did not change is KEPT, so the project's prompt decides.
+        (self.project / prompt).write_text('Own reviewer prompt.\n')
+        old = 'New reviewer prompt.'
+        generated = (self.project / rel).read_text()
+        unlist('Own reviewer prompt.')
+        plan = bootstrap.upgrade_plan(self.source, self.project)[0]
+        self.assertIn(('kept', prompt), plan)
+        self.assertNotIn(('conflict', rel), plan)
+        unlist('New reviewer prompt.')
+        self.assertIn(('conflict', rel), bootstrap.upgrade_plan(self.source, self.project)[0])
+        # Another spelling of the same prompt_file is kept too.
+        config = self.project / 'config/agent-pack.json'
+        agents = json.loads(config.read_text())
+        agents['agents']['ap-reviewer']['prompt_file'] = 'config/subagents/./ap-reviewer.md'
+        config.write_text(json.dumps(agents, indent=2) + '\n')
+        unlist('Own reviewer prompt.')
+        self.assertNotIn(('conflict', rel), bootstrap.upgrade_plan(self.source, self.project)[0])
+        # A spelling through a folder only the project has reads the pack's copy at the normalized path.
+        (self.project / 'config/subagents/local').mkdir()
+        agents['agents']['ap-reviewer']['prompt_file'] = 'config/subagents/local/../ap-reviewer.md'
+        config.write_text(json.dumps(agents, indent=2) + '\n')
+        self.assertTrue(sa.desired(self.project, pack=self.source)[rel].endswith('\n\nNew reviewer prompt.\n'))
+        # A kept prompt that sync would refuse stops the preview, as before.
+        (self.project / prompt).write_text('\n')
+        with self.assertRaisesRegex(ValueError, 'ap-reviewer: prompt_file is empty'):
+            self.run_upgrade(preview=True)
+
     def entry_points(self):
         """Every way into bootstrap that reads the project, each run with the test pack as ROOT where it has a target."""
         def cli_upgrade():

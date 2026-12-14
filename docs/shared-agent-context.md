@@ -264,7 +264,7 @@ which model fits which work. Codex and OpenCode use AGENTS.md plus commit/CI che
 .codex/hooks.json with the subagent context watch only (user decision 2026-12-12). A project's own .codex/hooks.json
 stops sync (an unmanaged file would be overwritten). Bootstrap and sync --migrate archive a legacy .codex/hooks.json
 (a hook command that runs one of the pack's Claude hook scripts through CLAUDE_PROJECT_DIR; a file that only mentions
-the variable is the project's) and replace it with the pack's hook; the bootstrap preview lists it as LEGACY HOOK. Codex
+the variable is the project's; a symlink to a legacy hook counts as one) and replace it with the pack's hook; the bootstrap preview lists it as LEGACY HOOK. Codex
 writes such a file again while its import from Claude is on (external-agent-import-sync-enabled in
 ~/.codex/config.toml); the sync error names that setting. Antigravity gets the generated .agents/hooks.json with the
 same watch only; a project's own .agents/hooks.json stops sync the same way (move its hooks to ~/.gemini/config/hooks.json or a plugin).

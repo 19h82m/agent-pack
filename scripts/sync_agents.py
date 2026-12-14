@@ -375,9 +375,10 @@ def auto_commands(config, names):
     return set(auto)
 
 
-def desired(root, pack=None):
+def desired(root, pack=None, kept=()):
     """Generated files for root. With pack (bootstrap's check before copying), a prompt_file under config/subagents/
-    that root lacks is read from pack, since the install or upgrade copies it there first."""
+    is read from pack when pack ships it, since the install or upgrade copies it there first, unless kept names it
+    (an edited copy that an upgrade keeps)."""
     config = json.loads((root / "config/agent-pack.json").read_text())
     if not isinstance(config, dict):
         raise ValueError("Agent-pack configuration must be an object")
@@ -417,8 +418,10 @@ def desired(root, pack=None):
         description = agent["description"]
         if has_file:
             prompt_path = check_parents(root, root / agent["prompt_file"])
-            if not prompt_path.is_file() and pack is not None and agent["prompt_file"].startswith("config/subagents/"):
-                prompt_path = check_parents(pack, pack / agent["prompt_file"])
+            shipped = posixpath.normpath(agent["prompt_file"])
+            if (pack is not None and shipped.startswith("config/subagents/") and shipped not in kept
+                    and (pack / shipped).is_file()):
+                prompt_path = check_parents(pack, pack / shipped)
             if not prompt_path.is_file():
                 raise ValueError(f"{name}: prompt_file not found: {agent['prompt_file']}")
             prompt = prompt_path.read_text(encoding="utf-8").strip()
