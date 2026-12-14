@@ -116,6 +116,8 @@ def launch(repo, config, agent, worktree, text, log, on_start=None, session=None
                 result = min(limited, key=lambda found: ar.LIMIT_WAIT if found.reset is None else found.reset)
                 if free_state is not None:
                     free_state['next'] = result.model
+        # The folder the run began in: a session it started continues only from there (OpenCode 2.5.1).
+        result.home = str(home) if home else None
         answer = (output.read_text() if agent == 'codex' and output.is_file() else
                   str(ar.antigravity_result(result.stdout).get('response') or '') if agent == 'antigravity' else
                   ar.opencode_text(result.stdout) if agent == 'opencode' else claude_answer(result.stdout))

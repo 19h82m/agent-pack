@@ -31,9 +31,9 @@ MODEL = re.compile(r'(?i)model_not_found|model ?not ?found|invalid model selecti
                    r'|issue with the selected model')
 # A session to continue that the client no longer has: Claude Code 2.1 "No conversation found with session ID", Codex
 # 0.172 "no rollout found for thread id", agy 1.5 'conversation "ID" not found' (scripts/fixtures/client-output/).
+NO_SESSION = re.compile(r'(?i)no conversation found|no rollout found|conversation "[^"\n]*" not found')
 # OpenCode 2.5.1 continues a session only while the folder it started in exists: "Location not found: <folder>".
-NO_SESSION = re.compile(r'(?i)no conversation found|no rollout found|conversation "[^"\n]*" not found'
-                        r'|location not found: /')
+OPENCODE_NO_LOCATION = re.compile(r'(?i)location not found: /')
 # The length of one step's text, and the colour codes to leave out.
 ACTION_TEXT = 300
 ANSI = re.compile(r'\x1b\[[0-9;]*m')
@@ -240,7 +240,9 @@ def session_lost(result):
     cli, out = result.argv[0], result.stdout
     said = ('\n'.join(codex_errors(out)) if cli == 'codex' else str(antigravity_result(out).get('error') or '')
             if cli == 'agy' else '\n'.join(opencode_errors(out)) if cli == 'opencode' else '')
-    return result.error == 'nonzero' and bool(NO_SESSION.search(result.stderr[-2000:] + '\n' + said))
+    found = result.stderr[-2000:] + '\n' + said
+    return result.error == 'nonzero' and bool(NO_SESSION.search(found)
+                                              or cli == 'opencode' and OPENCODE_NO_LOCATION.search(said))
 
 
 def antigravity_result(stdout):
@@ -672,7 +674,7 @@ def opencode_exec(prompt_file, model=None, effort=None, session=None):
     service; --archived keeps the run out of the session lists; --format json prints each step, the final text and the
     usage. session: continue that session (--session) with the same agent and settings, which come from the
     environment of each run. OpenCode 2.3.2 makes a new, empty session under an id it does not know, so check
-    opencode_session_missing() first."""
+    opencode_session() first."""
     model = f'{model}#{effort}' if model and effort else model
     return ['opencode', 'run', *(['--session', session] if session else []), '--standalone', '--archived', '--agent',
             OPENCODE_AGENT, '--format', 'json',

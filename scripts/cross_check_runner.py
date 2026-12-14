@@ -2,6 +2,7 @@
 next fallback and keeps status.json current; rounds() runs the rounds left in a new worktree and removes it at the
 end."""
 import os
+import shutil
 import signal
 import tempfile
 import threading
@@ -40,7 +41,8 @@ class Runner:
         self.lock = threading.Lock()
         self.pids = set()
         self.stopping = False
-        # The folder each continued OpenCode session began in (OpenCode continues it only while that folder exists).
+        # Per agent, its OpenCode session and the folder it began in (OpenCode continues it only while that folder
+        # exists): from the lookup before a round, or from the run that started the session.
         self.homes = {}
 
     def save(self, **changes):
@@ -117,14 +119,14 @@ class Runner:
             if found == ar.MISSING:
                 self.fresh(agent, round_no, f'opencode has no session {session} any more')
                 return None
-            self.homes[agent] = found
+            self.homes[agent] = session, found
         return session
 
     def home_of(self, agent, session):
         """The folder a continued OpenCode session began in, made again empty and private for its run; None when it is
         not known (the run then finds out). False when it cannot be made: it exists, so it is not this run's to use."""
-        home = self.homes.get(agent) if session and agent == 'opencode' else None
-        if not home:
+        known, home = self.homes.get(agent, (None, None))
+        if not session or agent != 'opencode' or known != session or not home:
             return None
         path = Path(home)
         if os.path.realpath(path.parent) != os.path.realpath(tempfile.gettempdir()) or not path.name.startswith(START_PREFIX):
@@ -194,17 +196,25 @@ class Runner:
             log = logs / f"{round_no:02d}-{agent}{f'-{attempt}' if attempt else ''}.log"
             start = self.home_of(agent, session)
             if start is False:
-                self.fresh(agent, round_no, f'the folder its session began in ({self.homes[agent]}) cannot be made again')
+                self.fresh(agent, round_no, f'the folder its session began in ({self.homes[agent][1]}) cannot be made '
+                                            'again')
                 session, baseline = None, None
                 text = prompt(self.folder, self.status, self.config, side, agent, round_no, worktree, resumed=False)
                 start = None
-            result, answer, spent, changed = launch(self.repo, self.config, agent, worktree, text, log, self.started,
-                                                    session, keep, free_state, lambda: self.stopping, start)
+            try:
+                result, answer, spent, changed = launch(self.repo, self.config, agent, worktree, text, log, self.started,
+                                                        session, keep, free_state, lambda: self.stopping, start)
+            except BaseException:
+                if start:  # launch removes it once it runs the agent; a failure before that leaves it to us
+                    shutil.rmtree(start, ignore_errors=True)
+                raise
             # The log of the attempt that gave this result (a later free model's own log).
             log = Path(result.log or log)
             if agent == 'opencode' and self.config['opencode']['model'] == ar.AUTO_FREE:
                 self.free_model(round_no, result)
             found = ar.session_id(result.argv[0], result.stdout) if keep else None
+            if found and agent == 'opencode':
+                self.homes[agent] = found, getattr(result, 'home', None)
             spent, totals = self.own_usage(agent, spent, baseline, not result.error and not changed)
             if found and totals:
                 # The next run of this session (a repeated answer in this round) counts from here.

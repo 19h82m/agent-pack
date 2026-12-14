@@ -742,6 +742,32 @@ class SessionTests(CrossCheckTestCase):
         self.assertTrue(Path(runs[0]['cwd']).name.startswith(ccl.START_PREFIX))
         self.assertFalse(Path(runs[0]['cwd']).exists())
 
+    def test_a_repeated_answer_goes_on_in_the_new_opencode_session_and_its_folder(self):
+        # Round 0 starts the session; its answer lacks the block, so the reason alone goes to the same session.
+        self.config.update(second='opencode', fallbacks=[], opencode={'model': 'opencode/free', 'effort': None})
+        self.behave(opencode=['noblock', 'ok'])
+        status = self.start(max_rounds=0)
+        self.assertEqual(status['status'], 'done')
+        self.assertNotIn('session_fallback', status)
+        first, again = self.calls('opencode')[:2]
+        self.assertIn('--session', again['argv'])
+        self.assertEqual(again['cwd'], first['cwd'])
+        self.assertIn('without a valid cross-check-status block', again['stdin'])
+
+    def test_a_failure_before_the_run_removes_the_folder_made_again(self):
+        self.config.update(second='opencode', fallbacks=[], opencode={'model': 'opencode/free', 'effort': None})
+        made = []
+        real = ccr.launch
+
+        def failing(*args, **kwargs):
+            if args[-1]:
+                made.append(args[-1])
+                raise OSError('no worktree state')
+            return real(*args, **kwargs)
+        with patch.object(ccr, 'launch', failing), self.assertRaisesRegex(OSError, 'no worktree state'):
+            self.start(max_rounds=1)
+        self.assertTrue(made and not made[0].exists())
+
     def test_an_opencode_session_folder_that_exists_is_not_used(self):
         self.config.update(second='opencode', fallbacks=[], opencode={'model': 'opencode/free', 'effort': None})
         taken = Path(tempfile.mkdtemp(prefix=ccl.START_PREFIX))

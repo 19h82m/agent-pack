@@ -367,6 +367,11 @@ class RunnerTests(unittest.TestCase):
         self.assertFalse(ar.session_lost(ar.Result(['agy'], 1, 'nonzero', said, 'error: boom\n')))
         gone = json.dumps({'event': 'result', 'result': {'status': 'ERROR', 'error': 'conversation "x" not found'}})
         self.assertTrue(ar.session_lost(ar.Result(['agy'], 1, 'nonzero', gone, '')))
+        # OpenCode 2.5.1's refusal of a session whose folder is gone; another client's same words are its own error.
+        nowhere = json.dumps({'type': 'error', 'error': {'type': 'unknown', 'message': 'Location not found: /tmp/x'}})
+        self.assertTrue(ar.session_lost(ar.Result(['opencode'], 1, 'nonzero', nowhere, '')))
+        elsewhere = json.dumps({'event': 'result', 'result': {'status': 'ERROR', 'error': 'Location not found: /tmp/x'}})
+        self.assertFalse(ar.session_lost(ar.Result(['agy'], 1, 'nonzero', elsewhere, '')))
 
     def test_an_opencode_session_is_missing_only_when_opencode_says_so_and_gives_its_folder(self):
         with tempfile.TemporaryDirectory() as tmp:
