@@ -207,8 +207,9 @@ AGENT_PACK_SUBAGENT_HANDOFF_AT tokens (default 200000; invalid or <= 0 gives the
 step in progress without committing, unless its final commit is already made (the edits stay uncommitted or go into the patch its brief names) and end with STATUS: PARTIAL and a handoff for a fresh subagent; overlapping hooks of one subagent warn once (an O_EXCL marker); the
 main session's levels are unaffected. AGENT_PACK_CONTEXT_WATCH=0 turns it all off, and it never blocks (prints {} on any error; a failed invocation.new_session lookup gives the manual text). Codex
 subagents get the same warning from the generated .codex/hooks.json (PostToolUse, `context_watch.py --hook --client
-codex`): a Codex subagent's hook input carries agent_id and its own rollout as transcript_path, whose last token_count
-event gives the context (last_token_usage.total_tokens); the main Codex session keeps the /ap-handoff rule. Codex runs
+codex`): a Codex subagent's hook input carries agent_id and its own rollout as transcript_path, whose last usage
+record gives the context (token_usage_record usage.total_tokens, written before the tool output, or token_count
+last_token_usage.total_tokens, written after the tool output); the main Codex session keeps the /ap-handoff rule. Codex runs
 project hooks only in a trusted project and only after the user trusted the hook in /hooks (again after each change of
 the file); the command finds the project root with git rev-parse --show-toplevel. That trust covers the declaration
 in .codex/hooks.json, not scripts/context_watch.py: the script runs from the checkout, outside Codex's sandbox, and a
