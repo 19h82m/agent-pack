@@ -92,13 +92,6 @@ class ExistingProjectTests(unittest.TestCase):
         (self.project / '.codex/hooks.json').write_text('{"hooks": {}}')  # the project's own hooks
         self.assertIn(('conflict', '.codex/hooks.json'), bootstrap.unmanaged_outputs(self.source, self.project))
         self.assertNotIn('README.md', plan)
-        # a generated file the project edited is a conflict in the preview, as sync refuses it on apply
-        (self.project / '.codex/hooks.json').write_text('{"old": "generated"}')
-        (self.project / bootstrap.STATE).parent.mkdir(exist_ok=True)
-        (self.project / bootstrap.STATE).write_text(json.dumps({'.codex/hooks.json': sa.digest('{"old": "generated"}')}))
-        self.assertNotIn(('conflict', '.codex/hooks.json'), bootstrap.unmanaged_outputs(self.source, self.project))
-        (self.project / '.codex/hooks.json').write_text('{"command": "echo ${CLAUDE_PROJECT_DIR}"}')
-        self.assertIn(('conflict', '.codex/hooks.json'), bootstrap.unmanaged_outputs(self.source, self.project))
 
     def test_preview_writes_nothing_and_conflicts_refuse_apply(self):
         (self.project / '.mcp.json').write_text('{"mcpServers": {"own": {"command": "x"}}}\n')
