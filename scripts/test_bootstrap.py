@@ -683,7 +683,21 @@ class ExistingProjectTests(unittest.TestCase):
         listed = state.read_text()
         state.write_text('[]\n')
         self.assertEqual(bootstrap.unmanaged_outputs(self.source, self.project), [])
+        # A list has no hashes, so a listed file that sync would delete is a conflict.
+        (self.project / rel).write_text(generated)
+        state.write_text(json.dumps([rel]))
+        self.assertIn(('conflict', rel), bootstrap.unmanaged_outputs(self.source, self.project))
+        (self.project / rel).write_text(generated + 'Edited.\n')
         state.write_text(listed)
+        # An edited skill of a command the project deleted is a conflict too.
+        skill = next(path for path in json.loads(listed) if path.startswith('.agents/skills/'))
+        command = 'config/commands/' + skill.split('/')[2] + '.md'
+        (self.project / command).rename(self.project / 'command.bak')
+        skill_text = (self.project / skill).read_text()
+        (self.project / skill).write_text(skill_text + 'Edited.\n')
+        self.assertIn(('conflict', skill), bootstrap.unmanaged_outputs(self.source, self.project))
+        (self.project / 'command.bak').rename(self.project / command)
+        (self.project / skill).write_text(skill_text)
         # Unedited, sync deletes it.
         (self.project / rel).write_text(generated)
         self.assertEqual(self.run_upgrade(preview=True)[0], 0)
@@ -727,6 +741,11 @@ class ExistingProjectTests(unittest.TestCase):
         config.write_text(json.dumps(agents, indent=2) + '\n')
         unlist('Own reviewer prompt.')
         self.assertNotIn(('conflict', rel), bootstrap.upgrade_plan(self.source, self.project)[0])
+        # A spelling through a folder only the project has reads the pack's copy at the normalized path.
+        (self.project / 'config/subagents/local').mkdir()
+        agents['agents']['ap-reviewer']['prompt_file'] = 'config/subagents/local/../ap-reviewer.md'
+        config.write_text(json.dumps(agents, indent=2) + '\n')
+        self.assertTrue(sa.desired(self.project, pack=self.source)[rel].endswith('\n\nNew reviewer prompt.\n'))
         # A kept prompt that sync would refuse stops the preview, as before.
         (self.project / prompt).write_text('\n')
         with self.assertRaisesRegex(ValueError, 'ap-reviewer: prompt_file is empty'):

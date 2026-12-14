@@ -188,7 +188,7 @@ def unmanaged_outputs(source, target, kept=()):
     state = node(target, STATE)
     known = json.loads(state[1]) if state and state[0] == 'file' else {}
     if not isinstance(known, dict):
-        known = dict.fromkeys(known)  # sync reads a list as a manifest without hashes
+        known = dict.fromkeys(known)  # a list has no hashes: a listed file sync would delete is a conflict
     config = target / 'config/agent-pack.json'
     agents = json.loads((config if config.exists() else source / 'config/agent-pack.json').read_text()).get('agents', {})
     folders = (('.claude/agents', 'md'), ('.opencode/agents', 'md'), ('.codex/agents', 'toml'), ('.agents/agents', 'md'))
@@ -209,13 +209,13 @@ def unmanaged_outputs(source, target, kept=()):
             plan.append(('legacy-hook', rel))
         elif rel not in known:
             plan.append(('conflict', rel))
-    # Sync deletes the listed files of an agent removed from config/agent-pack.json, and stops when one was edited.
+    # Sync deletes listed outputs it no longer generates (an agent removed from config/agent-pack.json, a command the
+    # project deleted), and stops when one was edited.
     for rel, value in known.items() if wanted is not None else ():
-        if (rel in wanted or value is None or not rel.startswith(tuple(f'{d}/' for d, _ in folders))
-                or node(target, rel) is None or not (target / rel).exists()):
+        if rel in wanted or node(target, rel) is None or not (target / rel).exists():
             continue
         try:
-            edited = digest((target / rel).read_text()) != value
+            edited = value is None or digest((target / rel).read_text()) != value
         except (OSError, UnicodeDecodeError):
             edited = True
         if edited:

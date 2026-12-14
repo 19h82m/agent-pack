@@ -421,7 +421,7 @@ def desired(root, pack=None, kept=()):
             shipped = posixpath.normpath(agent["prompt_file"])
             if (pack is not None and shipped.startswith("config/subagents/") and shipped not in kept
                     and (pack / shipped).is_file()):
-                prompt_path = check_parents(pack, pack / agent["prompt_file"])
+                prompt_path = check_parents(pack, pack / shipped)
             if not prompt_path.is_file():
                 raise ValueError(f"{name}: prompt_file not found: {agent['prompt_file']}")
             prompt = prompt_path.read_text(encoding="utf-8").strip()
