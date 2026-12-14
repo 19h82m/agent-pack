@@ -648,6 +648,10 @@ class ExistingProjectTests(unittest.TestCase):
         (self.project / '.codex/own.json').write_text('{"hooks": {}}')
         (self.project / rel).symlink_to('own.json')
         self.assertIn(('conflict', rel), bootstrap.unmanaged_outputs(self.source, self.project))
+        # So is a legacy hook that is not UTF-8, which sync cannot read.
+        (self.project / '.codex/own.json').write_bytes(
+            b'{"command": "python3 \\"${CLAUDE_PROJECT_DIR}/scripts/notify.py\\" --hook", "x": "\xff"}')
+        self.assertIn(('conflict', rel), bootstrap.unmanaged_outputs(self.source, self.project))
         (self.project / rel).unlink()
         (self.project / '.codex/imported.json').write_text(
             '{"command": "python3 \\"${CLAUDE_PROJECT_DIR}/scripts/notify.py\\" --hook"}')
@@ -674,6 +678,12 @@ class ExistingProjectTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r'Resolve conflicts first.*ap-explorer\.md'):
             self.run_upgrade()
         self.assertEqual(snapshot(self.project), before)
+        # A state file that is a list (sync reads it as a manifest without hashes) does not stop bootstrap.
+        state = self.project / sa.STATE
+        listed = state.read_text()
+        state.write_text('[]\n')
+        self.assertEqual(bootstrap.unmanaged_outputs(self.source, self.project), [])
+        state.write_text(listed)
         # Unedited, sync deletes it.
         (self.project / rel).write_text(generated)
         self.assertEqual(self.run_upgrade(preview=True)[0], 0)
@@ -710,6 +720,17 @@ class ExistingProjectTests(unittest.TestCase):
         self.assertNotIn(('conflict', rel), plan)
         unlist('New reviewer prompt.')
         self.assertIn(('conflict', rel), bootstrap.upgrade_plan(self.source, self.project)[0])
+        # Another spelling of the same prompt_file is kept too.
+        config = self.project / 'config/agent-pack.json'
+        agents = json.loads(config.read_text())
+        agents['agents']['ap-reviewer']['prompt_file'] = 'config/subagents/./ap-reviewer.md'
+        config.write_text(json.dumps(agents, indent=2) + '\n')
+        unlist('Own reviewer prompt.')
+        self.assertNotIn(('conflict', rel), bootstrap.upgrade_plan(self.source, self.project)[0])
+        # A kept prompt that sync would refuse stops the preview, as before.
+        (self.project / prompt).write_text('\n')
+        with self.assertRaisesRegex(ValueError, 'ap-reviewer: prompt_file is empty'):
+            self.run_upgrade(preview=True)
 
     def entry_points(self):
         """Every way into bootstrap that reads the project, each run with the test pack as ROOT where it has a target."""

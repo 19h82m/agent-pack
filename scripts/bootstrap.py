@@ -187,10 +187,12 @@ def unmanaged_outputs(source, target, kept=()):
     instead. kept names shipped prompt files that an upgrade leaves as they are."""
     state = node(target, STATE)
     known = json.loads(state[1]) if state and state[0] == 'file' else {}
+    if not isinstance(known, dict):
+        known = dict.fromkeys(known)  # sync reads a list as a manifest without hashes
     config = target / 'config/agent-pack.json'
     agents = json.loads((config if config.exists() else source / 'config/agent-pack.json').read_text()).get('agents', {})
-    outputs = [*CONFIGS] + [f'{d}/{name}.{ext}' for name in agents for d, ext in (
-        ('.claude/agents', 'md'), ('.opencode/agents', 'md'), ('.codex/agents', 'toml'), ('.agents/agents', 'md'))]
+    folders = (('.claude/agents', 'md'), ('.opencode/agents', 'md'), ('.codex/agents', 'toml'), ('.agents/agents', 'md'))
+    outputs = [*CONFIGS] + [f'{d}/{name}.{ext}' for name in agents for d, ext in folders]
     # Sync takes over an unlisted file whose content it would write anyway.
     try:
         wanted = desired(target, pack=source, kept=kept)
@@ -203,15 +205,14 @@ def unmanaged_outputs(source, target, kept=()):
         found = node(target, rel)
         if found is None or (rel in (wanted or {}) and found[0] == 'file' and found[1] == wanted[rel].encode()):
             continue
-        path = target / rel
-        if rel == '.codex/hooks.json' and path.is_file() and legacy_codex_hook(path.read_bytes().decode(errors='replace')):
+        if rel == '.codex/hooks.json' and legacy_hook(target / rel):
             plan.append(('legacy-hook', rel))
         elif rel not in known:
             plan.append(('conflict', rel))
-    # Sync deletes listed outputs it no longer generates (an agent removed from config/agent-pack.json), and stops
-    # when one was edited.
+    # Sync deletes the listed files of an agent removed from config/agent-pack.json, and stops when one was edited.
     for rel, value in known.items() if wanted is not None else ():
-        if rel in wanted or node(target, rel) is None or not (target / rel).exists():
+        if (rel in wanted or value is None or not rel.startswith(tuple(f'{d}/' for d, _ in folders))
+                or node(target, rel) is None or not (target / rel).exists()):
             continue
         try:
             edited = digest((target / rel).read_text()) != value
@@ -220,6 +221,14 @@ def unmanaged_outputs(source, target, kept=()):
         if edited:
             plan.append(('conflict', rel))
     return plan
+
+
+def legacy_hook(path):
+    """A legacy Claude hook at path, read as sync reads it: through a symlink, as strict UTF-8."""
+    try:
+        return path.is_file() and legacy_codex_hook(path.read_text())
+    except (OSError, UnicodeDecodeError):
+        return False
 
 
 def inventory(source, target):
@@ -731,6 +740,9 @@ def bootstrap(target=None, preview=False, upgrade=False, accept_review=None, rec
         desired(root, pack=ROOT)
     fresh = not upgrade and (not root.exists() or not any(root.iterdir()))
     plan, base = upgrade_plan(ROOT, root) if upgrade else (inventory(ROOT, root), {})
+    # An edited shipped prompt that the upgrade keeps is the project's copy; check that one too.
+    if upgrade and pack_destination(root, 'config/agent-pack.json').is_file() and pack_destination(root, 'AGENTS.md').is_file():
+        desired(root, pack=ROOT, kept={rel for status, rel in plan if status == 'kept'})
     accepted_set = set()
     for raw in accepted:
         rel = pack_rel(raw)

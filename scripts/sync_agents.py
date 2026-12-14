@@ -418,8 +418,9 @@ def desired(root, pack=None, kept=()):
         description = agent["description"]
         if has_file:
             prompt_path = check_parents(root, root / agent["prompt_file"])
-            if (pack is not None and agent["prompt_file"].startswith("config/subagents/")
-                    and agent["prompt_file"] not in kept and (pack / agent["prompt_file"]).is_file()):
+            shipped = posixpath.normpath(agent["prompt_file"])
+            if (pack is not None and shipped.startswith("config/subagents/") and shipped not in kept
+                    and (pack / shipped).is_file()):
                 prompt_path = check_parents(pack, pack / agent["prompt_file"])
             if not prompt_path.is_file():
                 raise ValueError(f"{name}: prompt_file not found: {agent['prompt_file']}")
