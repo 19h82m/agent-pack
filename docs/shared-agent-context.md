@@ -217,10 +217,16 @@ repository or where its root has no scripts/context_watch.py (Codex also ran it 
 in .codex/hooks.json, not scripts/context_watch.py: the script runs from the checkout, outside Codex's sandbox, and a
 later change of it runs without a new prompt, as the Claude Code hooks in .claude/settings.json do (user decision
 2026-12-13: accepted; the script is reviewed in git like the rest of the pack). Live test with Codex 0.177.3 on
-2026-12-13: the hook fired inside a subagent and its additionalContext reached it. OpenCode and Antigravity get only
-the rule in /ap-handoff: the pack ships no hook for them yet, although their current versions have tool hooks that
-could carry one (OpenCode 2.5 V2 plugins, agy 1.5 PostInvocation injectSteps; checked in docs and schemas on
-2026-12-12, not run). Opt-in: with AGENT_PACK_NEW_SESSION set (a command, for example in the env of
+2026-12-13: the hook fired inside a subagent and its additionalContext reached it. OpenCode subagents get the same
+warning from the pack's V2 plugin .opencode/plugins/agent-pack-context/index.ts (a pack file; OpenCode loads every
+plugin under .opencode/plugins/): before each model request of a child session (one with a parentID) it reads the
+tokens of the session's last assistant message (ctx.session.context) and calls `context_watch.py --hook --client
+opencode`, which holds the text and the threshold. A push in OpenCode's context hook lasts only that request, so the
+warning comes on every request past the threshold, and the threshold is read in the OpenCode server's environment
+(with `opencode serve --service`, the service's, not the shell's). The plugin waits at most 5 s per request, then
+lets it go without the warning, and does nothing on OpenCode versions before 2.4.4, which could report token counts above the context. Live test with OpenCode 2.5.1 on 2026-12-14: the
+subagent got the warning and ended with STATUS: PARTIAL. Antigravity gets only the rule in /ap-handoff: agy 1.5
+PostInvocation injectSteps could carry one (checked in docs and schemas on 2026-12-12, not run). Opt-in: with AGENT_PACK_NEW_SESSION set (a command, for example in the env of
 ~/.claude/settings.json) and invocation.new_session of config/agent-pack.json at auto, both texts tell the agent, once
 the task is finished (after the second level: the step in progress) and nothing is in flight, to start the next session itself with python3 -B scripts/new_session.py
 --handoff <file> (step 10 of /ap-handoff); at propose, to ask the person first and add --confirmed after their yes; at
@@ -485,7 +491,7 @@ keeps working. The generated ap-handoff skill stays denied, which hides it from 
 docs do not say whether an explicit @ap-handoff mention is checked too, so use /ap-handoff. OpenCode 2 reads AGENTS.md
 only, with no CLAUDE.md fallback; this pack already keeps its shared rules there. It discovers skills in both
 .claude/skills and .agents/skills, which point to the same directory, so its log shows harmless duplicate skill name
-warnings. The pack ships no OpenCode plugin.
+warnings. The pack ships one OpenCode plugin, the subagent context watch above.
 
 ## Memory and wiki
 
