@@ -218,7 +218,9 @@ repository or where its root has no scripts/context_watch.py (Codex also ran it 
 in .codex/hooks.json, not scripts/context_watch.py: the script runs from the checkout, outside Codex's sandbox, and a
 later change of it runs without a new prompt, as the Claude Code hooks in .claude/settings.json do (user decision
 2026-12-13: accepted; the script is reviewed in git like the rest of the pack). Live test with Codex 0.177.3 on
-2026-12-13: the hook fired inside a subagent and its additionalContext reached it. OpenCode subagents get the same
+2026-12-13: the hook fired inside a subagent and its additionalContext reached it; on 2026-12-14 (threshold 28000,
+a 12-step task) a subagent got it once at 28,020 tokens and answered STATUS: PARTIAL (Codex's own parent then
+sent it a followup_task, so it finished the steps). OpenCode subagents get the same
 warning from the pack's V2 plugin .opencode/plugins/agent-pack-context/index.ts (a pack file; OpenCode loads every
 plugin under .opencode/plugins/): before each model request of a child session (one with a parentID) it reads the
 tokens of the session's last assistant message (ctx.session.context) and calls `context_watch.py --hook --client
