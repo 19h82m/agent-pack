@@ -226,7 +226,7 @@ the task is finished (after the second level: the step in progress) and nothing 
 --handoff <file> (step 10 of /ap-handoff); at propose, to ask the person first and add --confirmed after their yes; at
 manual (the default) the script refuses. The script refuses
 a handoff whose Work in flight is not None., and work that scripts/session_work.py still finds running: the client's
-background agents and shells (Claude Code: tasks/<id>.output without a <task-notification> status, or held open by a
+background agents and shells (Claude Code: tasks/<id>.output whose last <task-notification> status or SubagentHandback report does not say it ended, or held open by a
 shell; Codex: a SubAgentActivity child whose last turn has not ended; OpenCode: a busy child session in opencode.db)
 and known agent commands (claude -p, codex exec, opencode run, agy --print, cross_check.py) under this tmux session's
 panes. It runs the command in the current folder with the handoff's Resume text as
