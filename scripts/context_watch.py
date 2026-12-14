@@ -28,8 +28,9 @@ finish the step in progress without committing, and end with STATUS: PARTIAL and
 start a fresh subagent on the uncommitted edits. Named once per subagent (a marker keyed by session and agent,
 created with O_EXCL so overlapping hooks warn once), apart from the main session's levels.
 Codex (--client codex, from the generated .codex/hooks.json on PostToolUse) watches only its subagents: a
-Codex subagent's hook input carries agent_id and a transcript_path to its own rollout, whose last token_count
-event gives the context (last_token_usage.total_tokens; live test with Codex 0.177.3, 2026-12-13). The same
+Codex subagent's hook input carries agent_id and a transcript_path to its own rollout, whose last usage record
+gives the context: token_usage_record (usage.total_tokens, written before the tool runs) or event_msg token_count
+(last_token_usage.total_tokens, written after the tool output; live tests with Codex 0.177.3, 2026-12-13/14). The same
 threshold, text and marker apply. The main Codex session keeps the /ap-handoff rule.
 The hook never blocks: on any problem it prints {} and exits 0.
 
@@ -105,7 +106,7 @@ def used_tokens(transcript, sidechain=False):
 
 
 def codex_tokens(rollout):
-    """Tokens in a Codex rollout's context: total_tokens of the last token_count event, or None when unknown."""
+    """Tokens in a Codex rollout's context: total_tokens of the last usage record, or None when unknown."""
     with Path(rollout).open("rb") as stream:
         size = stream.seek(0, os.SEEK_END)
         stream.seek(max(0, size - TAIL_BYTES))
@@ -115,11 +116,16 @@ def codex_tokens(rollout):
             entry = json.loads(line)
         except (ValueError, RecursionError):  # also a deeply nested line
             continue  # the first line of the tail may be cut
-        if not isinstance(entry, dict) or entry.get("type") != "event_msg":
+        payload = entry.get("payload") if isinstance(entry, dict) else None
+        if not isinstance(payload, dict):
             continue
-        payload = entry.get("payload")
-        info = payload.get("info") if isinstance(payload, dict) and payload.get("type") == "token_count" else None
-        usage = info.get("last_token_usage") if isinstance(info, dict) else None
+        if entry.get("type") == "token_usage_record":  # written before the tool runs, so a subagent's first hook sees it
+            usage = payload.get("usage")
+        elif entry.get("type") == "event_msg" and payload.get("type") == "token_count":  # written after the tool output
+            info = payload.get("info")
+            usage = info.get("last_token_usage") if isinstance(info, dict) else None
+        else:
+            continue
         total = usage.get("total_tokens") if isinstance(usage, dict) else None
         if isinstance(total, int) and not isinstance(total, bool) and total > 0:  # a malformed record is skipped
             return total

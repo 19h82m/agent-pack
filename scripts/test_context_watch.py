@@ -202,6 +202,18 @@ class ContextWatchTests(unittest.TestCase):
         self.assertIn("STATUS: PARTIAL", text)
         self.assertIsNone(context_watch.context(event, "codex"))
 
+    def test_codex_first_hook_reads_token_usage_record(self):
+        # live test 2026-12-14: at a subagent's first PostToolUse the rollout has a token_usage_record but no
+        # token_count yet (that one follows the tool output); the latest record of either kind wins
+        rollout = Path(self.codex_rollout(1_000, name="rollout-record.jsonl"))
+        with rollout.open("a") as stream:
+            stream.write(json.dumps({"type": "token_usage_record", "payload": {
+                "usage": {"input_tokens": 205_000, "output_tokens": 23, "total_tokens": 205_023},
+                "thread_token_usage": {"total_tokens": 900_000}}}) + "\n")
+        event = {"session_id": self.session, "transcript_path": str(rollout), "hook_event_name": "PostToolUse",
+                 "agent_id": "c6", "agent_type": "default"}
+        self.assertIn("205,023 tokens", context_watch.context(event, "codex"))
+
     def test_codex_main_session_and_missing_usage_say_nothing(self):
         rollout = self.codex_rollout(390_000, name="rollout-main.jsonl")
         main = {"session_id": self.session, "transcript_path": rollout, "hook_event_name": "PostToolUse"}
