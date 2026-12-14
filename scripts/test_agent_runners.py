@@ -367,8 +367,13 @@ class RunnerTests(unittest.TestCase):
         self.assertFalse(ar.session_lost(ar.Result(['agy'], 1, 'nonzero', said, 'error: boom\n')))
         gone = json.dumps({'event': 'result', 'result': {'status': 'ERROR', 'error': 'conversation "x" not found'}})
         self.assertTrue(ar.session_lost(ar.Result(['agy'], 1, 'nonzero', gone, '')))
+        # OpenCode 2.5.1's refusal of a session whose folder is gone; another client's same words are its own error.
+        nowhere = json.dumps({'type': 'error', 'error': {'type': 'unknown', 'message': 'Location not found: /tmp/x'}})
+        self.assertTrue(ar.session_lost(ar.Result(['opencode'], 1, 'nonzero', nowhere, '')))
+        elsewhere = json.dumps({'event': 'result', 'result': {'status': 'ERROR', 'error': 'Location not found: /tmp/x'}})
+        self.assertFalse(ar.session_lost(ar.Result(['agy'], 1, 'nonzero', elsewhere, '')))
 
-    def test_an_opencode_session_is_missing_only_when_opencode_says_so(self):
+    def test_an_opencode_session_is_missing_only_when_opencode_says_so_and_gives_its_folder(self):
         with tempfile.TemporaryDirectory() as tmp:
             fake = Path(tmp) / 'opencode'
             fake.write_text(f'#!{sys.executable}\nimport json, os, sys, time\n'
@@ -377,17 +382,21 @@ class RunnerTests(unittest.TestCase):
                             'if sys.argv[-1] == "ses_slow": time.sleep(5)\n'
                             'if sys.argv[-1] == "ses_gone": print(f"Session not found: {sys.argv[-1]}", file=sys.stderr)\n'
                             'if sys.argv[-1] == "ses_locked": print("database is locked", file=sys.stderr)\n'
-                            'sys.exit(0 if sys.argv[-1] == "ses_ok" else 1)\n')
+                            'if sys.argv[-1] == "ses_ok": print(json.dumps({"info": {"id": "ses_ok", '
+                            '"location": {"directory": "/tmp/cross-check-start-x"}}}, indent=2))\n'
+                            'if sys.argv[-1] == "ses_relative": print(json.dumps({"info": {"location": {"directory": "x"}}}))\n'
+                            'sys.exit(0 if sys.argv[-1] in ("ses_ok", "ses_relative") else 1)\n')
             fake.chmod(0o755)
             with patch.dict(os.environ, {'PATH': f"{tmp}:{os.environ['PATH']}"}):
-                self.assertFalse(ar.opencode_session_missing('ses_ok', '/w', ['PATH']))
+                self.assertEqual(ar.opencode_session('ses_ok', '/w', ['PATH']), '/tmp/cross-check-start-x')
                 argv, config_home, isolated = json.loads((Path(tmp) / 'seen').read_text())
-                self.assertTrue(ar.opencode_session_missing('ses_gone', '/w', ['PATH']))
-                # Any other failure says nothing about the session: the run itself finds out.
-                self.assertFalse(ar.opencode_session_missing('ses_locked', '/w', ['PATH']))
-                self.assertFalse(ar.opencode_session_missing('ses_slow', '/w', ['PATH'], timeout=1))
+                self.assertEqual(ar.opencode_session('ses_gone', '/w', ['PATH']), ar.MISSING)
+                # Any other failure, or no absolute folder, says nothing about the session: the run itself finds out.
+                self.assertIsNone(ar.opencode_session('ses_locked', '/w', ['PATH']))
+                self.assertIsNone(ar.opencode_session('ses_slow', '/w', ['PATH'], timeout=1))
+                self.assertIsNone(ar.opencode_session('ses_relative', '/w', ['PATH']))
             with patch.dict(os.environ, {'PATH': tmp + '/none'}):
-                self.assertFalse(ar.opencode_session_missing('ses_gone', '/w', ['PATH']))
+                self.assertIsNone(ar.opencode_session('ses_gone', '/w', ['PATH']))
         self.assertEqual(argv, ['session', 'export', '--standalone', 'ses_ok'])
         self.assertNotEqual(config_home, os.environ.get('XDG_CONFIG_HOME'))
         self.assertEqual(isolated, '1')

@@ -42,11 +42,12 @@ class ClientFixtureTests(unittest.TestCase):
 
     def test_every_client_has_a_recorded_continued_session(self):
         """*-session.json: a run that continued a session (its id comes from the output); *-no-session.json: a session
-        the client does not have. OpenCode makes a new session then, so it has no such output to record."""
+        the client does not have (OpenCode makes a new session for an unknown id; its case is a session whose start
+        folder was removed)."""
         found = {p.name.rsplit('-', 1)[0] for p in FIXTURES.glob('*-session.json') if '-no-' not in p.name}
         self.assertEqual(found, {'claude', 'codex', 'opencode', 'antigravity'})
         lost = {p.name.removesuffix('-no-session.json') for p in FIXTURES.glob('*-no-session.json')}
-        self.assertEqual(lost, {'claude', 'codex', 'antigravity'})
+        self.assertEqual(lost, {'claude', 'codex', 'opencode', 'antigravity'})
 
 
 if __name__ == '__main__':
