@@ -4,22 +4,45 @@
 // request), and asks scripts/context_watch.py --client opencode for the warning, which holds the text and the
 // threshold (AGENT_PACK_SUBAGENT_HANDOFF_AT, read in the OpenCode server's environment: with `opencode serve
 // --service` that is the service's, not the shell's). A context-hook push affects only that request, so the warning
-// is pushed on every request past the threshold. Any failure leaves the request as is. Live test with OpenCode
-// 2.5.1, 2026-12-14.
+// is pushed on every request past the threshold. Any failure, or no answer within DEADLINE_MS, leaves the request
+// as is; before OpenCode 2.4.4 the plugin does nothing. Live test with OpenCode 2.5.1, 2026-12-14.
 import { Plugin } from "@opencode/plugin"
 import { spawn } from "node:child_process"
 import { existsSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 
 const SCRIPT = fileURLToPath(new URL("../../../scripts/context_watch.py", import.meta.url))
+const DEADLINE_MS = 5_000  // the hook holds the model request: past this it goes out without the warning
+const MIN_VERSION = [2, 4, 4]  // older versions could report billed tokens above the context (fallback, compaction)
+
+function supported(version: unknown): boolean {
+  const parts = String(version ?? "").split(/[.-]/).slice(0, 3).map(Number)
+  if (parts.length < 3 || parts.some((n) => !Number.isInteger(n))) return false
+  for (let i = 0; i < 3; i++) if (parts[i] !== MIN_VERSION[i]) return parts[i] > MIN_VERSION[i]
+  return true
+}
+
+function deadline<T>(work: Promise<T>): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<undefined>((resolve) => (timer = setTimeout(() => resolve(undefined), DEADLINE_MS)))
+  return Promise.race([work, late]).finally(() => clearTimeout(timer))
+}
 
 function warning(input: object): Promise<string | undefined> {
   return new Promise((resolve) => {
     let out = ""
-    const child = spawn("python3", ["-B", SCRIPT, "--hook", "--client", "opencode"], { timeout: 10_000 })
+    const child = spawn("python3", ["-B", SCRIPT, "--hook", "--client", "opencode"])
+    const kill = setTimeout(() => {
+      child.kill("SIGKILL")
+      resolve(undefined)
+    }, DEADLINE_MS)
     child.stdout.on("data", (chunk) => (out += chunk))
-    child.on("error", () => resolve(undefined))
+    child.on("error", () => {
+      clearTimeout(kill)
+      resolve(undefined)
+    })
     child.on("close", () => {
+      clearTimeout(kill)
       try {
         const text = JSON.parse(out)?.hookSpecificOutput?.additionalContext
         resolve(typeof text === "string" && text ? text : undefined)
@@ -41,22 +64,25 @@ function used(message: any): number {
 export default Plugin.define({
   id: "agent-pack-context",
   async setup(ctx: any) {
+    if (!supported(ctx?.app?.version)) return
     const parents = new Map<string, string | null>()
+    const check = async (event: any): Promise<string | undefined> => {
+      const sessionID = event?.sessionID
+      if (typeof sessionID !== "string" || !existsSync(SCRIPT)) return undefined
+      if (!parents.has(sessionID)) {
+        const session = await ctx.session.get({ sessionID })
+        parents.set(sessionID, typeof session?.parentID === "string" ? session.parentID : null)
+      }
+      const parent = parents.get(sessionID)
+      if (!parent) return undefined  // the main session keeps the /ap-handoff rule
+      const messages = await ctx.session.context({ sessionID })
+      const last = Array.isArray(messages) ? messages.filter((m: any) => m?.type === "assistant").at(-1) : undefined
+      const tokens = used(last)
+      return tokens > 0 ? warning({ session_id: parent, agent_id: sessionID, tokens }) : undefined
+    }
     await ctx.session.hook("context", async (event: any) => {
       try {
-        const sessionID = event?.sessionID
-        if (typeof sessionID !== "string" || !existsSync(SCRIPT)) return
-        if (!parents.has(sessionID)) {
-          const session = await ctx.session.get({ sessionID })
-          parents.set(sessionID, typeof session?.parentID === "string" ? session.parentID : null)
-        }
-        const parent = parents.get(sessionID)
-        if (!parent) return  // the main session keeps the /ap-handoff rule
-        const messages = await ctx.session.context({ sessionID })
-        const last = Array.isArray(messages) ? messages.filter((m: any) => m?.type === "assistant").at(-1) : undefined
-        const tokens = used(last)
-        if (tokens <= 0) return
-        const text = await warning({ session_id: parent, agent_id: sessionID, tokens })
+        const text = await deadline(check(event))
         if (text) event.system.push({ type: "text", text })
       } catch {}
     })
