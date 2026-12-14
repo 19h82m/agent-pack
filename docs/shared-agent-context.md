@@ -109,7 +109,8 @@ The template has no MCP servers or client settings. Example format:
       "context": {"always_on_warn_percent": 5}
     }
 
-Outputs: .mcp.json, .codex/config.toml, .codex/hooks.json, opencode.json, .agents/mcp_config.json and the agent files. Env references
+Outputs: .mcp.json, .codex/config.toml, .codex/hooks.json, opencode.json, .agents/mcp_config.json, .agents/hooks.json and
+the agent files. Env references
 become each client's placeholder (Codex: env_vars or env_http_headers); the generator never reads or resolves secrets. A
 server goes to Antigravity only with `"antigravity": true` (user decision 2026-11-25): agy starts every server of
 .agents/mcp_config.json, also headless in a project that is not trusted and also one with `"disabled": true`.
@@ -225,8 +226,16 @@ opencode`, which holds the text and the threshold. A push in OpenCode's context 
 warning comes on every request past the threshold, and the threshold is read in the OpenCode server's environment
 (with `opencode serve --service`, the service's, not the shell's). The plugin waits at most 5 s per request, then
 lets it go without the warning, and does nothing on OpenCode versions before 2.4.4, which could report token counts above the context. Live test with OpenCode 2.5.1 on 2026-12-14: the
-subagent got the warning and ended with STATUS: PARTIAL. Antigravity gets only the rule in /ap-handoff: agy 1.5
-PostInvocation injectSteps could carry one (checked in docs and schemas on 2026-12-12, not run). Opt-in: with AGENT_PACK_NEW_SESSION set (a command, for example in the env of
+subagent got the warning and ended with STATUS: PARTIAL. Antigravity subagents get it from the generated
+.agents/hooks.json: a PreInvocation hook (before every model call) runs `context_watch.py --hook --client antigravity`
+from .agents/ (agy runs a hook in the folder that holds hooks.json; elsewhere it prints {}), which acts only where
+conversationId differs from rootConversationId, reads the subagent's own transcript (input, cache read and output
+tokens of its last model call) and returns the text once per subagent as an injectSteps systemMessage, which stays in
+the conversation. The main Antigravity session keeps the rule in /ap-handoff. Live test with agy 1.5.30 on
+2026-12-14: the hook ran inside the subagent and the injected text reached it; whether a subagent then ends with
+STATUS: PARTIAL is not yet observed. agy runs workspace hooks without a trust prompt, so a change of
+scripts/context_watch.py runs at once, as with the Claude Code hooks; doctor warns about a .agents/hooks.json that
+differs from the generated one. Opt-in: with AGENT_PACK_NEW_SESSION set (a command, for example in the env of
 ~/.claude/settings.json) and invocation.new_session of config/agent-pack.json at auto, both texts tell the agent, once
 the task is finished (after the second level: the step in progress) and nothing is in flight, to start the next session itself with python3 -B scripts/new_session.py
 --handoff <file> (step 10 of /ap-handoff); at propose, to ask the person first and add --confirmed after their yes; at
@@ -254,7 +263,8 @@ which model fits which work. Codex and OpenCode use AGENTS.md plus commit/CI che
 stops sync (an unmanaged file would be overwritten). Bootstrap and sync --migrate archive a legacy .codex/hooks.json
 that uses CLAUDE_PROJECT_DIR and replace it with the pack's hook. Codex
 writes such a file again while its import from Claude is on (external-agent-import-sync-enabled in
-~/.codex/config.toml); the sync error names that setting.
+~/.codex/config.toml); the sync error names that setting. Antigravity gets the generated .agents/hooks.json with the
+same watch only; a project's own .agents/hooks.json stops sync the same way (move its hooks to ~/.gemini/config/hooks.json or a plugin).
 
 ## Backup and rollback
 
@@ -346,8 +356,8 @@ section in its changelog and the upgrade preview command), the --version and log
 (`claude auth status`, `codex login status`, `opencode auth list`; `agy` has none, so its login is unknown; no model
 call), and a WARN that lists the commands your own ~/.codex/rules (or $CODEX_HOME/rules) allow, since Codex runs them
 outside its sandbox in your sessions (each "always allow" adds one; /ap-cross-check ignores them), and a WARN for an agy
-below 1.5.17 or an OpenCode below 2.3.2, for a .agents/hooks.json (agy runs its commands, also in a project that is not
-trusted) and for a left config/task-workflow.json. It also estimates the always-on context every session loads before
+below 1.5.17 or an OpenCode below 2.3.2, for a .agents/hooks.json that differs from the generated one (agy runs its commands, also in a project that is
+not trusted) and for a left config/task-workflow.json. It also estimates the always-on context every session loads before
 the first message (about four characters per token): for Claude Code CLAUDE.md plus the always-on rules, or AGENTS.md
 when CLAUDE.md imports it; for Codex, OpenCode and Antigravity AGENTS.md; plus the count and estimated tokens of skill frontmatter metadata under `.agents/skills/*/SKILL.md` when present (not the user's own files). It is OK up to `context.always_on_warn_percent` of config/agent-pack.json (default 5) of the window of AGENT_PACK_CONTEXT_WINDOW (default 200000, as for the handoff hook) and WARN above, naming the fix (scoped or on-demand rules, shorter CLAUDE.md and AGENTS.md); sync refuses a value that is not a number above 0 and below 100. When `mcpServers` in `config/agent-pack.json` is non-empty, doctor also lists the configured servers and warns on unpinned or floating `npx` (`@X.Y.Z`) and `uvx` (`==X.Y.Z` or `@X.Y.Z`) packages.
 Errors are FAIL and exit 1; gaps, warnings and missing clients are

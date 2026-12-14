@@ -1,0 +1,11 @@
+{
+  "agent-pack-context": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "timeout": 10,
+        "command": "[ -f ../scripts/context_watch.py ] && exec python3 ../scripts/context_watch.py --hook --client antigravity; echo \"{}\""
+      }
+    ]
+  }
+}

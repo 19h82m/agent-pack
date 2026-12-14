@@ -16,10 +16,12 @@ from preflight import workflow_drift
 from queue_state import parallel_errors
 from sessions import tracker_config
 from sync_agents import (
+    ANTIGRAVITY_HOOKS,
     DEFAULT_CONTEXT_WARN_PERCENT,
     ROOT,
     claude_imports_agents,
     context_warn_percent,
+    json_text,
     load_rules,
     sync_pack,
 )
@@ -73,9 +75,16 @@ def checks(root, timeout=10):
                        ('WARN', client, 'not installed or --version failed'))
         if found['version'] and (why := too_old(client, found['version'])):
             results[-1] = ('WARN', client, f"{found['version']}; {login}; {why}")
-    if os.path.lexists(root / '.agents/hooks.json'):
-        results.append(('WARN', 'antigravity', '.agents/hooks.json: agy runs its commands, also in a project that is not '
-                                               'trusted; keep it only if you know what they do'))
+    hooks = root / '.agents/hooks.json'  # the pack's generated file runs only scripts/context_watch.py
+    try:
+        generated = hooks.is_file() and not hooks.is_symlink() and hooks.read_bytes() == json_text(
+            ANTIGRAVITY_HOOKS).encode()
+    except OSError:  # unreadable: warn, as for any other file there
+        generated = False
+    if os.path.lexists(hooks) and not generated:
+        results.append(('WARN', 'antigravity', '.agents/hooks.json differs from the pack\'s generated file: agy runs its '
+                                               'commands, also in a project that is not trusted; keep it only if you '
+                                               'know what they do'))
     allowed = codex_allow_rules()
     if allowed:
         results.append(('WARN', 'codex', f"{len(allowed)} rules in ~/.codex/rules allow a command, which then runs outside "

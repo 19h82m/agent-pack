@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Claude Code, Codex and OpenCode hook: ask the agent to write or update its handoff when the context fills up.
+"""Claude Code, Codex, OpenCode and Antigravity hook: ask the agent to write or update its handoff when the context fills up.
 
 The pack's .claude/settings.json calls it on PostToolUse (every tool) and UserPromptSubmit. It reads
 the usage of the last main-conversation reply in the session's transcript (input, cache read, cache
@@ -36,10 +36,15 @@ OpenCode (--client opencode, from the pack's .opencode/plugins/agent-pack-contex
 of a child session) passes {session_id: the parent session, agent_id: the child session, tokens: the context of its
 last model call}. A context-hook push lasts only that request, so the text comes back on every call at or past the
 threshold, without a marker (live test with OpenCode 2.5.1, 2026-12-14).
+Antigravity (--client antigravity, from the generated .agents/hooks.json on PreInvocation, before every model call)
+watches only its subagents: a subagent's conversationId differs from its rootConversationId, and its transcriptPath
+is its own transcript_full.jsonl, whose last record with input_tokens gives the context (input_tokens,
+cache_read_tokens and output_tokens of that model call). The text is injected as a systemMessage step, which stays in
+the conversation, so it comes once per subagent with the same marker (live test with agy 1.5.30, 2026-12-14).
 The hook never blocks: on any problem it prints {} and exits 0.
 
 Usage:
-  python3 scripts/context_watch.py --hook [--client codex|opencode]   # stdin: the hook's JSON input
+  python3 scripts/context_watch.py --hook [--client codex|opencode|antigravity]   # stdin: the hook's JSON input
 """
 from __future__ import annotations
 
@@ -136,6 +141,26 @@ def codex_tokens(rollout):
     return None
 
 
+def antigravity_tokens(transcript):
+    """Tokens in an Antigravity transcript's context after its last model call, or None when unknown."""
+    with Path(transcript).open("rb") as stream:
+        size = stream.seek(0, os.SEEK_END)
+        stream.seek(max(0, size - TAIL_BYTES))
+        lines = stream.read().splitlines()
+    for line in reversed(lines):
+        try:
+            entry = json.loads(line)
+        except (ValueError, RecursionError):  # also a deeply nested line
+            continue  # the first line of the tail may be cut
+        counts = [entry.get(key) for key in ("input_tokens", "cache_read_tokens", "output_tokens")] \
+            if isinstance(entry, dict) and "input_tokens" in entry else []
+        if counts and all(isinstance(v, int) and not isinstance(v, bool) or v is None for v in counts):
+            total = sum(v or 0 for v in counts)
+            if total > 0:  # a malformed record is skipped
+                return total
+    return None
+
+
 def state_file(session, agent=None):
     key = f"context-watch\0{session}" + (f"\0{agent}" if agent else "")
     name = hashlib.sha256(key.encode()).hexdigest()[:32]
@@ -188,6 +213,11 @@ def subagent_context(event, session, transcript, client="claude"):
     if not own.is_file():
         return None
     tokens = codex_tokens(own) if client == "codex" else used_tokens(own, sidechain=True)
+    return warn_once(session, agent, tokens)
+
+
+def warn_once(session, agent, tokens):
+    """The subagent warning once the tokens reach the threshold, only for the first hook that claims the marker."""
     if tokens is None or tokens < subagent_threshold():
         return None
     try:  # O_EXCL: of two hooks of one subagent that overlap, only one creates the marker and warns
@@ -208,6 +238,16 @@ def opencode_context(event):
     return partial_text(tokens)
 
 
+def antigravity_context(event):
+    """The subagent warning for an Antigravity subagent (conversationId != rootConversationId), once."""
+    agent, root, transcript = (event.get(key) for key in ("conversationId", "rootConversationId", "transcriptPath"))
+    if not all(isinstance(value, str) and value for value in (agent, root, transcript)) or agent == root:
+        return None
+    if not Path(transcript).is_file():  # before the subagent's first model call there is no transcript yet
+        return None
+    return warn_once(root, agent, antigravity_tokens(transcript))
+
+
 def partial_text(tokens):
     return (f"Your context is at {tokens:,} tokens. If your task's final commit is already made, finish and report "
             "as usual. Otherwise finish only the step in progress and start no new exploration. Do not commit: leave the edits uncommitted, or save them as the patch your brief names. Then end with "
@@ -222,6 +262,8 @@ def context(event, client="claude"):
         return None
     if client == "opencode":  # subagents only, from the pack's OpenCode plugin
         return opencode_context(event)
+    if client == "antigravity":  # subagents only, from the generated .agents/hooks.json
+        return antigravity_context(event)
     session, transcript = event.get("session_id"), event.get("transcript_path")
     if not (isinstance(session, str) and session and isinstance(transcript, str) and transcript):
         return None
@@ -267,7 +309,7 @@ def context(event, client="claude"):
 
 
 def main():
-    if sys.argv[1:] not in (["--hook"], ["--hook", "--client", "codex"], ["--hook", "--client", "opencode"]):
+    if sys.argv[1:] not in (["--hook"], *(["--hook", "--client", c] for c in ("codex", "opencode", "antigravity"))):
         print(__doc__.strip(), file=sys.stderr)
         return 2
     output = {}
@@ -275,7 +317,9 @@ def main():
         event = json.loads(sys.stdin.read() or "{}")
         client = sys.argv[3] if len(sys.argv) == 4 else "claude"
         text = context(event, client) if isinstance(event, dict) else None
-        if text:
+        if text and client == "antigravity":  # parsed strictly as PreInvocationHookResult: no other keys
+            output = {"injectSteps": [{"systemMessage": {"systemMessage": text}}]}
+        elif text:
             name = event.get("hook_event_name") or "PostToolUse"
             output = {"hookSpecificOutput": {"hookEventName": name, "additionalContext": text}}
     except Exception:  # a hook must never block the agent
