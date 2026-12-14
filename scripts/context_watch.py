@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Claude Code and Codex hook: ask the agent to write or update its handoff when the context fills up.
+"""Claude Code, Codex and OpenCode hook: ask the agent to write or update its handoff when the context fills up.
 
 The pack's .claude/settings.json calls it on PostToolUse (every tool) and UserPromptSubmit. It reads
 the usage of the last main-conversation reply in the session's transcript (input, cache read, cache
@@ -32,10 +32,14 @@ Codex subagent's hook input carries agent_id and a transcript_path to its own ro
 gives the context: token_usage_record (usage.total_tokens, written before the tool output) or event_msg token_count
 (last_token_usage.total_tokens, written after the tool output; live tests with Codex 0.177.3, 2026-12-13/14). The same
 threshold, text and marker apply. The main Codex session keeps the /ap-handoff rule.
+OpenCode (--client opencode, from the pack's .opencode/plugins/agent-pack-context/index.ts before every model request
+of a child session) passes {session_id: the parent session, agent_id: the child session, tokens: the context of its
+last model call}. A context-hook push lasts only that request, so the text comes back on every call at or past the
+threshold, without a marker (live test with OpenCode 2.5.1, 2026-12-14).
 The hook never blocks: on any problem it prints {} and exits 0.
 
 Usage:
-  python3 scripts/context_watch.py --hook [--client codex]   # stdin: the hook's JSON input
+  python3 scripts/context_watch.py --hook [--client codex|opencode]   # stdin: the hook's JSON input
 """
 from __future__ import annotations
 
@@ -192,6 +196,19 @@ def subagent_context(event, session, transcript, client="claude"):
         return None
     except OSError:
         pass  # no writable temp directory: warn without a marker, as the main session's levels do
+    return partial_text(tokens)
+
+
+def opencode_context(event):
+    """The subagent warning for an OpenCode child session at or past the threshold, on every call (no marker)."""
+    tokens = event.get("tokens")
+    if not (isinstance(event.get("agent_id"), str) and event["agent_id"] and isinstance(tokens, int)
+            and not isinstance(tokens, bool) and tokens >= subagent_threshold()):
+        return None
+    return partial_text(tokens)
+
+
+def partial_text(tokens):
     return (f"Your context is at {tokens:,} tokens. If your task's final commit is already made, finish and report "
             "as usual. Otherwise finish only the step in progress and start no new exploration. Do not commit: leave the edits uncommitted, or save them as the patch your brief names. Then end with "
             "STATUS: PARTIAL and a short handoff in your final report (done, left, next "
@@ -203,6 +220,8 @@ def context(event, client="claude"):
     """additionalContext for this event, or None; records the levels already named."""
     if os.environ.get("AGENT_PACK_CONTEXT_WATCH") == "0":
         return None
+    if client == "opencode":  # subagents only, from the pack's OpenCode plugin
+        return opencode_context(event)
     session, transcript = event.get("session_id"), event.get("transcript_path")
     if not (isinstance(session, str) and session and isinstance(transcript, str) and transcript):
         return None
@@ -248,13 +267,14 @@ def context(event, client="claude"):
 
 
 def main():
-    if sys.argv[1:] not in (["--hook"], ["--hook", "--client", "codex"]):
+    if sys.argv[1:] not in (["--hook"], ["--hook", "--client", "codex"], ["--hook", "--client", "opencode"]):
         print(__doc__.strip(), file=sys.stderr)
         return 2
     output = {}
     try:
         event = json.loads(sys.stdin.read() or "{}")
-        text = context(event, "codex" if "codex" in sys.argv else "claude") if isinstance(event, dict) else None
+        client = sys.argv[3] if len(sys.argv) == 4 else "claude"
+        text = context(event, client) if isinstance(event, dict) else None
         if text:
             name = event.get("hook_event_name") or "PostToolUse"
             output = {"hookSpecificOutput": {"hookEventName": name, "additionalContext": text}}

@@ -219,6 +219,25 @@ class ContextWatchTests(unittest.TestCase):
         self.assertIsNone(context_watch.context({**event, "agent_id": "c7", "transcript_path": str(newer_count)},
                                                 "codex"))
 
+    def test_opencode_child_session_is_warned_on_every_call_past_the_threshold(self):
+        # live test 2026-12-14 (OpenCode 2.5.1): a context-hook push lasts one model request, so no marker
+        event = {"session_id": "ses_parent", "agent_id": "ses_child", "tokens": 199_999}
+        self.assertIsNone(context_watch.context(event, "opencode"))
+        for _ in range(2):
+            self.assertIn("200,000 tokens", context_watch.context({**event, "tokens": 200_000}, "opencode"))
+        for bad in ({**event, "tokens": True}, {**event, "tokens": "250000"}, {**event, "agent_id": ""},
+                    {"session_id": "ses_parent", "tokens": 250_000}):
+            self.assertIsNone(context_watch.context(bad, "opencode"))
+        with patch.dict(context_watch.os.environ, {"AGENT_PACK_SUBAGENT_HANDOFF_AT": "1000"}):
+            self.assertIn("STATUS: PARTIAL", context_watch.context({**event, "tokens": 1_000}, "opencode"))
+        with patch.dict(context_watch.os.environ, {"AGENT_PACK_CONTEXT_WATCH": "0"}):
+            self.assertIsNone(context_watch.context({**event, "tokens": 250_000}, "opencode"))
+        with patch.object(context_watch.sys, "argv", ["context_watch.py", "--hook", "--client", "opencode"]), \
+                patch.object(context_watch.sys, "stdin", io.StringIO(json.dumps({**event, "tokens": 250_000}))), \
+                patch("sys.stdout", new_callable=io.StringIO) as out:
+            self.assertEqual(context_watch.main(), 0)
+        self.assertIn("250,000 tokens", json.loads(out.getvalue())["hookSpecificOutput"]["additionalContext"])
+
     def test_codex_main_session_and_missing_usage_say_nothing(self):
         rollout = self.codex_rollout(390_000, name="rollout-main.jsonl")
         main = {"session_id": self.session, "transcript_path": rollout, "hook_event_name": "PostToolUse"}
