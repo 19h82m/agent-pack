@@ -287,7 +287,8 @@ class Runner:
                 # The answer came from a continued session (not from a new one after a lost session).
                 used[agent] = {**used[agent], 'resumed': 1}
             # The session and its totals are saved with the round's usage (rounds), so an interrupted round leaves
-            # both as they were and resume counts the round again from the same baseline.
+            # both as they were and resume counts the round again from the same baseline; only a session found lost
+            # (fresh) is dropped at once.
             return agent, answer, block, used, {'session': found, 'totals': baseline if found else None}
 
 

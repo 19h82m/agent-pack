@@ -781,9 +781,12 @@ class SessionTests(CrossCheckTestCase):
         self.assertNotIn('--session', again['argv'])
         self.assertIn('without a valid cross-check-status block', again['stdin'])
 
-    def test_a_failure_before_the_run_removes_the_folder_made_again(self):
+    def fail_around_the_made_again_folder(self, after_the_run):
+        """Make the continued OpenCode run's tree_state raise before the run (the folder still exists) or in the final
+        check after it (launch has removed it); return the folders made again and how often each was removed."""
         self.config.update(second='opencode', fallbacks=[], opencode={'model': 'opencode/free', 'effort': None})
-        made, real_home, real_state = [], ccr.Runner.home_of, ccl.tree_state
+        made, removed, failed = [], [], []
+        real_home, real_state, real_rmtree = ccr.Runner.home_of, ccl.tree_state, shutil.rmtree
 
         def home_of(runner, agent, session):
             found = real_home(runner, agent, session)
@@ -791,13 +794,28 @@ class SessionTests(CrossCheckTestCase):
             return found
 
         def tree_state(worktree):
-            if made and made[-1].exists():  # launch's first step for the continued session fails
+            if made and not failed and made[-1].exists() != after_the_run:
+                failed.append(True)
                 raise OSError('no worktree state')
             return real_state(worktree)
+
+        def rmtree(path, *args, **kwargs):
+            removed.extend([Path(path)] if Path(path) in made else [])
+            return real_rmtree(path, *args, **kwargs)
         with patch.object(ccr.Runner, 'home_of', home_of), patch.object(ccl, 'tree_state', tree_state), \
-                self.assertRaisesRegex(OSError, 'no worktree state'):
+                patch.object(shutil, 'rmtree', rmtree), self.assertRaisesRegex(OSError, 'no worktree state'):
             self.start(max_rounds=1)
+        return made, removed
+
+    def test_a_failure_before_the_run_removes_the_folder_made_again_once(self):
+        made, removed = self.fail_around_the_made_again_folder(after_the_run=False)
         self.assertTrue(made and not made[0].exists())
+        self.assertEqual(removed, made)
+
+    def test_a_failure_after_the_run_removes_the_folder_made_again_once(self):
+        made, removed = self.fail_around_the_made_again_folder(after_the_run=True)
+        self.assertTrue(made and not made[0].exists())
+        self.assertEqual(removed, made)
 
     def test_an_opencode_session_folder_that_exists_is_not_used(self):
         self.config.update(second='opencode', fallbacks=[], opencode={'model': 'opencode/free', 'effort': None})
