@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 import sync_agents as sa
 import sync_backups as sb
+from test_preview_sync import LEGACY_HOOK
 
 
 class BackupTests(unittest.TestCase):
@@ -95,7 +96,7 @@ class BackupTests(unittest.TestCase):
         (directory / 'pointer').symlink_to('/not-followed')
         hook = self.root / '.codex/hooks.json'
         hook.parent.mkdir()
-        hook.write_text('CLAUDE_PROJECT_DIR')
+        hook.write_text(LEGACY_HOOK)
         sa.sync_pack(self.root, migrate=True)
         folder = self.latest()
         manifest = self.manifest(folder)
@@ -106,7 +107,7 @@ class BackupTests(unittest.TestCase):
         self.assertEqual(personal.read_bytes(), b'\x00\xff\r\n')
         self.assertEqual(personal.stat().st_mode & 0o777, 0o600)
         self.assertEqual(str((directory / 'pointer').readlink()), '/not-followed')
-        self.assertEqual(hook.read_text(), 'CLAUDE_PROJECT_DIR')
+        self.assertEqual(hook.read_text(), LEGACY_HOOK)
 
     def test_subsequent_edit_blocks_entire_rollback(self):
         sa.sync_pack(self.root)

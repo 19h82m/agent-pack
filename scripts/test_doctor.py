@@ -95,7 +95,7 @@ class DoctorTests(DoctorTestCase):
         self.assertTrue(detail.endswith('; run python3 scripts/sync_agents.py'), detail)
         sa.sync_pack(self.root)
         (self.root / '.codex').mkdir(exist_ok=True)
-        (self.root / '.codex/hooks.json').write_text('{"command": "${CLAUDE_PROJECT_DIR}/x"}')
+        (self.root / '.codex/hooks.json').write_text('{"command": "python3 \\"${CLAUDE_PROJECT_DIR}/scripts/notify.py\\" --hook"}')
         level, detail = self.levels('sync')[0]
         self.assertEqual(level, 'FAIL')
         self.assertIn('.codex/hooks.json', detail)

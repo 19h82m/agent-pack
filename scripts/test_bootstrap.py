@@ -83,8 +83,12 @@ class ExistingProjectTests(unittest.TestCase):
         self.assertEqual(plan['.claude/skills'], 'replaced')
         self.assertNotIn(('conflict', '.codex/hooks.json'), bootstrap.unmanaged_outputs(self.source, self.project))
         (self.project / '.codex').mkdir()
-        (self.project / '.codex/hooks.json').write_text('{"command": "${CLAUDE_PROJECT_DIR}/x"}')  # Codex's import
+        (self.project / '.codex/hooks.json').write_text('{"command": "python3 \\"${CLAUDE_PROJECT_DIR}/scripts/notify.py\\" --hook"}')  # Codex's import
+        self.assertIn(('legacy-hook', '.codex/hooks.json'), bootstrap.unmanaged_outputs(self.source, self.project))
         self.assertNotIn(('conflict', '.codex/hooks.json'), bootstrap.unmanaged_outputs(self.source, self.project))
+        # the project's own hook that only mentions the variable is no legacy hook
+        (self.project / '.codex/hooks.json').write_text('{"command": "echo ${CLAUDE_PROJECT_DIR}/tools/lint.py"}')
+        self.assertIn(('conflict', '.codex/hooks.json'), bootstrap.unmanaged_outputs(self.source, self.project))
         (self.project / '.codex/hooks.json').write_text('{"hooks": {}}')  # the project's own hooks
         self.assertIn(('conflict', '.codex/hooks.json'), bootstrap.unmanaged_outputs(self.source, self.project))
         self.assertNotIn('README.md', plan)

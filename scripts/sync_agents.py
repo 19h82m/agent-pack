@@ -63,6 +63,28 @@ CODEX_HOOKS = {"hooks": {"PostToolUse": [{"hooks": [{
     "type": "command", "timeout": 10,
     "command": 'r="$(git rev-parse --show-toplevel 2>/dev/null)" && [ -f "$r/scripts/context_watch.py" ] '
                '&& exec python3 "$r/scripts/context_watch.py" --hook --client codex; echo "{}"'}]}]}}
+# A legacy .codex/hooks.json (older packs, or Codex importing Claude settings) runs a pack script through Claude's
+# project variable; a project's own hook that merely mentions the variable is not one.
+PACK_CLAUDE_HOOK = re.compile(r'CLAUDE_PROJECT_DIR\}?"?/scripts/(?:sync_agents|context_watch|bootstrap_claude_memory'
+                              r'|note_context|agent_model_guard|notify)\.py\b')
+
+
+def commands(value):
+    """Every command string in a hook configuration."""
+    if isinstance(value, dict):
+        return [c for k, v in value.items() for c in ([v] if k == 'command' and isinstance(v, str) else commands(v))]
+    return [c for item in value for c in commands(item)] if isinstance(value, list) else []
+
+
+def legacy_codex_hook(text):
+    """True when a .codex/hooks.json text runs one of the pack's Claude hook scripts via CLAUDE_PROJECT_DIR."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return False
+    return any(PACK_CLAUDE_HOOK.search(command) for command in commands(data))
+
+
 # Antigravity workspace hooks: the subagent context watch before every model call. agy runs a hook command with sh -c
 # in the folder that holds hooks.json (.agents/), so the script is one level up; elsewhere the command prints {}
 # (agy 1.5.30, live test 2026-12-14).
@@ -609,7 +631,7 @@ def _sync_pack(root, *, check, migrate, preview=False, backups=None):
         if rel not in CONFIGS and not MANAGED.fullmatch(rel):
             raise ValueError(f"Invalid managed output path: {rel}")
     legacy_hook = root / ".codex/hooks.json"
-    legacy = legacy_hook.is_file() and "CLAUDE_PROJECT_DIR" in legacy_hook.read_text()
+    legacy = legacy_hook.is_file() and legacy_codex_hook(legacy_hook.read_text())
     for rel, text in files.items():  # a legacy Claude hook in .codex/hooks.json is reported below, not here
         path = root / rel
         if path.is_symlink() and not path.exists():  # sync never writes a symlink here: a dangling one is the project's

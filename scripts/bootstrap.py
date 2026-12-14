@@ -20,7 +20,9 @@ from sync_agents import (
     ROOT,
     RULES,
     STATE,
+    commands,
     desired,
+    legacy_codex_hook,
     lock_state,
     refuse_legacy_layout,
     sync_pack,
@@ -179,7 +181,8 @@ def shadowed(source, target):
 
 def unmanaged_outputs(source, target):
     """Conflicts: existing files at the paths of generated MCP and agent files that the project's state does not list;
-    their content must be migrated into config/agent-pack.json first."""
+    their content must be migrated into config/agent-pack.json first. A legacy .codex/hooks.json is listed as
+    legacy-hook instead."""
     state = node(target, STATE)
     known = set(json.loads(state[1])) if state and state[0] == 'file' else set()
     config = target / 'config/agent-pack.json'
@@ -192,10 +195,17 @@ def unmanaged_outputs(source, target):
     except (ValueError, OSError):
         wanted = {}
     # A legacy Claude hook in .codex/hooks.json (Codex's import from Claude) is no conflict: sync --migrate archives it
-    # and writes the pack's Codex hook in its place.
-    return [('conflict', rel) for rel in outputs if rel not in known and (found := node(target, rel)) is not None
-            and not (rel in wanted and found[0] == 'file' and found[1] == wanted[rel].encode())
-            and not (rel == '.codex/hooks.json' and found[0] == 'file' and b'CLAUDE_PROJECT_DIR' in found[1])]
+    # and writes the pack's Codex hook in its place, which the preview lists.
+    plan = []
+    for rel in outputs:
+        found = node(target, rel)
+        if found is None or (rel in wanted and found[0] == 'file' and found[1] == wanted[rel].encode()):
+            continue
+        if rel == '.codex/hooks.json' and found[0] == 'file' and legacy_codex_hook(found[1].decode(errors='replace')):
+            plan.append(('legacy-hook', rel))
+        elif rel not in known:
+            plan.append(('conflict', rel))
+    return plan
 
 
 def inventory(source, target):
@@ -222,13 +232,6 @@ def inventory(source, target):
         if (path.exists() or path.is_symlink()) and node(target, rel) != ('link', link):
             plan.append(('replaced', rel))
     return plan
-
-
-def commands(value):
-    """Every command string in a hook configuration."""
-    if isinstance(value, dict):
-        return [c for k, v in value.items() for c in ([v] if k == 'command' and isinstance(v, str) else commands(v))]
-    return [c for item in value for c in commands(item)] if isinstance(value, list) else []
 
 
 def cross_check_reports(root):
@@ -345,6 +348,7 @@ def print_inventory(plan):
               'delete': 'DELETE (removed from the pack)', 'kept': 'KEPT (changed only in the project)',
               'review': 'REVIEW (pack changed a project-owned file; merge by hand)',
               'shadowed': 'SKIPPED (the project has a rule with this name in another folder)',
+              'legacy-hook': "LEGACY HOOK (archived in a sync backup; the pack's Codex hook replaces it)",
               'conflict': 'CONFLICT (resolve before migrating)'}
     for status, label in labels.items():
         paths = [rel for s, rel in plan if s == status]
