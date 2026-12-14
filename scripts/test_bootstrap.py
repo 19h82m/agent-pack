@@ -641,6 +641,76 @@ class ExistingProjectTests(unittest.TestCase):
             self.run_upgrade()
         self.assertEqual(snapshot(self.project), before)
 
+    def test_a_symlinked_legacy_hook_is_replaced_as_sync_migrate_does(self):
+        rel = '.codex/hooks.json'
+        (self.project / '.codex').mkdir()
+        # A link to the project's own hook is a conflict.
+        (self.project / '.codex/own.json').write_text('{"hooks": {}}')
+        (self.project / rel).symlink_to('own.json')
+        self.assertIn(('conflict', rel), bootstrap.unmanaged_outputs(self.source, self.project))
+        (self.project / rel).unlink()
+        (self.project / '.codex/imported.json').write_text(
+            '{"command": "python3 \\"${CLAUDE_PROJECT_DIR}/scripts/notify.py\\" --hook"}')
+        (self.project / rel).symlink_to('imported.json')
+        plan = bootstrap.unmanaged_outputs(self.source, self.project)
+        self.assertIn(('legacy-hook', rel), plan)
+        self.assertNotIn(('conflict', rel), plan)
+        self.assertEqual(self.run_bootstrap()[0], 0)
+        self.assertFalse((self.project / rel).is_symlink())
+        self.assertEqual((self.project / rel).read_text(), sa.desired(self.project)[rel])
+
+    def test_an_edited_adapter_of_a_removed_agent_is_a_conflict_in_preview(self):
+        self.run_bootstrap()
+        rel, config = '.claude/agents/ap-explorer.md', 'config/agent-pack.json'
+        agents = json.loads((self.project / config).read_text())
+        del agents['agents']['ap-explorer']
+        (self.project / config).write_text(json.dumps(agents, indent=2) + '\n')
+        generated = (self.project / rel).read_text()
+        (self.project / rel).write_text(generated + 'Edited.\n')
+        before = snapshot(self.project)
+        code, out = self.run_upgrade(preview=True)
+        self.assertEqual(code, 1)
+        self.assertIn(rel, out)
+        with self.assertRaisesRegex(ValueError, r'Resolve conflicts first.*ap-explorer\.md'):
+            self.run_upgrade()
+        self.assertEqual(snapshot(self.project), before)
+        # Unedited, sync deletes it.
+        (self.project / rel).write_text(generated)
+        self.assertEqual(self.run_upgrade(preview=True)[0], 0)
+        self.run_upgrade()
+        self.assertFalse((self.project / rel).exists())
+
+    def test_an_unlisted_agent_file_is_compared_with_the_prompt_the_upgrade_leaves(self):
+        self.run_bootstrap()
+        rel, prompt = '.claude/agents/ap-reviewer.md', 'config/subagents/ap-reviewer.md'
+        old = (self.project / prompt).read_text().strip()
+        generated = (self.project / rel).read_text()
+        state = self.project / sa.STATE
+        unlisted = {path: value for path, value in json.loads(state.read_text()).items() if path != rel}
+
+        def unlist(text):
+            state.write_text(sa.json_text(unlisted))
+            (self.project / rel).write_text(generated.replace(old, text))
+        # The upgrade replaces the shipped prompt; a file that already matches the new output is no conflict.
+        (self.source / prompt).write_text('New reviewer prompt.\n')
+        unlist('New reviewer prompt.')
+        self.assertNotIn(('conflict', rel), bootstrap.upgrade_plan(self.source, self.project)[0])
+        unlist(old)
+        self.assertIn(('conflict', rel), bootstrap.upgrade_plan(self.source, self.project)[0])
+        unlist('New reviewer prompt.')
+        self.run_upgrade()
+        self.assertEqual(sa.sync_pack(self.project, check=True), [])
+        # An edited prompt the pack did not change is KEPT, so the project's prompt decides.
+        (self.project / prompt).write_text('Own reviewer prompt.\n')
+        old = 'New reviewer prompt.'
+        generated = (self.project / rel).read_text()
+        unlist('Own reviewer prompt.')
+        plan = bootstrap.upgrade_plan(self.source, self.project)[0]
+        self.assertIn(('kept', prompt), plan)
+        self.assertNotIn(('conflict', rel), plan)
+        unlist('New reviewer prompt.')
+        self.assertIn(('conflict', rel), bootstrap.upgrade_plan(self.source, self.project)[0])
+
     def entry_points(self):
         """Every way into bootstrap that reads the project, each run with the test pack as ROOT where it has a target."""
         def cli_upgrade():

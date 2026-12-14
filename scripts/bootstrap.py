@@ -22,6 +22,7 @@ from sync_agents import (
     STATE,
     commands,
     desired,
+    digest,
     legacy_codex_hook,
     lock_state,
     refuse_legacy_layout,
@@ -179,31 +180,44 @@ def shadowed(source, target):
     return result
 
 
-def unmanaged_outputs(source, target):
+def unmanaged_outputs(source, target, kept=()):
     """Conflicts: existing files at the paths of generated MCP and agent files that the project's state does not list;
-    their content must be migrated into config/agent-pack.json first. A legacy .codex/hooks.json is listed as
-    legacy-hook instead."""
+    their content must be migrated into config/agent-pack.json first, and listed outputs that sync would delete but
+    the project edited. A legacy .codex/hooks.json, also through a symlink as sync reads it, is listed as legacy-hook
+    instead. kept names shipped prompt files that an upgrade leaves as they are."""
     state = node(target, STATE)
-    known = set(json.loads(state[1])) if state and state[0] == 'file' else set()
+    known = json.loads(state[1]) if state and state[0] == 'file' else {}
     config = target / 'config/agent-pack.json'
     agents = json.loads((config if config.exists() else source / 'config/agent-pack.json').read_text()).get('agents', {})
     outputs = [*CONFIGS] + [f'{d}/{name}.{ext}' for name in agents for d, ext in (
         ('.claude/agents', 'md'), ('.opencode/agents', 'md'), ('.codex/agents', 'toml'), ('.agents/agents', 'md'))]
     # Sync takes over an unlisted file whose content it would write anyway.
     try:
-        wanted = desired(target, pack=source)
+        wanted = desired(target, pack=source, kept=kept)
     except (ValueError, OSError):
-        wanted = {}
+        wanted = None  # sync reports the configuration error itself
     # A legacy Claude hook in .codex/hooks.json (Codex's import from Claude) is no conflict: sync --migrate archives it
     # and writes the pack's Codex hook in its place, which the preview lists.
     plan = []
     for rel in outputs:
         found = node(target, rel)
-        if found is None or (rel in wanted and found[0] == 'file' and found[1] == wanted[rel].encode()):
+        if found is None or (rel in (wanted or {}) and found[0] == 'file' and found[1] == wanted[rel].encode()):
             continue
-        if rel == '.codex/hooks.json' and found[0] == 'file' and legacy_codex_hook(found[1].decode(errors='replace')):
+        path = target / rel
+        if rel == '.codex/hooks.json' and path.is_file() and legacy_codex_hook(path.read_bytes().decode(errors='replace')):
             plan.append(('legacy-hook', rel))
         elif rel not in known:
+            plan.append(('conflict', rel))
+    # Sync deletes listed outputs it no longer generates (an agent removed from config/agent-pack.json), and stops
+    # when one was edited.
+    for rel, value in known.items() if wanted is not None else ():
+        if rel in wanted or node(target, rel) is None or not (target / rel).exists():
+            continue
+        try:
+            edited = digest((target / rel).read_text()) != value
+        except (OSError, UnicodeDecodeError):
+            edited = True
+        if edited:
             plan.append(('conflict', rel))
     return plan
 
@@ -492,7 +506,7 @@ def upgrade_plan(source, target):
         if (rel not in lock.get('project_owned', {}) and (source / rel).exists() and node(target, rel) is None
                 and not (rel in DERIVED_OWNED and node(target, DERIVED_OWNED[rel]) is not None)):
             plan.append(('add', rel))
-    plan += unmanaged_outputs(source, target)
+    plan += unmanaged_outputs(source, target, kept={rel for status, rel in plan if status == 'kept'})
     return plan, base
 
 
