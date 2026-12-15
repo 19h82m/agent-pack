@@ -74,7 +74,7 @@ class Counted(unittest.TestCase):
         self.addCleanup(__import__("shutil").rmtree, self.base)
         self.main = self.base / "proj"
         self.wt = self.base / "elsewhere/proj-wt"
-        for d in (self.main, self.wt, self.base / "proj-other"):
+        for d in (self.main, self.wt, self.base / "proj-other/.git", self.base / "proj-cross-check/run-2"):
             d.mkdir(parents=True)
         self.paths = [self.main, self.wt]
 
@@ -85,7 +85,8 @@ class Counted(unittest.TestCase):
 
     def test_removed_sibling_worktree_counts_unless_another_repository_claims_it(self):
         self.assertTrue(counted(str(self.base / "proj-q-line"), self.paths))
-        self.assertTrue(counted(str(self.base / "proj-cross-check/run-1"), self.paths))
+        self.assertTrue(counted(str(self.base / "proj-cross-check/run-1"), self.paths))  # parent holds other runs
+        self.assertTrue(counted(str(self.base / "proj-gone/x"), self.paths))
         self.assertFalse(counted(str(self.base / "proj-other"), self.paths))  # exists: another repository
         self.assertFalse(counted(str(self.base / "proj-other-cross-check/run"), self.paths))
         self.assertFalse(counted(str(self.base / "proj-other/removed-dir"), self.paths))
@@ -138,14 +139,16 @@ class Clients(unittest.TestCase):
         self.assertEqual(got[(date(2026, 12, 11), "gpt-x")], [1, 50, 100, 0, 7])
         self.assertEqual(len(got), 2)
 
-    def test_codex_thread_in_both_history_trees_counts_once(self):
-        ev = [self.token("2026-12-10T10:00:00Z", 100, 100, 40, 5)]
-        self.rollout("a", "cx-1", str(self.proj), ev)
+    def test_codex_thread_in_both_history_trees_counts_once_from_the_longer_copy(self):
+        ev = [self.token("2026-12-10T10:00:00Z", 100, 100, 40, 5), self.token("2026-12-10T11:00:00Z", 200, 100, 40, 5)]
+        self.rollout("a", "cx-1", str(self.proj), ev[:1])
+        stale = (self.home / "codex/sessions/2026/12/10/rollout-a.jsonl").read_text()
         archived = self.home / "codex/archived_sessions/rollout-a.jsonl"
         archived.parent.mkdir(parents=True)
-        archived.write_text((self.home / "codex/sessions/2026/12/10/rollout-a.jsonl").read_text())
+        archived.write_text(stale)  # sorts first, shorter
+        self.rollout("a", "cx-1", str(self.proj), ev)
         got = usage_ledger.codex_usage(self.keep, self.since, [self.proj])
-        self.assertEqual(got[(date(2026, 12, 10), "gpt-x")][0], 1)
+        self.assertEqual(got[(date(2026, 12, 10), "gpt-x")][0], 2)
 
     def test_opencode_unreadable_database_stops_update_and_old_schema_is_skipped(self):
         db = self.home / "data/opencode/opencode.db"
@@ -202,12 +205,23 @@ class Update(unittest.TestCase):
         (self.out / "segments.csv").write_text(f"end_date,start_ctx,peak_ctx,requests\n{left},1,2,5\n")
         with mock.patch("sys.stderr"), mock.patch("sys.stdout"):
             usage_ledger.update()
-        self.assertEqual(len((self.out / "clients.csv").read_text().splitlines()), 2)  # header and the marked row
+        clients = usage_ledger.read(self.out / "clients.csv")
+        self.assertEqual([(r["date"], r["client"]) for r in clients],  # the marked row, then a none row per new day
+                         [(str(last), "codex"), (str(left), "none"), (str(today - timedelta(days=1)), "none")])
         self.assertEqual(len((self.out / "segments.csv").read_text().splitlines()), 1)
+        self.assertEqual(list(self.out.glob(".*.tmp")), [])
         days = [r["date"] for r in usage_ledger.read(self.out / "daily.csv")]
         self.assertEqual(days, [str(last + timedelta(days=i)) for i in range(3)])  # days without use included
         self.assertEqual(usage_ledger.last_day(), today - timedelta(days=1))
         self.assertTrue((self.out / "README.md").exists())
+
+    def test_a_failing_reader_leaves_the_ledger_unchanged(self):
+        (self.out / "segments.csv").write_text("end_date,start_ctx,peak_ctx,requests\n2000-01-01,1,2,5\n")
+        before = {f.name: f.read_text() for f in self.out.iterdir()}
+        with mock.patch.object(usage_ledger, "opencode_usage", side_effect=SystemExit("cannot read")), \
+                self.assertRaises(SystemExit):
+            usage_ledger.update()
+        self.assertEqual({f.name: f.read_text() for f in self.out.iterdir()}, before)
 
     def test_report_of_a_period_without_main_requests(self):
         header = ",".join(usage_ledger.DAY_FIELDS)
@@ -216,12 +230,13 @@ class Update(unittest.TestCase):
         (self.out / "segments.csv").write_text("end_date,start_ctx,peak_ctx,requests\n")
         (self.out / "subagents.csv").write_text("date,kind,usd,runs\n")
         (self.out / "clients.csv").write_text("date,client,model,requests,input,cached,write,output\n"
-                                              "2026-12-11,codex,m,4,10,30,0,2\n")
+                                              "2026-12-10,none,-,0,0,0,0,0\n2026-12-11,codex,m,4,10,30,0,2\n"
+                                              "2026-12-12,codex,m,99,1,1,0,1\n")  # after the marker: unfinished
         out = io.StringIO()
         with mock.patch("sys.stdout", out):
             usage_ledger.report(["A:2026-12-10:2026-12-17"])
         self.assertIn("A (2 days", out.getvalue())
-        self.assertIn("codex m 4 req/day", out.getvalue())  # one covered day of clients.csv, not seven
+        self.assertIn("codex m 2 req/day", out.getvalue())  # two covered days, not seven; 2026-12-12 not marked
 
 
 class LocalZone(unittest.TestCase):
