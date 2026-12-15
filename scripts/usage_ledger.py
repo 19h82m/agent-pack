@@ -16,9 +16,11 @@ them again. Days are local days of this machine's time zone.
 Counted: sessions started in the project's checkout or one of its Git worktrees
 (cross-check runs included), and in a removed worktree next to the checkout
 (<checkout>-*), unless a longer-named sibling directory, another repository,
-claims it. Claude Code in dollars (daily.csv, segments.csv, subagents.csv); Codex
-and OpenCode in tokens (clients.csv), since their plans have no list price here.
-Antigravity is not counted: it keeps no readable token counts.
+claims it, and cross-check sessions whose id the run's status.json recorded. Claude
+Code in dollars (daily.csv, segments.csv, subagents.csv); Codex and OpenCode in
+tokens (clients.csv), since their plans have no list price here. Not counted:
+Antigravity (no readable token counts) and Codex runs with --ephemeral (no rollout).
+The first run takes the last 30 days.
 
 Dollars are list-price equivalents (per 1M: Opus 4/20/0.20, Sonnet 2/10/0.10,
 Haiku 1/5/0.10 input/output/cache read; cache write 5 min 1.25x, 1 h 2x input).
@@ -29,6 +31,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import csv
+import fcntl
 import json
 import os
 import re
@@ -75,6 +78,9 @@ def local_zone() -> tzinfo:
     if not name:
         with contextlib.suppress(OSError, IndexError):
             name = os.readlink("/etc/localtime").split("zoneinfo/", 1)[1]
+    if not name:  # /etc/localtime copied, not linked (Debian keeps the name here)
+        with contextlib.suppress(OSError):
+            name = Path("/etc/timezone").read_text(encoding="utf-8").strip()
     if name:
         with contextlib.suppress(ZoneInfoNotFoundError, ValueError):
             return ZoneInfo(name)
@@ -102,8 +108,8 @@ def counted(cwd: object, paths: list[Path]) -> bool:
     if path.exists() or main.parent not in path.parents:
         return False
     top = path.relative_to(main.parent).parts[0]
-    if not top.startswith(main.name + "-"):
-        return False
+    if not top.startswith(main.name + "-") or (main.parent / top).exists():
+        return False  # another project's name, or a folder removed inside an existing sibling (another repository)
     with contextlib.suppress(OSError):
         if any(
             len(d.name) > len(main.name) and top.startswith(d.name + "-") and d.is_dir() and d not in paths
@@ -218,14 +224,34 @@ def segments(rs: list[dict]) -> list[list[dict]]:
 
 
 def last_day() -> date | None:
-    """The newest day of daily.csv or clients.csv: a day with only Codex or OpenCode use is done too."""
-    days = []
-    for name, key in (("daily.csv", "date"), ("clients.csv", "date")):
-        f = OUT / name
-        if f.exists():
-            with open(f, encoding="utf-8") as fh:
-                days += [date.fromisoformat(r[key]) for r in csv.DictReader(fh)]
-    return max(days, default=None)
+    """The newest day of daily.csv, the one file that marks days as done: update writes it last, with a row for
+    every day of its window, so a day with only Codex or OpenCode use is marked too."""
+    f = OUT / "daily.csv"
+    if not f.exists():
+        return None
+    with open(f, encoding="utf-8") as fh:
+        return max((date.fromisoformat(r["date"]) for r in csv.DictReader(fh)), default=None)
+
+
+def drop_unmarked(name: str, key: str, last: date | None) -> None:
+    """Remove rows after the last marked day: an interrupted update wrote them, and this run writes them again.
+    Marked rows are never touched."""
+    f = OUT / name
+    if not f.exists():
+        return
+    with open(f, encoding="utf-8") as fh:
+        reader = csv.DictReader(fh)
+        fields, rows = reader.fieldnames or [], list(reader)
+    kept = [r for r in rows if last and date.fromisoformat(r[key]) <= last]
+    if len(kept) == len(rows):
+        return
+    tmp = f.with_suffix(".tmp")
+    with open(tmp, "w", newline="", encoding="utf-8") as fh:
+        w = csv.DictWriter(fh, fieldnames=fields, lineterminator="\n")
+        w.writeheader()
+        w.writerows(kept)
+    os.replace(tmp, f)
+    print(f"usage_ledger: {name}: removed {len(rows) - len(kept)} rows of an interrupted update", file=sys.stderr)
 
 
 def day_of(stamp: object) -> date | None:
@@ -243,6 +269,7 @@ def codex_usage(keep, since: datetime, paths: list[Path]) -> dict[tuple, list[in
     home = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
     out: dict[tuple, list[int]] = defaultdict(lambda: [0] * 5)
     ids = cross_check_sessions(paths, "codex")
+    done: set[str] = set()  # a thread whose rollout is in both sessions/ and archived_sessions/ counts once
     files = [f for d in ("sessions", "archived_sessions") for f in (home / d).rglob("rollout-*.jsonl")]
     for f in sorted(files):
         with contextlib.suppress(OSError):
@@ -261,7 +288,11 @@ def codex_usage(keep, since: datetime, paths: list[Path]) -> dict[tuple, list[in
                 except (ValueError, AttributeError):
                     continue
                 if t == "session_meta":
-                    matched = bool({pl.get("id"), pl.get("parent_thread_id")} & ids) or counted(pl.get("cwd"), paths)
+                    sid = pl.get("id")
+                    matched = sid not in done and (
+                        bool({sid, pl.get("parent_thread_id")} & ids) or counted(pl.get("cwd"), paths))
+                    if matched and isinstance(sid, str):
+                        done.add(sid)
                 if not matched:
                     if t != "session_meta":
                         break
@@ -316,14 +347,17 @@ def opencode_usage(keep, since: datetime, paths: list[Path]) -> dict[tuple, list
         return out
     try:
         with contextlib.closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
+            if not con.execute("select 1 from sqlite_master where type = 'table' and name = 'session_v2'").fetchone():
+                print(f"usage_ledger: OpenCode not counted: {db} is not an OpenCode 2 database", file=sys.stderr)
+                return out
             rows = con.execute(
                 "select s.id, s.parent_id, s.directory, m.data, m.time_created from session_v2 s join session_message m"
                 " on m.session_id = s.id where m.type = 'assistant' and m.time_created >= ?",
                 (int(since.timestamp() * 1000),),
             ).fetchall()
     except sqlite3.Error as error:
-        print(f"usage_ledger: OpenCode not counted, {db}: {error}", file=sys.stderr)
-        return out
+        # Skipping would lose these days for good once daily.csv marks them: stop before anything is written.
+        raise SystemExit(f"usage_ledger: cannot read {db}: {error}; nothing written, run update again") from error
     ids = cross_check_sessions(paths, "opencode")
     for sid, parent, directory, data, created in rows:
         if not (sid in ids or parent in ids or counted(directory, paths)):
@@ -370,11 +404,13 @@ python3 scripts/usage_ledger.py detail 2026-12-11 [2026-12-12]   # FROM..TO, TO 
 Run `update` at least every three weeks, or the oldest days are gone. Never edit or rewrite past rows; a change in the
 method starts new columns or a new file and says so in the next report.
 
-Counted: sessions started in this checkout or one of its Git worktrees (cross-check runs included), and in a removed
-worktree next to the checkout. Dollars are list-price equivalents (per 1M tokens: Opus 4 / 20 / 0.20, Sonnet 2 / 10 /
+Counted: sessions started in this checkout or one of its Git worktrees (cross-check runs included), in a removed
+worktree next to the checkout, and cross-check sessions whose id the run's `status.json` recorded. Days without use get
+a zero row in `daily.csv`, which marks the days as done; `report` divides by the calendar days the ledger covers. Dollars are list-price equivalents (per 1M tokens: Opus 4 / 20 / 0.20, Sonnet 2 / 10 /
 0.10, Haiku 1 / 5 / 0.10 for input / output / cache read; cache write 5 min 1.25x, 1 h 2x input); a subscription does
-not bill in dollars, they show proportions. Codex and OpenCode are counted in tokens only. Antigravity is not counted:
-it keeps no readable token counts.
+not bill in dollars, they show proportions. Codex and OpenCode are counted in tokens only. Not counted: Antigravity
+(it keeps no readable token counts) and Codex runs started with `--ephemeral` (every `cross_check.py review`, and
+cross-check runs without `reuse_sessions`), which leave no rollout.
 """
 
 
@@ -390,9 +426,23 @@ def append(name: str, fields: list[str], rows: list[dict]) -> None:
 
 def update() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
+    lock = os.open(OUT, os.O_RDONLY)
+    try:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise SystemExit(f"usage_ledger: another update is running on {OUT}") from None
+        write_update()
+    finally:
+        os.close(lock)
+
+
+def write_update() -> None:
     if not (OUT / "README.md").exists():
         (OUT / "README.md").write_text(README, encoding="utf-8")
     last = last_day()
+    for name, key in (("segments.csv", "end_date"), ("subagents.csv", "date"), ("clients.csv", "date")):
+        drop_unmarked(name, key, last)
     end = datetime.now(TZ).date()  # today is incomplete: never written
     if last is None:
         first = end - timedelta(days=KEEP_DAYS)
@@ -463,10 +513,13 @@ def update() -> None:
             sub_rows[(x["day"], kind)][0] += x["usd"]
         if keep(every[0]["day"]):  # a run counts once, on its first day
             sub_rows[(every[0]["day"], kind)][1] += 1
-    day_rows = [
-        {"date": k, **{f: round(v[f], 4) for f in DAY_FIELDS[1:]}}
-        for k, v in sorted(days.items())
+    client_rows = [
+        dict(date=d, client=client, model=model, **dict(zip(CLIENT_FIELDS[3:], v, strict=True)))
+        for client, reader in (("codex", codex_usage), ("opencode", opencode_usage))
+        for (d, model), v in sorted(reader(keep, since, paths).items())
     ]
+    window = [first + timedelta(days=i) for i in range((end - first).days)]
+    day_rows = [{"date": k, **{f: round(days[k][f], 4) for f in DAY_FIELDS[1:]}} for k in window]
     append(
         "segments.csv",
         ["end_date", "start_ctx", "peak_ctx", "requests"],
@@ -480,11 +533,6 @@ def update() -> None:
             for (d, k), v in sorted(sub_rows.items())
         ],
     )
-    client_rows = [
-        dict(date=d, client=client, model=model, **dict(zip(CLIENT_FIELDS[3:], v, strict=True)))
-        for client, reader in (("codex", codex_usage), ("opencode", opencode_usage))
-        for (d, model), v in sorted(reader(keep, since, paths).items())
-    ]
     append("clients.csv", CLIENT_FIELDS, sorted(client_rows, key=lambda r: (r["date"], r["client"], r["model"])))
     append("daily.csv", DAY_FIELDS, day_rows)  # last: it marks the days as done
     span = (
@@ -501,6 +549,18 @@ def read(f: Path) -> list[dict]:
         return list(csv.DictReader(fh))
 
 
+def share(a: float, b: float) -> float:
+    return a / b if b else 0.0
+
+
+def covered_days(a: str, b: str, first: str, last: str) -> int:
+    """Calendar days of the period FIRST..AFTER_LAST that the ledger covers (first..last, inclusive): days without
+    use count, so every per-day number divides by the same days."""
+    lo = max(date.fromisoformat(a), date.fromisoformat(first))
+    hi = min(date.fromisoformat(b), date.fromisoformat(last) + timedelta(days=1))
+    return max((hi - lo).days, 1)
+
+
 def report(periods: list[str]) -> None:
     daily = read(OUT / "daily.csv")
     segs = read(OUT / "segments.csv")
@@ -512,30 +572,31 @@ def report(periods: list[str]) -> None:
         if not ds:
             print(f"\n== {name}: no days in the ledger")
             continue
-        n = len(ds)
+        n = covered_days(a, b, min(r["date"] for r in daily), max(r["date"] for r in daily))
         S = lambda k, ds=ds: sum(float(r[k]) for r in ds)
         main, sub, req = S("main_usd"), S("sub_usd"), S("main_req")
+        total = main + sub
         print(f"\n== {name} ({n} days, {ds[0]['date']}..{ds[-1]['date']})")
         print(
             f"  tokens/day {S('tokens') / n / 1e6:.0f}M, output/day {S('out_tokens') / n / 1e6:.2f}M"
         )
         print(
-            f"  $/day {(main + sub) / n:.0f}: main {main / n:.0f}, subagents {sub / n:.0f} ({sub / (main + sub):.0%})"
+            f"  $/day {total / n:.0f}: main {main / n:.0f}, subagents {sub / n:.0f} ({share(sub, total):.0%})"
         )
         print(
-            f"  main: {req / n:.0f} req/day, {main / req * 100:.1f}c/req, avg ctx {S('ctx_sum') / req / 1e3:.0f}k; "
+            f"  main: {req / n:.0f} req/day, {share(main, req) * 100:.1f}c/req, avg ctx {share(S('ctx_sum'), req) / 1e3:.0f}k; "
             + ", ".join(
-                f">{x // 1000}k {S(f'req_over_{x // 1000}k') / req:.0%}"
+                f">{x // 1000}k {share(S(f'req_over_{x // 1000}k'), req):.0%}"
                 for x in CTX_LIMITS
             )
         )
         print(
-            f"  main $: read {S('main_read_usd') / main:.0%}, write {S('main_write_usd') / main:.0%}, "
-            f"output {S('main_out_usd') / main:.0%}; rewrite after >1 h pause {S('pause_rewrite_usd') / n:.1f}/day"
+            f"  main $: read {share(S('main_read_usd'), main):.0%}, write {share(S('main_write_usd'), main):.0%}, "
+            f"output {share(S('main_out_usd'), main):.0%}; rewrite after >1 h pause {S('pause_rewrite_usd') / n:.1f}/day"
         )
         print(
-            f"  models: opus {S('opus_usd') / (main + sub):.0%}, sonnet {S('sonnet_usd') / (main + sub):.0%}, "
-            f"haiku {S('haiku_usd') / (main + sub):.0%}"
+            f"  models: opus {share(S('opus_usd'), total):.0%}, sonnet {share(S('sonnet_usd'), total):.0%}, "
+            f"haiku {share(S('haiku_usd'), total):.0%}"
         )
         ss = sorted(int(r["peak_ctx"]) for r in segs if inr(r["end_date"]))
         if ss:
@@ -557,19 +618,22 @@ def report(periods: list[str]) -> None:
                 for k, v in top
             )
         )
-    report_clients(periods)
+    if daily:
+        report_clients(periods, max(r["date"] for r in daily))
 
 
-def report_clients(periods: list[str]) -> None:
-    """Codex and OpenCode tokens per day of each period, from clients.csv."""
+def report_clients(periods: list[str], last: str) -> None:
+    """Codex and OpenCode tokens per day of each period, from clients.csv, over the days it covers: from its first row
+    (a ledger begun before the pack counted these clients has no earlier rows) to the ledger's last day."""
     f = OUT / "clients.csv"
     rows = read(f) if f.exists() else []
     if not rows:
         return
-    print("\n== Codex and OpenCode (tokens; clients.csv starts " + min(r["date"] for r in rows) + ")")
+    start = min(r["date"] for r in rows)
+    print(f"\n== Codex and OpenCode (tokens; clients.csv starts {start}, per day from then on)")
     for spec in periods:
         name, a, b = spec.rsplit(":", 2)
-        n = (date.fromisoformat(b) - date.fromisoformat(a)).days or 1
+        n = covered_days(a, b, start, last)
         by: dict[tuple[str, str], list[int]] = defaultdict(lambda: [0] * 5)
         for r in rows:
             if a <= r["date"] < b:

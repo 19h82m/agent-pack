@@ -1,12 +1,13 @@
 """The usage ledger: session discovery, the Codex and OpenCode readers and the detail breakdown's helpers. Client
 homes are temporary folders; no real transcripts are read."""
 
+import io
 import json
 import os
 import sqlite3
 import tempfile
 import unittest
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from unittest import mock
 from zoneinfo import ZoneInfo
@@ -87,6 +88,7 @@ class Counted(unittest.TestCase):
         self.assertTrue(counted(str(self.base / "proj-cross-check/run-1"), self.paths))
         self.assertFalse(counted(str(self.base / "proj-other"), self.paths))  # exists: another repository
         self.assertFalse(counted(str(self.base / "proj-other-cross-check/run"), self.paths))
+        self.assertFalse(counted(str(self.base / "proj-other/removed-dir"), self.paths))
         self.assertFalse(counted(str(self.base / "project2"), self.paths))
         self.assertFalse(counted("/tmp/cross-check-abc/start", self.paths))
         self.assertFalse(counted(None, self.paths))
@@ -136,6 +138,26 @@ class Clients(unittest.TestCase):
         self.assertEqual(got[(date(2026, 12, 11), "gpt-x")], [1, 50, 100, 0, 7])
         self.assertEqual(len(got), 2)
 
+    def test_codex_thread_in_both_history_trees_counts_once(self):
+        ev = [self.token("2026-12-10T10:00:00Z", 100, 100, 40, 5)]
+        self.rollout("a", "cx-1", str(self.proj), ev)
+        archived = self.home / "codex/archived_sessions/rollout-a.jsonl"
+        archived.parent.mkdir(parents=True)
+        archived.write_text((self.home / "codex/sessions/2026/12/10/rollout-a.jsonl").read_text())
+        got = usage_ledger.codex_usage(self.keep, self.since, [self.proj])
+        self.assertEqual(got[(date(2026, 12, 10), "gpt-x")][0], 1)
+
+    def test_opencode_unreadable_database_stops_update_and_old_schema_is_skipped(self):
+        db = self.home / "data/opencode/opencode.db"
+        db.parent.mkdir(parents=True)
+        db.write_bytes(b"not a database" * 100)
+        with self.assertRaises(SystemExit):
+            usage_ledger.opencode_usage(self.keep, self.since, [self.proj])
+        db.unlink()
+        sqlite3.connect(db).execute("create table message (id text)").connection.close()
+        with mock.patch("sys.stderr"):
+            self.assertEqual(dict(usage_ledger.opencode_usage(self.keep, self.since, [self.proj])), {})
+
     def test_opencode_counts_project_and_cross_check_sessions_with_children(self):
         db = self.home / "data/opencode/opencode.db"
         db.parent.mkdir(parents=True)
@@ -157,13 +179,49 @@ class Clients(unittest.TestCase):
         self.assertEqual(dict(got), {(date(2026, 12, 10), "m1"): [3, 30, 150, 3, 15]})
 
 
-class LastDay(unittest.TestCase):
-    def test_newest_day_of_daily_or_clients(self):
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(usage_ledger, "OUT", Path(tmp)):
-            self.assertIsNone(usage_ledger.last_day())
-            Path(tmp, "daily.csv").write_text("date,main_usd\n2026-12-10,1\n")
-            Path(tmp, "clients.csv").write_text("date,client\n2026-12-12,codex\n")
-            self.assertEqual(usage_ledger.last_day(), date(2026, 12, 12))
+class Update(unittest.TestCase):
+    def setUp(self):
+        self.out = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, self.out)
+        self.patches = [mock.patch.object(usage_ledger, "OUT", self.out),
+                        mock.patch.object(usage_ledger, "project_paths", lambda: [self.out]),
+                        mock.patch.object(usage_ledger, "claude_transcripts", lambda paths: iter(())),
+                        mock.patch.object(usage_ledger, "codex_usage", lambda *a: {}),
+                        mock.patch.object(usage_ledger, "opencode_usage", lambda *a: {})]
+        for patcher in self.patches:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_rows_of_an_interrupted_update_are_dropped_and_every_day_is_marked(self):
+        today = datetime.now(usage_ledger.TZ).date()
+        last, left = today - timedelta(days=3), today - timedelta(days=2)
+        header = ",".join(usage_ledger.DAY_FIELDS)
+        (self.out / "daily.csv").write_text(f"{header}\n{last}" + ",0" * (len(usage_ledger.DAY_FIELDS) - 1) + "\n")
+        (self.out / "clients.csv").write_text(f"date,client,model,requests,input,cached,write,output\n"
+                                              f"{last},codex,m,1,1,1,0,1\n{left},codex,m,1,1,1,0,1\n")
+        (self.out / "segments.csv").write_text(f"end_date,start_ctx,peak_ctx,requests\n{left},1,2,5\n")
+        with mock.patch("sys.stderr"), mock.patch("sys.stdout"):
+            usage_ledger.update()
+        self.assertEqual(len((self.out / "clients.csv").read_text().splitlines()), 2)  # header and the marked row
+        self.assertEqual(len((self.out / "segments.csv").read_text().splitlines()), 1)
+        days = [r["date"] for r in usage_ledger.read(self.out / "daily.csv")]
+        self.assertEqual(days, [str(last + timedelta(days=i)) for i in range(3)])  # days without use included
+        self.assertEqual(usage_ledger.last_day(), today - timedelta(days=1))
+        self.assertTrue((self.out / "README.md").exists())
+
+    def test_report_of_a_period_without_main_requests(self):
+        header = ",".join(usage_ledger.DAY_FIELDS)
+        zero = ",0" * (len(usage_ledger.DAY_FIELDS) - 1)
+        (self.out / "daily.csv").write_text(f"{header}\n2026-12-10{zero}\n2026-12-11{zero}\n")
+        (self.out / "segments.csv").write_text("end_date,start_ctx,peak_ctx,requests\n")
+        (self.out / "subagents.csv").write_text("date,kind,usd,runs\n")
+        (self.out / "clients.csv").write_text("date,client,model,requests,input,cached,write,output\n"
+                                              "2026-12-11,codex,m,4,10,30,0,2\n")
+        out = io.StringIO()
+        with mock.patch("sys.stdout", out):
+            usage_ledger.report(["A:2026-12-10:2026-12-17"])
+        self.assertIn("A (2 days", out.getvalue())
+        self.assertIn("codex m 4 req/day", out.getvalue())  # one covered day of clients.csv, not seven
 
 
 class LocalZone(unittest.TestCase):

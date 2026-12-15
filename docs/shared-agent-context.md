@@ -599,9 +599,16 @@ by command, trigger, context size, subagent run and Bash call. Claude Code delet
 file. Claude Code goes into daily.csv, segments.csv and subagents.csv in list-price dollars, Codex (rollouts under
 CODEX_HOME) and OpenCode 2 (its database) into clients.csv in tokens; Antigravity keeps no readable token counts and is
 not counted. A session counts when it started in the checkout or a worktree from `git worktree list`, or in a removed
-worktree named <checkout>-* next to the checkout unless a longer-named existing sibling (another repository) claims it;
-OpenCode and Codex cross-check sessions, which start in a temporary folder, count through the session ids their run's
-status.json recorded. The first `update` writes reports/usage/README.md with the method and prices.
+worktree named <checkout>-* next to the checkout unless a longer-named existing sibling (another repository) claims it.
+Cross-check limits: OpenCode reviewers start in a temporary folder, so they count only through the session id their
+run's status.json records, which it does with `reuse_sessions` (a new session of a later round replaces the earlier
+id); Codex reviewers run in the review worktree and count by folder, but a run without `reuse_sessions`, and every
+`cross_check.py review`, passes `--ephemeral` and leaves no rollout to count. daily.csv marks the days as done: update
+writes it last, with a row for every day of its window (zero on a day without use), drops rows of the other files that
+an interrupted update left after its last day, and holds a lock on reports/usage/ so two updates cannot run at once; an
+unreadable OpenCode database stops it before anything is written. report divides by the calendar days the ledger
+covers; clients.csv starts with the pack's first update, so a ledger begun earlier has no Codex or OpenCode rows before
+that. The first `update` writes reports/usage/README.md with the method and prices.
 
 The optional wiki skill creates llm-wiki/ on first ingest (raw/ sources, wiki/ articles). Never ingest agent
 configuration, product docs or secrets. Ordinary wiki queries do not write files.
