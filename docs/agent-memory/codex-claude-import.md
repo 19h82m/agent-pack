@@ -2,13 +2,14 @@
 
 Status: approved
 Created: 2026-10-29
-Updated: 2026-12-14
+Updated: 2026-12-15
 Source: User report 2026-10-29 from the myapp migration session (Codex Desktop's import from Claude recreated .codex/hooks.json); the error text in scripts/sync_agents.py (commit d65b3bd); key read from the user's ~/.codex/config.toml, not from public Codex docs
 Paths: `.codex/**`
 Review after: 2027-01-31
 
 ## Validation
 
+- 2026-12-15: Checked branch feat/cheaper-fixups-and-batched-commands: it changes only the generated prompt of .codex/agents/ap-task-implementer.toml (from config/subagents/ap-task-implementer.md, a self-review step); no hook changes. The note still holds.
 - 2026-12-14: Checked 04543c3 and its review fixup (branch fix/codex-hook-outside-project): they change only the generated hook command (prints {} where the git root has no scripts/context_watch.py); it still has no CLAUDE_PROJECT_DIR, so the legacy check is unaffected. The note still holds.
 - 2026-12-13: Branch feat/codex-subagent-context: sync now generates its own .codex/hooks.json (the Codex subagent context watch, user decision 2026-12-12) whose command has no CLAUDE_PROJECT_DIR, so the legacy check still tells the two apart; a legacy file is now replaced by the pack's hook instead of deleted. The import problem and the setting are unchanged; the note still holds.
 - 2026-12-12: Checked dab7c30, a67d65d, d3009e9 and the two review fixups after it (branch feat/subagent-context-and-brief): they change only the generated prompt of .codex/agents/ap-task-implementer.toml (from config/subagents/ap-task-implementer.md); no .codex/hooks.json is added and the "Legacy Claude hook" error stays. The note still holds.

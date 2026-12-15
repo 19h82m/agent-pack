@@ -2,12 +2,13 @@
 
 Status: approved
 Created: 2026-12-06
-Updated: 2026-12-12
+Updated: 2026-12-15
 Source: User decision 2026-12-06 on items 7-9 of the external analyses triage (sessions/2026-12-06-external-analyses.md); docs/cross-check.md (first role, issue 5); user decision 2026-12-08 on the cross-check pair (any two agents, default Antigravity + Codex, the session checks every task; branch feat/cross-check-any-pair)
 Paths: `config/commands/ap-parallel.md`, `config/commands/ap-parallel/**`, `scripts/queue_state.py`, `scripts/cross_check*.py`, `plugins/fleet-board/hooks/register.tsx`
 
 ## Validation
 
+- 2026-12-15: Checked branch feat/cheaper-fixups-and-batched-commands: queue.md gives a fixup task `model: "sonnet"` at every tier when each finding names the place and the expected result (Opus for a finding that needs a design choice); only the model changes, the session still starts every worker and review, no runtime or worker; the decisions below still hold.
 - 2026-12-12: Checked dab7c30, a67d65d, d3009e9 and the two review fixups after it (branch feat/subagent-context-and-brief): ap-parallel.md and queue.md gain Decision and Boundaries brief lines and a STATUS: PARTIAL continuation (a fresh worker of the same kind on the same worktree, nothing committed until the task's one commit); the session still starts every worker and review, no runtime or worker added, no file split due. The decisions still hold.
 - 2026-12-11: Checked #174 (45c0cfa, 07a109f, d3b69ec) and branch fix/check-pr-run-base (#175, with its review fixups: the end page carries the --check-pr result, any exit 1 means do not merge) against this note (user asked for the re-check 2026-12-11): config/commands/ap-parallel/queue.md moves the queue's review before its push (`--review-needed --base` with the run's pr_base) and checks the open PR with `--check-pr` and the same `--base`; both stay command text run by the session, with no runtime or worker; the decisions still hold.
 - 2026-12-11: Checked after #157-#159 (0e6618a, a5155d5, 9cd8ad5, 51071e3, 3cdd4d6; user asked for the re-check 2026-12-11): the low tier now gets one review on the step `parallel.review-low` (`REVIEW_STEPS` in cross_check_common.py, per-step `clients` in cross_check_config.py, now 442 lines) in ap-parallel.md, ap-parallel/review.md and ap-parallel/queue.md; still no runtime or worker, the session starts every review and judgment stays in the command text; no file grew enough to be split. The decisions still hold.
