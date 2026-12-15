@@ -1,0 +1,249 @@
+"""The usage ledger: session discovery, the Codex and OpenCode readers and the detail breakdown's helpers. Client
+homes are temporary folders; no real transcripts are read."""
+
+import io
+import json
+import os
+import sqlite3
+import tempfile
+import unittest
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from unittest import mock
+from zoneinfo import ZoneInfo
+
+import usage_ledger
+from usage_ledger import STREAKS, bash_kind, close_streak, counted
+
+
+class BashKind(unittest.TestCase):
+    def test_groups_git_and_gh_by_subcommand(self):
+        self.assertEqual(bash_kind("git status --short"), "git status")
+        self.assertEqual(bash_kind("gh pr checks 12 --watch"), "gh pr checks")
+
+    def test_skips_cd_prefix_env_and_timeout(self):
+        self.assertEqual(bash_kind("cd /repo && FOO=1 git -C x log -1"), "git log")
+        self.assertEqual(
+            bash_kind("timeout 60 python3 -B scripts/preflight.py --check-pr 5"),
+            "python3 preflight.py",
+        )
+
+    def test_python_script_with_subcommand_and_module(self):
+        self.assertEqual(
+            bash_kind("python3 -B scripts/queue_state.py claim --run 1"),
+            "python3 queue_state.py claim",
+        )
+        self.assertEqual(bash_kind("python3 -m pytest -q"), "python3 -m pytest")
+
+    def test_first_line_only_and_empty(self):
+        self.assertEqual(bash_kind("rg -n foo\nsed -n 1p x"), "rg")
+        self.assertEqual(bash_kind(""), "?")
+        self.assertEqual(bash_kind("cd /repo"), "cd")
+
+    def test_leading_assignments_inline_scripts_and_sed(self):
+        self.assertEqual(
+            bash_kind("D=/tmp/x; python3 -B scripts/cross_check.py review --step a"),
+            "python3 cross_check.py review",
+        )
+        self.assertEqual(
+            bash_kind("cd /repo && python3 - <<'EOF'\nprint(1)\nEOF"),
+            "python3 - (inline script)",
+        )
+        self.assertEqual(bash_kind("sed -i 's/a/b/' f"), "sed -i")
+        self.assertEqual(bash_kind("sed -n 1,20p f"), "sed")
+        self.assertEqual(
+            bash_kind('P="python3 -B scripts/run_progress.py"; $P task --run 1'), "$P"
+        )
+
+
+class Streaks(unittest.TestCase):
+    def test_buckets_and_reset(self):
+        streaks = {k: [0, 0, 0.0] for _, k in STREAKS}
+        for n in (1, 3, 12, 25):
+            run = [n, n * 0.05]
+            close_streak(streaks, run)
+            self.assertEqual(run, [0, 0.0])
+        close_streak(streaks, [0, 0.0])
+        self.assertEqual([streaks[k][0] for _, k in STREAKS], [1, 1, 0, 1, 1])
+        self.assertEqual(streaks["20+"][1], 25)
+
+
+class Counted(unittest.TestCase):
+    def setUp(self):
+        self.base = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, self.base)
+        self.main = self.base / "proj"
+        self.wt = self.base / "elsewhere/proj-wt"
+        for d in (self.main, self.wt, self.base / "proj-other/.git", self.base / "proj-cross-check/run-2"):
+            d.mkdir(parents=True)
+        self.paths = [self.main, self.wt]
+
+    def test_checkout_worktrees_and_subfolders(self):
+        self.assertTrue(counted(str(self.main), self.paths))
+        self.assertTrue(counted(str(self.main / ".claude/worktrees/x"), self.paths))
+        self.assertTrue(counted(str(self.wt / "sub"), self.paths))
+
+    def test_removed_sibling_worktree_counts_unless_another_repository_claims_it(self):
+        self.assertTrue(counted(str(self.base / "proj-q-line"), self.paths))
+        self.assertTrue(counted(str(self.base / "proj-cross-check/run-1"), self.paths))  # parent holds other runs
+        self.assertTrue(counted(str(self.base / "proj-gone/x"), self.paths))
+        self.assertFalse(counted(str(self.base / "proj-other"), self.paths))  # exists: another repository
+        self.assertFalse(counted(str(self.base / "proj-other-cross-check/run"), self.paths))
+        self.assertFalse(counted(str(self.base / "proj-other/removed-dir"), self.paths))
+        self.assertFalse(counted(str(self.base / "project2"), self.paths))
+        self.assertFalse(counted("/tmp/cross-check-abc/start", self.paths))
+        self.assertFalse(counted(None, self.paths))
+
+
+class Clients(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, self.home)
+        self.proj = self.home / "proj"
+        (self.proj / "reports/cross-check/run1").mkdir(parents=True)
+        (self.proj / "reports/cross-check/run1/status.json").write_text(
+            json.dumps({"sessions": {"opencode": "ses_cc", "codex": "cx-cc"}}))
+        env = mock.patch.dict(os.environ, {"CODEX_HOME": str(self.home / "codex"),
+                                           "XDG_DATA_HOME": str(self.home / "data")})
+        env.start()
+        self.addCleanup(env.stop)
+        zone = mock.patch.object(usage_ledger, "TZ", ZoneInfo("UTC"))
+        zone.start()
+        self.addCleanup(zone.stop)
+        self.since = datetime(2026, 12, 1, tzinfo=ZoneInfo("UTC"))
+        self.keep = lambda d: date(2026, 12, 1) <= d < date(2026, 12, 15)
+
+    def rollout(self, name, sid, cwd, events):
+        f = self.home / "codex/sessions/2026/12/10" / f"rollout-{name}.jsonl"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        lines = [{"type": "session_meta", "payload": {"id": sid, "cwd": cwd}},
+                 {"type": "turn_context", "payload": {"model": "gpt-x"}}, *events]
+        f.write_text("".join(json.dumps(x) + "\n" for x in lines))
+
+    @staticmethod
+    def token(ts, total, inp, cached, out):
+        last = {"input_tokens": inp, "cached_input_tokens": cached, "output_tokens": out}
+        return {"timestamp": ts, "type": "event_msg", "payload": {"type": "token_count", "info": {
+            "total_token_usage": {"total_tokens": total}, "last_token_usage": last}}}
+
+    def test_codex_counts_each_request_once_and_splits_cached_input(self):
+        ev = [self.token("2026-12-10T10:00:00Z", 100, 100, 40, 5),
+              self.token("2026-12-10T10:00:01Z", 100, 100, 40, 5),  # repeated event, same total
+              self.token("2026-12-11T10:00:00Z", 250, 150, 100, 7),
+              self.token("2026-11-20T10:00:00Z", 300, 50, 0, 1)]  # outside the window
+        self.rollout("a", "cx-1", str(self.proj / "sub"), ev)
+        self.rollout("b", "cx-cc", "/tmp/cross-check-1/start", ev[:1])  # recorded by a cross-check run
+        self.rollout("c", "cx-2", "/elsewhere", ev)
+        got = usage_ledger.codex_usage(self.keep, self.since, [self.proj])
+        self.assertEqual(got[(date(2026, 12, 10), "gpt-x")], [2, 120, 80, 0, 10])
+        self.assertEqual(got[(date(2026, 12, 11), "gpt-x")], [1, 50, 100, 0, 7])
+        self.assertEqual(len(got), 2)
+
+    def test_codex_thread_in_both_history_trees_counts_once_from_the_longer_copy(self):
+        ev = [self.token("2026-12-10T10:00:00Z", 100, 100, 40, 5), self.token("2026-12-10T11:00:00Z", 200, 100, 40, 5)]
+        self.rollout("a", "cx-1", str(self.proj), ev[:1])
+        stale = (self.home / "codex/sessions/2026/12/10/rollout-a.jsonl").read_text()
+        archived = self.home / "codex/archived_sessions/rollout-a.jsonl"
+        archived.parent.mkdir(parents=True)
+        archived.write_text(stale)  # sorts first, shorter
+        self.rollout("a", "cx-1", str(self.proj), ev)
+        got = usage_ledger.codex_usage(self.keep, self.since, [self.proj])
+        self.assertEqual(got[(date(2026, 12, 10), "gpt-x")][0], 2)
+
+    def test_opencode_unreadable_database_stops_update_and_old_schema_is_skipped(self):
+        db = self.home / "data/opencode/opencode.db"
+        db.parent.mkdir(parents=True)
+        db.write_bytes(b"not a database" * 100)
+        with self.assertRaises(SystemExit):
+            usage_ledger.opencode_usage(self.keep, self.since, [self.proj])
+        db.unlink()
+        sqlite3.connect(db).execute("create table message (id text)").connection.close()
+        with mock.patch("sys.stderr"):
+            self.assertEqual(dict(usage_ledger.opencode_usage(self.keep, self.since, [self.proj])), {})
+
+    def test_opencode_counts_project_and_cross_check_sessions_with_children(self):
+        db = self.home / "data/opencode/opencode.db"
+        db.parent.mkdir(parents=True)
+        con = sqlite3.connect(db)
+        con.execute("create table session_v2 (id text, parent_id text, directory text)")
+        con.execute("create table session_message (session_id text, type text, data text, time_created int)")
+        con.executemany("insert into session_v2 values (?, ?, ?)", [
+            ("ses_p", None, str(self.proj)), ("ses_cc", None, "/tmp/cross-check-x/start"),
+            ("ses_child", "ses_cc", "/tmp/cross-check-x/start"), ("ses_other", None, "/elsewhere")])
+        msg = json.dumps({"model": {"id": "m1"}, "tokens": {"input": 10, "output": 3, "reasoning": 2,
+                                                            "cache": {"read": 50, "write": 1}}})
+        ms = int(datetime(2026, 12, 10, 12, tzinfo=ZoneInfo("UTC")).timestamp() * 1000)
+        con.executemany("insert into session_message values (?, ?, ?, ?)", [
+            (sid, "assistant", msg, ms) for sid in ("ses_p", "ses_cc", "ses_child", "ses_other")
+        ] + [("ses_p", "user", msg, ms)])
+        con.commit()
+        con.close()
+        got = usage_ledger.opencode_usage(self.keep, self.since, [self.proj])
+        self.assertEqual(dict(got), {(date(2026, 12, 10), "m1"): [3, 30, 150, 3, 15]})
+
+
+class Update(unittest.TestCase):
+    def setUp(self):
+        self.out = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, self.out)
+        self.patches = [mock.patch.object(usage_ledger, "OUT", self.out),
+                        mock.patch.object(usage_ledger, "project_paths", lambda: [self.out]),
+                        mock.patch.object(usage_ledger, "claude_transcripts", lambda paths: iter(())),
+                        mock.patch.object(usage_ledger, "codex_usage", lambda *a: {}),
+                        mock.patch.object(usage_ledger, "opencode_usage", lambda *a: {})]
+        for patcher in self.patches:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_rows_of_an_interrupted_update_are_dropped_and_every_day_is_marked(self):
+        today = datetime.now(usage_ledger.TZ).date()
+        last, left = today - timedelta(days=3), today - timedelta(days=2)
+        header = ",".join(usage_ledger.DAY_FIELDS)
+        (self.out / "daily.csv").write_text(f"{header}\n{last}" + ",0" * (len(usage_ledger.DAY_FIELDS) - 1) + "\n")
+        (self.out / "clients.csv").write_text(f"date,client,model,requests,input,cached,write,output\n"
+                                              f"{last},codex,m,1,1,1,0,1\n{left},codex,m,1,1,1,0,1\n")
+        (self.out / "segments.csv").write_text(f"end_date,start_ctx,peak_ctx,requests\n{left},1,2,5\n")
+        with mock.patch("sys.stderr"), mock.patch("sys.stdout"):
+            usage_ledger.update()
+        clients = usage_ledger.read(self.out / "clients.csv")
+        self.assertEqual([(r["date"], r["client"]) for r in clients],  # the marked row, then a none row per new day
+                         [(str(last), "codex"), (str(left), "none"), (str(today - timedelta(days=1)), "none")])
+        self.assertEqual(len((self.out / "segments.csv").read_text().splitlines()), 1)
+        self.assertEqual(list(self.out.glob(".*.tmp")), [])
+        days = [r["date"] for r in usage_ledger.read(self.out / "daily.csv")]
+        self.assertEqual(days, [str(last + timedelta(days=i)) for i in range(3)])  # days without use included
+        self.assertEqual(usage_ledger.last_day(), today - timedelta(days=1))
+        self.assertTrue((self.out / "README.md").exists())
+
+    def test_a_failing_reader_leaves_the_ledger_unchanged(self):
+        (self.out / "segments.csv").write_text("end_date,start_ctx,peak_ctx,requests\n2000-01-01,1,2,5\n")
+        before = {f.name: f.read_text() for f in self.out.iterdir()}
+        with mock.patch.object(usage_ledger, "opencode_usage", side_effect=SystemExit("cannot read")), \
+                self.assertRaises(SystemExit):
+            usage_ledger.update()
+        self.assertEqual({f.name: f.read_text() for f in self.out.iterdir()}, before)
+
+    def test_report_of_a_period_without_main_requests(self):
+        header = ",".join(usage_ledger.DAY_FIELDS)
+        zero = ",0" * (len(usage_ledger.DAY_FIELDS) - 1)
+        (self.out / "daily.csv").write_text(f"{header}\n2026-12-10{zero}\n2026-12-11{zero}\n")
+        (self.out / "segments.csv").write_text("end_date,start_ctx,peak_ctx,requests\n")
+        (self.out / "subagents.csv").write_text("date,kind,usd,runs\n")
+        (self.out / "clients.csv").write_text("date,client,model,requests,input,cached,write,output\n"
+                                              "2026-12-10,none,-,0,0,0,0,0\n2026-12-11,codex,m,4,10,30,0,2\n"
+                                              "2026-12-12,codex,m,99,1,1,0,1\n")  # after the marker: unfinished
+        out = io.StringIO()
+        with mock.patch("sys.stdout", out):
+            usage_ledger.report(["A:2026-12-10:2026-12-17"])
+        self.assertIn("A (2 days", out.getvalue())
+        self.assertIn("codex m 2 req/day", out.getvalue())  # two covered days, not seven; 2026-12-12 not marked
+
+
+class LocalZone(unittest.TestCase):
+    def test_named_zone_from_tz(self):
+        with mock.patch.dict(os.environ, {"TZ": ":Europe/Sofia"}):
+            self.assertEqual(str(usage_ledger.local_zone()), "Europe/Sofia")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -591,6 +591,27 @@ Claude's MEMORY.md without replacing existing files. It finds Claude's project f
 scripts/sessions.py: under CLAUDE_CONFIG_DIR (default ~/.claude), with every character of the project path other than
 ASCII letters and digits replaced by -.
 
+scripts/usage_ledger.py (shared command /ap-usage) keeps the project's token usage in reports/usage/, committed in
+the project: `update` appends each complete local day since the ledger's last day (the first run takes the last 30
+days), `report NAME:FIRST:AFTER_LAST ...` compares periods, `detail FROM [TO]` breaks down live Claude Code transcripts
+by command, trigger, context size, subagent run and Bash call. Claude Code deletes transcripts after 30 days, so run
+`update` at least every three weeks; past rows are never rewritten, and a method change starts new columns or a new
+file. Claude Code goes into daily.csv, segments.csv and subagents.csv in list-price dollars, Codex (rollouts under
+CODEX_HOME) and OpenCode 2 (its database) into clients.csv in tokens; Antigravity keeps no readable token counts and is
+not counted. A session counts when it started in the checkout or a worktree from `git worktree list`, or in a removed
+worktree named <checkout>-* next to the checkout unless a longer-named existing sibling (another repository) claims it.
+Cross-check limits: OpenCode reviewers start in a temporary folder, so they count only through the session id their
+run's status.json records, which it does with `reuse_sessions` (a new session of a later round replaces the earlier
+id); Codex reviewers run in the review worktree and count by folder, but a run without `reuse_sessions`, and every
+`cross_check.py review`, passes `--ephemeral` and leaves no rollout to count (issue #213). daily.csv marks the days
+as done: update reads every source first (an unreadable OpenCode database stops it before anything is written), then
+rewrites each file whole through a temporary file and os.replace(), daily.csv last, with a row for every day of its
+window (zero on a day without use); rows of the other files after the marked day, left by an interrupted update, are
+dropped and written again, and a lock on reports/usage/ keeps two updates apart. report reads rows up to the marked
+day and divides by the calendar days the ledger covers; clients.csv has a `none` row on a day without Codex or
+OpenCode use and starts with the pack's first update, so a ledger begun earlier has no rows for them before that (user
+decision 2026-12-15: no backfill). The first `update` writes reports/usage/README.md with the method and prices.
+
 The optional wiki skill creates llm-wiki/ on first ingest (raw/ sources, wiki/ articles). Never ingest agent
 configuration, product docs or secrets. Ordinary wiki queries do not write files.
 
