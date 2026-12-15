@@ -591,6 +591,18 @@ Claude's MEMORY.md without replacing existing files. It finds Claude's project f
 scripts/sessions.py: under CLAUDE_CONFIG_DIR (default ~/.claude), with every character of the project path other than
 ASCII letters and digits replaced by -.
 
+scripts/usage_ledger.py (shared command /ap-usage) keeps the project's token usage in reports/usage/, committed in
+the project: `update` appends each complete local day since the ledger's last day (the first run takes the last 30
+days), `report NAME:FIRST:AFTER_LAST ...` compares periods, `detail FROM [TO]` breaks down live Claude Code transcripts
+by command, trigger, context size, subagent run and Bash call. Claude Code deletes transcripts after 30 days, so run
+`update` at least every three weeks; past rows are never rewritten, and a method change starts new columns or a new
+file. Claude Code goes into daily.csv, segments.csv and subagents.csv in list-price dollars, Codex (rollouts under
+CODEX_HOME) and OpenCode 2 (its database) into clients.csv in tokens; Antigravity keeps no readable token counts and is
+not counted. A session counts when it started in the checkout or a worktree from `git worktree list`, or in a removed
+worktree named <checkout>-* next to the checkout unless a longer-named existing sibling (another repository) claims it;
+OpenCode and Codex cross-check sessions, which start in a temporary folder, count through the session ids their run's
+status.json recorded. The first `update` writes reports/usage/README.md with the method and prices.
+
 The optional wiki skill creates llm-wiki/ on first ingest (raw/ sources, wiki/ articles). Never ingest agent
 configuration, product docs or secrets. Ordinary wiki queries do not write files.
 

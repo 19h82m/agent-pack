@@ -1,0 +1,933 @@
+#!/usr/bin/env python3
+"""Token usage of this project: an append-only daily ledger and period reports.
+
+Claude Code deletes transcripts after 30 days (cleanupPeriodDays), so each run adds
+the complete days since the ledger's last day to reports/usage/ and never reads
+them again. Days are local days of this machine's time zone.
+
+  python3 scripts/usage_ledger.py update            # add complete days up to yesterday
+  python3 scripts/usage_ledger.py report A:2026-11-12:2026-11-30 B:2026-11-30:2026-12-07
+                                                     # periods: name:first day:day after the last
+  python3 scripts/usage_ledger.py detail 2026-12-11 [2026-12-12]
+                                                     # live Claude Code transcripts, writes nothing: cost by
+                                                     # command, trigger, context size, subagent run, and the
+                                                     # Bash calls by what they ran and runs in a row
+
+Counted: sessions started in the project's checkout or one of its Git worktrees
+(cross-check runs included), and in a removed worktree next to the checkout
+(<checkout>-*), unless a longer-named sibling directory, another repository,
+claims it. Claude Code in dollars (daily.csv, segments.csv, subagents.csv); Codex
+and OpenCode in tokens (clients.csv), since their plans have no list price here.
+Antigravity is not counted: it keeps no readable token counts.
+
+Dollars are list-price equivalents (per 1M: Opus 4/20/0.20, Sonnet 2/10/0.10,
+Haiku 1/5/0.10 input/output/cache read; cache write 5 min 1.25x, 1 h 2x input).
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import csv
+import json
+import os
+import re
+import shlex
+import sqlite3
+import sys
+from collections import defaultdict
+from collections.abc import Iterator
+from datetime import date, datetime, timedelta, tzinfo
+from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from sessions import claude_folders, in_project
+from worktrees import parse_worktrees
+
+ROOT = Path(__file__).resolve().parents[1]
+OUT = ROOT / "reports" / "usage"
+PRICES = {"opus": (4, 20, 0.20), "sonnet": (2, 10, 0.10), "haiku": (1, 5, 0.10)}
+CTX_LIMITS = (160_000, 200_000, 250_000, 400_000)
+DAY_FIELDS = [
+    "date",
+    "main_usd",
+    "main_read_usd",
+    "main_write_usd",
+    "main_out_usd",
+    "sub_usd",
+    "main_req",
+    "ctx_sum",
+    *[f"req_over_{n // 1000}k" for n in CTX_LIMITS],
+    "tokens",
+    "out_tokens",
+    "pause_rewrite_usd",
+    "opus_usd",
+    "sonnet_usd",
+    "haiku_usd",
+]
+CLIENT_FIELDS = ["date", "client", "model", "requests", "input", "cached", "write", "output"]
+KEEP_DAYS = 30  # Claude Code's default cleanupPeriodDays
+
+
+def local_zone() -> tzinfo:
+    """This machine's named time zone (TZ, else /etc/localtime), so days keep their length across DST changes."""
+    name = os.environ.get("TZ", "").lstrip(":")
+    if not name:
+        with contextlib.suppress(OSError, IndexError):
+            name = os.readlink("/etc/localtime").split("zoneinfo/", 1)[1]
+    if name:
+        with contextlib.suppress(ZoneInfoNotFoundError, ValueError):
+            return ZoneInfo(name)
+    return datetime.now().astimezone().tzinfo or ZoneInfo("UTC")
+
+
+TZ = local_zone()
+
+
+def project_paths(root: Path = ROOT) -> list[Path]:
+    """The main checkout first, then every other worktree Git knows of."""
+    paths = [Path(str(w["worktree"])) for w in parse_worktrees(root) if w.get("worktree")]
+    return paths or [root]
+
+
+def counted(cwd: object, paths: list[Path]) -> bool:
+    """A session started in the checkout or a worktree, or in a removed worktree named <checkout>-* next to it
+    that no longer-named sibling (another repository, such as <checkout>-other) claims."""
+    if not isinstance(cwd, str):
+        return False
+    if any(in_project(cwd, p) for p in paths):
+        return True
+    main = paths[0]
+    path = Path(cwd)
+    if path.exists() or main.parent not in path.parents:
+        return False
+    top = path.relative_to(main.parent).parts[0]
+    if not top.startswith(main.name + "-"):
+        return False
+    with contextlib.suppress(OSError):
+        if any(
+            len(d.name) > len(main.name) and top.startswith(d.name + "-") and d.is_dir() and d not in paths
+            for d in main.parent.iterdir()
+        ):
+            return False
+    return True
+
+
+def first_cwd(path: Path) -> object:
+    """The folder the session started in: the first record that names one."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                with contextlib.suppress(ValueError):
+                    r = json.loads(line)
+                    if isinstance(r, dict) and isinstance(r.get("cwd"), str):
+                        return r["cwd"]
+    except OSError:
+        pass
+    return None
+
+
+def claude_transcripts(paths: list[Path] | None = None) -> Iterator[tuple[Path, bool]]:
+    """(main transcript, is a cross-check run) of every counted Claude Code session."""
+    paths = paths or project_paths()
+    folders = sorted({f for p in paths for f in claude_folders(p)})
+    for folder in folders:
+        for f in sorted(folder.glob("*.jsonl")):
+            cwd = first_cwd(f)
+            if counted(cwd, paths):
+                yield f, "cross-check" in str(cwd)
+
+
+def subagent_metas(transcript: Path) -> list[Path]:
+    return sorted((transcript.parent / transcript.stem / "subagents").glob("*.meta.json"))
+
+
+def family(model: str) -> str:
+    return next((k for k in PRICES if k in model), "opus")
+
+
+def price(model: str) -> tuple[float, float, float]:
+    return PRICES[family(model)]
+
+
+def parse(path: str) -> list[dict]:
+    seen: dict[str, dict] = {}
+    try:
+        lines = open(path, encoding="utf-8")
+    except OSError:
+        return []
+    for line in lines:
+        try:
+            x = record(json.loads(line))
+        except (ValueError, AttributeError, TypeError, KeyError):
+            continue
+        if x and x["mid"] not in seen:
+            seen[x["mid"]] = x
+    lines.close()
+    return sorted(seen.values(), key=lambda x: x["t"])
+
+
+def record(r: object) -> dict | None:
+    if not isinstance(r, dict):
+        return None
+    m = r.get("message") or {}
+    u, mid, model = m.get("usage"), m.get("id"), m.get("model") or ""
+    if r.get("type") != "assistant" or not r.get("timestamp") or not u or not mid:
+        return None
+    if model == "<synthetic>":
+        return None
+    cc = u.get("cache_creation") or {}
+    w1 = cc.get("ephemeral_1h_input_tokens") or 0
+    w5 = cc.get("ephemeral_5m_input_tokens") or 0
+    if w1 + w5 == 0:
+        w5 = u.get("cache_creation_input_tokens") or 0
+    inp, rd, out = (
+        u.get(k) or 0
+        for k in ("input_tokens", "cache_read_input_tokens", "output_tokens")
+    )
+    i, o, cr = price(model)
+    x = dict(
+        t=datetime.fromisoformat(r["timestamp"].replace("Z", "+00:00")),
+        model=model,
+        ctx=inp + rd + w5 + w1,
+        tok=inp + rd + w5 + w1 + out,
+        out_tok=out,
+        read=rd * cr / 1e6,
+        write=(w5 * i * 1.25 + w1 * i * 2) / 1e6,
+        out=out * o / 1e6,
+        inp=inp * i / 1e6,
+    )
+    x["usd"] = x["read"] + x["write"] + x["out"] + x["inp"]
+    x["day"] = x["t"].astimezone(TZ).date()
+    x["mid"] = mid
+    return x
+
+
+def segments(rs: list[dict]) -> list[list[dict]]:
+    """Split a transcript where the context drops by half (/clear, compaction)."""
+    out: list[list[dict]] = []
+    cur: list[dict] = []
+    for x in rs:
+        if cur and x["ctx"] < 0.5 * cur[-1]["ctx"]:
+            out.append(cur)
+            cur = []
+        cur.append(x)
+    if cur:
+        out.append(cur)
+    return out
+
+
+def last_day() -> date | None:
+    """The newest day of daily.csv or clients.csv: a day with only Codex or OpenCode use is done too."""
+    days = []
+    for name, key in (("daily.csv", "date"), ("clients.csv", "date")):
+        f = OUT / name
+        if f.exists():
+            with open(f, encoding="utf-8") as fh:
+                days += [date.fromisoformat(r[key]) for r in csv.DictReader(fh)]
+    return max(days, default=None)
+
+
+def day_of(stamp: object) -> date | None:
+    try:
+        return datetime.fromisoformat(str(stamp).replace("Z", "+00:00")).astimezone(TZ).date()
+    except ValueError:
+        return None
+
+
+def codex_usage(keep, since: datetime, paths: list[Path]) -> dict[tuple, list[int]]:
+    """{(day, model): [requests, input, cached, write, output]} from Codex rollouts. A token_count event carries the
+    last request's usage; one whose running total did not change repeats it and is skipped. Codex input includes the
+    cached part, which is moved to cached; output includes reasoning. Counted: threads started in the project and
+    cross-check threads it recorded, with their subagent threads."""
+    home = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
+    out: dict[tuple, list[int]] = defaultdict(lambda: [0] * 5)
+    ids = cross_check_sessions(paths, "codex")
+    files = [f for d in ("sessions", "archived_sessions") for f in (home / d).rglob("rollout-*.jsonl")]
+    for f in sorted(files):
+        with contextlib.suppress(OSError):
+            if f.stat().st_mtime < since.timestamp():
+                continue
+        model, total, matched = "?", None, False
+        try:
+            fh = open(f, encoding="utf-8")
+        except OSError:
+            continue
+        with fh:
+            for line in fh:
+                try:
+                    r = json.loads(line)
+                    t, pl = r.get("type"), r.get("payload") or {}
+                except (ValueError, AttributeError):
+                    continue
+                if t == "session_meta":
+                    matched = bool({pl.get("id"), pl.get("parent_thread_id")} & ids) or counted(pl.get("cwd"), paths)
+                if not matched:
+                    if t != "session_meta":
+                        break
+                    continue
+                if t == "turn_context":
+                    model = str(pl.get("model") or model)
+                if t != "event_msg" or pl.get("type") != "token_count" or not isinstance(pl.get("info"), dict):
+                    continue
+                info = pl["info"]
+                last, now = info.get("last_token_usage"), info.get("total_token_usage")
+                if not isinstance(last, dict) or now == total:
+                    continue
+                total = now
+                day = day_of(r.get("timestamp"))
+                if day is None or not keep(day):
+                    continue
+                n = {k: int(last.get(k) or 0) for k in ("input_tokens", "cached_input_tokens",
+                                                       "cache_write_input_tokens", "output_tokens")}
+                row = out[(day, model)]
+                row[0] += 1
+                row[1] += max(n["input_tokens"] - n["cached_input_tokens"], 0)
+                row[2] += n["cached_input_tokens"]
+                row[3] += n["cache_write_input_tokens"]
+                row[4] += n["output_tokens"]
+    return out
+
+
+def cross_check_sessions(paths: list[Path], client: str) -> set[str]:
+    """Session ids a cross-check run of this project recorded for client (status.json "sessions"): OpenCode reviewers
+    start in a temporary folder, so their own folder does not say which project they served."""
+    found: set[str] = set()
+    for p in paths:
+        try:
+            folder = json.loads((p / "config/cross-check.json").read_text(encoding="utf-8")).get("reports_dir")
+        except (OSError, ValueError, AttributeError):
+            folder = None
+        for status in (p / str(folder or "reports/cross-check")).glob("*/status.json"):
+            with contextlib.suppress(OSError, ValueError, AttributeError):
+                sid = (json.loads(status.read_text(encoding="utf-8")).get("sessions") or {}).get(client)
+                if isinstance(sid, str):
+                    found.add(sid)
+    return found
+
+
+def opencode_usage(keep, since: datetime, paths: list[Path]) -> dict[tuple, list[int]]:
+    """{(day, model): [requests, input, cached, write, output]} from OpenCode 2's database (assistant messages; output
+    includes reasoning): sessions started in the project and cross-check sessions it recorded, with their child
+    sessions. OpenCode 1.x databases are not read."""
+    db = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "opencode/opencode.db"
+    out: dict[tuple, list[int]] = defaultdict(lambda: [0] * 5)
+    if not db.is_file():
+        return out
+    try:
+        with contextlib.closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
+            rows = con.execute(
+                "select s.id, s.parent_id, s.directory, m.data, m.time_created from session_v2 s join session_message m"
+                " on m.session_id = s.id where m.type = 'assistant' and m.time_created >= ?",
+                (int(since.timestamp() * 1000),),
+            ).fetchall()
+    except sqlite3.Error as error:
+        print(f"usage_ledger: OpenCode not counted, {db}: {error}", file=sys.stderr)
+        return out
+    ids = cross_check_sessions(paths, "opencode")
+    for sid, parent, directory, data, created in rows:
+        if not (sid in ids or parent in ids or counted(directory, paths)):
+            continue
+        try:
+            m = json.loads(data)
+            tok = m.get("tokens") or {}
+            cache = tok.get("cache") or {}
+            model = (m.get("model") or {}).get("id") or m.get("modelID") or "?"
+            day = datetime.fromtimestamp(created / 1000, TZ).date()
+            n = [int(v or 0) for v in (tok.get("input"), cache.get("read"), cache.get("write"),
+                                       tok.get("output"), tok.get("reasoning"))]
+        except (ValueError, TypeError, AttributeError, OverflowError):
+            continue
+        if not keep(day) or not any(n):
+            continue
+        row = out[(day, str(model))]
+        row[0] += 1
+        for i, v in enumerate((n[0], n[1], n[2], n[3] + n[4]), 1):
+            row[i] += v
+    return out
+
+
+README = """# Usage ledger
+
+Written by the agent pack's `scripts/usage_ledger.py` (shared command `/ap-usage`). Claude Code deletes its
+transcripts after 30 days (`cleanupPeriodDays`), so the numbers live here, one row per complete day, and each analysis
+only adds the days since the last one.
+
+| File | One row per |
+|------|-------------|
+| `daily.csv` | day (this machine's time zone): Claude Code list-price dollars of the main sessions (read / write / output) and of subagents, main requests, context sums and requests over 160k / 200k / 250k / 400k, tokens, rewrite after a pause over 1 h, dollars per model |
+| `segments.csv` | Claude Code main session part between two context drops (`/clear`, compaction): start and peak context, requests; dated by its last request |
+| `subagents.csv` | day and Claude Code agent kind (`type/model`): dollars, runs started that day |
+| `clients.csv` | day, client (`codex`, `opencode`) and model: requests, input (without cache), cached, cache write and output tokens (reasoning included) |
+| `YYYY-MM-DD-usage-report.md` | one analysis: periods, trends, findings, what to measure next |
+
+```bash
+python3 scripts/usage_ledger.py update        # adds the complete days after the ledger's last day (never today)
+python3 scripts/usage_ledger.py report "this week:2026-12-14:2026-12-21" "last week:2026-12-07:2026-12-14"
+python3 scripts/usage_ledger.py detail 2026-12-11 [2026-12-12]   # FROM..TO, TO exclusive; live Claude Code transcripts, writes nothing
+```
+
+Run `update` at least every three weeks, or the oldest days are gone. Never edit or rewrite past rows; a change in the
+method starts new columns or a new file and says so in the next report.
+
+Counted: sessions started in this checkout or one of its Git worktrees (cross-check runs included), and in a removed
+worktree next to the checkout. Dollars are list-price equivalents (per 1M tokens: Opus 4 / 20 / 0.20, Sonnet 2 / 10 /
+0.10, Haiku 1 / 5 / 0.10 for input / output / cache read; cache write 5 min 1.25x, 1 h 2x input); a subscription does
+not bill in dollars, they show proportions. Codex and OpenCode are counted in tokens only. Antigravity is not counted:
+it keeps no readable token counts.
+"""
+
+
+def append(name: str, fields: list[str], rows: list[dict]) -> None:
+    f = OUT / name
+    new = not f.exists()
+    with open(f, "a", newline="", encoding="utf-8") as fh:
+        w = csv.DictWriter(fh, fieldnames=fields, lineterminator="\n")
+        if new:
+            w.writeheader()
+        w.writerows(rows)
+
+
+def update() -> None:
+    OUT.mkdir(parents=True, exist_ok=True)
+    if not (OUT / "README.md").exists():
+        (OUT / "README.md").write_text(README, encoding="utf-8")
+    last = last_day()
+    end = datetime.now(TZ).date()  # today is incomplete: never written
+    if last is None:
+        first = end - timedelta(days=KEEP_DAYS)
+    else:
+        first = last + timedelta(days=1)
+        if (end - first).days >= KEEP_DAYS - 1:
+            print(
+                f"usage_ledger: last update {last}; Claude Code may have deleted transcripts of {first} and later "
+                "days, so the first of the days added can be incomplete",
+                file=sys.stderr,
+            )
+    since = datetime.combine(first, datetime.min.time(), TZ)
+    paths = project_paths()
+    keep = lambda d: first <= d < end
+    days: dict[date, dict] = defaultdict(lambda: defaultdict(float))
+    seg_rows, sub_rows = [], defaultdict(lambda: [0.0, 0])
+    transcripts = list(claude_transcripts(paths))
+    for f, _ in transcripts:
+        rs = parse(str(f))
+        for prev, x in zip([None, *rs], rs, strict=False):
+            if not keep(x["day"]):
+                continue
+            d = days[x["day"]]
+            d["main_usd"] += x["usd"]
+            d["main_read_usd"] += x["read"]
+            d["main_write_usd"] += x["write"]
+            d["main_out_usd"] += x["out"] + x["inp"]
+            d["main_req"] += 1
+            d["ctx_sum"] += x["ctx"]
+            for n in CTX_LIMITS:
+                d[f"req_over_{n // 1000}k"] += x["ctx"] > n
+            d["tokens"] += x["tok"]
+            d["out_tokens"] += x["out_tok"]
+            d[f"{family(x['model'])}_usd"] += x["usd"]
+            if prev and (x["t"] - prev["t"]).total_seconds() > 3600:
+                d["pause_rewrite_usd"] += x["write"]
+        # A segment counts on the day of its last request; one still running today
+        # falls outside the window and is taken by the next run. Only a session
+        # resumed on a later day without a context drop is counted twice.
+        for s in segments(rs):
+            if len(s) >= 5 and keep(s[-1]["day"]):
+                seg_rows.append(
+                    dict(
+                        end_date=s[-1]["day"],
+                        start_ctx=s[0]["ctx"],
+                        peak_ctx=max(x["ctx"] for x in s),
+                        requests=len(s),
+                    )
+                )
+    metas = (m for f, _ in transcripts for m in subagent_metas(f))
+    for meta in map(str, metas):
+        try:
+            with open(meta, encoding="utf-8") as fh:
+                kind = json.load(fh).get("agentType", "?")
+        except (OSError, ValueError, AttributeError):
+            continue
+        every = parse(meta[:-10] + ".jsonl")
+        rs = [x for x in every if keep(x["day"])]
+        if not rs:
+            continue
+        kind = f"{kind}/{rs[0]['model'].replace('claude-', '').split('-')[0]}"
+        for x in rs:
+            d = days[x["day"]]
+            d["sub_usd"] += x["usd"]
+            d["tokens"] += x["tok"]
+            d["out_tokens"] += x["out_tok"]
+            d[f"{family(x['model'])}_usd"] += x["usd"]
+            sub_rows[(x["day"], kind)][0] += x["usd"]
+        if keep(every[0]["day"]):  # a run counts once, on its first day
+            sub_rows[(every[0]["day"], kind)][1] += 1
+    day_rows = [
+        {"date": k, **{f: round(v[f], 4) for f in DAY_FIELDS[1:]}}
+        for k, v in sorted(days.items())
+    ]
+    append(
+        "segments.csv",
+        ["end_date", "start_ctx", "peak_ctx", "requests"],
+        sorted(seg_rows, key=lambda r: r["end_date"]),
+    )
+    append(
+        "subagents.csv",
+        ["date", "kind", "usd", "runs"],
+        [
+            dict(date=d, kind=k, usd=round(v[0], 4), runs=v[1])
+            for (d, k), v in sorted(sub_rows.items())
+        ],
+    )
+    client_rows = [
+        dict(date=d, client=client, model=model, **dict(zip(CLIENT_FIELDS[3:], v, strict=True)))
+        for client, reader in (("codex", codex_usage), ("opencode", opencode_usage))
+        for (d, model), v in sorted(reader(keep, since, paths).items())
+    ]
+    append("clients.csv", CLIENT_FIELDS, sorted(client_rows, key=lambda r: (r["date"], r["client"], r["model"])))
+    append("daily.csv", DAY_FIELDS, day_rows)  # last: it marks the days as done
+    span = (
+        f"{day_rows[0]['date']}..{day_rows[-1]['date']}" if day_rows else "nothing new"
+    )
+    print(
+        f"ledger: {len(day_rows)} days added ({span}), {len(seg_rows)} segments, {len(sub_rows)} subagent rows, "
+        f"{len(client_rows)} Codex/OpenCode rows"
+    )
+
+
+def read(f: Path) -> list[dict]:
+    with open(f, encoding="utf-8") as fh:
+        return list(csv.DictReader(fh))
+
+
+def report(periods: list[str]) -> None:
+    daily = read(OUT / "daily.csv")
+    segs = read(OUT / "segments.csv")
+    subs = read(OUT / "subagents.csv")
+    for spec in periods:
+        name, a, b = spec.rsplit(":", 2)
+        inr = lambda s, a=a, b=b: a <= s < b
+        ds = [r for r in daily if inr(r["date"])]
+        if not ds:
+            print(f"\n== {name}: no days in the ledger")
+            continue
+        n = len(ds)
+        S = lambda k, ds=ds: sum(float(r[k]) for r in ds)
+        main, sub, req = S("main_usd"), S("sub_usd"), S("main_req")
+        print(f"\n== {name} ({n} days, {ds[0]['date']}..{ds[-1]['date']})")
+        print(
+            f"  tokens/day {S('tokens') / n / 1e6:.0f}M, output/day {S('out_tokens') / n / 1e6:.2f}M"
+        )
+        print(
+            f"  $/day {(main + sub) / n:.0f}: main {main / n:.0f}, subagents {sub / n:.0f} ({sub / (main + sub):.0%})"
+        )
+        print(
+            f"  main: {req / n:.0f} req/day, {main / req * 100:.1f}c/req, avg ctx {S('ctx_sum') / req / 1e3:.0f}k; "
+            + ", ".join(
+                f">{x // 1000}k {S(f'req_over_{x // 1000}k') / req:.0%}"
+                for x in CTX_LIMITS
+            )
+        )
+        print(
+            f"  main $: read {S('main_read_usd') / main:.0%}, write {S('main_write_usd') / main:.0%}, "
+            f"output {S('main_out_usd') / main:.0%}; rewrite after >1 h pause {S('pause_rewrite_usd') / n:.1f}/day"
+        )
+        print(
+            f"  models: opus {S('opus_usd') / (main + sub):.0%}, sonnet {S('sonnet_usd') / (main + sub):.0%}, "
+            f"haiku {S('haiku_usd') / (main + sub):.0%}"
+        )
+        ss = sorted(int(r["peak_ctx"]) for r in segs if inr(r["end_date"]))
+        if ss:
+            starts = sorted(int(r["start_ctx"]) for r in segs if inr(r["end_date"]))
+            print(
+                f"  sessions {len(ss)} ({len(ss) / n:.1f}/day): peak median {ss[len(ss) // 2] / 1e3:.0f}k, "
+                f"p75 {ss[int(len(ss) * 0.75)] / 1e3:.0f}k, max {ss[-1] / 1e3:.0f}k; start median {starts[len(starts) // 2] / 1e3:.0f}k"
+            )
+        kinds: dict[str, list[float]] = defaultdict(lambda: [0.0, 0])
+        for r in subs:
+            if inr(r["date"]):
+                kinds[r["kind"]][0] += float(r["usd"])
+                kinds[r["kind"]][1] += int(r["runs"])
+        top = sorted(kinds.items(), key=lambda kv: -kv[1][0])[:8]
+        print(
+            "  subagents: "
+            + "; ".join(
+                f"{k} ${v[0] / n:.0f}/day ({int(v[1])} runs, ${v[0] / max(v[1], 1):.2f}/run)"
+                for k, v in top
+            )
+        )
+    report_clients(periods)
+
+
+def report_clients(periods: list[str]) -> None:
+    """Codex and OpenCode tokens per day of each period, from clients.csv."""
+    f = OUT / "clients.csv"
+    rows = read(f) if f.exists() else []
+    if not rows:
+        return
+    print("\n== Codex and OpenCode (tokens; clients.csv starts " + min(r["date"] for r in rows) + ")")
+    for spec in periods:
+        name, a, b = spec.rsplit(":", 2)
+        n = (date.fromisoformat(b) - date.fromisoformat(a)).days or 1
+        by: dict[tuple[str, str], list[int]] = defaultdict(lambda: [0] * 5)
+        for r in rows:
+            if a <= r["date"] < b:
+                for i, k in enumerate(CLIENT_FIELDS[3:]):
+                    by[(r["client"], r["model"])][i] += int(r[k])
+        print(f"  {name}: " + ("; ".join(
+            f"{c} {m} {v[0] / n:.0f} req/day, {sum(v[1:]) / n / 1e6:.1f}M tok/day (cached {v[2] / max(sum(v[1:4]), 1):.0%})"
+            for (c, m), v in sorted(by.items(), key=lambda kv: -sum(kv[1][1:]))
+        ) or "none"))
+
+
+CMD = re.compile(r"<command-name>/?([\w:.-]+)</command-name>")
+BUCKETS = (
+    (100_000, "<100k"),
+    (160_000, "100-160k"),
+    (200_000, "160-200k"),
+    (250_000, "200-250k"),
+    (None, ">=250k"),
+)
+
+
+def when(s: str) -> datetime:
+    d = datetime.fromisoformat(s)
+    return d if d.tzinfo else d.replace(tzinfo=TZ)
+
+
+STREAKS = ((1, "1"), (4, "2-4"), (9, "5-9"), (19, "10-19"), (None, "20+"))
+
+
+def bash_kind(cmd: str) -> str:
+    """What a Bash call runs, coarse enough to group: `git status`, `gh pr checks`, `python3 x.py sub`."""
+    text = (cmd or "").strip()
+    line = text.splitlines()[0] if text else ""
+    toks: list[str] = []
+    for part in re.split(r"\s*(?:&&|;|\|\|)\s*", line):
+        try:
+            toks = shlex.split(part)
+        except ValueError:
+            toks = part.split()
+        while toks and (
+            re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", toks[0]) or toks[0] in ("env", "sudo")
+        ):
+            toks.pop(0)
+        if toks[:1] == ["timeout"]:
+            toks = toks[2:]
+        if toks and toks[0] not in ("cd", "set", "export"):
+            break
+    if not toks:
+        return "?"
+    prog = toks[0].rsplit("/", 1)[-1]
+    rest = toks[1:]
+    if prog == "git" and rest[:1] == ["-C"]:
+        rest = rest[2:]
+    words = [w for w in rest if not w.startswith("-")]
+    if prog.startswith("python") or prog == "uv":
+        if "-" in rest:
+            return f"{prog} - (inline script)"
+        if "-m" in rest and rest.index("-m") + 1 < len(rest):
+            return f"{prog} -m {rest[rest.index('-m') + 1]}"
+        for i, w in enumerate(toks[1:], 1):
+            if w.endswith(".py"):
+                nxt = [
+                    x for x in toks[i + 1 : i + 2] if re.fullmatch(r"[a-z][a-z_-]*", x)
+                ]
+                return " ".join([prog, w.rsplit("/", 1)[-1], *nxt])
+        return prog
+    if prog == "sed":
+        return "sed -i" if any(w.startswith("-i") for w in rest) else "sed"
+    if prog == "gh":
+        return " ".join(["gh", *words[:2]])
+    if prog in ("git", "docker", "bun", "npm", "tmux", "systemctl"):
+        return " ".join([prog, *words[:1]])
+    return prog
+
+
+def close_streak(streaks: dict, run: list) -> None:
+    """Count a finished run of Bash-triggered requests in a row in its length bucket and reset it."""
+    if run[0]:
+        k = next(n for lim, n in STREAKS if lim is None or run[0] <= lim)
+        streaks[k][0] += 1
+        streaks[k][1] += run[0]
+        streaks[k][2] += run[1]
+        run[0], run[1] = 0, 0.0
+
+
+def text_of(c: object) -> str:
+    if isinstance(c, str):
+        return c
+    if isinstance(c, list):
+        return " ".join(
+            b.get("text", "")
+            for b in c
+            if isinstance(b, dict) and b.get("type") == "text"
+        )
+    return ""
+
+
+def detail(frm: str, to: str | None) -> None:
+    """Cost of the live transcripts from FROM up to, not including, TO (the day after the last) by command, trigger, context, subagent run and Bash call."""
+    start = when(frm)
+    end = when(to) if to else datetime.now(TZ)
+    by_cmd: dict = defaultdict(lambda: [0.0, 0])
+    by_trig: dict = defaultdict(lambda: [0.0, 0])
+    by_ctx: dict = defaultdict(lambda: [0.0, 0])
+    by_sub: dict = defaultdict(lambda: [0.0, 0])
+    by_fam: dict = defaultdict(float)
+    tools: dict = defaultdict(int)
+    bash_cmd: dict = defaultdict(lambda: [0.0, 0])
+    bash_kind_of: dict = defaultdict(lambda: [0.0, 0])
+    streaks: dict = defaultdict(lambda: [0, 0, 0.0])
+    repeat = [0.0, 0]
+    sessions: list = []
+    runs: list = []
+    cross = [0.0, 0]
+    main = [0.0, 0]
+    for f, is_cross in claude_transcripts():
+        seen: set = set()
+        counted_ids: set = set()
+        tool_of: dict = {}
+        cmd_of: dict = {}
+        active, trig, bash_now, bash_prev = "(none)", "?", "", ""
+        run = [0, 0.0]
+        usd = req = peak = 0
+        cmds: set = set()
+        try:
+            fh = open(f, encoding="utf-8")
+        except OSError:
+            continue
+        for line in fh:
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(r, dict):
+                continue
+            try:
+                m = r.get("message") or {}
+                c = m.get("content")
+                if r.get("type") == "user" and r.get("timestamp"):
+                    res = (
+                        [
+                            b
+                            for b in c
+                            if isinstance(b, dict)
+                            and b.get("type") == "tool_result"
+                        ]
+                        if isinstance(c, list)
+                        else []
+                    )
+                    if res:
+                        tid0 = res[0].get("tool_use_id")
+                        trig = "tool:" + tool_of.get(tid0, "?")
+                        bash_now = (
+                            cmd_of.get(tid0, "") if trig == "tool:Bash" else ""
+                        )
+                        continue
+                    if r.get("isMeta"):
+                        continue
+                    bash_now = ""
+                    t = text_of(c)
+                    mm = CMD.search(t)
+                    if mm:
+                        active = "/" + mm.group(1)
+                        if start <= when(r["timestamp"]) < end:
+                            cmds.add(active)
+                        trig = "user command"
+                    elif "<task-notification>" in t:
+                        trig = "background notification"
+                    elif t.strip():
+                        trig = "user prompt"
+                        active = "(none)"
+                    continue
+                if r.get("type") != "assistant":
+                    continue
+                x = record(r)
+                for b in c if isinstance(c, list) else []:
+                    if not (isinstance(b, dict) and b.get("type") == "tool_use"):
+                        continue
+                    name, tid = b.get("name", "?"), b.get("id")
+                    tool_of[tid] = name
+                    if name == "Bash":
+                        cmd_of[tid] = str((b.get("input") or {}).get("command", ""))
+                    if name == "Skill":
+                        active = "skill:" + str((b.get("input") or {}).get("skill"))
+                        if (
+                            r.get("timestamp")
+                            and start <= when(r["timestamp"]) < end
+                        ):
+                            cmds.add(active)
+                    ts = r.get("timestamp")
+                    if (
+                        not is_cross
+                        and ts
+                        and tid not in counted_ids
+                        and start <= when(ts) < end
+                    ):
+                        counted_ids.add(tid)
+                        tools[name] += 1
+                if not x or x["mid"] in seen:
+                    continue
+                seen.add(x["mid"])
+                if not start <= x["t"] < end:
+                    continue
+                u = x["usd"]
+                if is_cross:
+                    cross[0] += u
+                    cross[1] += 1
+                    continue
+                usd += u
+                req += 1
+                peak = max(peak, x["ctx"])
+                if trig == "tool:Bash":
+                    bash_cmd[active][0] += u
+                    bash_cmd[active][1] += 1
+                    k = bash_kind(bash_now)
+                    bash_kind_of[k][0] += u
+                    bash_kind_of[k][1] += 1
+                    if bash_now and bash_now == bash_prev:
+                        repeat[0] += u
+                        repeat[1] += 1
+                    bash_prev = bash_now
+                    run[0] += 1
+                    run[1] += u
+                else:
+                    close_streak(streaks, run)
+                    bash_prev = ""
+                for d, k in (
+                    (by_cmd, active),
+                    (by_trig, trig),
+                    (
+                        by_ctx,
+                        next(
+                            n for lim, n in BUCKETS if lim is None or x["ctx"] < lim
+                        ),
+                    ),
+                ):
+                    d[k][0] += u
+                    d[k][1] += 1
+                by_fam[family(x["model"])] += u
+            except (ValueError, AttributeError, TypeError, KeyError):
+                continue
+        fh.close()
+        close_streak(streaks, run)
+        if req:
+            main[0] += usd
+            main[1] += req
+            sessions.append((usd, req, peak, f.stem[:8], ",".join(sorted(cmds))))
+        for meta in subagent_metas(f):
+            try:
+                mj = json.loads(meta.read_text())
+            except (OSError, ValueError):
+                continue
+            if not isinstance(mj, dict):
+                continue
+            rs = [
+                x
+                for x in parse(str(meta)[: -len(".meta.json")] + ".jsonl")
+                if start <= x["t"] < end
+            ]
+            if not rs:
+                continue
+            u = sum(x["usd"] for x in rs)
+            fam = family(rs[0]["model"])
+            if is_cross:
+                cross[0] += u
+                cross[1] += len(rs)
+                continue
+            k = f"{mj.get('agentType', '?')}/{fam}"
+            by_sub[k][0] += u
+            by_sub[k][1] += 1
+            by_fam[fam] += u
+            runs.append(
+                (
+                    u,
+                    len(rs),
+                    max(x["ctx"] for x in rs),
+                    rs[0]["t"].astimezone(TZ),
+                    k,
+                    str(mj.get("description", ""))[:70],
+                )
+            )
+    sub = sum(v[0] for v in by_sub.values())
+    print(f"detail {start:%Y-%m-%d %H:%M} .. {end:%Y-%m-%d %H:%M} ({TZ})")
+    print(
+        f"main ${main[0]:.0f} ({main[1]} req), subagents ${sub:.0f} ({sum(v[1] for v in by_sub.values())} runs), "
+        f"total ${main[0] + sub + cross[0]:.0f}; cross-check worktrees (separate) ${cross[0]:.0f} ({cross[1]} req)"
+    )
+    print("\n(a) main cost by command / skill active at the time")
+    for k, (u, n) in sorted(by_cmd.items(), key=lambda kv: -kv[1][0])[:30]:
+        print(f"  {k:45s} ${u:8.1f} {n:6d} req")
+    print("\n(b) main cost by what triggered the request")
+    for k, (u, n) in sorted(by_trig.items(), key=lambda kv: -kv[1][0])[:20]:
+        print(f"  {k:35s} ${u:8.1f} {n:6d} req {100 * u / n:6.1f} c/req")
+    print("\n(c) main cost by context size")
+    for _, k in BUCKETS:
+        u, n = by_ctx[k]
+        if n:
+            print(f"  {k:10s} ${u:8.1f} {n:6d} req {100 * u / n:6.1f} c/req")
+    print("\n(d) subagents by type/model")
+    for k, (u, n) in sorted(by_sub.items(), key=lambda kv: -kv[1][0]):
+        print(f"  {k:45s} ${u:8.1f} {n:5d} runs ${u / n:6.2f}/run")
+    print("\n(e) 15 most expensive subagent runs")
+    for u, n, pk, t, k, d in sorted(runs, reverse=True)[:15]:
+        print(f"  ${u:6.2f} {n:4d} req peak {pk // 1000}k {t:%m-%d %H:%M} {k} | {d}")
+    print("\n(f) top 10 main sessions")
+    for u, n, pk, sid, cm in sorted(sessions, reverse=True)[:10]:
+        print(f"  ${u:7.1f} {n:5d} req peak {pk // 1000}k {sid} {cm[:80]}")
+    print(f"  sessions: {len(sessions)}")
+    print("\n(g) tool calls (main sessions)")
+    print(
+        "  "
+        + ", ".join(
+            f"{k} {v}" for k, v in sorted(tools.items(), key=lambda kv: -kv[1])[:20]
+        )
+    )
+    print("\n(h) dollars by model family (cross-check worktrees excluded)")
+    for k, v in sorted(by_fam.items(), key=lambda kv: -kv[1]):
+        print(f"  {k:8s} ${v:8.1f}")
+    nb = sum(v[1] for v in bash_kind_of.values())
+    if nb:
+        ub = sum(v[0] for v in bash_kind_of.values())
+        print(f"\n(i) main requests after a Bash result: ${ub:.1f}, {nb} req")
+        print("  by command / skill active at the time")
+        for k, (u, n) in sorted(bash_cmd.items(), key=lambda kv: -kv[1][0])[:10]:
+            print(f"    {k:43s} ${u:8.1f} {n:6d} req")
+        print("  by what the Bash call ran")
+        for k, (u, n) in sorted(bash_kind_of.items(), key=lambda kv: -kv[1][0])[:20]:
+            print(f"    {k[:43]:43s} ${u:8.1f} {n:6d} req")
+        print("  by length of the run of Bash-triggered requests in a row")
+        for _, k in STREAKS:
+            s, n, u = streaks[k]
+            if s:
+                print(f"    {k:6s} {s:5d} runs {n:6d} req ${u:8.1f}")
+        print(
+            f"  same command as the Bash call just before (polling, retries): ${repeat[0]:.1f}, {repeat[1]} req"
+        )
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    sp = ap.add_subparsers(dest="cmd", required=True)
+    sp.add_parser("update")
+    rp = sp.add_parser("report")
+    rp.add_argument("periods", nargs="+", metavar="NAME:FIRST:AFTER_LAST")
+    dp = sp.add_parser("detail")
+    dp.add_argument("frm", metavar="FROM")
+    dp.add_argument(
+        "to",
+        nargs="?",
+        metavar="TO",
+        help="day after the last (exclusive), as in report",
+    )
+    a = ap.parse_args()
+    if a.cmd == "update":
+        update()
+    elif a.cmd == "detail":
+        detail(a.frm, a.to)
+    else:
+        report(a.periods)
