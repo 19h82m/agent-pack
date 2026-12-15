@@ -627,7 +627,7 @@ data or production access). CLEAR tasks run unattended in lines: one worktree an
 session with `git worktree add`, one background subagent (and at most two continuations when its context fills up, `STATUS: PARTIAL`) and one commit per task, a review of each commit by its review tier
 (low: one review on the cheaper models of the step `parallel.review-low`, or only the ap-reviewer subagent (another client: its own reading) in a project without config/agents.json; normal: the first ready external agent of the step `queue.task-review`, `scripts/cross_check.py review`;
 Codex, then Antigravity, then OpenCode in the template, or else the ap-reviewer subagent; high: also a second review on
-`parallel.review-2` by another agent), blocking findings fixed as the next commit of the line. RISKY
+`parallel.review-2` by another agent), blocking findings fixed as the next commit of the line (on Sonnet at every tier when each finding names the place and the expected result, else on the tier's model). RISKY
 tasks run the same way on held branches that are never pushed; the end page gives the cross-check line for each. Task
 agents are the `ap-task-implementer` subagent with a short brief when the project defines it (a general-purpose agent with
 the full brief otherwise); one that needs a decision returns `STATUS: NEEDS_DECISION` and changes nothing; questions are
