@@ -285,14 +285,20 @@ class ReworkAndFleetMetrics(unittest.TestCase):
                 {"at": "2026-12-10T01:30:00Z", "event": "task", "task": "T-3", "status": "needs_decision"},
             ],
         }))
-        # In-window parallel run 2 with same task id T-1 (must not collide with r1's T-1)
+        # In-window parallel run 2: batched fixup T-1b covers BOTH T-1 and T-2 via for_tasks -> 0 first-pass
         (runs_dir / "r2.json").write_text(json.dumps({
             "run": "r2",
             "kind": "parallel",
             "project": "demo",
             "created": "2026-12-14T23:59:59Z",
-            "tasks": [{"id": "T-1", "status": "done"}],
+            "tasks": [
+                {"id": "T-1", "status": "done"},
+                {"id": "T-2", "status": "done"},
+                {"id": "T-1b", "status": "done", "for_tasks": ["T-1", "T-2"]},
+            ],
             "events": [
+                {"at": "2026-12-14T23:59:59Z", "event": "task", "task": "T-1b", "status": "fixup", "for_tasks": ["T-1", "T-2"]},
+                {"at": "2026-12-14T23:59:59Z", "event": "task", "task": "T-1b", "status": "done"},
                 {"at": "2026-12-14T23:59:59Z", "event": "review", "task": "T-1", "status": "done", "findings": 1},
             ],
         }))
@@ -320,9 +326,9 @@ class ReworkAndFleetMetrics(unittest.TestCase):
         m = fleet_run_metrics(start, end, project="demo", runs_dir=runs_dir)
         self.assertEqual(m, {
             "runs": 2,
-            "done": 3,
-            "first_pass": 2,
-            "fixup_tasks": 1,
+            "done": 4,
+            "first_pass": 1,
+            "fixup_tasks": 2,
             "reviews": 3,
             "findings": 4,
             "reviews_with_findings": 3,

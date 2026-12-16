@@ -522,6 +522,30 @@ class PreflightTests(unittest.TestCase):
             self.assertEqual(code, 2)
             self.assertIn('no checks ran', line)
 
+            # Legacy all-skipped stamp (without 'ran' field, passed: true, only skip entries) also returns exit 2
+            stamp_path = root / '.git' / preflight.STAMP_NAME
+            legacy = json.loads(stamp_path.read_text(encoding='utf-8'))
+            legacy.pop('ran', None)
+            legacy['passed'] = True
+            stamp_path.write_text(json.dumps(legacy), encoding='utf-8')
+            code, line = preflight.preflight_status(root)
+            self.assertEqual(code, 2)
+            self.assertIn('no checks ran', line)
+
+            # assume-unchanged flag on tracked file must not hide an edit from --status
+            (root / 'config/ci-checks.json').write_text(json.dumps({
+                'checks': [{'name': 'ok', 'command': f'{sys.executable} -c "print(1)"'}],
+            }))
+            git(root, 'update-index', '--assume-unchanged', 'app.py')
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(preflight.main(['--root', str(root)]), 0)
+            self.assertEqual(preflight.preflight_status(root)[0], 0)
+            (root / 'app.py').write_text('x = 99\n')
+            code, line = preflight.preflight_status(root)
+            self.assertEqual(code, 2)
+            self.assertIn('stale', line)
+            git(root, 'update-index', '--no-assume-unchanged', 'app.py')
+
             # Edit a file: stale (exit 2)
             (root / 'app.py').write_text('x = 2\n')
             code, line = preflight.preflight_status(root)

@@ -9,7 +9,6 @@ import fnmatch
 import json
 import math
 import os
-import shutil
 import signal
 import subprocess
 import sys
@@ -37,49 +36,71 @@ def git_dir(root: Path) -> Path | None:
     return Path(text) if text else None
 
 
+def _quote_alt_dir(path: str) -> str:
+    """Quote a path for GIT_ALTERNATE_OBJECT_DIRECTORIES if it contains the list separator or quotes."""
+    if os.pathsep in path or '"' in path or '\\' in path:
+        return '"' + path.replace('\\', '\\\\').replace('"', '\\"') + '"'
+    return path
+
+
 def worktree_tree(root: Path) -> tuple[str | None, str | None]:
     """Snapshot the worktree (staged files including force-added ignored ones, tracked edits, deletions and
-    untracked non-ignored files) as a Git tree SHA without touching the real index or the repository's object store.
-    Returns (tree_sha, head_sha) or (None, None) outside Git."""
-    common_res = git(root, 'rev-parse', '--git-common-dir')
-    if common_res.returncode != 0:
+    untracked non-ignored files) as a Git tree SHA without touching the real index, split-index backing files,
+    or the repository's object store. Returns (tree_sha, head_sha) or (None, None) outside Git."""
+    obj_res = git(root, 'rev-parse', '--path-format=absolute', '--git-path', 'objects')
+    if obj_res.returncode != 0 or not obj_res.stdout.strip():
         return None, None
-    common_dir = Path(common_res.stdout.strip())
-    if not common_dir.is_absolute():
-        common_dir = (root / common_dir).resolve()
+    repo_objects = obj_res.stdout.strip()
     head_res = git(root, 'rev-parse', 'HEAD')
     head = head_res.stdout.strip() if head_res.returncode == 0 else None
-    idx_res = git(root, 'rev-parse', '--git-path', 'index')
-    real_index: Path | None = None
-    if idx_res.returncode == 0 and idx_res.stdout.strip():
-        p = Path(idx_res.stdout.strip())
-        real_index = p if p.is_absolute() else (root / p).resolve()
+    stage_res = subprocess.run(['git', 'ls-files', '--stage', '-z'], cwd=root,
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
         tmp_index = tmp_dir / 'index'
         tmp_objects = tmp_dir / 'objects'
         tmp_objects.mkdir()
-        common_objects = str(common_dir / 'objects')
+        quoted_repo_obj = _quote_alt_dir(repo_objects)
         existing_alt = os.environ.get('GIT_ALTERNATE_OBJECT_DIRECTORIES')
-        alt = f'{common_objects}{os.pathsep}{existing_alt}' if existing_alt else common_objects
+        alt = f'{quoted_repo_obj}{os.pathsep}{existing_alt}' if existing_alt else quoted_repo_obj
         env = {
             **os.environ,
             'GIT_INDEX_FILE': str(tmp_index),
             'GIT_OBJECT_DIRECTORY': str(tmp_objects),
             'GIT_ALTERNATE_OBJECT_DIRECTORIES': alt,
         }
-        if real_index and real_index.is_file():
-            shutil.copy2(real_index, tmp_index)
+        # Populate a standalone non-split index from staged entries (strips assume-unchanged & split-index refs).
+        if stage_res.returncode == 0 and stage_res.stdout:
+            entries: list[bytes] = []
+            seen_paths: set[bytes] = set()
+            for raw in stage_res.stdout.split(b'\0'):
+                if not raw or b'\t' not in raw:
+                    continue
+                meta, path = raw.split(b'\t', 1)
+                if path in seen_paths:
+                    continue
+                seen_paths.add(path)
+                parts = meta.split(b' ')
+                if len(parts) >= 2:
+                    entries.append(parts[0] + b' ' + parts[1] + b' 0\t' + path + b'\0')
+            if entries:
+                seed = subprocess.run(
+                    ['git', '-c', 'core.splitIndex=false', 'update-index', '-z', '--index-info'],
+                    cwd=root, env=env, input=b''.join(entries),
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                )
+                if seed.returncode != 0:
+                    return None, None
         elif head:
-            read = subprocess.run(['git', 'read-tree', 'HEAD'], cwd=root, env=env,
+            read = subprocess.run(['git', '-c', 'core.splitIndex=false', 'read-tree', 'HEAD'], cwd=root, env=env,
                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             if read.returncode != 0:
                 return None, None
-        add = subprocess.run(['git', 'add', '-A'], cwd=root, env=env,
+        add = subprocess.run(['git', '-c', 'core.splitIndex=false', 'add', '-A'], cwd=root, env=env,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         if add.returncode != 0:
             return None, None
-        tree = subprocess.run(['git', 'write-tree'], cwd=root, env=env,
+        tree = subprocess.run(['git', '-c', 'core.splitIndex=false', 'write-tree'], cwd=root, env=env,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         if tree.returncode != 0:
             return None, None
@@ -133,7 +154,10 @@ def preflight_status(root: Path = ROOT) -> tuple[int, str]:
         return 2, 'preflight: unreadable status record'
     current, _ = worktree_tree(root)
     passed = data.get('passed')
-    all_skipped = passed is None or data.get('ran') == 0
+    ran = data.get('ran')
+    if ran is None and isinstance(data.get('checks'), list):
+        ran = sum(1 for c in data['checks'] if isinstance(c, dict) and c.get('status') != 'skip')
+    all_skipped = passed is None or ran == 0
     verdict = 'SKIP' if all_skipped else ('PASS' if passed else 'FAIL')
     at = data.get('finished_at') or 'unknown time'
     paths = data.get('paths_filter')
@@ -552,7 +576,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--path', action='append', dest='paths', help='limit checks to those matching these changed paths')
     parser.add_argument('--status', action='store_true',
                         help='check whether the last preflight result still matches this worktree '
-                             '(0 fresh PASS, 1 fresh FAIL, 2 stale or not run)')
+                             '(0 fresh PASS, 1 fresh FAIL, 2 stale, all-skipped or not run)')
     parser.add_argument('--pr-base', action='store_true', help='print the resolved PR base branch and exit')
     parser.add_argument('--check-pr', nargs='?', const='', metavar='PR',
                         help='check PR baseRefName and gh pr checks (current branch PR when omitted)')

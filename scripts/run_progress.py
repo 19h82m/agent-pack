@@ -157,11 +157,12 @@ def record(data: dict, event: str, **fields: object) -> None:
                                           **{key: value for key, value in fields.items() if value not in (None, '')}})
 
 
-def set_status(data: dict, one: dict, status: str, note: str | None = None) -> None:
+def set_status(data: dict, one: dict, status: str, note: str | None = None,
+               for_tasks: list[str] | None = None) -> None:
     if one.get('status') != status:
         one['status'] = status
         one['since'] = now()
-        record(data, 'task', task=one['id'], status=status, note=note)
+        record(data, 'task', task=one['id'], status=status, note=note, for_tasks=for_tasks or None)
 
 
 def line_of(data: dict, name: str) -> dict:
@@ -204,7 +205,11 @@ def change(args: argparse.Namespace) -> None:
                 one['title'] = clean(args.title)
         elif args.command == 'task':
             one = task_of(data, clean(args.task))
-            set_status(data, one, args.status, clean(args.note) if args.note is not None else None)
+            targets = [clean(part) for raw in (args.for_tasks or []) for part in raw.split(',') if clean(part)]
+            if targets:
+                one['for_tasks'] = targets
+            set_status(data, one, args.status, clean(args.note) if args.note is not None else None,
+                       for_tasks=targets or None)
             if args.line is not None:
                 one['line'] = clean(args.line)
                 if one['line']:
@@ -394,6 +399,8 @@ def parser() -> argparse.ArgumentParser:
             one.add_argument('--line')
             one.add_argument('--title')
             one.add_argument('--note')
+            one.add_argument('--for', dest='for_tasks', nargs='+',
+                             help='original task IDs covered by a fixup task')
         elif name == 'review':
             one.add_argument('task')
             one.add_argument('state', choices=('running', 'done'))
