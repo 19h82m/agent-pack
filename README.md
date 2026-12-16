@@ -30,9 +30,9 @@ Parallel Development · Synchronization · Fleet Monitoring
 Run directly with `uvx` (no clone required), pinned to a release tag (use the newest one):
 
 ```bash
-uvx --from git+https://github.com/19h82m/agent-pack@v2.7.0 agent-pack init /absolute/path/to/new-project
-uvx --from git+https://github.com/19h82m/agent-pack@v2.7.0 agent-pack upgrade /absolute/path/to/project --preview
-uvx --from git+https://github.com/19h82m/agent-pack@v2.7.0 agent-pack doctor --root /absolute/path/to/project
+uvx --from git+https://github.com/19h82m/agent-pack@v2.8.0 agent-pack init /absolute/path/to/new-project
+uvx --from git+https://github.com/19h82m/agent-pack@v2.8.0 agent-pack upgrade /absolute/path/to/project --preview
+uvx --from git+https://github.com/19h82m/agent-pack@v2.8.0 agent-pack doctor --root /absolute/path/to/project
 ```
 
 Every subcommand (`agent-pack <command> --help` lists its options; an unknown or misspelt option stops with exit code 2 before anything is written):
@@ -139,7 +139,7 @@ Shared commands from `config/commands/`: `/NAME` in Claude Code, OpenCode and An
 |---------|-----------|
 | `/ap-cross-check` | let two agents (by default Antigravity and Codex) analyse one task independently and check each other in rounds |
 | `/ap-parallel` | run the groups of a plan in parallel worktrees; `--queue <source>` for a long task list |
-| `/ap-preflight` | run the project's declared CI checks (`config/ci-checks.json`) from this worktree before pushing; `--review-needed` says whether the branch gets an external review (`review_before_merge`): before the push without a number, before the merge with the PR's |
+| `/ap-preflight` | run the project's declared CI checks (`config/ci-checks.json`) from this worktree before pushing; `--status` checks whether the last run still matches the current worktree; `--review-needed` says whether the branch gets an external review (`review_before_merge`): before the push without a number, before the merge with the PR's |
 | `/ap-handoff` | write a handoff to `docs/agent-memory/sessions/` before switching client, model or session |
 | `/ap-whats-left` | list what handoffs left open and the open issues (GitHub or GitLab), with traces of what later commits, handoffs and closed issues closed |
 | `/ap-one-by-one` | walk through such a list, or one from an earlier answer, one item at a time |

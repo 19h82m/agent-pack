@@ -33,11 +33,30 @@ When descriptive repository documentation conflicts with working code, verify an
 
 **Minimum code that solves the problem. Nothing speculative.**
 
+Before writing new code, pick the first option that fully satisfies the accepted requirements:
+
+1. Remove unnecessary scope (without dropping approved acceptance criteria).
+2. Reuse an existing project implementation (helper, service, component).
+3. Use the standard library or native platform feature.
+4. Use an already-installed dependency.
+5. Write a small, readable inline implementation.
+6. Add a new abstraction or dependency only when justified.
+
+Never simplify away correctness, security, trust-boundary validation, architectural rules or acceptance criteria.
+
 - No features beyond what was asked.
 - No abstractions for single-use code.
 - No "flexibility" or "configurability" that wasn't requested.
 - No error handling for impossible scenarios.
 - If you write 200 lines and it could be 50, rewrite it.
+
+When a simple implementation has a known, deliberate limit that is acceptable today, document it next to the code with an upgrade trigger:
+
+```
+# shortcut: <current limitation>; <upgrade trigger>
+```
+
+Keep long-lived architectural decisions in `docs/agent-memory/`; use `shortcut:` for local engineering tradeoffs right where the code lives.
 
 Ask yourself: "Would a senior engineer say this is overcomplicated?" If yes, simplify.
 

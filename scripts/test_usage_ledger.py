@@ -13,7 +13,7 @@ from unittest import mock
 from zoneinfo import ZoneInfo
 
 import usage_ledger
-from usage_ledger import STREAKS, bash_kind, close_streak, counted
+from usage_ledger import STREAKS, bash_kind, close_streak, counted, fleet_run_metrics, subagent_role
 
 
 class BashKind(unittest.TestCase):
@@ -243,6 +243,98 @@ class LocalZone(unittest.TestCase):
     def test_named_zone_from_tz(self):
         with mock.patch.dict(os.environ, {"TZ": ":Europe/Sofia"}):
             self.assertEqual(str(usage_ledger.local_zone()), "Europe/Sofia")
+
+
+class ReworkAndFleetMetrics(unittest.TestCase):
+    def test_subagent_role_classification(self):
+        self.assertEqual(subagent_role("ap-reviewer", "Review PR 42"), "review")
+        self.assertEqual(subagent_role("ap-security-reviewer", "Audit auth"), "review")
+        self.assertEqual(subagent_role("ap-task-implementer", "Implement T-1"), "implement")
+        self.assertEqual(subagent_role("ap-task-implementer", "Fixup review findings for T-1"), "fixup")
+        self.assertEqual(subagent_role("general-purpose", "Review-fix for branch"), "fixup")
+        self.assertEqual(subagent_role("ap-explorer", "Find callers"), "other")
+
+    def test_fleet_run_metrics_filters_project_window_and_counts_first_pass(self):
+        runs_dir = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, runs_dir)
+        utc = ZoneInfo("UTC")
+        start = datetime(2026, 12, 10, tzinfo=utc)
+        end = datetime(2026, 12, 15, tzinfo=utc)
+
+        # In-window parallel-queue run 1:
+        # T-1 first-pass done; T-2 had separate fixup T-2b (must count as 1 done original, 0 first-pass);
+        # T-3 needs_decision
+        (runs_dir / "r1.json").write_text(json.dumps({
+            "run": "r1",
+            "kind": "parallel-queue",
+            "project": "demo",
+            "created": "2026-12-10T00:00:00Z",
+            "tasks": [
+                {"id": "T-1", "status": "done"},
+                {"id": "T-2", "status": "done"},
+                {"id": "T-2b", "status": "done"},
+                {"id": "T-3", "status": "needs_decision"},
+            ],
+            "events": [
+                {"at": "2026-12-10T01:00:00Z", "event": "task", "task": "T-1", "status": "done"},
+                {"at": "2026-12-10T01:05:00Z", "event": "review", "task": "T-1", "status": "done", "findings": 0},
+                {"at": "2026-12-10T01:10:00Z", "event": "task", "task": "T-2", "status": "done"},
+                {"at": "2026-12-10T01:15:00Z", "event": "task", "task": "T-2b", "status": "fixup"},
+                {"at": "2026-12-10T01:20:00Z", "event": "task", "task": "T-2b", "status": "done"},
+                {"at": "2026-12-10T01:25:00Z", "event": "review", "task": "T-2", "status": "done", "findings": 3},
+                {"at": "2026-12-10T01:30:00Z", "event": "task", "task": "T-3", "status": "needs_decision"},
+            ],
+        }))
+        # In-window parallel run 2: batched fixup T-1b covers BOTH T-1 and T-2 via for_tasks -> 0 first-pass
+        (runs_dir / "r2.json").write_text(json.dumps({
+            "run": "r2",
+            "kind": "parallel",
+            "project": "demo",
+            "created": "2026-12-14T23:59:59Z",
+            "tasks": [
+                {"id": "T-1", "status": "done"},
+                {"id": "T-2", "status": "done"},
+                {"id": "T-1b", "status": "done", "for_tasks": ["T-1", "T-2"]},
+            ],
+            "events": [
+                {"at": "2026-12-14T23:59:59Z", "event": "task", "task": "T-1b", "status": "fixup", "for_tasks": ["T-1", "T-2"]},
+                {"at": "2026-12-14T23:59:59Z", "event": "task", "task": "T-1b", "status": "done"},
+                {"at": "2026-12-14T23:59:59Z", "event": "review", "task": "T-1", "status": "done", "findings": 1},
+            ],
+        }))
+        # Unrelated kinds in same directory: one-by-one and cross-check (no kind) must be excluded
+        (runs_dir / "one_by_one.json").write_text(json.dumps({
+            "run": "obo1", "kind": "one-by-one", "project": "demo",
+            "created": "2026-12-12T10:00:00Z",
+            "tasks": [{"id": "O-1", "status": "done"}], "events": [],
+        }))
+        (runs_dir / "cross_check.json").write_text(json.dumps({
+            "run": "cc1", "project": "demo", "created": "2026-12-12T11:00:00Z",
+            "tasks": [], "events": [],
+        }))
+        # Boundary: exactly at end (excluded), wrong project (excluded), broken JSON (ignored)
+        (runs_dir / "at_end.json").write_text(json.dumps({
+            "run": "r3", "kind": "parallel", "project": "demo", "created": "2026-12-15T00:00:00Z",
+            "tasks": [{"id": "T-9", "status": "done"}], "events": [],
+        }))
+        (runs_dir / "other.json").write_text(json.dumps({
+            "run": "r4", "kind": "parallel", "project": "other", "created": "2026-12-12T00:00:00Z",
+            "tasks": [{"id": "T-9", "status": "done"}], "events": [],
+        }))
+        (runs_dir / "broken.json").write_text("{not json")
+
+        m = fleet_run_metrics(start, end, project="demo", runs_dir=runs_dir)
+        self.assertEqual(m, {
+            "runs": 2,
+            "done": 4,
+            "first_pass": 1,
+            "fixup_tasks": 2,
+            "reviews": 3,
+            "findings": 4,
+            "reviews_with_findings": 3,
+            "human_stops": 1,
+        })
+        self.assertIsNone(fleet_run_metrics(start, end, project="absent", runs_dir=runs_dir))
 
 
 if __name__ == "__main__":

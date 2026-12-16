@@ -12,6 +12,7 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -23,6 +24,151 @@ TEMPLATE_REL = 'templates/ci-checks.json'
 # Each install step and each check command gets this long unless the check sets timeout_seconds.
 DEFAULT_TIMEOUT = 900
 GH_TIMEOUT = 'pr-guard: gh pr view did not answer within'
+STAMP_NAME = 'agent-pack-preflight.json'
+
+
+def git_dir(root: Path) -> Path | None:
+    """Per-worktree Git metadata directory, or None outside a Git worktree."""
+    res = git(root, 'rev-parse', '--absolute-git-dir')
+    if res.returncode != 0:
+        return None
+    text = res.stdout.strip()
+    return Path(text) if text else None
+
+
+def _quote_alt_dir(path: str) -> str:
+    """Quote a path for GIT_ALTERNATE_OBJECT_DIRECTORIES if it contains the list separator or quotes."""
+    if os.pathsep in path or '"' in path or '\\' in path:
+        return '"' + path.replace('\\', '\\\\').replace('"', '\\"') + '"'
+    return path
+
+
+def worktree_tree(root: Path) -> tuple[str | None, str | None]:
+    """Snapshot the worktree (staged files including force-added ignored ones, tracked edits, deletions and
+    untracked non-ignored files) as a Git tree SHA without touching the real index, split-index backing files,
+    or the repository's object store. Returns (tree_sha, head_sha) or (None, None) outside Git."""
+    obj_res = git(root, 'rev-parse', '--path-format=absolute', '--git-path', 'objects')
+    if obj_res.returncode != 0 or not obj_res.stdout.strip():
+        return None, None
+    repo_objects = obj_res.stdout.strip()
+    head_res = git(root, 'rev-parse', 'HEAD')
+    head = head_res.stdout.strip() if head_res.returncode == 0 else None
+    stage_res = subprocess.run(['git', 'ls-files', '--stage', '-z'], cwd=root,
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_dir = Path(tmp)
+        tmp_index = tmp_dir / 'index'
+        tmp_objects = tmp_dir / 'objects'
+        tmp_objects.mkdir()
+        quoted_repo_obj = _quote_alt_dir(repo_objects)
+        existing_alt = os.environ.get('GIT_ALTERNATE_OBJECT_DIRECTORIES')
+        alt = f'{quoted_repo_obj}{os.pathsep}{existing_alt}' if existing_alt else quoted_repo_obj
+        env = {
+            **os.environ,
+            'GIT_INDEX_FILE': str(tmp_index),
+            'GIT_OBJECT_DIRECTORY': str(tmp_objects),
+            'GIT_ALTERNATE_OBJECT_DIRECTORIES': alt,
+        }
+        # Populate a standalone non-split index from staged entries (strips assume-unchanged & split-index refs).
+        if stage_res.returncode == 0 and stage_res.stdout:
+            entries: list[bytes] = []
+            seen_paths: set[bytes] = set()
+            for raw in stage_res.stdout.split(b'\0'):
+                if not raw or b'\t' not in raw:
+                    continue
+                meta, path = raw.split(b'\t', 1)
+                if path in seen_paths:
+                    continue
+                seen_paths.add(path)
+                parts = meta.split(b' ')
+                if len(parts) >= 2:
+                    entries.append(parts[0] + b' ' + parts[1] + b' 0\t' + path + b'\0')
+            if entries:
+                seed = subprocess.run(
+                    ['git', '-c', 'core.splitIndex=false', 'update-index', '-z', '--index-info'],
+                    cwd=root, env=env, input=b''.join(entries),
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                )
+                if seed.returncode != 0:
+                    return None, None
+        elif head:
+            read = subprocess.run(['git', '-c', 'core.splitIndex=false', 'read-tree', 'HEAD'], cwd=root, env=env,
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            if read.returncode != 0:
+                return None, None
+        add = subprocess.run(['git', '-c', 'core.splitIndex=false', 'add', '-A'], cwd=root, env=env,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if add.returncode != 0:
+            return None, None
+        tree = subprocess.run(['git', '-c', 'core.splitIndex=false', 'write-tree'], cwd=root, env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if tree.returncode != 0:
+            return None, None
+        sha = tree.stdout.strip()
+        return (sha or None), head
+
+
+def write_stamp(root: Path, tree: str | None, head: str | None, results: list[dict], passed: bool | None,
+                changed: list[str] | None, ran: int) -> None:
+    """Persist the preflight verdict for this worktree inside its Git dir (untracked, atomic)."""
+    if not tree:
+        return
+    gdir = git_dir(root)
+    if not gdir or not gdir.is_dir():
+        return
+    payload = {
+        'tree': tree,
+        'head': head,
+        'passed': passed,
+        'ran': ran,
+        'paths_filter': list(changed) if changed else None,
+        'finished_at': datetime.now(UTC).isoformat(timespec='seconds'),
+        'checks': results,
+    }
+    target = gdir / STAMP_NAME
+    fd, tmp_path = tempfile.mkstemp(prefix='.preflight-', suffix='.tmp', dir=gdir)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as fh:
+            json.dump(payload, fh, indent=2)
+            fh.write('\n')
+        os.replace(tmp_path, target)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_path)
+
+
+def preflight_status(root: Path = ROOT) -> tuple[int, str]:
+    """Compare the last recorded preflight stamp with the current worktree tree SHA.
+    Exit codes: 0 fresh PASS, 1 fresh FAIL, 2 stale, all-skipped, or not run."""
+    gdir = git_dir(root)
+    if not gdir:
+        return 2, 'preflight: not a git worktree'
+    stamp = gdir / STAMP_NAME
+    if not stamp.is_file():
+        return 2, 'preflight: not run'
+    try:
+        data = json.loads(stamp.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return 2, 'preflight: unreadable status record'
+    if not isinstance(data, dict) or not data.get('tree'):
+        return 2, 'preflight: unreadable status record'
+    current, _ = worktree_tree(root)
+    passed = data.get('passed')
+    ran = data.get('ran')
+    if ran is None and isinstance(data.get('checks'), list):
+        ran = sum(1 for c in data['checks'] if isinstance(c, dict) and c.get('status') != 'skip')
+    all_skipped = passed is None or ran == 0
+    verdict = 'SKIP' if all_skipped else ('PASS' if passed else 'FAIL')
+    at = data.get('finished_at') or 'unknown time'
+    paths = data.get('paths_filter')
+    scope = f', partial (--path {", ".join(str(p) for p in paths)})' if isinstance(paths, list) and paths else ''
+    recorded = str(data['tree'])
+    if current and current == recorded:
+        if all_skipped:
+            return 2, f'preflight: no checks ran (all skipped on tree {current[:12]}, at {at}{scope})'
+        return (0 if passed else 1), f'preflight: fresh {verdict} (tree {current[:12]}, at {at}{scope})'
+    cur = (current or '?')[:12]
+    return 2, f'preflight: stale (last {verdict} at {at} on tree {recorded[:12]}, current tree {cur}{scope})'
 
 
 def load_config(root: Path = ROOT) -> dict:
@@ -126,19 +272,28 @@ def run_preflight(root: Path = ROOT, changed: list[str] | None = None) -> int:
     if not checks:
         print('preflight: no checks declared in config/ci-checks.json')
         return 0
+    # Snapshot before running checks so an edit made while checks are running marks the stamp stale.
+    tree, head = worktree_tree(root)
     failed = 0
+    results: list[dict] = []
     for item in checks:
         name = item.get('name') or item.get('command', '<unnamed>')
         if not matches_paths(item.get('paths'), changed):
             print(f'SKIP {name}')
+            results.append({'name': name, 'status': 'skip'})
             continue
         ok, output = run_check(root, item)
         if ok:
             print(f'PASS {name}')
+            results.append({'name': name, 'status': 'pass'})
         else:
             failed += 1
+            results.append({'name': name, 'status': 'fail'})
             tail = '\n'.join(output.rstrip().splitlines()[-20:])
             print(f'FAIL {name}\n{tail}')
+    ran = sum(1 for r in results if r['status'] != 'skip')
+    verdict: bool | None = None if ran == 0 else (failed == 0)
+    write_stamp(root, tree, head, results, passed=verdict, changed=changed, ran=ran)
     return 1 if failed else 0
 
 
@@ -419,6 +574,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--root', type=Path, default=ROOT, help='project root (default: this repository)')
     parser.add_argument('--path', action='append', dest='paths', help='limit checks to those matching these changed paths')
+    parser.add_argument('--status', action='store_true',
+                        help='check whether the last preflight result still matches this worktree '
+                             '(0 fresh PASS, 1 fresh FAIL, 2 stale, all-skipped or not run)')
     parser.add_argument('--pr-base', action='store_true', help='print the resolved PR base branch and exit')
     parser.add_argument('--check-pr', nargs='?', const='', metavar='PR',
                         help='check PR baseRefName and gh pr checks (current branch PR when omitted)')
@@ -441,6 +599,10 @@ def main(argv: list[str] | None = None) -> int:
         parser.error('--wait needs --check-pr and a positive number of minutes')
     try:
         root = args.root.resolve()
+        if args.status:
+            code, line = preflight_status(root)
+            print(line)
+            return code
         if args.pr_base:
             base = resolved_pr_base(root)
             if base:

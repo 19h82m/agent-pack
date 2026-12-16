@@ -124,6 +124,13 @@ class RunProgressTests(unittest.TestCase):
         run = self.start(session='${CLAUDE_SESSION_ID}', run='x')
         self.assertEqual(self.data(run)['session'], '')
 
+    def test_task_for_records_batched_fixup_targets(self):
+        run = self.start(run='fixup-targets')
+        self.call('task', '--run', run, 'T-1b', '--status', 'fixup', '--for', 'T-1,T-2', 'T-3')
+        data = self.data(run)
+        self.assertEqual(data['tasks'][0]['for_tasks'], ['T-1', 'T-2', 'T-3'])
+        self.assertEqual(data['events'][-1]['for_tasks'], ['T-1', 'T-2', 'T-3'])
+
     def test_run_ids_cannot_leave_the_folder(self):
         run = self.start(run='../../etc/passwd')
         self.assertNotIn('/', run)
