@@ -346,8 +346,10 @@ class ReworkAndFleetMetrics(unittest.TestCase):
         self.assertIsNone(fleet_run_metrics(start, end, project="absent", runs_dir=runs_dir))
 
     def test_fleet_run_rows_persists_finished_runs_and_respects_project_root(self):
-        runs_dir = Path(tempfile.mkdtemp())
-        self.addCleanup(__import__("shutil").rmtree, runs_dir)
+        fleet_tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, fleet_tmp)
+        runs_dir = fleet_tmp / "runs"
+        runs_dir.mkdir()
         proj = Path(tempfile.mkdtemp()) / "demo"
         other_same_name = Path(tempfile.mkdtemp()) / "demo"
         proj.mkdir(parents=True)
@@ -460,6 +462,24 @@ class ReworkAndFleetMetrics(unittest.TestCase):
         self.assertEqual(float(rows[0]["main_req"]), 3.0)
         # Pause rewrite after >1h from msg_shared to msg_b is preserved ($0.25 for 100k sonnet 5m cache write)
         self.assertAlmostEqual(float(rows[0]["pause_rewrite_usd"]), 0.25, places=4)
+
+    def test_write_csv_merges_new_columns_into_existing_schema(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, tmp)
+        # Old runs.csv header without reviews_with_findings
+        old_header = "end_date,run,kind,done,first_pass,fixup_tasks,reviews,findings,human_stops\n"
+        (tmp / "runs.csv").write_text(old_header + "2026-12-10,r-old,parallel,2,2,0,2,0,0\n", encoding="utf-8")
+        new_row = {
+            "end_date": date(2026, 12, 11), "run": "r-new", "kind": "parallel",
+            "done": 1, "first_pass": 1, "fixup_tasks": 0, "reviews": 1,
+            "reviews_with_findings": 1, "findings": 2, "human_stops": 0,
+        }
+        with mock.patch.object(usage_ledger, "OUT", tmp):
+            usage_ledger.write_csv("runs.csv", usage_ledger.RUN_FIELDS, "end_date", date(2026, 12, 10), [new_row])
+            rows = usage_ledger.read(tmp / "runs.csv")
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["reviews_with_findings"], "")
+        self.assertEqual(rows[1]["reviews_with_findings"], "1")
 
 
 if __name__ == "__main__":

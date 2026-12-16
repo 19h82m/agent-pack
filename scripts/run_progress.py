@@ -81,20 +81,37 @@ def repo_common_dir(cwd: Path | None = None) -> str | None:
 
 
 def archive_run(runs: Path, data: dict) -> None:
-    """Append a finished parallel run record to runs-archive.jsonl before sweep deletes its JSON."""
+    """Append a finished parallel run record to runs-archive.jsonl before sweep deletes its JSON.
+    Raises OSError on write failure so sweep skips deletion rather than losing history."""
     if data.get('kind') not in ('parallel', 'parallel-queue') or data.get('status') not in ('done', 'stopped'):
         return
     archive = runs.parent / 'runs-archive.jsonl'
+    with open(archive, 'a', encoding='utf-8') as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            handle.write(json.dumps(data, ensure_ascii=False) + '\n')
+            handle.flush()
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def archived_ids(runs: Path) -> set[str]:
+    """Run IDs already recorded in runs-archive.jsonl, so start --run ID allocates a suffix instead of reusing."""
+    archive = runs.parent / 'runs-archive.jsonl'
+    if not archive.is_file():
+        return set()
+    ids: set[str] = set()
     try:
-        with open(archive, 'a', encoding='utf-8') as handle:
-            fcntl.flock(handle, fcntl.LOCK_EX)
+        for line in archive.read_text(encoding='utf-8').splitlines():
             try:
-                handle.write(json.dumps(data, ensure_ascii=False) + '\n')
-                handle.flush()
-            finally:
-                fcntl.flock(handle, fcntl.LOCK_UN)
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(rec, dict) and isinstance(rec.get('run'), str) and rec['run']:
+                ids.add(rec['run'])
     except OSError:
-        return
+        return set()
+    return ids
 
 
 def fleet_runs() -> Path:
@@ -208,13 +225,14 @@ def line_of(data: dict, name: str) -> dict:
 def start(args: argparse.Namespace) -> str:
     project = clean(args.project) or Path.cwd().name
     base = run_id(args.run or f"{project}-{args.kind}-{datetime.now().strftime('%Y%m%d-%H%M%S')}")
+    used_archived = archived_ids(fleet_runs())
     number = 1
     while True:
-        # Two runs started in the same second (or with one --run) must not share a file: the later gets -2, -3 …
+        # Two runs started in the same second (or with one --run, including archived runs) must not share an ID.
         run = base if number == 1 else run_id(f'{base[:116]}-{number}')
         path = path_of(run)
         with locked(run):
-            if not path.exists():
+            if not path.exists() and run not in used_archived:
                 stamp = now()
                 write(path, {'kind': args.kind, 'run': run, 'project': project,
                              'project_root': str(Path.cwd().resolve()), 'repo_common_dir': repo_common_dir(),
@@ -384,7 +402,11 @@ def sweep(days: int, stale_days: int) -> list[str]:
             if not free:
                 continue
             if isinstance(data, dict):
-                archive_run(runs, data)
+                try:
+                    archive_run(runs, data)
+                except OSError as err:
+                    removed.append(f'skipped {entry} (archive failed: {err})')
+                    continue
             shutil.rmtree(entry)
             for leftover in (json_path, runs / f'.{run}.lock'):
                 with contextlib.suppress(FileNotFoundError):

@@ -132,6 +132,22 @@ class RunProgressTests(unittest.TestCase):
         self.assertEqual(data['tasks'][0]['for_tasks'], ['T-1', 'T-2', 'T-3'])
         self.assertEqual(data['events'][-1]['for_tasks'], ['T-1', 'T-2', 'T-3'])
 
+    def test_start_avoids_reusing_archived_run_id_and_sweep_skips_on_archive_error(self):
+        # Archived ID forces a -2 suffix on a later start --run with the same name
+        (self.home / 'runs-archive.jsonl').write_text(json.dumps({'run': 'dup-run'}) + '\n')
+        allocated = self.start(run='dup-run')
+        self.assertEqual(allocated, 'dup-run-2')
+        # If archive write fails during sweep, the run folder and JSON are preserved
+        run = self.start(run='keep-me')
+        self.call('path', '--run', run)
+        self.call('finish', '--run', run)
+        self.age(run, days=10, finished_days=10)
+        with unittest.mock.patch.object(run_progress, 'archive_run', side_effect=OSError('disk full')):
+            lines = run_progress.sweep(days=7, stale_days=14)
+        self.assertTrue(any('archive failed' in line for line in lines), lines)
+        self.assertTrue((self.home / 'runs' / run).is_dir())
+        self.assertTrue((self.home / 'runs' / f'{run}.json').is_file())
+
     def test_run_ids_cannot_leave_the_folder(self):
         run = self.start(run='../../etc/passwd')
         self.assertNotIn('/', run)

@@ -275,13 +275,15 @@ def write_csv(name: str, fields: list[str], key: str, last: date | None, rows: l
     if f.exists():
         with open(f, encoding="utf-8") as fh:
             reader = csv.DictReader(fh)
-            fields, old = list(reader.fieldnames or fields), list(reader)
+            existing = list(reader.fieldnames or fields)
+            fields = existing + [col for col in fields if col not in existing]
+            old = list(reader)
     kept = [r for r in old if last and date.fromisoformat(r[key]) <= last]
     if len(kept) < len(old):
         print(f"usage_ledger: {name}: dropped {len(old) - len(kept)} rows of an interrupted update", file=sys.stderr)
     tmp = f.with_name(f".{name}.tmp")
     with open(tmp, "w", newline="", encoding="utf-8") as fh:
-        w = csv.DictWriter(fh, fieldnames=fields, lineterminator="\n")
+        w = csv.DictWriter(fh, fieldnames=fields, restval="", lineterminator="\n")
         w.writeheader()
         w.writerows([*kept, *rows])
         fh.flush()
@@ -430,7 +432,8 @@ only adds the days since the last one.
 | `daily.csv` | day (this machine's time zone): Claude Code list-price dollars of the main sessions (read / write / output) and of subagents, main requests, context sums and requests over 160k / 200k / 250k / 400k, tokens, rewrite after a pause over 1 h, dollars per model |
 | `segments.csv` | Claude Code main session part between two context drops (`/clear`, compaction): start and peak context, requests; dated by its last request |
 | `subagents.csv` | day and Claude Code agent kind (`type/model`): dollars, runs started that day |
-| `clients.csv` | day, client (`codex`, `opencode`) and model: requests, input (without cache), cached, cache write and output tokens (reasoning included); a day without their use has one `none` row |
+| `clients.csv` | day, client (`codex`, `opencode`, `antigravity` reviews) and model: requests, input (without cache), cached, cache write and output tokens (reasoning included); a day without their use has one `none` row |
+| `runs.csv` | finished `/ap-parallel` run quality summary: done tasks, first-pass without fixup, fixups, reviews, reviews with findings, findings, human stops |
 | `YYYY-MM-DD-usage-report.md` | one analysis: periods, trends, findings, what to measure next |
 
 ```bash
