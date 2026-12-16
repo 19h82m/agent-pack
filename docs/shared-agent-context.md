@@ -594,13 +594,14 @@ ASCII letters and digits replaced by -.
 scripts/usage_ledger.py (shared command /ap-usage) keeps the project's token usage in reports/usage/, committed in
 the project: `update` appends each complete local day since the ledger's last day (the first run takes the last 30
 days), deduplicating Claude message IDs across forked transcripts, persisting finished `/ap-parallel` run quality
-summaries into `runs.csv`, and folding one-shot external review usage (`reports/cross-check/review-usage.jsonl` for
+summaries into `runs.csv`, and folding one-shot external review usage (`<git-common-dir>/agent-pack-review-usage.jsonl` for
 Codex `--ephemeral`, OpenCode and Antigravity) into `clients.csv`; `report NAME:FIRST:AFTER_LAST ...` compares periods, `detail FROM [TO]` breaks down live Claude Code transcripts
 by command, trigger, context size, subagent run, Bash call, work vs. rework & reviews and `/ap-parallel` fleet runs. Claude Code deletes transcripts after 30 days, so run
 `update` at least every three weeks; past rows are never rewritten, and a method change starts new columns or a new
 file. Claude Code goes into daily.csv, segments.csv and subagents.csv in list-price dollars, Codex (rollouts under
-CODEX_HOME) and OpenCode 2 (its database) into clients.csv in tokens; Antigravity keeps no readable token counts and is
-not counted. A session counts when it started in the checkout or a worktree from `git worktree list`, or in a removed
+CODEX_HOME), OpenCode 2 (its database) and one-shot external reviews (from `<git-common-dir>/agent-pack-review-usage.jsonl`,
+covering Codex `--ephemeral`, OpenCode and Antigravity reviews) into clients.csv in tokens; interactive Antigravity
+sessions keep no readable token counts and are not counted. A session counts when it started in the checkout or a worktree from `git worktree list`, or in a removed
 worktree named <checkout>-* next to the checkout unless a longer-named existing sibling (another repository) claims it.
 Cross-check limits: OpenCode reviewers start in a temporary folder, so they count only through the session id their
 run's status.json records, which it does with `reuse_sessions` (a new session of a later round replaces the earlier

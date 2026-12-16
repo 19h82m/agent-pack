@@ -367,6 +367,20 @@ class ReworkAndFleetMetrics(unittest.TestCase):
             "status": "done", "created": "2026-12-10T01:00:00Z", "finished": "2026-12-11T02:00:00Z",
             "tasks": [{"id": "T-9", "status": "done"}], "events": [],
         }))
+        # Nested vendor repo under proj with same basename must NOT match proj
+        nested_vendor = proj / "vendor" / "demo"
+        nested_vendor.mkdir(parents=True)
+        (runs_dir / "nested.json").write_text(json.dumps({
+            "run": "r-nested", "kind": "parallel", "project": "demo", "project_root": str(nested_vendor),
+            "status": "done", "created": "2026-12-10T01:00:00Z", "finished": "2026-12-11T02:00:00Z",
+            "tasks": [{"id": "T-8", "status": "done"}], "events": [],
+        }))
+        # Archived run (saved by run_progress sweep before deleting JSON) IS still captured
+        (runs_dir.parent / "runs-archive.jsonl").write_text(json.dumps({
+            "run": "r-arch", "kind": "parallel-queue", "project": "demo", "project_root": str(proj),
+            "status": "done", "created": "2026-12-10T01:00:00Z", "finished": "2026-12-11T03:00:00Z",
+            "tasks": [{"id": "T-2", "status": "done"}], "events": [],
+        }) + "\n")
         # Still running -> not persisted to runs.csv yet
         (runs_dir / "running.json").write_text(json.dumps({
             "run": "r-live", "kind": "parallel", "project": "demo", "project_root": str(proj),
@@ -375,11 +389,12 @@ class ReworkAndFleetMetrics(unittest.TestCase):
 
         with mock.patch.object(usage_ledger, "TZ", ZoneInfo("UTC")):
             rows = fleet_run_rows(lambda d: d == date(2026, 12, 11), [proj], project="demo", runs_dir=runs_dir)
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["run"], "r-ok")
-        self.assertEqual(rows[0]["done"], 1)
-        self.assertEqual(rows[0]["first_pass"], 1)
-        self.assertEqual(rows[0]["findings"], 2)
+        by_id = {r["run"]: r for r in rows}
+        self.assertEqual(set(by_id), {"r-ok", "r-arch"})
+        self.assertEqual(by_id["r-ok"]["done"], 1)
+        self.assertEqual(by_id["r-ok"]["first_pass"], 1)
+        self.assertEqual(by_id["r-ok"]["reviews_with_findings"], 1)
+        self.assertEqual(by_id["r-ok"]["findings"], 2)
 
     def test_review_usage_reads_runner_jsonl_without_double_counting_claude(self):
         repo = Path(tempfile.mkdtemp())
@@ -388,7 +403,7 @@ class ReworkAndFleetMetrics(unittest.TestCase):
         log.parent.mkdir(parents=True)
         log.write_text("\n".join([
             json.dumps({"at": "2026-12-11T10:00:00Z", "client": "codex", "model": "gpt-6.2-sol",
-                        "input": 100, "cached": 50, "write": 0, "output": 20}),
+                        "requests": 3, "input": 100, "cached": 50, "write": 0, "output": 20}),
             json.dumps({"at": "2026-12-11T11:00:00Z", "client": "antigravity", "model": "gemini-4",
                         "input": 200, "cached": 0, "write": 0, "output": 30}),
             # Claude is already counted from transcripts -> ignored here
@@ -397,7 +412,7 @@ class ReworkAndFleetMetrics(unittest.TestCase):
         ]) + "\n")
         with mock.patch.object(usage_ledger, "TZ", ZoneInfo("UTC")):
             res = review_usage(lambda d: d == date(2026, 12, 11), [repo], root=repo)
-        self.assertEqual(res[(date(2026, 12, 11), "codex", "gpt-6.2-sol")], [1, 100, 50, 0, 20])
+        self.assertEqual(res[(date(2026, 12, 11), "codex", "gpt-6.2-sol")], [3, 100, 50, 0, 20])
         self.assertEqual(res[(date(2026, 12, 11), "antigravity", "gemini-4")], [1, 200, 0, 0, 30])
         self.assertNotIn((date(2026, 12, 11), "claude", "claude-opus-5-5"), res)
 
@@ -417,10 +432,12 @@ class ReworkAndFleetMetrics(unittest.TestCase):
             "message": {"id": "msg_a", "model": "claude-sonnet-5-5",
                         "usage": {"input_tokens": 500, "cache_read_input_tokens": 0, "output_tokens": 50}},
         })
+        # Forked branch_b happens > 1 hour after shared -> pause_rewrite_usd must still be recorded
         branch_b = json.dumps({
-            "type": "assistant", "timestamp": f"{yday}T10:02:00Z",
+            "type": "assistant", "timestamp": f"{yday}T11:02:00Z",
             "message": {"id": "msg_b", "model": "claude-sonnet-5-5",
-                        "usage": {"input_tokens": 500, "cache_read_input_tokens": 0, "output_tokens": 50}},
+                        "usage": {"input_tokens": 500, "cache_creation_input_tokens": 100_000,
+                                  "cache_read_input_tokens": 0, "output_tokens": 50}},
         })
         f1, f2 = tmp / "s1.jsonl", tmp / "s2.jsonl"
         f1.write_text(shared + "\n" + branch_a + "\n")
@@ -441,6 +458,8 @@ class ReworkAndFleetMetrics(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         # 3 unique requests (msg_shared counted once, plus msg_a and msg_b), not 4
         self.assertEqual(float(rows[0]["main_req"]), 3.0)
+        # Pause rewrite after >1h from msg_shared to msg_b is preserved ($0.25 for 100k sonnet 5m cache write)
+        self.assertAlmostEqual(float(rows[0]["pause_rewrite_usd"]), 0.25, places=4)
 
 
 if __name__ == "__main__":

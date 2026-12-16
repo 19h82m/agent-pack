@@ -43,6 +43,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -64,6 +65,36 @@ KEEP_DAYS_STALE = 30
 IDLE_HOURS = 2  # show calls a running run without a change for this long probably interrupted
 DAY = 86400
 SAFE = re.compile(r'[^\w.-]+')
+
+
+def repo_common_dir(cwd: Path | None = None) -> str | None:
+    """Canonical Git common directory for CWD (identical across main checkout and linked worktrees), or None."""
+    try:
+        res = subprocess.run(
+            ['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'],
+            cwd=cwd or Path.cwd(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+        )
+    except OSError:
+        return None
+    text = res.stdout.strip()
+    return str(Path(text).resolve()) if res.returncode == 0 and text else None
+
+
+def archive_run(runs: Path, data: dict) -> None:
+    """Append a finished parallel run record to runs-archive.jsonl before sweep deletes its JSON."""
+    if data.get('kind') not in ('parallel', 'parallel-queue') or data.get('status') not in ('done', 'stopped'):
+        return
+    archive = runs.parent / 'runs-archive.jsonl'
+    try:
+        with open(archive, 'a', encoding='utf-8') as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            try:
+                handle.write(json.dumps(data, ensure_ascii=False) + '\n')
+                handle.flush()
+            finally:
+                fcntl.flock(handle, fcntl.LOCK_UN)
+    except OSError:
+        return
 
 
 def fleet_runs() -> Path:
@@ -186,7 +217,8 @@ def start(args: argparse.Namespace) -> str:
             if not path.exists():
                 stamp = now()
                 write(path, {'kind': args.kind, 'run': run, 'project': project,
-                             'project_root': str(Path.cwd().resolve()), 'session': clean(args.session),
+                             'project_root': str(Path.cwd().resolve()), 'repo_common_dir': repo_common_dir(),
+                             'session': clean(args.session),
                              'title': clean(args.title), 'status': 'running', 'total': max(0, args.total),
                              'current': None, 'created': stamp, 'finished': None, 'tasks': [], 'lines': [],
                              'reviews': [], 'events': [{'at': stamp, 'event': 'start'}]})
@@ -351,6 +383,8 @@ def sweep(days: int, stale_days: int) -> list[str]:
         with try_lock(run) as free:
             if not free:
                 continue
+            if isinstance(data, dict):
+                archive_run(runs, data)
             shutil.rmtree(entry)
             for leftover in (json_path, runs / f'.{run}.lock'):
                 with contextlib.suppress(FileNotFoundError):

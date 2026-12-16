@@ -391,7 +391,20 @@ def comment_line(found, start=None, author=None, with_changes=False):
     return f"Review: {found['agent']}{mark}, {span}, {ranks}"
 
 
-REVIEW_USAGE_REL = 'reports/cross-check/review-usage.jsonl'
+REVIEW_USAGE_NAME = 'agent-pack-review-usage.jsonl'
+REVIEW_USAGE_FALLBACK = 'reports/cross-check/review-usage.jsonl'
+
+
+def review_usage_path(repo):
+    """Project-scoped path for one-shot review usage: inside the Git common dir so it survives linked-worktree
+    removal and never dirties a worktree, falling back to reports/cross-check/ outside Git."""
+    res = subprocess.run(
+        ['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'],
+        cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+    )
+    if res.returncode == 0 and res.stdout.strip():
+        return Path(res.stdout.strip()) / REVIEW_USAGE_NAME
+    return Path(repo) / REVIEW_USAGE_FALLBACK
 
 
 def record_review_usage(repo, client, model, sha, step, used, now=None):
@@ -400,12 +413,15 @@ def record_review_usage(repo, client, model, sha, step, used, now=None):
     if not isinstance(used, dict):
         return
     stamp = (now() if callable(now) else datetime.now(UTC)).astimezone(UTC).isoformat(timespec='seconds')
+    steps = used.get('steps')
+    req_count = steps if isinstance(steps, int) and steps > 0 else 1
     row = {
         'at': stamp,
         'client': client,
         'model': model,
         'sha': sha,
         'step': step,
+        'requests': req_count,
         'input': int(used.get('input_tokens') or 0),
         'cached': int(used.get('cache_read_tokens') or 0),
         'write': int(used.get('cache_write_tokens') or 0),
@@ -413,7 +429,7 @@ def record_review_usage(repo, client, model, sha, step, used, now=None):
         'cost_usd': used.get('cost_usd'),
         'ephemeral': client == 'codex',
     }
-    path = Path(repo) / REVIEW_USAGE_REL
+    path = review_usage_path(repo)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with open(path, 'a', encoding='utf-8') as fh:
