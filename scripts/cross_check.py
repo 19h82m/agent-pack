@@ -38,6 +38,7 @@ This file is the command line and the commands; the rest is in cross_check_commo
 cross_check_prompts, cross_check_launch (one agent run) and cross_check_runner (the rounds). Every name stays
 importable from cross_check."""
 import argparse
+import fcntl
 import json
 import os
 import re
@@ -390,6 +391,58 @@ def comment_line(found, start=None, author=None, with_changes=False):
     return f"Review: {found['agent']}{mark}, {span}, {ranks}"
 
 
+REVIEW_USAGE_NAME = 'agent-pack-review-usage.jsonl'
+REVIEW_USAGE_FALLBACK = 'reports/cross-check/review-usage.jsonl'
+
+
+def review_usage_path(repo):
+    """Project-scoped path for one-shot review usage: inside the Git common dir so it survives linked-worktree
+    removal and never dirties a worktree, falling back to reports/cross-check/ outside Git."""
+    res = subprocess.run(
+        ['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'],
+        cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+    )
+    if res.returncode == 0 and res.stdout.strip():
+        return Path(res.stdout.strip()) / REVIEW_USAGE_NAME
+    return Path(repo) / REVIEW_USAGE_FALLBACK
+
+
+def record_review_usage(repo, client, model, sha, step, used, now=None):
+    """Append one JSONL usage record for a completed one-shot external review so usage_ledger.py can count
+    ephemeral Codex, OpenCode and Antigravity reviews without double-counting transcripts."""
+    if not isinstance(used, dict):
+        return
+    stamp = (now() if callable(now) else datetime.now(UTC)).astimezone(UTC).isoformat(timespec='seconds')
+    steps = used.get('steps')
+    req_count = steps if isinstance(steps, int) and steps > 0 else 1
+    row = {
+        'at': stamp,
+        'client': client,
+        'model': model,
+        'sha': sha,
+        'step': step,
+        'requests': req_count,
+        'input': int(used.get('input_tokens') or 0),
+        'cached': int(used.get('cache_read_tokens') or 0),
+        'write': int(used.get('cache_write_tokens') or 0),
+        'output': int(used.get('output_tokens') or 0),
+        'cost_usd': used.get('cost_usd'),
+        'ephemeral': client == 'codex',
+    }
+    path = review_usage_path(repo)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, 'a', encoding='utf-8') as fh:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            try:
+                fh.write(json.dumps(row, sort_keys=True) + '\n')
+                fh.flush()
+            finally:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    except OSError:
+        return
+
+
 def review(repo, config, brief, output, ref=None, with_changes=False, now=None, author=None):
     """One read-only answer to brief from the first agent of the step's chain (config['chain']) whose client is ready,
     in a temporary worktree of ref (HEAD, with the uncommitted changes of tracked files when with_changes), written to
@@ -467,6 +520,8 @@ def review(repo, config, brief, output, ref=None, with_changes=False, now=None, 
                                   f"{', with uncommitted changes' if with_changes else ''}"
                                   f"{f', not independent: the author is also {entry}' if entry == author else ''} -->\n\n"
                                   + redact(relative_paths(answer.strip(), worktree)) + '\n').encode(), 0o644)
+            record_review_usage(repo, entry, reported or section.get('model') or '?', sha,
+                                config.get('step') or '', used, now=now)
             return {'agent': entry, 'answered': True, 'tried': tried, 'usage': used, 'sha': sha,
                     'counts': findings_counts(answer), 'warning': ar.model_mismatch(section['model'], reported)}
         raise RunError(f"no agent of step {config.get('step')} answered: " + ('; '.join(tried) or 'none is named'))

@@ -564,6 +564,21 @@ class PreflightTests(unittest.TestCase):
             self.assertIn('fresh FAIL', line)
             self.assertIn('partial (--path app.py)', line)
 
+            # Partial PASS: exit 0 normally, exit 2 under --require-full
+            (root / 'config/ci-checks.json').write_text(json.dumps({
+                'checks': [{'name': 'ok', 'command': f'{sys.executable} -c "print(1)"',
+                            'paths': ['app.py']}],
+            }))
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(preflight.main(['--root', str(root), '--path', 'app.py']), 0)
+            self.assertEqual(preflight.preflight_status(root)[0], 0)
+            code, line = preflight.preflight_status(root, require_full=True)
+            self.assertEqual(code, 2)
+            self.assertIn('--require-full', line)
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as raised:
+                preflight.main(['--root', str(root), '--require-full'])
+            self.assertEqual(raised.exception.code, 2)
+
 
 if __name__ == '__main__':
     unittest.main()

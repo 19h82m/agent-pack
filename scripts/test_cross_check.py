@@ -2613,6 +2613,25 @@ class FleetMirrorTests(unittest.TestCase):
                 cc.write_status(Path(tmp), {'run': 'r', 'status': 'done'})
             self.assertTrue((Path(tmp) / 'status.json').is_file())
 
+    def test_record_review_usage_appends_jsonl(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            cc.record_review_usage(
+                repo, 'codex', 'gpt-6.2-sol', 'abc1234', 'queue.task-review',
+                {'input_tokens': 1200, 'cache_read_tokens': 400, 'output_tokens': 80, 'steps': 4, 'cost_usd': None},
+            )
+            log = cc.review_usage_path(repo)
+            self.assertTrue(log.is_file())
+            rows = [json.loads(line) for line in log.read_text(encoding='utf-8').splitlines()]
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]['client'], 'codex')
+            self.assertEqual(rows[0]['model'], 'gpt-6.2-sol')
+            self.assertEqual(rows[0]['requests'], 4)
+            self.assertEqual(rows[0]['input'], 1200)
+            self.assertEqual(rows[0]['cached'], 400)
+            self.assertEqual(rows[0]['output'], 80)
+            self.assertTrue(rows[0]['ephemeral'])
+
 
 if __name__ == '__main__':
     unittest.main()

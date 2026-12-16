@@ -220,7 +220,7 @@ Defined in `config/commands/*.md` and invoked as `/NAME` in Claude Code, OpenCod
 - **Use it to:** Run the project's declared CI checks (`config/ci-checks.json`) from the current worktree and verify merge readiness before pushing or merging.
 - **Key flags (`scripts/preflight.py`):**
   - *(no flags)* or `--path FILE` — Run matching checks (`PASS` / `FAIL` / `SKIP`) and stamp the worktree's Git tree SHA into `.git/agent-pack-preflight.json` (via a standalone temp index and temp object dir, leaving `.git/index` and `.git/objects` untouched).
-  - `--status` — Check whether the last preflight result still matches the current worktree (`0` fresh PASS, `1` fresh FAIL, `2` stale, all-skipped or not run).
+  - `--status` (`--require-full`) — Check whether the last preflight result still matches the current worktree (`0` fresh PASS, `1` fresh FAIL, `2` stale, all-skipped, partial under `--require-full`, or not run).
   - `--conflicts` — Trial-merge `HEAD` against `origin/<pr_base>` and every other open PR targeting that base.
   - `--review-needed [PR]` — Check `review_before_merge` (`code`, `all`, `off`, read from the PR's base branch) and print whether an external review is required.
   - `--check-pr [PR] --wait` — Confirm the PR base branch and wait until GitHub registers and finishes all checks.
@@ -238,7 +238,7 @@ Defined in `config/commands/*.md` and invoked as `/NAME` in Claude Code, OpenCod
 ### `/ap-usage` — Token Usage Ledger & Rework Efficiency Reports
 - **Use it to:** Maintain an append-only daily token/cost ledger in `reports/usage/` (`scripts/usage_ledger.py`) and generate comparative period reports with concrete cost levers.
 - **Key features:**
-  - `update` — Appends complete local days (Claude Code list-price dollars in `daily.csv`, `segments.csv`, `subagents.csv`; Codex and OpenCode tokens in `clients.csv`) before Claude Code's 30-day transcript cleanup deletes them.
+  - `update` — Appends complete local days (Claude Code list-price dollars in `daily.csv`, `segments.csv`, `subagents.csv`, deduplicated across forked transcripts; finished `/ap-parallel` run outcomes in `runs.csv`; Codex, OpenCode and one-shot external review tokens in `clients.csv`) before Claude Code's 30-day transcript cleanup deletes them.
   - `report NAME:FIRST:AFTER_LAST ...` — Compares $/day, requests/day, context sizes, model shares and Codex/OpenCode tokens across periods.
   - `detail FROM [TO]` — Read-only breakdown of live transcripts into sections `(a)`–`(k)`: cost by command/skill, trigger, context bucket, subagent type/model, Bash call streaks/repeats, **`(j) work vs. rework & reviews`** (implement vs. fixup vs. review/cross-check share) and **`(k) /ap-parallel runs`** (done tasks, first-pass rate without fixup, fixup tasks, human stops, review counts and average findings).
 

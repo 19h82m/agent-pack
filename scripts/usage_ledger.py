@@ -37,6 +37,7 @@ import os
 import re
 import shlex
 import sqlite3
+import subprocess
 import sys
 from collections import defaultdict
 from collections.abc import Iterator
@@ -69,6 +70,37 @@ DAY_FIELDS = [
     "haiku_usd",
 ]
 CLIENT_FIELDS = ["date", "client", "model", "requests", "input", "cached", "write", "output"]
+RUN_FIELDS = [
+    "end_date",
+    "run",
+    "kind",
+    "done",
+    "first_pass",
+    "fixup_tasks",
+    "reviews",
+    "reviews_with_findings",
+    "findings",
+    "human_stops",
+]
+REVIEW_USAGE_NAME = "agent-pack-review-usage.jsonl"
+REVIEW_USAGE_REL = Path("reports/cross-check/review-usage.jsonl")
+RUNNER_ONLY_CLIENTS = ("codex", "opencode", "antigravity")
+
+
+def git_common_dir(root: Path = ROOT) -> Path | None:
+    """Canonical Git common directory for ROOT (shared across main checkout and linked worktrees), or None."""
+    try:
+        res = subprocess.run(
+            ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            cwd=root,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+    except OSError:
+        return None
+    text = res.stdout.strip()
+    return Path(text).resolve() if res.returncode == 0 and text else None
 KEEP_DAYS = 30  # Claude Code's default cleanupPeriodDays
 
 
@@ -243,13 +275,15 @@ def write_csv(name: str, fields: list[str], key: str, last: date | None, rows: l
     if f.exists():
         with open(f, encoding="utf-8") as fh:
             reader = csv.DictReader(fh)
-            fields, old = list(reader.fieldnames or fields), list(reader)
+            existing = list(reader.fieldnames or fields)
+            fields = existing + [col for col in fields if col not in existing]
+            old = list(reader)
     kept = [r for r in old if last and date.fromisoformat(r[key]) <= last]
     if len(kept) < len(old):
         print(f"usage_ledger: {name}: dropped {len(old) - len(kept)} rows of an interrupted update", file=sys.stderr)
     tmp = f.with_name(f".{name}.tmp")
     with open(tmp, "w", newline="", encoding="utf-8") as fh:
-        w = csv.DictWriter(fh, fieldnames=fields, lineterminator="\n")
+        w = csv.DictWriter(fh, fieldnames=fields, restval="", lineterminator="\n")
         w.writeheader()
         w.writerows([*kept, *rows])
         fh.flush()
@@ -398,7 +432,8 @@ only adds the days since the last one.
 | `daily.csv` | day (this machine's time zone): Claude Code list-price dollars of the main sessions (read / write / output) and of subagents, main requests, context sums and requests over 160k / 200k / 250k / 400k, tokens, rewrite after a pause over 1 h, dollars per model |
 | `segments.csv` | Claude Code main session part between two context drops (`/clear`, compaction): start and peak context, requests; dated by its last request |
 | `subagents.csv` | day and Claude Code agent kind (`type/model`): dollars, runs started that day |
-| `clients.csv` | day, client (`codex`, `opencode`) and model: requests, input (without cache), cached, cache write and output tokens (reasoning included); a day without their use has one `none` row |
+| `clients.csv` | day, client (`codex`, `opencode`, `antigravity` reviews) and model: requests, input (without cache), cached, cache write and output tokens (reasoning included); a day without their use has one `none` row |
+| `runs.csv` | finished `/ap-parallel` run quality summary: done tasks, first-pass without fixup, fixups, reviews, reviews with findings, findings, human stops |
 | `YYYY-MM-DD-usage-report.md` | one analysis: periods, trends, findings, what to measure next |
 
 ```bash
@@ -416,11 +451,64 @@ the days as done: `update` reads every source first, then rewrites each file who
 with a zero row on a day without use; `report` reads rows up to its last day and divides by the calendar days the
 ledger covers. Dollars are list-price equivalents (per 1M tokens: Opus 4 / 20 / 0.20, Sonnet 2 / 10 / 0.10, Haiku 1 /
 5 / 0.10 for input / output / cache read; cache write 5 min 1.25x, 1 h 2x input); a subscription does not bill in
-dollars, they show proportions. Codex and OpenCode are counted in tokens only. Not counted: Antigravity (it keeps no
-readable token counts), Codex runs started with `--ephemeral` (every `cross_check.py review`, and cross-check runs
-without `reuse_sessions`), which leave no rollout, and OpenCode cross-check sessions whose id the run did not record
-(runs without `reuse_sessions`).
+dollars, they show proportions. Codex, OpenCode and one-shot Antigravity reviews are counted in tokens only (one-shot
+external reviews from `cross_check.py review` are recorded in `<git-common-dir>/agent-pack-review-usage.jsonl`,
+covering Codex `--ephemeral`, OpenCode and Antigravity reviews without double-counting Claude transcripts). Still not
+counted: interactive Antigravity sessions, Codex multi-round cross-check runs without `reuse_sessions`, and OpenCode
+cross-check sessions whose id was not recorded.
 """
+
+
+def review_usage(keep, paths: list[Path], root: Path = ROOT) -> dict[tuple[date, str, str], list[int]]:
+    """Runner-level token usage from <git-common-dir>/agent-pack-review-usage.jsonl (plus legacy
+    reports/cross-check/review-usage.jsonl if present) for one-shot external reviews."""
+    counts: dict[tuple[date, str, str], list[int]] = defaultdict(lambda: [0] * 5)
+    candidates: list[Path] = []
+    common = git_common_dir(root)
+    if common:
+        candidates.append(common / REVIEW_USAGE_NAME)
+    candidates.append(root / REVIEW_USAGE_REL)
+    for p in paths:
+        cand = p / REVIEW_USAGE_REL
+        if cand not in candidates:
+            candidates.append(cand)
+    seen_files: set[Path] = set()
+    for path in candidates:
+        try:
+            real = path.resolve()
+        except OSError:
+            continue
+        if real in seen_files or not path.is_file():
+            continue
+        seen_files.add(real)
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(r, dict):
+                continue
+            client = r.get("client")
+            if client not in RUNNER_ONLY_CLIENTS:
+                continue
+            d = day_of(r.get("at"))
+            if not d or not keep(d):
+                continue
+            model = str(r.get("model") or "?")
+            vals = [int(r.get(k) or 0) for k in ("input", "cached", "write", "output")]
+            if not any(vals):
+                continue
+            reqs = r.get("requests")
+            req_n = reqs if isinstance(reqs, int) and reqs > 0 else 1
+            row = counts[(d, str(client), model)]
+            row[0] += req_n
+            for i, v in enumerate(vals, 1):
+                row[i] += v
+    return counts
 
 
 def update() -> None:
@@ -456,9 +544,15 @@ def write_update() -> None:
     days: dict[date, dict] = defaultdict(lambda: defaultdict(float))
     seg_rows, sub_rows = [], defaultdict(lambda: [0.0, 0])
     transcripts = list(claude_transcripts(paths))
+    seen_mids: set[str] = set()
     for f, _ in transcripts:
-        rs = parse(str(f))
-        for prev, x in zip([None, *rs], rs, strict=False):
+        all_rs = parse(str(f))
+        fresh_rs: list[dict] = []
+        for prev, x in zip([None, *all_rs], all_rs, strict=False):
+            if x["mid"] in seen_mids:
+                continue
+            seen_mids.add(x["mid"])
+            fresh_rs.append(x)
             if not keep(x["day"]):
                 continue
             d = days[x["day"]]
@@ -478,7 +572,7 @@ def write_update() -> None:
         # A segment counts on the day of its last request; one still running today
         # falls outside the window and is taken by the next run. Only a session
         # resumed on a later day without a context drop is counted twice.
-        for s in segments(rs):
+        for s in segments(fresh_rs):
             if len(s) >= 5 and keep(s[-1]["day"]):
                 seg_rows.append(
                     dict(
@@ -495,7 +589,8 @@ def write_update() -> None:
                 kind = json.load(fh).get("agentType", "?")
         except (OSError, ValueError, AttributeError):
             continue
-        every = parse(meta[:-10] + ".jsonl")
+        every = [x for x in parse(meta[:-10] + ".jsonl") if x["mid"] not in seen_mids]
+        seen_mids.update(x["mid"] for x in every)
         rs = [x for x in every if keep(x["day"])]
         if not rs:
             continue
@@ -509,11 +604,21 @@ def write_update() -> None:
             sub_rows[(x["day"], kind)][0] += x["usd"]
         if keep(every[0]["day"]):  # a run counts once, on its first day
             sub_rows[(every[0]["day"], kind)][1] += 1
+    client_acc: dict[tuple[date, str, str], list[int]] = defaultdict(lambda: [0] * 5)
+    for client, reader in (("codex", codex_usage), ("opencode", opencode_usage)):
+        for (d, model), v in reader(keep, since, paths).items():
+            row = client_acc[(d, client, model)]
+            for i, val in enumerate(v):
+                row[i] += val
+    for (d, client, model), v in review_usage(keep, paths).items():
+        row = client_acc[(d, client, model)]
+        for i, val in enumerate(v):
+            row[i] += val
     client_rows = [
         dict(date=d, client=client, model=model, **dict(zip(CLIENT_FIELDS[3:], v, strict=True)))
-        for client, reader in (("codex", codex_usage), ("opencode", opencode_usage))
-        for (d, model), v in sorted(reader(keep, since, paths).items())
+        for (d, client, model), v in client_acc.items()
     ]
+    run_rows = fleet_run_rows(keep, paths)
     window = [first + timedelta(days=i) for i in range((end - first).days)]
     day_rows = [{"date": k, **{f: round(days[k][f], 4) for f in DAY_FIELDS[1:]}} for k in window]
     # One row per day without Codex or OpenCode use, so report knows from which day clients.csv covers.
@@ -528,13 +633,17 @@ def write_update() -> None:
               [dict(date=d, kind=k, usd=round(v[0], 4), runs=v[1]) for (d, k), v in sorted(sub_rows.items())])
     write_csv("clients.csv", CLIENT_FIELDS, "date", last,
               sorted(client_rows, key=lambda r: (r["date"], r["client"], r["model"])))
+    if run_rows or (OUT / "runs.csv").exists():
+        write_csv("runs.csv", RUN_FIELDS, "end_date", last,
+                  sorted(run_rows, key=lambda r: (r["end_date"], r["run"])))
     write_csv("daily.csv", DAY_FIELDS, "date", last, day_rows)  # last: it marks the days as done
     span = (
         f"{day_rows[0]['date']}..{day_rows[-1]['date']}" if day_rows else "nothing new"
     )
     print(
         f"ledger: {len(day_rows)} days added ({span}), {len(seg_rows)} segments, {len(sub_rows)} subagent rows, "
-        f"{len(client_rows) - len(window) + len(used)} Codex/OpenCode rows"
+        f"{len(client_rows) - len(window) + len(used)} client/review rows"
+        + (f", {len(run_rows)} parallel runs" if run_rows else "")
     )
 
 
@@ -569,6 +678,14 @@ def report(periods: list[str]) -> None:
     last = max(r["date"] for r in daily)
     segs = marked("segments.csv", "end_date", last)
     subs = marked("subagents.csv", "date", last)
+    run_hist_raw = marked("runs.csv", "end_date", last)
+    # Keep only the latest snapshot per run ID (re-finishing a run appends a newer row).
+    latest_runs: dict[str, dict] = {}
+    for r in run_hist_raw:
+        rid = r.get("run") or ""
+        if rid not in latest_runs or r["end_date"] >= latest_runs[rid]["end_date"]:
+            latest_runs[rid] = r
+    run_hist = list(latest_runs.values())
     for spec in periods:
         name, a, b = spec.rsplit(":", 2)
         inr = lambda s, a=a, b=b: a <= s < b
@@ -622,6 +739,21 @@ def report(periods: list[str]) -> None:
                 for k, v in top
             )
         )
+        rr = [r for r in run_hist if inr(r["end_date"])]
+        if rr:
+            done_n = sum(int(r["done"]) for r in rr)
+            fp_n = sum(int(r["first_pass"]) for r in rr)
+            fx_n = sum(int(r["fixup_tasks"]) for r in rr)
+            rv_n = sum(int(r["reviews"]) for r in rr)
+            rv_f = sum(int(r.get("reviews_with_findings") or r["reviews"]) for r in rr)
+            fn_n = sum(int(r["findings"]) for r in rr)
+            st_n = sum(int(r["human_stops"]) for r in rr)
+            fp_s = f"{fp_n}/{done_n} ({share(fp_n, done_n):.0%})" if done_n else "0/0"
+            avg_f = f", avg {fn_n / rv_f:.1f} findings/review" if rv_f else ""
+            print(
+                f"  parallel runs {len(rr)}: done {done_n}, first-pass {fp_s}, "
+                f"fixups {fx_n}, reviews {rv_n}{avg_f}, human stops {st_n}"
+            )
     report_clients(periods, last)
 
 
@@ -759,11 +891,179 @@ PARALLEL_KINDS = ("parallel", "parallel-queue")
 FIXUP_SUFFIX_RE = re.compile(r"^(.+?)[a-z]$")
 
 
+def _matches_fleet_project(
+    data: dict, target: str, paths: list[Path] | None, common_dir: Path | None = None
+) -> bool:
+    """Match a fleet run to this project by exact repo_common_dir or exact project_root match (never
+    descendant path containment); fall back to project name only for legacy records lacking both."""
+    rec_common = data.get("repo_common_dir")
+    if isinstance(rec_common, str) and rec_common:
+        if common_dir is not None:
+            try:
+                return Path(rec_common).resolve() == common_dir.resolve()
+            except OSError:
+                return False
+        return False
+    proot = data.get("project_root")
+    if isinstance(proot, str) and proot:
+        if paths:
+            try:
+                resolved = Path(proot).resolve()
+            except OSError:
+                return False
+            return any(resolved == p.resolve() for p in paths)
+        return False
+    return data.get("project") == target
+
+
+def _iter_fleet_records(folder: Path) -> Iterator[tuple[dict, str]]:
+    """Yield (data, default_run_id) from both live runs/*.json and runs-archive.jsonl (saved before sweep)."""
+    for p in sorted(folder.glob("*.json")):
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict):
+            yield data, p.stem
+    archive = folder.parent / "runs-archive.jsonl"
+    if archive.is_file():
+        try:
+            lines = archive.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            lines = []
+        for line in lines:
+            try:
+                data = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(data, dict):
+                yield data, str(data.get("run") or "")
+
+
+def _summarize_fleet_run(data: dict) -> dict[str, int]:
+    """Compute task/fixup/review/stop counts for a single /ap-parallel fleet run JSON."""
+    all_ids: set[str] = set()
+    done_ids: set[str] = set()
+    fixup_ids: set[str] = set()
+    stops_ids: set[str] = set()
+    explicit_for: dict[str, list[str]] = {}
+    reviews = findings = reviews_with_findings = 0
+    for task in data.get("tasks") or []:
+        if not isinstance(task, dict) or not task.get("id"):
+            continue
+        tid = str(task["id"])
+        all_ids.add(tid)
+        st = task.get("status")
+        if st == "done":
+            done_ids.add(tid)
+        elif st == "fixup":
+            fixup_ids.add(tid)
+        elif st in ("needs_decision", "blocked"):
+            stops_ids.add(tid)
+        if isinstance(task.get("for_tasks"), list):
+            explicit_for[tid] = [str(x) for x in task["for_tasks"] if x]
+    for ev in data.get("events") or []:
+        if not isinstance(ev, dict):
+            continue
+        kind = ev.get("event")
+        if kind == "task" and ev.get("task"):
+            tid = str(ev["task"])
+            all_ids.add(tid)
+            st = ev.get("status")
+            if st == "done":
+                done_ids.add(tid)
+            elif st == "fixup":
+                fixup_ids.add(tid)
+            elif st in ("needs_decision", "blocked"):
+                stops_ids.add(tid)
+            if isinstance(ev.get("for_tasks"), list):
+                explicit_for[tid] = [str(x) for x in ev["for_tasks"] if x]
+        elif kind == "review" and ev.get("status") == "done":
+            reviews += 1
+            f_count = ev.get("findings")
+            if isinstance(f_count, int) and not isinstance(f_count, bool):
+                findings += f_count
+                reviews_with_findings += 1
+    separate_fixups: set[str] = set()
+    reworked: set[str] = set()
+    for fid in fixup_ids:
+        targets = explicit_for.get(fid)
+        if targets:
+            separate_fixups.add(fid)
+            reworked.update(targets)
+            continue
+        m = FIXUP_SUFFIX_RE.match(fid)
+        if m and m.group(1) in all_ids:
+            separate_fixups.add(fid)
+            reworked.add(m.group(1))
+        else:
+            reworked.add(fid)
+    original_done = done_ids - separate_fixups
+    return {
+        "done": len(original_done),
+        "first_pass": len(original_done - reworked),
+        "fixup_tasks": len(fixup_ids),
+        "reviews": reviews,
+        "findings": findings,
+        "reviews_with_findings": reviews_with_findings,
+        "human_stops": len(stops_ids),
+    }
+
+
+def fleet_run_rows(
+    keep,
+    paths: list[Path],
+    project: str | None = None,
+    runs_dir: Path | None = None,
+    common_dir: Path | None = None,
+) -> list[dict]:
+    """Finished /ap-parallel runs whose end_date falls in KEEP, for append-only persistence in runs.csv."""
+    folder = runs_dir or (
+        Path(os.environ.get("FLEET_HOME") or Path.home() / ".claude-fleet") / "runs"
+    )
+    if not folder.is_dir():
+        return []
+    target = project or ROOT.name
+    cdir = common_dir if common_dir is not None else (git_common_dir(paths[0]) if paths else git_common_dir())
+    by_run: dict[str, dict] = {}
+    for data, stem in _iter_fleet_records(folder):
+        if (
+            data.get("kind") not in PARALLEL_KINDS
+            or data.get("status") not in ("done", "stopped")
+            or not _matches_fleet_project(data, target, paths, cdir)
+        ):
+            continue
+        d = day_of(data.get("finished") or data.get("updated") or data.get("created"))
+        if not d or not keep(d):
+            continue
+        rid = str(data.get("run") or stem)
+        if not rid:
+            continue
+        s = _summarize_fleet_run(data)
+        row = {
+            "end_date": d,
+            "run": rid,
+            "kind": str(data["kind"]),
+            "done": s["done"],
+            "first_pass": s["first_pass"],
+            "fixup_tasks": s["fixup_tasks"],
+            "reviews": s["reviews"],
+            "reviews_with_findings": s["reviews_with_findings"],
+            "findings": s["findings"],
+            "human_stops": s["human_stops"],
+        }
+        if rid not in by_run or d >= by_run[rid]["end_date"]:
+            by_run[rid] = row
+    return list(by_run.values())
+
+
 def fleet_run_metrics(
     start: datetime,
     end: datetime,
     project: str | None = None,
     runs_dir: Path | None = None,
+    paths: list[Path] | None = None,
+    common_dir: Path | None = None,
 ) -> dict | None:
     """Aggregate /ap-parallel run outcomes from run_progress JSON files for PROJECT in [start, end), read-only."""
     folder = runs_dir or (
@@ -772,21 +1072,27 @@ def fleet_run_metrics(
     if not folder.is_dir():
         return None
     target = project or ROOT.name
-    runs = reviews = findings = reviews_with_findings = 0
-    original_done_all: set[tuple[str, str]] = set()
-    reworked_all: set[tuple[str, str]] = set()
-    fixup_all: set[tuple[str, str]] = set()
-    stops_all: set[tuple[str, str]] = set()
-    for p in sorted(folder.glob("*.json")):
-        try:
-            data = json.loads(p.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
+    proj_paths = paths if paths is not None else (project_paths() if project is None else None)
+    cdir = common_dir if common_dir is not None else (git_common_dir(proj_paths[0]) if proj_paths else None)
+    totals = {
+        "runs": 0,
+        "done": 0,
+        "first_pass": 0,
+        "fixup_tasks": 0,
+        "reviews": 0,
+        "findings": 0,
+        "reviews_with_findings": 0,
+        "human_stops": 0,
+    }
+    seen_runs: set[str] = set()
+    for data, stem in _iter_fleet_records(folder):
         if (
-            not isinstance(data, dict)
-            or data.get("project") != target
-            or data.get("kind") not in PARALLEL_KINDS
+            data.get("kind") not in PARALLEL_KINDS
+            or not _matches_fleet_project(data, target, proj_paths, cdir)
         ):
+            continue
+        rid = str(data.get("run") or stem)
+        if rid and rid in seen_runs:
             continue
         created = data.get("created")
         if not isinstance(created, str):
@@ -799,79 +1105,13 @@ def fleet_run_metrics(
             t = t.replace(tzinfo=TZ)
         if not (start <= t < end):
             continue
-        runs += 1
-        rid = str(data.get("run") or p.stem)
-        all_ids: set[str] = set()
-        done_ids: set[str] = set()
-        fixup_ids: set[str] = set()
-        explicit_for: dict[str, list[str]] = {}
-        for task in data.get("tasks") or []:
-            if not isinstance(task, dict) or not task.get("id"):
-                continue
-            tid = str(task["id"])
-            all_ids.add(tid)
-            st = task.get("status")
-            if st == "done":
-                done_ids.add(tid)
-            elif st == "fixup":
-                fixup_ids.add(tid)
-            elif st in ("needs_decision", "blocked"):
-                stops_all.add((rid, tid))
-            if isinstance(task.get("for_tasks"), list):
-                explicit_for[tid] = [str(x) for x in task["for_tasks"] if x]
-        for ev in data.get("events") or []:
-            if not isinstance(ev, dict):
-                continue
-            kind = ev.get("event")
-            if kind == "task" and ev.get("task"):
-                tid = str(ev["task"])
-                all_ids.add(tid)
-                st = ev.get("status")
-                if st == "done":
-                    done_ids.add(tid)
-                elif st == "fixup":
-                    fixup_ids.add(tid)
-                elif st in ("needs_decision", "blocked"):
-                    stops_all.add((rid, tid))
-                if isinstance(ev.get("for_tasks"), list):
-                    explicit_for[tid] = [str(x) for x in ev["for_tasks"] if x]
-            elif kind == "review" and ev.get("status") == "done":
-                reviews += 1
-                f_count = ev.get("findings")
-                if isinstance(f_count, int) and not isinstance(f_count, bool):
-                    findings += f_count
-                    reviews_with_findings += 1
-        separate_fixups: set[str] = set()
-        reworked: set[str] = set()
-        for fid in fixup_ids:
-            fixup_all.add((rid, fid))
-            targets = explicit_for.get(fid)
-            if targets:
-                separate_fixups.add(fid)
-                reworked.update(targets)
-                continue
-            m = FIXUP_SUFFIX_RE.match(fid)
-            if m and m.group(1) in all_ids:
-                separate_fixups.add(fid)
-                reworked.add(m.group(1))
-            else:
-                reworked.add(fid)
-        for tid in done_ids - separate_fixups:
-            original_done_all.add((rid, tid))
-        for tid in reworked:
-            reworked_all.add((rid, tid))
-    if not runs:
-        return None
-    return {
-        "runs": runs,
-        "done": len(original_done_all),
-        "first_pass": len(original_done_all - reworked_all),
-        "fixup_tasks": len(fixup_all),
-        "reviews": reviews,
-        "findings": findings,
-        "reviews_with_findings": reviews_with_findings,
-        "human_stops": len(stops_all),
-    }
+        if rid:
+            seen_runs.add(rid)
+        totals["runs"] += 1
+        s = _summarize_fleet_run(data)
+        for k, v in s.items():
+            totals[k] += v
+    return totals if totals["runs"] else None
 
 
 def detail(frm: str, to: str | None) -> None:
@@ -893,8 +1133,8 @@ def detail(frm: str, to: str | None) -> None:
     runs: list = []
     cross = [0.0, 0, 0]
     main = [0.0, 0]
+    seen: set[str] = set()
     for f, is_cross in claude_transcripts():
-        seen: set = set()
         counted_ids: set = set()
         tool_of: dict = {}
         cmd_of: dict = {}
@@ -1039,8 +1279,9 @@ def detail(frm: str, to: str | None) -> None:
             rs = [
                 x
                 for x in parse(str(meta)[: -len(".meta.json")] + ".jsonl")
-                if start <= x["t"] < end
+                if x["mid"] not in seen and start <= x["t"] < end
             ]
+            seen.update(x["mid"] for x in rs)
             if not rs:
                 continue
             u = sum(x["usd"] for x in rs)

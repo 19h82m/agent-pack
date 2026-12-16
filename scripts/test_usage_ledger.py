@@ -13,7 +13,16 @@ from unittest import mock
 from zoneinfo import ZoneInfo
 
 import usage_ledger
-from usage_ledger import STREAKS, bash_kind, close_streak, counted, fleet_run_metrics, subagent_role
+from usage_ledger import (
+    STREAKS,
+    bash_kind,
+    close_streak,
+    counted,
+    fleet_run_metrics,
+    fleet_run_rows,
+    review_usage,
+    subagent_role,
+)
 
 
 class BashKind(unittest.TestCase):
@@ -335,6 +344,142 @@ class ReworkAndFleetMetrics(unittest.TestCase):
             "human_stops": 1,
         })
         self.assertIsNone(fleet_run_metrics(start, end, project="absent", runs_dir=runs_dir))
+
+    def test_fleet_run_rows_persists_finished_runs_and_respects_project_root(self):
+        fleet_tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, fleet_tmp)
+        runs_dir = fleet_tmp / "runs"
+        runs_dir.mkdir()
+        proj = Path(tempfile.mkdtemp()) / "demo"
+        other_same_name = Path(tempfile.mkdtemp()) / "demo"
+        proj.mkdir(parents=True)
+        other_same_name.mkdir(parents=True)
+        self.addCleanup(__import__("shutil").rmtree, proj.parent)
+        self.addCleanup(__import__("shutil").rmtree, other_same_name.parent)
+
+        (runs_dir / "ok.json").write_text(json.dumps({
+            "run": "r-ok", "kind": "parallel", "project": "demo", "project_root": str(proj),
+            "status": "done", "created": "2026-12-10T01:00:00Z", "finished": "2026-12-11T02:00:00Z",
+            "tasks": [{"id": "T-1", "status": "done"}],
+            "events": [{"at": "2026-12-11T01:00:00Z", "event": "review", "task": "T-1", "status": "done", "findings": 2}],
+        }))
+        # Same project basename, different canonical project_root -> must be excluded
+        (runs_dir / "other_path.json").write_text(json.dumps({
+            "run": "r-other", "kind": "parallel", "project": "demo", "project_root": str(other_same_name),
+            "status": "done", "created": "2026-12-10T01:00:00Z", "finished": "2026-12-11T02:00:00Z",
+            "tasks": [{"id": "T-9", "status": "done"}], "events": [],
+        }))
+        # Nested vendor repo under proj with same basename must NOT match proj
+        nested_vendor = proj / "vendor" / "demo"
+        nested_vendor.mkdir(parents=True)
+        (runs_dir / "nested.json").write_text(json.dumps({
+            "run": "r-nested", "kind": "parallel", "project": "demo", "project_root": str(nested_vendor),
+            "status": "done", "created": "2026-12-10T01:00:00Z", "finished": "2026-12-11T02:00:00Z",
+            "tasks": [{"id": "T-8", "status": "done"}], "events": [],
+        }))
+        # Archived run (saved by run_progress sweep before deleting JSON) IS still captured
+        (runs_dir.parent / "runs-archive.jsonl").write_text(json.dumps({
+            "run": "r-arch", "kind": "parallel-queue", "project": "demo", "project_root": str(proj),
+            "status": "done", "created": "2026-12-10T01:00:00Z", "finished": "2026-12-11T03:00:00Z",
+            "tasks": [{"id": "T-2", "status": "done"}], "events": [],
+        }) + "\n")
+        # Still running -> not persisted to runs.csv yet
+        (runs_dir / "running.json").write_text(json.dumps({
+            "run": "r-live", "kind": "parallel", "project": "demo", "project_root": str(proj),
+            "status": "running", "created": "2026-12-11T01:00:00Z", "tasks": [], "events": [],
+        }))
+
+        with mock.patch.object(usage_ledger, "TZ", ZoneInfo("UTC")):
+            rows = fleet_run_rows(lambda d: d == date(2026, 12, 11), [proj], project="demo", runs_dir=runs_dir)
+        by_id = {r["run"]: r for r in rows}
+        self.assertEqual(set(by_id), {"r-ok", "r-arch"})
+        self.assertEqual(by_id["r-ok"]["done"], 1)
+        self.assertEqual(by_id["r-ok"]["first_pass"], 1)
+        self.assertEqual(by_id["r-ok"]["reviews_with_findings"], 1)
+        self.assertEqual(by_id["r-ok"]["findings"], 2)
+
+    def test_review_usage_reads_runner_jsonl_without_double_counting_claude(self):
+        repo = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, repo)
+        log = repo / "reports/cross-check/review-usage.jsonl"
+        log.parent.mkdir(parents=True)
+        log.write_text("\n".join([
+            json.dumps({"at": "2026-12-11T10:00:00Z", "client": "codex", "model": "gpt-6.2-sol",
+                        "requests": 3, "input": 100, "cached": 50, "write": 0, "output": 20}),
+            json.dumps({"at": "2026-12-11T11:00:00Z", "client": "antigravity", "model": "gemini-4",
+                        "input": 200, "cached": 0, "write": 0, "output": 30}),
+            # Claude is already counted from transcripts -> ignored here
+            json.dumps({"at": "2026-12-11T12:00:00Z", "client": "claude", "model": "claude-opus-5-5",
+                        "input": 999, "cached": 0, "write": 0, "output": 99}),
+        ]) + "\n")
+        with mock.patch.object(usage_ledger, "TZ", ZoneInfo("UTC")):
+            res = review_usage(lambda d: d == date(2026, 12, 11), [repo], root=repo)
+        self.assertEqual(res[(date(2026, 12, 11), "codex", "gpt-6.2-sol")], [3, 100, 50, 0, 20])
+        self.assertEqual(res[(date(2026, 12, 11), "antigravity", "gemini-4")], [1, 200, 0, 0, 30])
+        self.assertNotIn((date(2026, 12, 11), "claude", "claude-opus-5-5"), res)
+
+    def test_forked_claude_transcripts_deduplicate_shared_message_ids(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, tmp)
+        out = tmp / "usage"
+        out.mkdir()
+        yday = (datetime.now(ZoneInfo("UTC")).date() - timedelta(days=1)).isoformat()
+        shared = json.dumps({
+            "type": "assistant", "timestamp": f"{yday}T10:00:00Z",
+            "message": {"id": "msg_shared", "model": "claude-sonnet-5-5",
+                        "usage": {"input_tokens": 1000, "cache_read_input_tokens": 0, "output_tokens": 100}},
+        })
+        branch_a = json.dumps({
+            "type": "assistant", "timestamp": f"{yday}T10:01:00Z",
+            "message": {"id": "msg_a", "model": "claude-sonnet-5-5",
+                        "usage": {"input_tokens": 500, "cache_read_input_tokens": 0, "output_tokens": 50}},
+        })
+        # Forked branch_b happens > 1 hour after shared -> pause_rewrite_usd must still be recorded
+        branch_b = json.dumps({
+            "type": "assistant", "timestamp": f"{yday}T11:02:00Z",
+            "message": {"id": "msg_b", "model": "claude-sonnet-5-5",
+                        "usage": {"input_tokens": 500, "cache_creation_input_tokens": 100_000,
+                                  "cache_read_input_tokens": 0, "output_tokens": 50}},
+        })
+        f1, f2 = tmp / "s1.jsonl", tmp / "s2.jsonl"
+        f1.write_text(shared + "\n" + branch_a + "\n")
+        f2.write_text(shared + "\n" + branch_b + "\n")
+        with (
+            mock.patch.object(usage_ledger, "OUT", out),
+            mock.patch.object(usage_ledger, "TZ", ZoneInfo("UTC")),
+            mock.patch.object(usage_ledger, "project_paths", return_value=[tmp]),
+            mock.patch.object(usage_ledger, "claude_transcripts", return_value=[(f1, False), (f2, False)]),
+            mock.patch.object(usage_ledger, "codex_usage", return_value={}),
+            mock.patch.object(usage_ledger, "opencode_usage", return_value={}),
+            mock.patch.object(usage_ledger, "review_usage", return_value={}),
+            mock.patch.object(usage_ledger, "fleet_run_rows", return_value=[]),
+            mock.patch("sys.stdout", io.StringIO()),
+        ):
+            usage_ledger.update()
+        rows = [r for r in usage_ledger.read(out / "daily.csv") if r["date"] == yday]
+        self.assertEqual(len(rows), 1)
+        # 3 unique requests (msg_shared counted once, plus msg_a and msg_b), not 4
+        self.assertEqual(float(rows[0]["main_req"]), 3.0)
+        # Pause rewrite after >1h from msg_shared to msg_b is preserved ($0.25 for 100k sonnet 5m cache write)
+        self.assertAlmostEqual(float(rows[0]["pause_rewrite_usd"]), 0.25, places=4)
+
+    def test_write_csv_merges_new_columns_into_existing_schema(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, tmp)
+        # Old runs.csv header without reviews_with_findings
+        old_header = "end_date,run,kind,done,first_pass,fixup_tasks,reviews,findings,human_stops\n"
+        (tmp / "runs.csv").write_text(old_header + "2026-12-10,r-old,parallel,2,2,0,2,0,0\n", encoding="utf-8")
+        new_row = {
+            "end_date": date(2026, 12, 11), "run": "r-new", "kind": "parallel",
+            "done": 1, "first_pass": 1, "fixup_tasks": 0, "reviews": 1,
+            "reviews_with_findings": 1, "findings": 2, "human_stops": 0,
+        }
+        with mock.patch.object(usage_ledger, "OUT", tmp):
+            usage_ledger.write_csv("runs.csv", usage_ledger.RUN_FIELDS, "end_date", date(2026, 12, 10), [new_row])
+            rows = usage_ledger.read(tmp / "runs.csv")
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["reviews_with_findings"], "")
+        self.assertEqual(rows[1]["reviews_with_findings"], "1")
 
 
 if __name__ == "__main__":
