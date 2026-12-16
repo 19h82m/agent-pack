@@ -10,8 +10,8 @@ them again. Days are local days of this machine's time zone.
                                                      # periods: name:first day:day after the last
   python3 scripts/usage_ledger.py detail 2026-12-11 [2026-12-12]
                                                      # live Claude Code transcripts, writes nothing: cost by
-                                                     # command, trigger, context size, subagent run, and the
-                                                     # Bash calls by what they ran and runs in a row
+                                                     # command, trigger, context size, subagent run, Bash calls,
+                                                     # work vs. rework & reviews, and /ap-parallel fleet runs
 
 Counted: sessions started in the project's checkout or one of its Git worktrees
 (cross-check runs included), and in a removed worktree next to the checkout
@@ -738,6 +738,104 @@ def text_of(c: object) -> str:
     return ""
 
 
+FIXUP_RE = re.compile(
+    r"\b(fixup|fix[- ]review|review[- ]fix|review[- ]findings?|rework)\b",
+    re.IGNORECASE,
+)
+
+
+def subagent_role(agent_type: str, description: str) -> str:
+    """Bucket a subagent run into implement, fixup, review or other (heuristic on agentType and description)."""
+    if agent_type in ("ap-reviewer", "ap-security-reviewer"):
+        return "review"
+    if FIXUP_RE.search(description or ""):
+        return "fixup"
+    if agent_type == "ap-task-implementer":
+        return "implement"
+    return "other"
+
+
+def fleet_run_metrics(
+    start: datetime,
+    end: datetime,
+    project: str | None = None,
+    runs_dir: Path | None = None,
+) -> dict | None:
+    """Aggregate /ap-parallel run outcomes from run_progress JSON files for PROJECT in [start, end), read-only."""
+    folder = runs_dir or (
+        Path(os.environ.get("FLEET_HOME") or Path.home() / ".claude-fleet") / "runs"
+    )
+    if not folder.is_dir():
+        return None
+    target = project or ROOT.name
+    runs = reviews = findings = reviews_with_findings = 0
+    done_all: set[tuple[str, str]] = set()
+    fixup_all: set[tuple[str, str]] = set()
+    stops_all: set[tuple[str, str]] = set()
+    for p in sorted(folder.glob("*.json")):
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict) or data.get("project") != target:
+            continue
+        created = data.get("created")
+        if not isinstance(created, str):
+            continue
+        try:
+            t = datetime.fromisoformat(created.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if t.tzinfo is None:
+            t = t.replace(tzinfo=TZ)
+        if not (start <= t < end):
+            continue
+        runs += 1
+        rid = str(data.get("run") or p.stem)
+        for task in data.get("tasks") or []:
+            if not isinstance(task, dict) or not task.get("id"):
+                continue
+            key = (rid, str(task["id"]))
+            st = task.get("status")
+            if st == "done":
+                done_all.add(key)
+            elif st == "fixup":
+                fixup_all.add(key)
+            elif st in ("needs_decision", "blocked"):
+                stops_all.add(key)
+        for ev in data.get("events") or []:
+            if not isinstance(ev, dict):
+                continue
+            kind = ev.get("event")
+            if kind == "task" and ev.get("task"):
+                key = (rid, str(ev["task"]))
+                st = ev.get("status")
+                if st == "done":
+                    done_all.add(key)
+                elif st == "fixup":
+                    fixup_all.add(key)
+                elif st in ("needs_decision", "blocked"):
+                    stops_all.add(key)
+            elif kind == "review" and ev.get("status") == "done":
+                reviews += 1
+                f_count = ev.get("findings")
+                if isinstance(f_count, int) and not isinstance(f_count, bool):
+                    findings += f_count
+                    reviews_with_findings += 1
+    if not runs:
+        return None
+    return {
+        "runs": runs,
+        "done": len(done_all),
+        "first_pass": len(done_all - fixup_all),
+        "fixup_tasks": len(fixup_all),
+        "reviews": reviews,
+        "findings": findings,
+        "reviews_with_findings": reviews_with_findings,
+        "human_stops": len(stops_all),
+    }
+
+
 def detail(frm: str, to: str | None) -> None:
     """Cost of the live transcripts from FROM up to, not including, TO (the day after the last) by command, trigger, context, subagent run and Bash call."""
     start = when(frm)
@@ -746,6 +844,7 @@ def detail(frm: str, to: str | None) -> None:
     by_trig: dict = defaultdict(lambda: [0.0, 0])
     by_ctx: dict = defaultdict(lambda: [0.0, 0])
     by_sub: dict = defaultdict(lambda: [0.0, 0])
+    by_role: dict = defaultdict(lambda: [0.0, 0])
     by_fam: dict = defaultdict(float)
     tools: dict = defaultdict(int)
     bash_cmd: dict = defaultdict(lambda: [0.0, 0])
@@ -754,7 +853,7 @@ def detail(frm: str, to: str | None) -> None:
     repeat = [0.0, 0]
     sessions: list = []
     runs: list = []
-    cross = [0.0, 0]
+    cross = [0.0, 0, 0]
     main = [0.0, 0]
     for f, is_cross in claude_transcripts():
         seen: set = set()
@@ -764,6 +863,7 @@ def detail(frm: str, to: str | None) -> None:
         active, trig, bash_now, bash_prev = "(none)", "?", "", ""
         run = [0, 0.0]
         usd = req = peak = 0
+        cross_hit = False
         cmds: set = set()
         try:
             fh = open(f, encoding="utf-8")
@@ -848,6 +948,7 @@ def detail(frm: str, to: str | None) -> None:
                 if is_cross:
                     cross[0] += u
                     cross[1] += 1
+                    cross_hit = True
                     continue
                 usd += u
                 req += 1
@@ -884,6 +985,8 @@ def detail(frm: str, to: str | None) -> None:
                 continue
         fh.close()
         close_streak(streaks, run)
+        if cross_hit:
+            cross[2] += 1
         if req:
             main[0] += usd
             main[1] += req
@@ -907,10 +1010,14 @@ def detail(frm: str, to: str | None) -> None:
             if is_cross:
                 cross[0] += u
                 cross[1] += len(rs)
+                cross[2] += 1
                 continue
             k = f"{mj.get('agentType', '?')}/{fam}"
             by_sub[k][0] += u
             by_sub[k][1] += 1
+            role = subagent_role(str(mj.get("agentType", "")), str(mj.get("description", "")))
+            by_role[role][0] += u
+            by_role[role][1] += 1
             by_fam[fam] += u
             runs.append(
                 (
@@ -977,6 +1084,47 @@ def detail(frm: str, to: str | None) -> None:
         print(
             f"  same command as the Bash call just before (polling, retries): ${repeat[0]:.1f}, {repeat[1]} req"
         )
+    review_usd = by_role["review"][0] + cross[0]
+    review_runs = by_role["review"][1] + cross[2]
+    work_total = sub + cross[0]
+    if work_total > 0:
+        print("\n(j) work vs. rework & reviews (subagents + cross-check worktrees)")
+        for label, u, n in (
+            ("implement", by_role["implement"][0], by_role["implement"][1]),
+            ("fixup / rework", by_role["fixup"][0], by_role["fixup"][1]),
+            ("review (+ cross-check)", review_usd, review_runs),
+            ("other subagents", by_role["other"][0], by_role["other"][1]),
+        ):
+            if n or u:
+                print(
+                    f"  {label:24s} ${u:8.1f} ({share(u, work_total):4.0%}) {n:5d} runs"
+                )
+        imp_fix_runs = by_role["implement"][1] + by_role["fixup"][1]
+        imp_fix_usd = by_role["implement"][0] + by_role["fixup"][0]
+        if imp_fix_runs:
+            print(
+                f"  rework share of implement+fixup: "
+                f"{share(by_role['fixup'][1], imp_fix_runs):.0%} of runs ({by_role['fixup'][1]}/{imp_fix_runs}), "
+                f"{share(by_role['fixup'][0], imp_fix_usd):.0%} of $"
+            )
+    fm = fleet_run_metrics(start, end)
+    if fm:
+        print(f"\n(k) /ap-parallel runs ({fm['runs']} runs)")
+        fp = (
+            f"{fm['first_pass']}/{fm['done']} ({share(fm['first_pass'], fm['done']):.0%})"
+            if fm["done"]
+            else "0/0"
+        )
+        avg_f = (
+            f", avg {fm['findings'] / fm['reviews_with_findings']:.1f} findings/review"
+            if fm["reviews_with_findings"]
+            else ""
+        )
+        print(
+            f"  tasks done {fm['done']}, first-pass (no fixup) {fp}, "
+            f"fixup tasks {fm['fixup_tasks']}, human stops {fm['human_stops']}"
+        )
+        print(f"  reviews done {fm['reviews']}{avg_f}")
 
 
 if __name__ == "__main__":
