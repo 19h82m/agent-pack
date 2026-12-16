@@ -185,7 +185,8 @@ def start(args: argparse.Namespace) -> str:
         with locked(run):
             if not path.exists():
                 stamp = now()
-                write(path, {'kind': args.kind, 'run': run, 'project': project, 'session': clean(args.session),
+                write(path, {'kind': args.kind, 'run': run, 'project': project,
+                             'project_root': str(Path.cwd().resolve()), 'session': clean(args.session),
                              'title': clean(args.title), 'status': 'running', 'total': max(0, args.total),
                              'current': None, 'created': stamp, 'finished': None, 'tasks': [], 'lines': [],
                              'reviews': [], 'events': [{'at': stamp, 'event': 'start'}]})

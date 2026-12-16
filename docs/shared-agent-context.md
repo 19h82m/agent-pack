@@ -593,7 +593,9 @@ ASCII letters and digits replaced by -.
 
 scripts/usage_ledger.py (shared command /ap-usage) keeps the project's token usage in reports/usage/, committed in
 the project: `update` appends each complete local day since the ledger's last day (the first run takes the last 30
-days), `report NAME:FIRST:AFTER_LAST ...` compares periods, `detail FROM [TO]` breaks down live Claude Code transcripts
+days), deduplicating Claude message IDs across forked transcripts, persisting finished `/ap-parallel` run quality
+summaries into `runs.csv`, and folding one-shot external review usage (`reports/cross-check/review-usage.jsonl` for
+Codex `--ephemeral`, OpenCode and Antigravity) into `clients.csv`; `report NAME:FIRST:AFTER_LAST ...` compares periods, `detail FROM [TO]` breaks down live Claude Code transcripts
 by command, trigger, context size, subagent run, Bash call, work vs. rework & reviews and `/ap-parallel` fleet runs. Claude Code deletes transcripts after 30 days, so run
 `update` at least every three weeks; past rows are never rewritten, and a method change starts new columns or a new
 file. Claude Code goes into daily.csv, segments.csv and subagents.csv in list-price dollars, Codex (rollouts under

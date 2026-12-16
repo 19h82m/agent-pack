@@ -137,9 +137,9 @@ def write_stamp(root: Path, tree: str | None, head: str | None, results: list[di
             os.unlink(tmp_path)
 
 
-def preflight_status(root: Path = ROOT) -> tuple[int, str]:
+def preflight_status(root: Path = ROOT, require_full: bool = False) -> tuple[int, str]:
     """Compare the last recorded preflight stamp with the current worktree tree SHA.
-    Exit codes: 0 fresh PASS, 1 fresh FAIL, 2 stale, all-skipped, or not run."""
+    Exit codes: 0 fresh PASS, 1 fresh FAIL, 2 stale, all-skipped, partial with --require-full, or not run."""
     gdir = git_dir(root)
     if not gdir:
         return 2, 'preflight: not a git worktree'
@@ -161,11 +161,14 @@ def preflight_status(root: Path = ROOT) -> tuple[int, str]:
     verdict = 'SKIP' if all_skipped else ('PASS' if passed else 'FAIL')
     at = data.get('finished_at') or 'unknown time'
     paths = data.get('paths_filter')
-    scope = f', partial (--path {", ".join(str(p) for p in paths)})' if isinstance(paths, list) and paths else ''
+    partial_paths = [str(p) for p in paths] if isinstance(paths, list) and paths else []
+    scope = f', partial (--path {", ".join(partial_paths)})' if partial_paths else ''
     recorded = str(data['tree'])
     if current and current == recorded:
         if all_skipped:
             return 2, f'preflight: no checks ran (all skipped on tree {current[:12]}, at {at}{scope})'
+        if require_full and partial_paths and passed:
+            return 2, f'preflight: partial PASS rejected by --require-full (tree {current[:12]}, at {at}{scope})'
         return (0 if passed else 1), f'preflight: fresh {verdict} (tree {current[:12]}, at {at}{scope})'
     cur = (current or '?')[:12]
     return 2, f'preflight: stale (last {verdict} at {at} on tree {recorded[:12]}, current tree {cur}{scope})'
@@ -577,6 +580,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--status', action='store_true',
                         help='check whether the last preflight result still matches this worktree '
                              '(0 fresh PASS, 1 fresh FAIL, 2 stale, all-skipped or not run)')
+    parser.add_argument('--require-full', action='store_true',
+                        help='with --status: return exit 2 when the last PASS was a partial --path run')
     parser.add_argument('--pr-base', action='store_true', help='print the resolved PR base branch and exit')
     parser.add_argument('--check-pr', nargs='?', const='', metavar='PR',
                         help='check PR baseRefName and gh pr checks (current branch PR when omitted)')
@@ -595,12 +600,14 @@ def main(argv: list[str] | None = None) -> int:
                                                                          and args.review_needed is None)
     if args.base is not None and (not args.base or args.pr_base or not base_fits):
         parser.error('--base needs a branch name and either --review-needed without a PR number or --check-pr')
+    if args.require_full and not args.status:
+        parser.error('--require-full needs --status')
     if args.wait is not None and (args.check_pr is None or not math.isfinite(args.wait) or args.wait <= 0):
         parser.error('--wait needs --check-pr and a positive number of minutes')
     try:
         root = args.root.resolve()
         if args.status:
-            code, line = preflight_status(root)
+            code, line = preflight_status(root, require_full=args.require_full)
             print(line)
             return code
         if args.pr_base:

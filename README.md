@@ -220,7 +220,7 @@ Defined in `config/commands/*.md` and invoked as `/NAME` in Claude Code, OpenCod
 - **Use it to:** Run the project's declared CI checks (`config/ci-checks.json`) from the current worktree and verify merge readiness before pushing or merging.
 - **Key flags (`scripts/preflight.py`):**
   - *(no flags)* or `--path FILE` — Run matching checks (`PASS` / `FAIL` / `SKIP`) and stamp the worktree's Git tree SHA into `.git/agent-pack-preflight.json` (via a standalone temp index and temp object dir, leaving `.git/index` and `.git/objects` untouched).
-  - `--status` — Check whether the last preflight result still matches the current worktree (`0` fresh PASS, `1` fresh FAIL, `2` stale, all-skipped or not run).
+  - `--status` (`--require-full`) — Check whether the last preflight result still matches the current worktree (`0` fresh PASS, `1` fresh FAIL, `2` stale, all-skipped, partial under `--require-full`, or not run).
   - `--conflicts` — Trial-merge `HEAD` against `origin/<pr_base>` and every other open PR targeting that base.
   - `--review-needed [PR]` — Check `review_before_merge` (`code`, `all`, `off`, read from the PR's base branch) and print whether an external review is required.
   - `--check-pr [PR] --wait` — Confirm the PR base branch and wait until GitHub registers and finishes all checks.

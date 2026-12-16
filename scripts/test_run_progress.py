@@ -128,6 +128,7 @@ class RunProgressTests(unittest.TestCase):
         run = self.start(run='fixup-targets')
         self.call('task', '--run', run, 'T-1b', '--status', 'fixup', '--for', 'T-1,T-2', 'T-3')
         data = self.data(run)
+        self.assertTrue(Path(data['project_root']).is_absolute())
         self.assertEqual(data['tasks'][0]['for_tasks'], ['T-1', 'T-2', 'T-3'])
         self.assertEqual(data['events'][-1]['for_tasks'], ['T-1', 'T-2', 'T-3'])
 

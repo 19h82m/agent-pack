@@ -4,6 +4,12 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+### Added
+
+- Reliable telemetry & strict preflight status:
+  - `scripts/usage_ledger.py`: cross-transcript Claude message ID (`mid`) deduplication across `update` and `detail` (fork-safe); append-only `runs.csv` persisting finished `/ap-parallel` run quality summaries (done, first-pass, fixups, reviews, findings, human stops) before `run_progress.py` cleanup and surfaced in `report`; canonical `project_root` recorded by `scripts/run_progress.py start` and matched in `fleet_run_rows` / `fleet_run_metrics` so same-named repositories do not mix; runner-level usage appended by `scripts/cross_check.py review` to `reports/cross-check/review-usage.jsonl` and folded into `clients.csv` for Codex (`--ephemeral`), OpenCode and Antigravity reviews without double-counting Claude transcripts.
+  - `scripts/preflight.py --status --require-full`: returns exit `2` when the latest fresh PASS came from a partial `--path` run.
+
 ## [2.8.0] - 2026-12-16
 
 ### Upgrade
