@@ -755,6 +755,10 @@ def subagent_role(agent_type: str, description: str) -> str:
     return "other"
 
 
+PARALLEL_KINDS = ("parallel", "parallel-queue")
+FIXUP_SUFFIX_RE = re.compile(r"^(.+?)[a-z]$")
+
+
 def fleet_run_metrics(
     start: datetime,
     end: datetime,
@@ -769,7 +773,8 @@ def fleet_run_metrics(
         return None
     target = project or ROOT.name
     runs = reviews = findings = reviews_with_findings = 0
-    done_all: set[tuple[str, str]] = set()
+    original_done_all: set[tuple[str, str]] = set()
+    reworked_all: set[tuple[str, str]] = set()
     fixup_all: set[tuple[str, str]] = set()
     stops_all: set[tuple[str, str]] = set()
     for p in sorted(folder.glob("*.json")):
@@ -777,7 +782,11 @@ def fleet_run_metrics(
             data = json.loads(p.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if not isinstance(data, dict) or data.get("project") != target:
+        if (
+            not isinstance(data, dict)
+            or data.get("project") != target
+            or data.get("kind") not in PARALLEL_KINDS
+        ):
             continue
         created = data.get("created")
         if not isinstance(created, str):
@@ -792,42 +801,71 @@ def fleet_run_metrics(
             continue
         runs += 1
         rid = str(data.get("run") or p.stem)
+        all_ids: set[str] = set()
+        done_ids: set[str] = set()
+        fixup_ids: set[str] = set()
+        explicit_for: dict[str, list[str]] = {}
         for task in data.get("tasks") or []:
             if not isinstance(task, dict) or not task.get("id"):
                 continue
-            key = (rid, str(task["id"]))
+            tid = str(task["id"])
+            all_ids.add(tid)
             st = task.get("status")
             if st == "done":
-                done_all.add(key)
+                done_ids.add(tid)
             elif st == "fixup":
-                fixup_all.add(key)
+                fixup_ids.add(tid)
             elif st in ("needs_decision", "blocked"):
-                stops_all.add(key)
+                stops_all.add((rid, tid))
+            if isinstance(task.get("for_tasks"), list):
+                explicit_for[tid] = [str(x) for x in task["for_tasks"] if x]
         for ev in data.get("events") or []:
             if not isinstance(ev, dict):
                 continue
             kind = ev.get("event")
             if kind == "task" and ev.get("task"):
-                key = (rid, str(ev["task"]))
+                tid = str(ev["task"])
+                all_ids.add(tid)
                 st = ev.get("status")
                 if st == "done":
-                    done_all.add(key)
+                    done_ids.add(tid)
                 elif st == "fixup":
-                    fixup_all.add(key)
+                    fixup_ids.add(tid)
                 elif st in ("needs_decision", "blocked"):
-                    stops_all.add(key)
+                    stops_all.add((rid, tid))
+                if isinstance(ev.get("for_tasks"), list):
+                    explicit_for[tid] = [str(x) for x in ev["for_tasks"] if x]
             elif kind == "review" and ev.get("status") == "done":
                 reviews += 1
                 f_count = ev.get("findings")
                 if isinstance(f_count, int) and not isinstance(f_count, bool):
                     findings += f_count
                     reviews_with_findings += 1
+        separate_fixups: set[str] = set()
+        reworked: set[str] = set()
+        for fid in fixup_ids:
+            fixup_all.add((rid, fid))
+            targets = explicit_for.get(fid)
+            if targets:
+                separate_fixups.add(fid)
+                reworked.update(targets)
+                continue
+            m = FIXUP_SUFFIX_RE.match(fid)
+            if m and m.group(1) in all_ids:
+                separate_fixups.add(fid)
+                reworked.add(m.group(1))
+            else:
+                reworked.add(fid)
+        for tid in done_ids - separate_fixups:
+            original_done_all.add((rid, tid))
+        for tid in reworked:
+            reworked_all.add((rid, tid))
     if not runs:
         return None
     return {
         "runs": runs,
-        "done": len(done_all),
-        "first_pass": len(done_all - fixup_all),
+        "done": len(original_done_all),
+        "first_pass": len(original_done_all - reworked_all),
         "fixup_tasks": len(fixup_all),
         "reviews": reviews,
         "findings": findings,

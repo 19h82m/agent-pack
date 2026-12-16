@@ -9,6 +9,7 @@ import fnmatch
 import json
 import math
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -37,13 +38,39 @@ def git_dir(root: Path) -> Path | None:
 
 
 def worktree_tree(root: Path) -> tuple[str | None, str | None]:
-    """Snapshot the worktree (tracked edits, deletions and untracked non-ignored files) as a Git tree SHA
-    without touching the real index. Returns (tree_sha, head_sha) or (None, None) outside Git."""
+    """Snapshot the worktree (staged files including force-added ignored ones, tracked edits, deletions and
+    untracked non-ignored files) as a Git tree SHA without touching the real index or the repository's object store.
+    Returns (tree_sha, head_sha) or (None, None) outside Git."""
+    common_res = git(root, 'rev-parse', '--git-common-dir')
+    if common_res.returncode != 0:
+        return None, None
+    common_dir = Path(common_res.stdout.strip())
+    if not common_dir.is_absolute():
+        common_dir = (root / common_dir).resolve()
     head_res = git(root, 'rev-parse', 'HEAD')
     head = head_res.stdout.strip() if head_res.returncode == 0 else None
+    idx_res = git(root, 'rev-parse', '--git-path', 'index')
+    real_index: Path | None = None
+    if idx_res.returncode == 0 and idx_res.stdout.strip():
+        p = Path(idx_res.stdout.strip())
+        real_index = p if p.is_absolute() else (root / p).resolve()
     with tempfile.TemporaryDirectory() as tmp:
-        env = {**os.environ, 'GIT_INDEX_FILE': str(Path(tmp) / 'index')}
-        if head:
+        tmp_dir = Path(tmp)
+        tmp_index = tmp_dir / 'index'
+        tmp_objects = tmp_dir / 'objects'
+        tmp_objects.mkdir()
+        common_objects = str(common_dir / 'objects')
+        existing_alt = os.environ.get('GIT_ALTERNATE_OBJECT_DIRECTORIES')
+        alt = f'{common_objects}{os.pathsep}{existing_alt}' if existing_alt else common_objects
+        env = {
+            **os.environ,
+            'GIT_INDEX_FILE': str(tmp_index),
+            'GIT_OBJECT_DIRECTORY': str(tmp_objects),
+            'GIT_ALTERNATE_OBJECT_DIRECTORIES': alt,
+        }
+        if real_index and real_index.is_file():
+            shutil.copy2(real_index, tmp_index)
+        elif head:
             read = subprocess.run(['git', 'read-tree', 'HEAD'], cwd=root, env=env,
                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             if read.returncode != 0:
@@ -60,8 +87,8 @@ def worktree_tree(root: Path) -> tuple[str | None, str | None]:
         return (sha or None), head
 
 
-def write_stamp(root: Path, tree: str | None, head: str | None, results: list[dict], passed: bool,
-                changed: list[str] | None) -> None:
+def write_stamp(root: Path, tree: str | None, head: str | None, results: list[dict], passed: bool | None,
+                changed: list[str] | None, ran: int) -> None:
     """Persist the preflight verdict for this worktree inside its Git dir (untracked, atomic)."""
     if not tree:
         return
@@ -72,6 +99,7 @@ def write_stamp(root: Path, tree: str | None, head: str | None, results: list[di
         'tree': tree,
         'head': head,
         'passed': passed,
+        'ran': ran,
         'paths_filter': list(changed) if changed else None,
         'finished_at': datetime.now(UTC).isoformat(timespec='seconds'),
         'checks': results,
@@ -90,7 +118,7 @@ def write_stamp(root: Path, tree: str | None, head: str | None, results: list[di
 
 def preflight_status(root: Path = ROOT) -> tuple[int, str]:
     """Compare the last recorded preflight stamp with the current worktree tree SHA.
-    Exit codes: 0 fresh PASS, 1 fresh FAIL, 2 stale or not run."""
+    Exit codes: 0 fresh PASS, 1 fresh FAIL, 2 stale, all-skipped, or not run."""
     gdir = git_dir(root)
     if not gdir:
         return 2, 'preflight: not a git worktree'
@@ -104,13 +132,17 @@ def preflight_status(root: Path = ROOT) -> tuple[int, str]:
     if not isinstance(data, dict) or not data.get('tree'):
         return 2, 'preflight: unreadable status record'
     current, _ = worktree_tree(root)
-    verdict = 'PASS' if data.get('passed') else 'FAIL'
+    passed = data.get('passed')
+    all_skipped = passed is None or data.get('ran') == 0
+    verdict = 'SKIP' if all_skipped else ('PASS' if passed else 'FAIL')
     at = data.get('finished_at') or 'unknown time'
     paths = data.get('paths_filter')
     scope = f', partial (--path {", ".join(str(p) for p in paths)})' if isinstance(paths, list) and paths else ''
     recorded = str(data['tree'])
     if current and current == recorded:
-        return (0 if data.get('passed') else 1), f'preflight: fresh {verdict} (tree {current[:12]}, at {at}{scope})'
+        if all_skipped:
+            return 2, f'preflight: no checks ran (all skipped on tree {current[:12]}, at {at}{scope})'
+        return (0 if passed else 1), f'preflight: fresh {verdict} (tree {current[:12]}, at {at}{scope})'
     cur = (current or '?')[:12]
     return 2, f'preflight: stale (last {verdict} at {at} on tree {recorded[:12]}, current tree {cur}{scope})'
 
@@ -235,7 +267,9 @@ def run_preflight(root: Path = ROOT, changed: list[str] | None = None) -> int:
             results.append({'name': name, 'status': 'fail'})
             tail = '\n'.join(output.rstrip().splitlines()[-20:])
             print(f'FAIL {name}\n{tail}')
-    write_stamp(root, tree, head, results, passed=(failed == 0), changed=changed)
+    ran = sum(1 for r in results if r['status'] != 'skip')
+    verdict: bool | None = None if ran == 0 else (failed == 0)
+    write_stamp(root, tree, head, results, passed=verdict, changed=changed, ran=ran)
     return 1 if failed else 0
 
 

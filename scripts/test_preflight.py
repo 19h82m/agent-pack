@@ -488,10 +488,39 @@ class PreflightTests(unittest.TestCase):
             # Stamp must live inside .git/, not pollute git status
             self.assertTrue((root / '.git' / preflight.STAMP_NAME).is_file())
 
-            # Immediately after: fresh PASS (exit 0)
+            # Immediately after: fresh PASS (exit 0) and no objects written to .git/objects by --status
+            (root / 'untracked_secret.txt').write_text('never-store-me\n')
+            objs_before = set((root / '.git/objects').rglob('*'))
+            code, line = preflight.preflight_status(root)
+            objs_after = set((root / '.git/objects').rglob('*'))
+            self.assertEqual(objs_after, objs_before)
+            self.assertEqual(code, 2)  # untracked file made it stale
+            self.assertIn('stale', line)
+
+            # Force-added ignored file in real index must be included in snapshot
+            (root / '.gitignore').write_text('ignored.txt\n')
+            (root / 'ignored.txt').write_text('v1\n')
+            git(root, 'add', '-f', 'ignored.txt')
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(preflight.main(['--root', str(root)]), 0)
             code, line = preflight.preflight_status(root)
             self.assertEqual(code, 0)
             self.assertIn('fresh PASS', line)
+            (root / 'ignored.txt').write_text('v2\n')
+            code, line = preflight.preflight_status(root)
+            self.assertEqual(code, 2)
+            self.assertIn('stale', line)
+
+            # All-skipped run (--path matches nothing) must NOT report fresh PASS
+            (root / 'config/ci-checks.json').write_text(json.dumps({
+                'checks': [{'name': 'app-only', 'command': f'{sys.executable} -c "print(1)"',
+                            'paths': ['app.py']}],
+            }))
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(preflight.main(['--root', str(root), '--path', 'README.md']), 0)
+            code, line = preflight.preflight_status(root)
+            self.assertEqual(code, 2)
+            self.assertIn('no checks ran', line)
 
             # Edit a file: stale (exit 2)
             (root / 'app.py').write_text('x = 2\n')
