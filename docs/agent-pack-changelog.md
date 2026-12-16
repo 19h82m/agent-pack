@@ -4,6 +4,8 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+## [2.8.0] - 2026-12-16
+
 ### Upgrade
 
 - Sync now generates `.agents/hooks.json`. A project that keeps its own `.agents/hooks.json` gets "Unmanaged file would be overwritten" from sync: move its hooks first, for example to `~/.gemini/config/hooks.json` (every workspace) or a plugin under `.agents/plugins/`. agy asks no trust for workspace hooks, so `scripts/context_watch.py` runs from the checkout in every agy session of the project; `doctor.py` now warns only about a `.agents/hooks.json` that differs from the generated one.
