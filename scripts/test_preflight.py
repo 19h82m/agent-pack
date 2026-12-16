@@ -449,5 +449,68 @@ class PreflightTests(unittest.TestCase):
                 self.assertEqual(code, 1)
                 self.assertTrue(lines[0].startswith('CONFLICT with origin/main: CHANGELOG.md'), lines)
 
+    def test_status_reports_not_run_fresh_stale_fail_and_partial(self):
+        def git(cwd, *args):
+            subprocess.run(['git', *args], cwd=cwd, check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Outside Git: exit 2
+            code, line = preflight.preflight_status(root)
+            self.assertEqual(code, 2)
+            self.assertIn('not a git worktree', line)
+
+            git(root, 'init', '-q', '-b', 'main')
+            git(root, 'config', 'user.email', 'test@example.com')
+            git(root, 'config', 'user.name', 'Test')
+            (root / 'config').mkdir()
+            (root / 'config/ci-checks.json').write_text(json.dumps({
+                'checks': [{'name': 'ok', 'command': f'{sys.executable} -c "print(1)"'}],
+            }))
+            (root / 'app.py').write_text('x = 1\n')
+            git(root, 'add', '.')
+            git(root, 'commit', '-q', '-m', 'init')
+
+            # Before first run: not run (exit 2)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                code = preflight.main(['--root', str(root), '--status'])
+            self.assertEqual(code, 2)
+            self.assertIn('not run', buf.getvalue())
+
+            # Run preflight with an untracked file present; real index must stay clean
+            (root / 'notes.txt').write_text('hello\n')
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(preflight.main(['--root', str(root)]), 0)
+            staged = subprocess.run(['git', 'diff', '--cached', '--name-only'], cwd=root,
+                                    capture_output=True, text=True, check=True).stdout.strip()
+            self.assertEqual(staged, '')
+            # Stamp must live inside .git/, not pollute git status
+            self.assertTrue((root / '.git' / preflight.STAMP_NAME).is_file())
+
+            # Immediately after: fresh PASS (exit 0)
+            code, line = preflight.preflight_status(root)
+            self.assertEqual(code, 0)
+            self.assertIn('fresh PASS', line)
+
+            # Edit a file: stale (exit 2)
+            (root / 'app.py').write_text('x = 2\n')
+            code, line = preflight.preflight_status(root)
+            self.assertEqual(code, 2)
+            self.assertIn('stale', line)
+
+            # Failing check with --path filter: fresh FAIL (exit 1) and notes partial scope
+            (root / 'config/ci-checks.json').write_text(json.dumps({
+                'checks': [{'name': 'bad', 'command': f'{sys.executable} -c "raise SystemExit(1)"',
+                            'paths': ['app.py']}],
+            }))
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(preflight.main(['--root', str(root), '--path', 'app.py']), 1)
+            code, line = preflight.preflight_status(root)
+            self.assertEqual(code, 1)
+            self.assertIn('fresh FAIL', line)
+            self.assertIn('partial (--path app.py)', line)
+
+
 if __name__ == '__main__':
     unittest.main()
