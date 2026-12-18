@@ -368,6 +368,25 @@ def try_lock(run: str) -> Iterator[bool]:
             fcntl.flock(handle, fcntl.LOCK_UN)
 
 
+def expired(entry: Path, json_path: Path, now_ts: float, done_age: float, stale_age: float) -> tuple[object, str] | None:
+    """The run's data (None when unreadable) and why sweep may remove it, or None when it must stay."""
+    try:
+        data = json.loads(json_path.read_text())
+    except (OSError, ValueError):
+        data = None
+    if json_path.is_file() and not (isinstance(data, dict) and data.get('kind') in KINDS):
+        return None  # a cross-check run or a file this script did not write: not ours to remove
+    changed = last_change([entry, json_path])
+    finished = parse_time(data.get('finished')) if data and data.get('status') in ('done', 'stopped') else None
+    if finished is not None:
+        if now_ts - max(finished, changed) < max(done_age, DAY):
+            return None
+        return data, f'finished {datetime.fromtimestamp(finished).strftime("%Y-%m-%d")}'
+    if now_ts - changed < stale_age:
+        return None
+    return data, f'unfinished, idle since {datetime.fromtimestamp(changed).strftime("%Y-%m-%d")}'
+
+
 def sweep(days: int, stale_days: int) -> list[str]:
     """Remove the folders of old runs (see the module docstring); returns one line per removed run."""
     runs = fleet_runs()
@@ -382,25 +401,16 @@ def sweep(days: int, stale_days: int) -> list[str]:
             continue
         run = entry.name
         json_path = runs / f'{run}.json'
-        try:
-            data = json.loads(json_path.read_text())
-        except (OSError, ValueError):
-            data = None
-        if json_path.is_file() and not (isinstance(data, dict) and data.get('kind') in KINDS):
-            continue  # a cross-check run or a file this script did not write: not ours to remove
-        changed = last_change([entry, json_path])
-        finished = parse_time(data.get('finished')) if data and data.get('status') in ('done', 'stopped') else None
-        if finished is not None:
-            if now_ts - max(finished, changed) < max(done_age, DAY):
-                continue
-            why = f'finished {datetime.fromtimestamp(finished).strftime("%Y-%m-%d")}'
-        else:
-            if now_ts - changed < stale_age:
-                continue
-            why = f'unfinished, idle since {datetime.fromtimestamp(changed).strftime("%Y-%m-%d")}'
+        if expired(entry, json_path, now_ts, done_age, stale_age) is None:
+            continue
         with try_lock(run) as free:
             if not free:
                 continue
+            # Read again under the lock: the run may have been resumed since.
+            found = expired(entry, json_path, now_ts, done_age, stale_age)
+            if found is None:
+                continue
+            data, why = found
             if isinstance(data, dict):
                 try:
                     archive_run(runs, data)

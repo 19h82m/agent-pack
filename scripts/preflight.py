@@ -21,6 +21,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG_REL = 'config/ci-checks.json'
 TEMPLATE_REL = 'templates/ci-checks.json'
+# After a timeout's kill, how long to wait for the rest of the output.
+KILL_GRACE = 5
 # Each install step and each check command gets this long unless the check sets timeout_seconds.
 DEFAULT_TIMEOUT = 900
 GH_TIMEOUT = 'pr-guard: gh pr view did not answer within'
@@ -231,7 +233,8 @@ def run_shell(cmd: str, root: Path, timeout: float) -> tuple[int | None, str]:
 
     The commands are the project's own and run with the user's rights, like its CI: read them before running
     preflight in a repository you do not trust. On a timeout the whole group is killed, so a server or watcher the
-    command started cannot keep the pipe open."""
+    command started cannot keep the pipe open; a child that left the group (setsid, a daemon) is not killed, but its hold
+    on the pipe is given up after KILL_GRACE seconds."""
     process = subprocess.Popen(cmd, shell=True, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                text=True, start_new_session=True)
     try:
@@ -240,7 +243,15 @@ def run_shell(cmd: str, root: Path, timeout: float) -> tuple[int | None, str]:
     except subprocess.TimeoutExpired:
         with contextlib.suppress(ProcessLookupError):
             os.killpg(process.pid, signal.SIGKILL)
-        output, _ = process.communicate()
+        try:
+            output, _ = process.communicate(timeout=KILL_GRACE)
+        except subprocess.TimeoutExpired as error:
+            if process.stdout:
+                process.stdout.close()
+            # The partial output is bytes here, also with text=True.
+            output = error.output or ''
+            if isinstance(output, bytes):
+                output = output.decode(errors='replace')
         return None, output
 
 

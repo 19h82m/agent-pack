@@ -29,7 +29,7 @@ from sync_agents import (
     sync_pack,
     upgrade_first,
 )
-from sync_backups import BACKUPS, check_parents
+from sync_backups import BACKUPS, atomic_bytes, check_parents
 
 PACK_TREES = ('.agents/rules', '.agents/skills', 'config/commands', 'config/subagents', 'scripts', 'templates')
 # The pack's own tests and their fixtures stay in the pack: its CI runs them, a project runs doctor.py instead. An
@@ -582,15 +582,15 @@ def journal_path(root):
 
 
 def write_journal(root, data):
-    """Write the upgrade journal atomically under .agents/sync-backups/ (git-ignored)."""
+    """Write the upgrade journal atomically under .agents/sync-backups/ (git-ignored), for the owner only: it holds the
+    content of the files the upgrade replaces."""
     path = journal_path(root)
     path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.chmod(0o700)
     ignore = path.parent / '.gitignore'
     if not ignore.exists():
         ignore.write_text('*\n')
-    tmp = path.with_suffix('.json.tmp')
-    tmp.write_text(json.dumps(data, indent=2) + '\n', encoding='utf-8')
-    os.replace(tmp, path)
+    atomic_bytes(path, (json.dumps(data, indent=2) + '\n').encode(), 0o600)
 
 
 class JournaledRuns:

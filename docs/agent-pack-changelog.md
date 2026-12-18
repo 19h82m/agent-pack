@@ -10,6 +10,15 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
   - `scripts/usage_ledger.py`: cross-transcript Claude message ID (`mid`) deduplication across `update` and `detail` (fork-safe, preserving pause-rewrite predecessors); append-only `runs.csv` persisting finished `/ap-parallel` run quality summaries (including `reviews_with_findings`, also archived by `scripts/run_progress.py` before cleanup, and deduplicated to the latest finish per run in `report`); canonical `repo_common_dir` / `project_root` matching so same-named or nested repositories do not mix; runner-level usage appended by `scripts/cross_check.py review` to `<git-common-dir>/agent-pack-review-usage.jsonl` (surviving linked-worktree removal without dirtying worktrees) and folded into `clients.csv` for Codex (`--ephemeral`), OpenCode and Antigravity reviews without double-counting Claude transcripts.
   - `scripts/preflight.py --status --require-full`: returns exit `2` when the latest fresh PASS came from a partial `--path` run.
 
+### Fixed
+
+- Usage ledger: `scripts/cross_check.py review` records the usage of every run, with a `status` (`answered`, `cut_off`, `empty`, `changed_worktree` or the error), not only of the one that answered, so failed and fallback runs count when their client reports tokens; Codex rollout input in `clients.csv` no longer includes the cache-write tokens that have their own column.
+- `scripts/queue_state.py`: a glob and a folder it reaches into (`src/**/*.py` and `src/sub`) now overlap, so such tasks no longer run at once; `release --status running` after `needs_decision` repeats the checks of a claim (free slot, busy line, dependencies, write set) and refuses with the reasons.
+- `scripts/preflight.py`: a child that left the process group (`setsid`, a daemon) and keeps the output pipe open no longer blocks a check past its timeout.
+- `scripts/cross_check_launch.py`: a commit made by an Antigravity or OpenCode reviewer in its worktree counts as a change (`HEAD`), so its answer is not used.
+- `scripts/run_progress.py sweep` reads a run again under its lock, so a run resumed in between is kept.
+- `scripts/bootstrap.py`: the upgrade journal, which holds the content of replaced files, is written with mode 0600 in a 0700 folder.
+
 ## [2.8.0] - 2026-12-16
 
 ### Upgrade

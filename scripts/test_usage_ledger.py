@@ -148,6 +148,13 @@ class Clients(unittest.TestCase):
         self.assertEqual(got[(date(2026, 12, 11), "gpt-x")], [1, 50, 100, 0, 7])
         self.assertEqual(len(got), 2)
 
+    def test_codex_input_leaves_out_the_cache_write_part(self):
+        ev = self.token("2026-12-10T10:00:00Z", 110, 100, 40, 10)
+        ev["payload"]["info"]["last_token_usage"]["cache_write_input_tokens"] = 30
+        self.rollout("a", "cx-1", str(self.proj), [ev])
+        got = usage_ledger.codex_usage(self.keep, self.since, [self.proj])
+        self.assertEqual(got[(date(2026, 12, 10), "gpt-x")], [1, 30, 40, 30, 10])
+
     def test_codex_thread_in_both_history_trees_counts_once_from_the_longer_copy(self):
         ev = [self.token("2026-12-10T10:00:00Z", 100, 100, 40, 5), self.token("2026-12-10T11:00:00Z", 200, 100, 40, 5)]
         self.rollout("a", "cx-1", str(self.proj), ev[:1])
@@ -199,7 +206,8 @@ class Update(unittest.TestCase):
                         mock.patch.object(usage_ledger, "project_paths", lambda: [self.out]),
                         mock.patch.object(usage_ledger, "claude_transcripts", lambda paths: iter(())),
                         mock.patch.object(usage_ledger, "codex_usage", lambda *a: {}),
-                        mock.patch.object(usage_ledger, "opencode_usage", lambda *a: {})]
+                        mock.patch.object(usage_ledger, "opencode_usage", lambda *a: {}),
+                        mock.patch.object(usage_ledger, "review_usage", lambda *a, **k: {})]
         for patcher in self.patches:
             patcher.start()
             self.addCleanup(patcher.stop)
