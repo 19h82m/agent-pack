@@ -47,8 +47,8 @@ def output(root: Path, *args: str) -> str:
 
 def plain(root: Path, rel: str) -> bool:
     """Whether rel is reached without a symlink: a committed one could lead out of the worktree and into the prompt."""
-    path = root.resolve() / rel
-    return path.resolve() == path
+    path = PurePosixPath(rel)
+    return not any((root / part).is_symlink() for part in [path, *path.parents][:-1])   # the last parent is root itself
 
 
 def check_plain(root: Path, folder: str) -> None:

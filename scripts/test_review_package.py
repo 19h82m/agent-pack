@@ -119,6 +119,14 @@ class PackageTests(unittest.TestCase):
         self.assertIn('.agents/rules is or goes through a symlink', text)
         self.assertIn('Diff of lib/prices.py:', text)
 
+    def test_a_symlink_loop_is_skipped(self):
+        for rel in ('lib/loop.py', '.agents/rules/loop.md'):
+            (self.root / rel).symlink_to(Path(rel).name)
+        self.sha = self.commit()
+        text = self.build()
+        self.assertIn('.agents/rules/loop.md is or goes through a symlink', text)
+        self.assertIn('- `total` (lib/prices.py): app.py:7, late.py:3', text)
+
     def test_a_rule_with_braces_matches(self):
         self.write('.agents/rules/ts.md', '---\npaths:\n  - "**/*.{ts,tsx}"\n---\n\nNo any.\n')
         self.start = self.commit()
