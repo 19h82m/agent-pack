@@ -767,7 +767,7 @@ which folders the others hold. An edit through the shell (sed, a script) is seen
 The state is `<git-common-dir>/agent-pack-sessions.json`, on this machine only.
 
 OpenCode gets the same refusal and warnings from the pack's plugin .opencode/plugins/agent-pack-session-guard/index.ts (a
-pack file), before `edit`, `write`, `patch` and a `shell` command with git. A refusal is an error the model reads; a
+pack file), which checks `edit`, `write`, `patch` and a `shell` command with git before they run. A refusal is an error the model reads; a
 warning is added to the result of the session's next tool that completes. One OpenCode server runs many sessions, so the
 holder is the main session, whose subagents share its folders, and not the process. The end of a session does not show
 while the server runs: one that changed nothing for `sessions.idle_minutes` counts as ended, also when it left

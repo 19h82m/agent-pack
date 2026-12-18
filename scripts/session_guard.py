@@ -414,22 +414,26 @@ def elsewhere(top: Path, common: Path, mine: dict[str, Any], found: dict[str, An
     base, since = base_of(top), now - found['recent_days'] * 86400
     with ThreadPoolExecutor(8) as pool:
         both = list(pool.map(lambda item: changed_in(Path(str(item['worktree'])), base, rels, since), others))
-    lines = []
+    lines: list[str] = []
+    hidden = 0
     for rel in rels:
-        told = list(seen.get(f'{top}/{rel}', [0, []])[1])
+        told, looked = list(seen.get(f'{top}/{rel}', [0, []])[1]), now
         for item, files in zip(others, both, strict=True):
             if rel in files and item['worktree'] not in told:
+                if len(lines) == 10:
+                    hidden, looked = hidden + 1, 0   # not named yet: the next call on this file names it
+                    continue
                 told.append(item['worktree'])
                 branch = str(item.get('branch', 'no branch')).removeprefix('refs/heads/')
                 lines.append(f"- {rel}: {branch} ({item['worktree']})")
-        seen[f'{top}/{rel}'] = [now, told]
+        seen[f'{top}/{rel}'] = [looked, told]
     if not gave_up:   # else a worktree may not have answered: look again at the next edit
         with state(common) as data:
             data['files'][key] = {**data['files'].get(key, {}), **seen, 'at': now}
     if not lines:
         return None
-    more = f'\n- and {len(lines) - 10} more' if len(lines) > 10 else ''
-    return ('Also changed in another worktree of this repository, so a merge conflict is likely:\n' + '\n'.join(lines[:10])
+    more = f'\n- and {hidden} more' if hidden else ''
+    return ('Also changed in another worktree of this repository, so a merge conflict is likely:\n' + '\n'.join(lines)
             + more + '\nLook at that change first (git -C <worktree> diff) and keep yours small there. When both change the '
             'same lines or the same behaviour, tell the user.')
 
@@ -649,7 +653,9 @@ def from_opencode(event: dict[str, Any]) -> dict[str, Any]:
     made = {'hook_event_name': 'PreToolUse', 'session_id': event['sessionID'], 'server_pid': int(event['pid'])}
     if tool == 'shell':
         return {**made, 'cwd': str(cwd / str(given.get('workdir') or '')), 'tool_name': 'Bash', 'tool_input': given}
-    paths = [given.get('path')] if tool in ('edit', 'write') else PATCHED.findall(str(given.get('patchText'))) if tool == 'patch' else []
+    paths = [given.get('path')] if tool in ('edit', 'write') else []
+    if tool == 'patch':
+        paths = [path.strip() for path in PATCHED.findall(str(given.get('patchText')))]
     return {**made, 'cwd': str(cwd), 'tool_name': 'Edit', 'tool_input': {'file_paths': paths}}
 
 
@@ -664,20 +670,24 @@ def before_tool(event: dict[str, Any]) -> tuple[bool, str | None]:
     if tool in EDITS:
         for path in given.get('file_paths') or [given.get('file_path') or given.get('notebook_path')]:
             if isinstance(path, str) and path:
-                wanted.append((Path(os.path.normpath(cwd / path.strip())), None))
+                wanted.append((Path(os.path.normpath(cwd / path)), None))
     elif tool == 'Bash' and 'git' in str(given.get('command')):
         wanted += git_folders(str(given['command']), cwd)
     mine = me(event)
     targets: list[tuple[Path, Path, str | None, str | None]] = []   # (top, common Git folder, edited file, git command)
+    places: dict[Path, tuple[Path, Path] | None] = {}   # a patch can name many files: Git is asked once per folder
     for path, command in wanted:
-        if not (where := repository(path)):
+        folder = path if command else path.parent
+        if folder not in places:
+            places[folder] = repository(folder)
+        if not (where := places[folder]):
             continue
-        rel = None
-        if command is None:
-            rel = os.path.relpath(path.parent.resolve() / path.name, where[0])
-            if rel.split(os.sep)[0] == '..' or git(where[0], 'check-ignore', '-q', '--', rel) is not None:
-                continue   # inside .git, or a file Git ignores: no commit can mix it up
-        targets.append((*where, rel, command))
+        rel = None if command else os.path.relpath(path.parent.resolve() / path.name, where[0])
+        if rel is None or rel.split(os.sep)[0] != '..':   # else inside .git
+            targets.append((*where, rel, command))
+    for at in {top for top, _, rel, _ in targets if rel}:   # a file Git ignores: no commit can mix it up
+        ignored = (git(at, 'check-ignore', '--', *(rel for top, _, rel, _ in targets if top == at and rel)) or '').splitlines()
+        targets = [target for target in targets if target[0] != at or target[2] not in ignored]
     texts: list[str | None] = []
     if found['same_folder'] != 'off' and targets:
         refused, said = hold({top: common for top, common, _, _ in targets}, mine, found)

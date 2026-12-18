@@ -107,6 +107,31 @@ class GuardTests(unittest.TestCase):
             self.assertIn('uncommitted changes of a session that ended: one.py', text)
             self.assertEqual(self.opencode('x', 'edit', {'path': 'one.py'})[0], 'deny')
 
+    def test_a_patch_of_many_files_asks_git_once_per_folder(self):
+        self.edit('b', self.side / 'one.py')
+        names = ''.join(f'*** Add File: new{number}.py\n' for number in range(30)) + '*** Add File: ../app-side/new.py\n'
+        with patch.object(sg, 'git', wraps=sg.git) as asked:
+            self.assertEqual(self.opencode('x', 'patch', {'patchText': names})[0], 'deny')
+        self.assertLess(asked.call_count, 30)
+        self.assertEqual(self.opencode('y', 'patch', {'patchText': '*** Add File: ../app-side/reports/x \n'}), ('allow', None))
+
+    def test_a_space_at_the_end_of_a_file_name_counts(self):
+        (self.repo / '.gitignore').write_text('cache\n')
+        self.edit('a', self.repo / 'one.py')
+        self.assertEqual(self.edit('b', self.repo / 'cache')[0], 'allow')
+        self.assertEqual(self.edit('b', self.repo / 'cache ')[0], 'deny')
+
+    def test_a_file_left_out_of_a_long_warning_is_named_by_its_next_edit(self):
+        for number in range(12):
+            (self.side / f'n{number:02}.py').write_text('1\n')
+        names = ''.join(f'*** Add File: n{number:02}.py\n' for number in range(12))
+        text = self.opencode('x', 'patch', {'patchText': names})[1]
+        self.assertIn('n09.py', text)
+        self.assertNotIn('n10.py', text)
+        self.assertIn('and 2 more', text)
+        self.assertIn('n11.py', self.opencode('x', 'edit', {'path': 'n11.py'})[1])
+        self.assertEqual(self.opencode('x', 'edit', {'path': 'n01.py'}), ('allow', None))
+
     def test_the_command_for_opencode_never_fails_the_tool(self):
         for given in ('{}', '[]', 'x', '{"sessionID": "ses_1", "pid": "x"}'):
             with self.subTest(given=given), patch('sys.stdin', io.StringIO(given)), patch.object(sg, 'deadline', None), \

@@ -13,14 +13,20 @@ import { fileURLToPath } from "node:url"
 const SCRIPT = fileURLToPath(new URL("../../../scripts/session_guard.py", import.meta.url))
 const DEADLINE_MS = 8_000  // above BUDGET in session_guard.py
 
-function ask(input: object): Promise<any> {
+function deadline<T>(work: Promise<T>): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<undefined>((resolve) => (timer = setTimeout(() => resolve(undefined), DEADLINE_MS)))
+  return Promise.race([work, late]).finally(() => clearTimeout(timer))
+}
+
+function ask(input: object, until: number): Promise<any> {
   return new Promise((resolve) => {
     let out = ""
     const child = spawn("python3", ["-B", SCRIPT, "--hook", "--client", "opencode"], { stdio: ["pipe", "pipe", "ignore"] })
     const kill = setTimeout(() => {
       child.kill("SIGKILL")
       resolve(undefined)
-    }, DEADLINE_MS)
+    }, Math.max(0, until - Date.now()))
     child.stdout.on("data", (chunk) => (out += chunk))
     child.on("error", () => {
       clearTimeout(kill)
@@ -44,17 +50,18 @@ export default Plugin.define({
   async setup(ctx: any) {
     if (typeof ctx?.tool?.hook !== "function") return
     const warnings = new Map<string, string[]>()  // by session, until a tool of it completes
-    const answer = async (event: any): Promise<any> => {
+    const answer = async (event: any, until: number): Promise<any> => {
       const { tool, input, sessionID } = event
       if (!["edit", "write", "patch", "shell"].includes(tool) || !existsSync(SCRIPT)) return undefined
       if (tool === "shell" && !String(input?.command).includes("git")) return undefined
       const session = await ctx.session.get({ sessionID })
       let main = session
       while (typeof main?.parentID === "string") main = await ctx.session.get({ sessionID: main.parentID })
-      return ask({ tool, input, sessionID: main?.id ?? sessionID, pid: process.pid, directory: session?.location?.directory })
+      if (Date.now() >= until) return undefined  // the tool already runs
+      return ask({ tool, input, sessionID: main?.id ?? sessionID, pid: process.pid, directory: session?.location?.directory }, until)
     }
     await ctx.tool.hook("execute.before", async (event: any) => {
-      const said = await answer(event).catch(() => undefined)
+      const said = await deadline(answer(event, Date.now() + DEADLINE_MS)).catch(() => undefined)
       if (said?.permissionDecision === "deny") throw new Error(said.permissionDecisionReason)
       if (said?.additionalContext) {
         warnings.set(event.sessionID, [...(warnings.get(event.sessionID) ?? []), said.additionalContext])
