@@ -284,6 +284,7 @@ python3 -B scripts/sessions.py handoffs [--topic REGEX]
 python3 -B scripts/sessions.py handoff-facts [--commits N]   # deterministic Git state and today's handoffs for /ap-handoff
 python3 -B scripts/sessions.py resume [FILE]                 # Resume text of the newest (or named) handoff, for after /clear
 python3 -B scripts/sessions.py issues [--closed-since YYYY-MM-DD]
+python3 -B scripts/session_guard.py claim N      # take issue N for this branch; unclaim N, status
 python3 -B scripts/sessions.py stats [--since YYYY-MM-DD] [--until YYYY-MM-DD]   # quick Claude Code token summary
 ```
 
@@ -300,7 +301,7 @@ A Claude Code side panel (installed per user from `plugins/`, not copied into ta
 |---------------|---------|--------------|
 | `sync_agents.py` (after Edit, Write, Bash) | Claude Code | Synchronizes generated adapters and reports failures without blocking. |
 | `note_context.py` (before Read / edits) | Claude Code | Surfaces the memory note whose `Paths:` match the file, once per session. |
-| `session_guard.py` (before edits and Bash, session start) | Claude Code | Keeps parallel sessions apart: a second live session gets a worktree of its own instead of editing in the first one's folder, and a file changed in another worktree is named before the edit (`sessions` in `config/agent-pack.json`, `AGENT_PACK_SESSION_GUARD=0` disables). |
+| `session_guard.py` (before edits and Bash, session start) | Claude Code | Keeps parallel sessions apart: a second live session gets a worktree of its own instead of editing in the first one's folder, a file changed in another worktree is named before the edit, and an issue belongs to one branch: every client takes it with `session_guard.py claim N`, Claude Code also from a branch name such as `fix/123-title` (`sessions` in `config/agent-pack.json`, `AGENT_PACK_SESSION_GUARD=0` disables). |
 | `context_watch.py` (main session) | Claude Code | At 40% context (`context.handoff_at_percent`) suggests updating the handoff and `/clear`; at 50% asks the agent to stop starting new work and hand over; with `AGENT_PACK_NEW_SESSION` and `invocation.new_session` (`auto`/`propose`), launches the next session via `scripts/new_session.py` once running work finishes. |
 | `context_watch.py` (subagent watch) | Claude Code, Codex (`.codex/hooks.json`), Antigravity (`.agents/hooks.json`), OpenCode (`.opencode/plugins/agent-pack-context/index.ts`, 2.4.4+) | At `context.subagent_handoff_at_tokens` of `config/agent-pack.json` (default `200000`), tells a subagent whose commit is not yet made to save a partial patch and exit with `STATUS: PARTIAL`, so the parent continues with a fresh worker instead of letting context bloat. |
 | `agent_model_guard.py` (before Agent calls) | Claude Code | Blocks general-purpose subagents without an explicit `model` and typed subagents asked for a stronger model than configured (`AGENT_PACK_MODEL_GUARD=0` disables). |

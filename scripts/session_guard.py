@@ -7,9 +7,12 @@
   there for idle_minutes and left no uncommitted changes.
 - The same file in another worktree: the session is told once, before the edit, or at `git commit` for files that were
   changed through the shell. Git is the source, so changes of any client count.
-- SessionStart names the folders that other live sessions hold.
+- One issue, one branch. `claim N` gives an issue to the branch of the folder, or refuses when another branch has it; a
+  branch name that starts with the number (fix/123-title) claims it at the first edit, and there a taken issue is only
+  named. A claim ends when its branch was merged or deleted, or after claim_hours without an edit or a commit.
+- SessionStart names the folders that other live sessions hold and the issues of other branches.
 
-The holders are in <git common dir>/agent-pack-sessions.json, which all worktrees of a repository share. The settings are
+The holders and claims are in <git common dir>/agent-pack-sessions.json, which all worktrees of a repository share. The settings are
 `sessions` of config/agent-pack.json; AGENT_PACK_SESSION_GUARD=0 turns the hook off. A problem of the hook's own never
 stops a tool call: it prints {} and exits 0. An edit made through the shell is seen only at the next git command.
 
@@ -17,6 +20,8 @@ Usage:
   session_guard.py --hook              # stdin: the hook's JSON input
   session_guard.py status              # who holds which folder of this repository
   session_guard.py release [FOLDER]    # give a folder (default: this one) free; for the user to decide
+  session_guard.py claim N [N ...]     # take these issues for this folder's branch: all or, with exit 1, none
+  session_guard.py unclaim N [N ...]   # give them free
 """
 from __future__ import annotations
 
@@ -43,7 +48,7 @@ from worktrees import worktree_items  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 STATE = 'agent-pack-sessions.json'
 DEFAULTS: dict[str, Any] = {'same_folder': 'block', 'same_file': 'warn', 'idle_minutes': 30, 'recent_days': 3,
-                            'ignore_paths': []}
+                            'ignore_paths': [], 'claim_from_branch': True, 'claim_hours': 24}
 MODES = {'same_folder': ('block', 'warn', 'off'), 'same_file': ('warn', 'off')}
 EDITS = ('Edit', 'Write', 'MultiEdit', 'NotebookEdit')
 # git commands that change the files, the index or the branch of the folder they run in.
@@ -53,8 +58,10 @@ PREVIEW_N = {'add', 'clean', 'mv', 'rm'}   # here -n is --dry-run; for commit, m
 PREVIEW_APPLY = {'--check', '--stat', '--numstat', '--summary'}
 SHELL_WORDS = {'if', 'then', 'else', 'elif', 'while', 'until', 'do', '!', '{', 'time', 'command', 'exec', 'env'}
 BUDGET = 6.0         # seconds for all Git calls of one hook run, below the hook's timeout of 10 in .claude/settings.json
+CLAIM_TIME = 1.5     # seconds of BUDGET that the look into the other worktrees leaves for the claims
 RECHECK = 600        # seconds until a file that was clean elsewhere is looked up again
 LOCK_WAIT = 2.0
+ISSUE = re.compile(r'[1-9][0-9]{0,8}')   # an issue number as the state keeps it
 KEEP = 7 * 86400     # seconds a session's list of checked files is kept
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n.*?\n\s*\2(?=\n|$)", re.S)
 
@@ -70,7 +77,9 @@ def guard_settings(config: dict[str, Any]) -> dict[str, Any]:
     for key, known in MODES.items():
         if found[key] not in known:
             raise ValueError(f"sessions.{key} is one of {', '.join(known)}")
-    for key in ('idle_minutes', 'recent_days'):
+    if not isinstance(found['claim_from_branch'], bool):
+        raise ValueError('sessions.claim_from_branch is true or false')
+    for key in ('idle_minutes', 'recent_days', 'claim_hours'):
         if isinstance(found[key], bool) or not isinstance(found[key], int) or found[key] <= 0:
             raise ValueError(f'sessions.{key} is a whole number above 0')
     if not isinstance(found['ignore_paths'], list) or not all(isinstance(item, str) and item for item in found['ignore_paths']):
@@ -140,6 +149,10 @@ def started(pid: int) -> str | None:
 
 def client_pid() -> int:
     """The Claude Code process that runs this hook: the nearest one above it, else the direct parent."""
+    return claude_above() or os.getppid()
+
+
+def claude_above() -> int | None:
     pid = os.getppid()
     while pid > 1:
         try:
@@ -153,7 +166,7 @@ def client_pid() -> int:
             pid = int(above)
         except (OSError, IndexError, ValueError, subprocess.SubprocessError):
             break
-    return os.getppid()
+    return None
 
 
 def me(event: dict[str, Any]) -> dict[str, Any]:
@@ -176,11 +189,27 @@ def alive(holder: dict[str, Any]) -> bool:
 
 # The state file
 
+def read_state(common: Path) -> tuple[str, dict[str, Any]]:
+    """(text, state) of the file, which is always replaced as a whole; ('', an empty state) when it cannot be read."""
+    try:
+        text = (common / STATE).read_text(encoding='utf-8')
+        data = json.loads(text)
+        if not all(isinstance(data[key], dict) and all(isinstance(item, dict) for item in data[key].values())
+                   for key in ('folders', 'files')):
+            raise ValueError
+    except (OSError, ValueError, TypeError, KeyError):
+        text, data = '', {'folders': {}, 'files': {}}
+    claims = data.get('claims')
+    data['claims'] = {number: item for number, item in (claims if isinstance(claims, dict) else {}).items()
+                      if ISSUE.fullmatch(number) and isinstance(item, dict)}
+    return text, data
+
+
 @contextlib.contextmanager
 def state(common: Path) -> Iterator[dict[str, Any]]:
     """The repository's state under a lock, written back when it changed; a file that cannot be read starts anew."""
     with open(common / f'{STATE}.lock', 'a', encoding='utf-8') as lock:
-        end = time.monotonic() + LOCK_WAIT
+        end = time.monotonic() + min(LOCK_WAIT, max(0.1, time_left()))
         while True:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -190,14 +219,7 @@ def state(common: Path) -> Iterator[dict[str, Any]]:
                     raise
                 time.sleep(0.02)
         path = common / STATE
-        try:
-            text = path.read_text(encoding='utf-8')
-            data = json.loads(text)
-            if not all(isinstance(data[key], dict) and all(isinstance(item, dict) for item in data[key].values())
-                       for key in ('folders', 'files')):
-                raise ValueError
-        except (OSError, ValueError, TypeError, KeyError):
-            text, data = '', {'folders': {}, 'files': {}}
+        text, data = read_state(common)
         yield data
         if (new := json.dumps(data, indent=1, sort_keys=True)) != text:
             temporary = path.with_name(f'{STATE}.tmp')
@@ -241,7 +263,7 @@ def base_of(top: Path) -> str:
     except (OSError, ValueError, SystemExit):
         named = None
     default = (git(top, 'symbolic-ref', '--short', 'refs/remotes/origin/HEAD') or '').strip()
-    for base in (f'origin/{named}' if named else '', default, 'origin/main', 'main', 'origin/master', 'master'):
+    for base in (f'origin/{named}' if named else '', named, default, 'origin/main', 'main', 'origin/master', 'master'):
         if base and git(top, 'rev-parse', '--verify', '-q', base) is not None:
             return base
     return 'HEAD'
@@ -389,6 +411,153 @@ def elsewhere(top: Path, common: Path, mine: dict[str, Any], found: dict[str, An
             'same lines or the same behaviour, tell the user.')
 
 
+# Issues
+
+def branch_issues(branch: str) -> list[str]:
+    """The issue numbers a branch name starts with after its last slash: fix/123-title, chore/1065-1085-tidy, issue-7.
+    A date (2026-12-18-notes, 20261218-2) is none."""
+    found = re.match(r'(?:(?:issues?|gh)-)?([0-9]{1,7}(?:-[0-9]{1,7})*)(?=-[0-9]*[^\W\d]|$)', branch.rpartition('/')[2], re.I)
+    if not found or re.match(r'20\d\d-(0[1-9]|1[0-2])(-|$)', found[1]):
+        return []
+    return list(dict.fromkeys(str(int(number)) for number in found[1].split('-') if int(number)))
+
+
+def claims_it(claim_: dict[str, Any], branch: str, mine: dict[str, Any]) -> bool:
+    return bool(branch) and claim_.get('branch') == branch or bool(mine.get('start')) and same(claim_, mine)
+
+
+def claim_ended(top: Path, claim_: dict[str, Any], base: str, found: dict[str, Any]) -> bool:
+    """Its branch was merged or deleted (a claim without a branch: its session ended), or nothing happened for claim_hours."""
+    at, branch = float(claim_.get('at') or 0), claim_.get('branch')
+    oldest = time.time() - found['claim_hours'] * 3600
+    if not branch:
+        return not alive(claim_) or at < oldest
+    tip = git(top, 'log', '-1', '--format=%H %ct', f'refs/heads/{branch}')
+    if tip is None:
+        return not gave_up
+    commit, committed = tip.split()
+    if max(at, float(committed)) < oldest and last_edit(top, branch) < oldest:
+        return not gave_up
+    return commit != claim_.get('merged_tip') and merged(top, commit, base)
+
+
+def merged(top: Path, commit: str, base: str) -> bool:
+    """commit came into base with a merge commit: it is in base but not on its first-parent line, where the tip of a
+    branch without commits of its own is. A squash merge and a fast-forward are not seen."""
+    if base == 'HEAD' or git(top, 'merge-base', '--is-ancestor', commit, base) is None:
+        return False
+    line = git(top, 'log', '--first-parent', '--format=%H', base)
+    return line is not None and commit not in line.split()
+
+
+def last_edit(top: Path, branch: str) -> float:
+    """When an uncommitted file of the branch's worktree, wherever that is now, was changed last, by any client; 0 when
+    there is none. For a deleted file the folder it was in has the time."""
+    times = [0.0]
+    for folder in [Path(str(item['worktree'])) for item in worktrees_of(top) if item.get('branch') == f'refs/heads/{branch}']:
+        for line in filter(None, (git(folder, 'status', '--porcelain', '-z', '-uall', '--no-renames') or '').split('\0')):
+            path = folder / line[3:]
+            while not os.path.lexists(path) and path != folder:
+                path = path.parent
+            with contextlib.suppress(OSError):
+                times.append(path.lstat().st_mtime)
+    return max(times)
+
+
+def claim_text(number: str, claim_: dict[str, Any]) -> str:
+    return f"#{number}: branch {claim_.get('branch') or 'not made yet'} ({claim_.get('folder')}), last change {ago(float(claim_.get('at') or 0))}"
+
+
+def claim(numbers: list[str], top: Path, common: Path, branch: str, mine: dict[str, Any], found: dict[str, Any],
+          base: str, partly: bool = False) -> dict[str, dict[str, Any]]:
+    """Take the issues for the branch, all or none (partly: those that are free); returns the claims of others that stand
+    in the way. merged_tip is the branch's tip when base has it already: a later branch can start from merged work."""
+    tip = (git(top, 'rev-parse', '--verify', '-q', f'refs/heads/{branch}') or '').strip() if branch else ''
+    merged_tip = tip if tip and merged(top, tip, base) else None
+    for _ in range(5):
+        with state(common) as data:
+            seen = {number: data['claims'].get(number) for number in numbers}
+        taken = {number: other for number, other in seen.items()
+                 if other and not claims_it(other, branch, mine) and not claim_ended(top, other, base, found)}
+        free = [number for number in numbers if number not in taken]
+        if not free or taken and not partly:
+            return taken
+        with state(common) as data:
+            if all(data['claims'].get(number) in (None, seen[number]) for number in free):
+                for number in free:
+                    data['claims'][number] = {**mine, 'branch': branch, 'folder': str(top), 'at': time.time(),
+                                              'merged_tip': merged_tip}
+                return taken
+    raise RuntimeError('the claims keep changing')
+
+
+def claims_of_edit(top: Path, common: Path, mine: dict[str, Any], found: dict[str, Any]) -> str | None:
+    """An edit in top: its branch's claims stay active, and the issues its name holds are claimed. Names, once per
+    session, those that another branch has."""
+    branch, key = (git(top, 'branch', '--show-current') or '').strip(), f"{mine['pid']}:{mine['start']}"
+    now = time.time()
+    with state(common) as data:
+        own = [number for number, item in data['claims'].items() if branch and item.get('branch') == branch]
+        for number in own:
+            data['claims'][number]['at'] = now
+        told = data['files'].get(key, {})
+    wanted = [number for number in branch_issues(branch) if number not in own]
+    if not found['claim_from_branch'] or not wanted:
+        return None
+    taken = claim(wanted, top, common, branch, mine, found, base_of(top), partly=True)
+    if not (new := {number: item for number, item in taken.items() if f'#{number}' not in told}):
+        return None
+    with state(common) as data:
+        data['files'].setdefault(key, {'at': now}).update({f'#{number}': [now, []] for number in new})
+    return ('The name of this branch holds an issue that another branch works on:\n'
+            + '\n'.join(f'- {claim_text(number, item)}' for number, item in new.items())
+            + '\nLook at that branch first. If it is the same work, stop and tell the user.')
+
+
+def active_claims(folder: Path) -> dict[str, dict[str, Any]]:
+    """The claims of the repository that have not ended, by issue number; reads only."""
+    if not (where := repository(folder)):
+        return {}
+    claims = sorted(read_state(where[1])[1]['claims'].items(), key=lambda item: int(item[0]))
+    base, found = base_of(where[0]) if claims else '', settings()
+    return {number: item for number, item in claims if not claim_ended(where[0], item, base, found)}
+
+
+def claims_text(folder: Path, all_of_them: bool = False) -> str | None:
+    """The issues that other branches than the folder's have (all_of_them: every branch)."""
+    branch = '' if all_of_them else (git(folder, 'branch', '--show-current') or '').strip()
+    return '\n'.join(f'- {claim_text(number, item)}' for number, item in active_claims(folder).items()
+                     if not branch or item.get('branch') != branch) or None
+
+
+def claim_command(action: str, numbers: list[str]) -> int:
+    """`claim` and `unclaim` of the command line."""
+    if not (where := repository(Path.cwd())):
+        print('not a Git checkout', file=sys.stderr)
+        return 1
+    top, common = where
+    if action == 'unclaim':
+        with state(common) as data:
+            gone = [number for number in numbers if data['claims'].pop(number, None)]
+        print(f"given free: {', '.join('#' + number for number in gone) or 'none, nobody had them'}")
+        return 0
+    branch, base = (git(top, 'branch', '--show-current') or '').strip(), base_of(top)
+    if branch == base.removeprefix('origin/'):
+        branch = ''   # every session starts there: the claim belongs to the session until its branch is made
+    pid = claude_above()
+    if not branch and pid is None:
+        print('make the branch for the work first, then claim the issue in its folder', file=sys.stderr)
+        return 1
+    mine = {'session': '', 'pid': pid, 'start': started(pid) if pid else None}
+    if taken := claim(numbers, top, common, branch, mine, settings(), base):
+        print('Taken, nothing was claimed. Leave it to that branch and take another issue, or ask the user:\n'
+              + '\n'.join(f'- {claim_text(number, item)}' for number, item in taken.items()))
+        return 1
+    print(f"claimed for {branch or 'this session'}: {', '.join('#' + number for number in numbers)}"
+          + ('' if branch else '; claim again in the folder of the branch once it is made'))
+    return 0
+
+
 # What a tool call touches
 
 def previews(command: str, args: list[str]) -> bool:
@@ -452,6 +621,7 @@ def git_folders(command: str, cwd: Path) -> list[tuple[Path, str]]:
 
 def before_tool(event: dict[str, Any]) -> tuple[bool, str | None]:
     """(refused, text) for a tool call that is about to run."""
+    global deadline, gave_up
     found, tool, given = settings(), event.get('tool_name'), event.get('tool_input')
     if not isinstance(given, dict):
         return False, None
@@ -480,11 +650,17 @@ def before_tool(event: dict[str, Any]) -> tuple[bool, str | None]:
         if refused:
             return True, said[0]
         texts += said
+    end = deadline
+    deadline = None if end is None else end - CLAIM_TIME
     for top, common, rel, command in targets:
         if found['same_file'] != 'off' and (rel or command == 'commit'):
             rels = [rel] if rel else sorted(
                 tracked_changes(top, (git(top, 'merge-base', base_of(top), 'HEAD') or 'HEAD').strip(), []))
             texts.append(elsewhere(top, common, mine, found, rels))
+    deadline, gave_up = end, False   # a late answer about the files says nothing about the claims
+    for top, common in {top: common for top, common, _, _ in targets}.items():
+        with contextlib.suppress(OSError, RuntimeError):   # what is said above counts more
+            texts.append(claims_of_edit(top, common, mine, found))
     return False, '\n\n'.join(filter(None, texts)) or None
 
 
@@ -507,11 +683,12 @@ def hook(event: dict[str, Any]) -> dict[str, Any]:
     if os.environ.get('AGENT_PACK_SESSION_GUARD') == '0':
         return {}
     if name == 'SessionStart':
-        if settings()['same_folder'] == 'off' or not (
-                text := others_text(Path(str(event.get('cwd') or ROOT)), me(event))):
-            return {}
-        return {'hookSpecificOutput': {'hookEventName': name, 'additionalContext':
-                'Other live sessions work in this repository; do not edit in their folders, use a worktree of your own:\n' + text}}
+        folder, said = Path(str(event.get('cwd') or ROOT)), []
+        if settings()['same_folder'] != 'off' and (held := others_text(folder, me(event))):
+            said.append('Other live sessions work in this repository; do not edit in their folders, use a worktree of your own:\n' + held)
+        if claimed := claims_text(folder):
+            said.append('Issues that other branches have; do not start on them:\n' + claimed)
+        return {'hookSpecificOutput': {'hookEventName': name, 'additionalContext': '\n\n'.join(said)}} if said else {}
     refused, text = before_tool(event)
     if not text:
         return {}
@@ -534,7 +711,14 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args == ['status']:
         print(others_text(Path.cwd(), None) or 'No live session holds a folder of this repository.')
+        print(f'Claimed issues:\n{claimed}' if (claimed := claims_text(Path.cwd(), True)) else 'No issue is claimed.')
         return 0
+    if args[:1] in (['claim'], ['unclaim']) and len(args) > 1 and all(re.fullmatch(r'#?0*[1-9][0-9]{0,8}', arg) for arg in args[1:]):
+        try:
+            return claim_command(args[0], list(dict.fromkeys(arg.lstrip('#0') for arg in args[1:])))
+        except OSError as error:
+            print(f'the claims cannot be written ({error}); in a sandbox, run this outside it', file=sys.stderr)
+            return 1
     if args[:1] == ['release'] and len(args) <= 2:
         where = repository(Path(args[1] if len(args) == 2 else '.').resolve())
         if not where:
