@@ -73,7 +73,10 @@ the order or drop an agent in `steps`.
 | `clients` | none | `codex`: keys placed at the top of `.codex/config.toml`; `opencode`: merged into `opencode.json` (`permissions` as `{action, resource, effect}` rules) |
 | `invocation` → `auto_commands` | `[]` | shared commands (`config/commands/NAME.md`) the model may start on its own; every other command stays explicit-only: Claude Code and Antigravity `disable-model-invocation: true`, Codex `allow_implicit_invocation: false`, an OpenCode skill deny rule. A name with no command fails the sync |
 | `invocation` → `new_session` | `manual` | who starts the next session after a handoff (`scripts/new_session.py`, launcher command in `AGENT_PACK_NEW_SESSION`): `manual`, the user from the Resume text (the script refuses); `propose`, the agent asks in one line and runs it with `--confirmed` after the user's yes; `auto`, the agent runs it once the task is finished and nothing is in flight. The pack's own file sets `auto` (user decision 2026-12-11; `propose` before), and a new install copies it, so a new project starts with `auto`; an existing project keeps its own value |
-| `context` → `always_on_warn_percent` | 5 | doctor and `projects` warn when the always-on rules and AGENTS.md take more than this share of `AGENT_PACK_CONTEXT_WINDOW` |
+| `context` → `always_on_warn_percent` | 5 | doctor and `projects` warn when the always-on rules and AGENTS.md take more than this share of the context window |
+| `context` → `window_tokens` | 200000 | tokens of the model's context window, for the handoff hook and doctor's context share; `AGENT_PACK_CONTEXT_WINDOW` overrides it |
+| `context` → `handoff_at_percent` | `[40, 50]` | context percentages at which the hook asks for a handoff; from the second one the agent starts no new work and hands over once the running work ended; `AGENT_PACK_HANDOFF_AT` overrides it |
+| `context` → `subagent_handoff_at_tokens` | 200000 | tokens in a Claude Code, Codex, OpenCode or Antigravity subagent's own context at which the hook tells it once (OpenCode: on every model request from then on), unless its final commit is already made, to finish the step without committing and end with `STATUS: PARTIAL` and a handoff; `AGENT_PACK_SUBAGENT_HANDOFF_AT` overrides it |
 
 ## config/agents.json
 
@@ -96,6 +99,8 @@ Without this file the steps use `second` and `fallback` of `config/cross-check.j
 | `language` | null: English | language of the run's files |
 | `timeout_seconds` | 3600 | longest run of one agent in one round |
 | `max_limit_wait_seconds` | 7200 | longest total wait for usage limits to reset |
+| `limit_waits` | 5 | how often one agent run may wait for a usage limit before it fails |
+| `limit_wait_seconds` | 1800 | how long it waits when the client does not say when the limit resets |
 | `max_budget_usd` | 10 | dollar cap per Claude Code round (null: no cap) |
 | `second`, `fallback` | `codex`, null | read only without `config/agents.json` |
 | `claude`, `codex`, `antigravity` | `{"model", "effort"}` | models when `config/agents.json` has no `clients` section for them |
@@ -126,6 +131,8 @@ Each key is described in `config/commands/ap-parallel/queue.md`, section 7.1.
 | `cross_check_command` | `/ap-cross-check --ref {branch} --step queue.held-review` | the line the end page gives for a held branch |
 | `wait_poll_minutes` | 3 | how often a waiting task's event is checked |
 | `max_groups_per_wave` | 3 | groups at once in the default mode (without `--queue`) |
+| `tier_models` (`low`, `normal`, `high`, `fixup`) | `sonnet`, `sonnet`, `opus`, `sonnet` | the model of the agent that implements a task or group of that tier, and of a fixup with concrete findings; a tier left out takes its default |
+| `stale_hours` | 2 | `queue_state.py summary` marks a running or reviewing task unchanged this long as `[stale]`; 0: off |
 | `keep_days_done`, `keep_days_stale` | 7, 30 | when old run folders are removed |
 
 ### Example: a project with Postgres and pytest
@@ -155,6 +162,7 @@ Merge these keys into the project's `config/parallel.json`; `python3 -B scripts/
 | `pr_base` | null: `pr_base` of `config/parallel.json` | the branch PRs and `preflight.py --conflicts` compare against |
 | `workflow` | null | the CI workflow file whose commands the checks should match; doctor warns on a difference |
 | `checks` | `[]` | `{name, command, install, paths, timeout_seconds}`; `/ap-preflight` runs them, only those whose `paths` match the change |
+| `timeout_seconds` | 900 | longest run of each `install` step and `command` of a check that does not set its own |
 | `review_before_merge` | not set: off (the pack and new projects: `code`) | `code`, `all` or `off`: before the push, `preflight.py --review-needed [--base BRANCH]` (this checkout's HEAD against `origin/<pr_base>` or the named base, fetched; it prints the merge base and head) and before the merge `--review-needed <PR>` (the PR's base and head) say whether the branch gets an external review (`cross_check.py review` on the `queue.task-review` chain, step 7a of the ap-docs-sync-before-push skill); `code` skips a branch that changes only documentation (`docs/**`, `llm-wiki/**`, top-level `*.md` other than AGENTS.md, CLAUDE.md and GEMINI.md). The review runs before the push, so its fixups are pushed with the branch and CI runs once; a blocking or fix-before-deploy finding blocks the push, or the merge, until fixed. Read from the project's own file as the PR's base branch has it (without a PR number `origin/<pr_base>`, or the branch `--base` names): a branch cannot turn off its own review, a change applies after it merges, and the pack template's value does not turn it on in an existing project. A review by the author's own client (no independent one answered) counts, marked `not independent`. An explicit `null` counts as not set |
 | `no_runner_wait_minutes` | `{}` | check-name prefix → minutes: `preflight.py --check-pr` stops counting such a check as not green when GitHub cancelled it or it is still queued that many minutes after it was queued (a hosted runner that never came); a started one blocks until it ends, and one that failed still blocks. The pack sets `{}`: since 2026-12-11 its macOS job no longer runs on pull requests, only on workflow_dispatch before a release |
 
@@ -175,6 +183,7 @@ see [shared context](shared-agent-context.md). Doctor warns about an invalid fil
 | `records` | true | false: no usage records at all |
 | `subagents` | true | false: none for Claude Code subagents (the SubagentStop hook then writes nothing) |
 | `large_output_chars` | 20000 | a tool output above this many characters counts as large |
+| `prices` | `opus` 4 / 20 / 0.2, `sonnet` 2 / 10 / 0.1, `haiku` 1 / 5 / 0.1 | list prices in dollars per 1M tokens (`input`, `output`, `cache_read`) that `scripts/usage_ledger.py` counts with; a family left out keeps its default, another family is refused (the ledger counts an unknown model as `opus`). A change applies to the days added after it |
 | `input_sources` | `diff`, `rules`, `tests`, `search`, `code` | source name to regular expressions; a tool call (its shell command, or `read PATH`) belongs to the first source with a match, in the file's order, else to `other`; a command that does several things counts whole under that one; naming this key replaces the whole list. The names `diff`, `search` and `tests` are special: their calls are never counted as repeated reads |
 
 ## Environment variables
@@ -184,9 +193,9 @@ project, not in Git).
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `AGENT_PACK_CONTEXT_WINDOW` | 200000 | tokens of the model's context window, for the handoff hook and doctor's context share |
-| `AGENT_PACK_HANDOFF_AT` | `40,50` | context percentages at which the hook asks for a handoff; from the second one the agent starts no new work and hands over once the running work ended |
-| `AGENT_PACK_SUBAGENT_HANDOFF_AT` | `200000` | tokens in a Claude Code, Codex, OpenCode or Antigravity subagent's own context at which the hook tells it once (OpenCode: on every model request from then on, read in the OpenCode server's environment, with `opencode serve --service` the service's), unless its final commit is already made, to finish the step without committing and end with `STATUS: PARTIAL` and a handoff |
+| `AGENT_PACK_CONTEXT_WINDOW` | unset | a whole number above 0 replaces `context.window_tokens` of `config/agent-pack.json` on this machine |
+| `AGENT_PACK_HANDOFF_AT` | unset | percentages such as `40,50` replace `context.handoff_at_percent` |
+| `AGENT_PACK_SUBAGENT_HANDOFF_AT` | unset | a whole number above 0 replaces `context.subagent_handoff_at_tokens` (OpenCode reads it in its server's environment, with `opencode serve --service` the service's) |
 | `AGENT_PACK_CONTEXT_WATCH` | on | `0` turns the context hook off |
 | `AGENT_PACK_NEW_SESSION` | unset | a launcher command (for example `ap-launch --`) that `scripts/new_session.py` runs to start the next session when `invocation.new_session` allows it; it must exit 0 only once the new session started. What the script refuses and when it closes the old session: [shared context](shared-agent-context.md#synchronization-and-conflicts) |
 | `AGENT_PACK_MODEL_GUARD` | on | `0` turns off the subagent model guard |

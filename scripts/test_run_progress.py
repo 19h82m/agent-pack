@@ -168,6 +168,22 @@ class RunProgressTests(unittest.TestCase):
         self.assertTrue((self.home / 'runs' / run).is_dir())
         self.assertTrue((self.home / 'runs' / f'{run}.json').is_file())
 
+    def test_clean_and_finish_read_the_kept_days_from_the_settings(self):
+        root = self.home / 'project'
+        (root / 'config').mkdir(parents=True)
+        (root / 'config/parallel.json').write_text(json.dumps({'keep_days_done': 20, 'keep_days_stale': 50}))
+        with patch.object(run_progress, 'ROOT', root):
+            done, idle = self.start(run='done-run'), self.start(run='idle-run')
+            for run in (done, idle):
+                self.call('path', '--run', run)
+            self.assertIn('(20 days after the finish)', self.call('finish', '--run', done)[1])
+            self.age(done, days=10, finished_days=10)
+            self.age(idle, days=40)
+            self.call('clean')
+            self.assertTrue((self.home / 'runs' / done).is_dir() and (self.home / 'runs' / idle).is_dir())
+            self.call('clean', '--days', '7', '--stale-days', '30')  # an option still wins
+            self.assertFalse((self.home / 'runs' / done).exists() or (self.home / 'runs' / idle).exists())
+
     def test_run_ids_cannot_leave_the_folder(self):
         run = self.start(run='../../etc/passwd')
         self.assertNotIn('/', run)

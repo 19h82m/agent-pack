@@ -10,7 +10,8 @@ import queue_state
 
 ROOT = Path(__file__).resolve().parent.parent
 DOC = ROOT / 'docs/configuration.md'
-AGENT_PACK_KEYS = ('mcpServers', 'agents', 'clients', 'context', 'always_on_warn_percent', 'description', 'prompt',
+AGENT_PACK_KEYS = ('mcpServers', 'agents', 'clients', 'context', 'always_on_warn_percent', 'window_tokens', 'handoff_at_percent',
+                   'subagent_handoff_at_tokens', 'description', 'prompt',
                    'prompt_file', 'readonly', 'models', 'model', 'effort')
 
 

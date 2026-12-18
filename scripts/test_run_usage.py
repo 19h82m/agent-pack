@@ -72,6 +72,16 @@ class RunUsageTests(unittest.TestCase):
     def write(self, **values):
         (self.root / 'config/usage.json').write_text(json.dumps(values))
 
+    def test_prices_merge_by_family_and_reject_a_wrong_one(self):
+        self.write(prices={'opus': {'input': 9, 'output': 8, 'cache_read': 7}})
+        found = ru.load_config(self.root)['prices']
+        self.assertEqual((found['opus']['input'], found['sonnet']), (9, ru.PRICES['sonnet']))
+        for bad in ([], {'fable': ru.PRICES['opus']}, {'opus': {'input': 1}},
+                    {'opus': {'input': -1, 'output': 1, 'cache_read': 1}}):
+            self.write(prices=bad)
+            with self.assertRaisesRegex(ValueError, 'prices'):
+                ru.load_config(self.root)
+
     def test_codex_has_calls_but_no_contexts(self):
         out = lines({'type': 'thread.started', 'thread_id': 'none-saved'}, command('git diff a..b', 'd' * 25000),
                     command('sed -n 1,9p src/x.py', 'c' * 10), command('cat /tmp/review-1/src/x.py', 'c' * 10))

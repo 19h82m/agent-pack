@@ -289,6 +289,20 @@ class PreflightTests(unittest.TestCase):
                 preflight.run_check(root, {'name': 'bad', 'command': 'true', 'timeout_seconds': 0})
 
 
+    def test_the_top_level_timeout_applies_to_a_check_without_its_own(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'config').mkdir()
+            config = root / 'config/ci-checks.json'
+            checks = [{'name': 'a', 'command': 'true'}, {'name': 'b', 'command': 'true', 'timeout_seconds': 5}]
+            for top, expected in (({}, [900, 5]), ({'timeout_seconds': 60}, [60, 5])):
+                config.write_text(json.dumps({'checks': checks, **top}))
+                self.assertEqual([preflight.check_timeout(c) for c in preflight.load_config(root)['checks']], expected)
+            for bad in (0, '60', True, None):
+                config.write_text(json.dumps({'checks': checks, 'timeout_seconds': bad}))
+                with self.assertRaisesRegex(ValueError, 'timeout_seconds must be a positive number'):
+                    preflight.load_config(root)
+
     def test_a_detached_child_that_keeps_the_pipe_does_not_outlast_the_timeout(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(preflight, 'KILL_GRACE', 0.5):
             start = time.monotonic()

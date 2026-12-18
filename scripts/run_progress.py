@@ -8,9 +8,9 @@ file per run, so two calls at once never lose an update and the panel never read
 
 Each run may also keep a folder runs/<run>/ (path creates it): the queue file, briefs, patches, review reports and the
 end page of /ap-parallel --queue, so a reboot loses nothing. The panel reads only the JSON files there and skips
-folders. clean removes the folder of a run finished more than --days days ago (default 7) and of an unfinished run idle
-more than --stale-days days (default 30), with the run's JSON and lock file; never a run whose lock is held or that
-changed in the last day.
+folders. clean removes the folder of a run finished more than --days days ago (default keep_days_done of
+config/parallel.json, 7) and of an unfinished run idle more than --stale-days days (default keep_days_stale, 30), with the
+run's JSON and lock file; never a run whose lock is held or that changed in the last day.
 
 It is optional: a command works the same without it. It never stops the caller: a problem of its own (no such run, a
 broken file, a folder it cannot write) is one line on stderr and exit 0; only wrong arguments exit 2.
@@ -53,6 +53,7 @@ from pathlib import Path
 
 from sync_backups import private_dirs
 
+ROOT = Path(__file__).resolve().parents[1]
 KINDS = ('parallel', 'parallel-queue', 'one-by-one')
 # queued: not started; running (fixup: a review's fix being made); done; held: done on a held branch, waits for the
 # person's cross-check; needs_decision, blocked, external: waits for a person; failed; and the outcomes of
@@ -60,11 +61,28 @@ KINDS = ('parallel', 'parallel-queue', 'one-by-one')
 STATUSES = ('queued', 'running', 'fixup', 'done', 'held', 'needs_decision', 'blocked', 'external', 'failed',
             'skipped', 'later', 'closed')
 TEXT = 200
-KEEP_DAYS_DONE = 7
+KEEP_DAYS_DONE = 7  # when config/parallel.json does not say (keep_days_done, keep_days_stale)
 KEEP_DAYS_STALE = 30
 IDLE_HOURS = 2  # show calls a running run without a change for this long probably interrupted
 DAY = 86400
 SAFE = re.compile(r'[^\w.-]+')
+
+
+def parallel_setting(key: str, default: int, root: Path | None = None) -> int:
+    """A whole number from 0 of config/parallel.json; the default when the file or key is missing, and with a line on
+    stderr when the file or value is invalid (bookkeeping never stops the caller)."""
+    path = (root or ROOT) / 'config/parallel.json'
+    try:
+        found = json.loads(path.read_text(encoding='utf-8'))
+        value = found.get(key, default) if isinstance(found, dict) else None
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValueError(f'{key} must be a non-negative integer')
+    except FileNotFoundError:
+        return default
+    except (OSError, ValueError) as error:
+        print(f'config/parallel.json: {error}; using {key} {default}', file=sys.stderr)
+        return default
+    return value
 
 
 def repo_common_dir(cwd: Path | None = None) -> str | None:
@@ -296,7 +314,8 @@ def change(args: argparse.Namespace) -> None:
         write(path, data)
     if args.command == 'finish':
         folder = folder_of(args.run)
-        days = max(0, args.keep_days)
+        days = (parallel_setting('keep_days_done', KEEP_DAYS_DONE) if args.keep_days is None
+                else max(0, args.keep_days))
         when = (datetime.now() + timedelta(days=days)).strftime('%Y-%m-%d')
         if folder.is_dir():
             print(f'run folder {folder}; clean removes it after {when} ({days} days after the finish)')
@@ -448,9 +467,9 @@ def parser() -> argparse.ArgumentParser:
     one.add_argument('--total', type=int, default=0)
     one.add_argument('--run', default='', help='the run id (default: PROJECT-KIND-YYYYMMDD-HHMMSS; a taken id gets -2, -3 …)')
     one = sub.add_parser('clean', help='remove the folders of old runs')
-    one.add_argument('--days', type=int, default=KEEP_DAYS_DONE, help='finished runs older than this (default 7)')
-    one.add_argument('--stale-days', type=int, default=KEEP_DAYS_STALE,
-                     help='unfinished runs idle longer than this (default 30; at least 1)')
+    one.add_argument('--days', type=int, help='finished runs older than this (default: keep_days_done)')
+    one.add_argument('--stale-days', type=int,
+                     help='unfinished runs idle longer than this (default: keep_days_stale; at least 1)')
     for name in ('line', 'task', 'review', 'current', 'finish', 'path', 'save', 'show'):
         one = sub.add_parser(name)
         one.add_argument('--run', required=True)
@@ -477,7 +496,7 @@ def parser() -> argparse.ArgumentParser:
             one.add_argument('--title')
         elif name == 'finish':
             one.add_argument('--status', default='done', choices=('done', 'stopped'))
-            one.add_argument('--keep-days', type=int, default=KEEP_DAYS_DONE)
+            one.add_argument('--keep-days', type=int, help='default: keep_days_done')
     return top
 
 
@@ -493,7 +512,10 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == 'show':
             print('\n'.join(show(args)))
         elif args.command == 'clean':
-            for line in sweep(args.days, args.stale_days):
+            days = parallel_setting('keep_days_done', KEEP_DAYS_DONE) if args.days is None else args.days
+            stale = (parallel_setting('keep_days_stale', KEEP_DAYS_STALE) if args.stale_days is None
+                     else args.stale_days)
+            for line in sweep(days, stale):
                 print(line)
         else:
             change(args)

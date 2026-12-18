@@ -57,7 +57,8 @@ CUMULATIVE = {'claude': ('cost_usd',),
 # The only tools Claude Code is given (and no MCP servers: --strict-mcp-config without --mcp-config): it reads the
 # worktree and answers.
 CLAUDE_TOOLS = 'Read,Glob,Grep'
-# How often one agent run may wait for its client's usage limit before the run fails.
+# How often one agent run may wait for its client's usage limit before the run fails, when the settings do not say
+# (limit_waits).
 LIMIT_WAITS = 5
 # How long one agent run may wait for usage limits in all, when the settings do not say (max_limit_wait_seconds): a
 # limit that resets later fails the run, to be resumed after the reset.

@@ -31,6 +31,8 @@
   "cross_check_command": "/ap-cross-check --ref {branch} --step queue.held-review",
   "wait_poll_minutes": 3,
   "max_groups_per_wave": 3,
+  "tier_models": {"low": "sonnet", "normal": "sonnet", "high": "opus", "fixup": "sonnet"},
+  "stale_hours": 2,
   "keep_days_done": 7,
   "keep_days_stale": 30
 }

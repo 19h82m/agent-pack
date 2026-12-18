@@ -12,6 +12,11 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 - `scripts/run_usage.py`: one usage record per agent run, written by a script right after the run (external reviews and cross-check rounds through `cross_check.py`, Claude Code subagents through the new SubagentStop hook) to `<git-common-dir>/agent-pack-run-usage.jsonl`: tokens by kind, requests, first and largest context, input by source, repeated reads, large outputs, diff size and findings. `report` lists them, `outcome` adds confirmed and rejected findings. `cross_check.py review` and `start` take `--task`, `--level` and `--reason` for the record.
 - `config/usage.json` (project-owned, from `templates/usage.json`): switches for the records, the size of a large output and the input sources.
+- Values that were fixed in the scripts are settings now, with the same defaults when a project's file lacks them: `tier_models` and `stale_hours` in `config/parallel.json`; `limit_waits` and `limit_wait_seconds` in `config/cross-check.json`; `prices` in `config/usage.json`; `context.window_tokens`, `context.handoff_at_percent` and `context.subagent_handoff_at_tokens` in `config/agent-pack.json` (the `AGENT_PACK_*` variables still override them; an invalid variable now falls back to the setting); a top-level `timeout_seconds` in `config/ci-checks.json`.
+
+### Fixed
+
+- `scripts/run_progress.py`: `clean` and `finish` without options read `keep_days_done` and `keep_days_stale` of `config/parallel.json`; they always used 7 and 30 days.
 
 ## [2.9.0] - 2026-12-18
 

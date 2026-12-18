@@ -405,6 +405,17 @@ class RoundTests(CrossCheckTestCase):
         self.assertEqual(self.slept, [120])
         self.assertEqual(status.get('waiting'), {})
 
+    def test_the_settings_say_how_often_a_run_waits_for_a_limit(self):
+        self.config['limit_waits'] = 1
+        self.behave(claude=['limit', 'limit', 'ok'], codex=['ok'])
+        self.assertEqual(self.start(max_rounds=0)['status'], 'failed')
+        self.assertEqual(self.slept, [120])
+        for key in ('limit_waits', 'limit_wait_seconds'):
+            for bad in (-1, True, '5'):
+                self.assertIn(f'{key} is a whole number from 0', cc.config_errors({**self.config, key: bad}))
+            self.config.pop(key)
+        self.assertEqual(cc.config_errors(self.config), [])  # a file from before the settings
+
     def test_a_limit_that_resets_past_the_cap_fails_the_run_for_resume(self):
         self.assertEqual(self.config['max_limit_wait_seconds'], 7200)
         # The fake's limit resets in a minute: a wait of 120 s each time; the second would pass the cap of 200 s.

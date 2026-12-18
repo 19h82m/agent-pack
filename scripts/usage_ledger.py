@@ -22,8 +22,9 @@ tokens (clients.csv), since their plans have no list price here. Not counted:
 Antigravity (no readable token counts) and Codex runs with --ephemeral (no rollout).
 The first run takes the last 30 days.
 
-Dollars are list-price equivalents (per 1M: Opus 4/20/0.20, Sonnet 2/10/0.10,
-Haiku 1/5/0.10 input/output/cache read; cache write 5 min 1.25x, 1 h 2x input).
+Dollars are list-price equivalents: prices of config/usage.json (per 1M tokens: input,
+output, cache read); cache write 5 min 1.25x, 1 h 2x input. A changed price applies to
+the days added after it; past rows stay.
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ import argparse
 import contextlib
 import csv
 import fcntl
+import functools
 import json
 import os
 import re
@@ -45,12 +47,12 @@ from datetime import date, datetime, timedelta, tzinfo
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from run_usage import PRICES, load_config
 from sessions import claude_folders, in_project
 from worktrees import parse_worktrees
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "reports" / "usage"
-PRICES = {"opus": (4, 20, 0.20), "sonnet": (2, 10, 0.10), "haiku": (1, 5, 0.10)}
 CTX_LIMITS = (160_000, 200_000, 250_000, 400_000)
 DAY_FIELDS = [
     "date",
@@ -181,12 +183,22 @@ def subagent_metas(transcript: Path) -> list[Path]:
     return sorted((transcript.parent / transcript.stem / "subagents").glob("*.meta.json"))
 
 
+@functools.cache
+def prices() -> dict[str, dict[str, float]]:
+    """prices of config/usage.json; an invalid file stops the ledger, since its dollars are never rewritten."""
+    try:
+        return load_config(ROOT)["prices"]
+    except ValueError as error:
+        raise SystemExit(f"usage_ledger: {error}") from None
+
+
 def family(model: str) -> str:
     return next((k for k in PRICES if k in model), "opus")
 
 
 def price(model: str) -> tuple[float, float, float]:
-    return PRICES[family(model)]
+    found = prices()[family(model)]
+    return found["input"], found["output"], found["cache_read"]
 
 
 def parse(path: str) -> list[dict]:
@@ -449,9 +461,9 @@ Counted: sessions started in this checkout or one of its Git worktrees (cross-ch
 worktree next to the checkout, and cross-check sessions whose id the run's `status.json` recorded. `daily.csv` marks
 the days as done: `update` reads every source first, then rewrites each file whole and atomically, `daily.csv` last,
 with a zero row on a day without use; `report` reads rows up to its last day and divides by the calendar days the
-ledger covers. Dollars are list-price equivalents (per 1M tokens: Opus 4 / 20 / 0.20, Sonnet 2 / 10 / 0.10, Haiku 1 /
-5 / 0.10 for input / output / cache read; cache write 5 min 1.25x, 1 h 2x input); a subscription does not bill in
-dollars, they show proportions. Codex, OpenCode and one-shot Antigravity reviews are counted in tokens only (one-shot
+ledger covers. Dollars are list-price equivalents (`prices` of `config/usage.json`, per 1M tokens; cache write 5 min
+1.25x, 1 h 2x input; a changed price applies to the days added after it); a subscription does not bill in dollars,
+they show proportions. Codex, OpenCode and one-shot Antigravity reviews are counted in tokens only (one-shot
 external reviews from `cross_check.py review` are recorded in `<git-common-dir>/agent-pack-review-usage.jsonl`,
 covering Codex `--ephemeral`, OpenCode and Antigravity reviews without double-counting Claude transcripts). Still not
 counted: interactive Antigravity sessions, Codex multi-round cross-check runs without `reuse_sessions`, and OpenCode

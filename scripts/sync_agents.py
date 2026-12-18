@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.dont_write_bytecode = True
 # Imported after dont_write_bytecode so that they leave no __pycache__.
 from check_memory import scoped_notes  # noqa: E402
+from context_watch import context_settings  # noqa: E402
 from sync_backups import BACKUPS, apply_with_backup, check_parents, prune, rollback as restore_backup  # noqa: E402
 
 START = "<!-- BEGIN SHARED AGENT RULES -->"
@@ -344,11 +345,15 @@ def agent_models(name, models):
 DEFAULT_CONTEXT_WARN_PERCENT = 5
 
 
+CONTEXT_KEYS = {"always_on_warn_percent", "window_tokens", "handoff_at_percent", "subagent_handoff_at_tokens"}
+
+
 def context_warn_percent(config):
     """The share of the context window (percent) above which doctor warns about the always-on context."""
     context = config.get("context", {})
-    if set(context) - {"always_on_warn_percent"}:
-        raise ValueError("context supports always_on_warn_percent only")
+    if unknown := set(context) - CONTEXT_KEYS:
+        raise ValueError(f"unknown context key {', '.join(sorted(unknown))}; known: {', '.join(sorted(CONTEXT_KEYS))}")
+    context_settings(config)
     value = context.get("always_on_warn_percent", DEFAULT_CONTEXT_WARN_PERCENT)
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value < 100:
         raise ValueError("context.always_on_warn_percent is a number above 0 and below 100")

@@ -48,7 +48,8 @@ VARIANT = re.compile(r'[a-z0-9][a-z0-9-]{0,19}')
 LIMIT = re.compile(r'(?i)usage limit|hit your (?:usage )?limit|limit reached|usage_limit_reached|rate_limit_error'
                    r'|rate limit (?:reached|exceeded)|429 too many requests|insufficient_quota|quota exceeded'
                    r'|exhausted your quota|quota reached|resource_exhausted')
-# How long a run waits when a client reports a limit without saying when it resets.
+# How long a run waits when a client reports a limit without saying when it resets and the settings do not
+# say (limit_wait_seconds of config/cross-check.json).
 LIMIT_WAIT = 1800
 UNITS = {'d': 86400, 'h': 3600, 'm': 60, 's': 1}
 

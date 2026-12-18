@@ -181,7 +181,7 @@ class DoctorTests(DoctorTestCase):
                 with self.assertRaisesRegex(ValueError, 'always_on_warn_percent'):
                     sa.sync_pack(self.root, check=True)
         (self.root / 'config/agent-pack.json').write_text('{"context": {"other": 1}}')
-        with self.assertRaisesRegex(ValueError, 'context supports always_on_warn_percent only'):
+        with self.assertRaisesRegex(ValueError, 'unknown context key other'):
             sa.sync_pack(self.root, check=True)
 
     def test_lock_version_mismatch_warns_and_bad_lock_fails(self):
