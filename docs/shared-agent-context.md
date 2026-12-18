@@ -647,7 +647,8 @@ nothing and do not depend on each other run in the same wave. Shared outputs are
 After one approval of the waves, Claude Code starts one background subagent per group (at most `max_groups_per_wave` of
 a wave at a time, from `config/parallel.json`, default 3), with `isolation: "worktree"` on the call. Each worker gets a
 brief: tasks, goal, why, context, bounds, base, acceptance and checks. A worker asks blocking questions through
-SendMessage, tagged `[Q<n>][<group>][T<ids>]`. It commits only on its own worktree branch. The session keeps a board by
+SendMessage, tagged `[Q<n>][<group>][T<ids>]`, and goes on with what the answer cannot change; when a commit changes a
+shared contract, the session sends a `[contract]` message to the running workers that use it. A worker commits only on its own worktree branch. The session keeps a board by
 group, agent, task, state, review and question, rereads each diff and reruns the checks, dry-runs `queue_state.py merge-check` (`git merge-tree --write-tree`) against `HEAD` and pairwise between ready branches without touching the working tree, and merges a branch only after
 the user agrees. Each item also gets a risk (schema or migration, security, public API or contract, CI, a large diff,
 code the tests hardly cover). At the approval the session explains every item in plain words and proposes a review
