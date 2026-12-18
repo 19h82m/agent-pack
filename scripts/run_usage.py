@@ -59,9 +59,9 @@ MOST_REPEATED = 5  # how many of the files read again a record names
 Call = tuple[str, int | None, str | None]
 
 
-def load_config(root: Path = ROOT) -> dict[str, Any]:
+def load_config(root: Path = ROOT, prices: bool = True) -> dict[str, Any]:
     """config/usage.json over the defaults (input_sources from templates/usage.json when the file names none); raises
-    ValueError when it is invalid."""
+    ValueError when it is invalid. Without prices a wrong price does not count: the records do not use them."""
     path, found = root / CONFIG, dict(DEFAULTS)
     template = root / 'templates/usage.json'
     for source in (template, path):
@@ -84,10 +84,12 @@ def load_config(root: Path = ROOT) -> dict[str, Any]:
     size = found['large_output_chars']
     if not isinstance(size, int) or isinstance(size, bool) or size <= 0:
         raise ValueError(f'{CONFIG}: large_output_chars must be a positive integer')
-    prices = found['prices']
-    if not isinstance(prices, dict) or set(prices) != set(PRICES):
+    if not prices:
+        found['prices'] = PRICES
+    by_family = found['prices']
+    if not isinstance(by_family, dict) or set(by_family) != set(PRICES):
         raise ValueError(f"{CONFIG}: prices must map {', '.join(PRICES)} to their prices")
-    for family, price in prices.items():
+    for family, price in by_family.items():
         if not isinstance(price, dict) or set(price) != {'input', 'output', 'cache_read'} or not all(
                 isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0 for v in price.values()):
             raise ValueError(f'{CONFIG}: prices.{family} needs input, output and cache_read, numbers from 0')
@@ -384,7 +386,7 @@ def record_external(repo: Path, client: str, stdout: str, used: dict[str, Any] |
     never fails the run it describes: a problem is a line on stderr. start: where the reviewed range up to the field sha
     begins, for the size of its diff."""
     try:
-        config = load_config(Path(repo))
+        config = load_config(Path(repo), prices=False)
         if not config['records']:
             return None
         used = used or {}
@@ -410,7 +412,7 @@ def settle(path: Path) -> None:
 def record_subagent(data: dict[str, Any]) -> None:
     """One record per Claude Code subagent from its SubagentStop input; a resumed one is recorded again, whole."""
     agent = str(data.get('agent_id') or '')
-    config = load_config(ROOT)
+    config = load_config(ROOT, prices=False)
     if not (config['records'] and config['subagents']) or not re.fullmatch(r'[\w-]+', agent):
         return
     path = Path(str(data.get('agent_transcript_path') or

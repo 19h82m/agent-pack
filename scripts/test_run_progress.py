@@ -184,6 +184,12 @@ class RunProgressTests(unittest.TestCase):
             self.call('clean', '--days', '7', '--stale-days', '30')  # an option still wins
             self.assertFalse((self.home / 'runs' / done).exists() or (self.home / 'runs' / idle).exists())
 
+    def test_an_absurd_number_of_kept_days_never_stops_the_caller(self):
+        run = self.start(run='far')
+        code, _, err = self.call('finish', '--run', run, '--keep-days', '99999999')
+        self.assertEqual(code, 0)
+        self.assertIn('run_progress:', err)
+
     def test_run_ids_cannot_leave_the_folder(self):
         run = self.start(run='../../etc/passwd')
         self.assertNotIn('/', run)

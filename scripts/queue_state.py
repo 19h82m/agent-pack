@@ -51,7 +51,8 @@ TRANSITIONS = {
 # made before the limits gets these defaults. Leaving needs_decision for queued or running gives a new budget.
 MAX_TASK_STARTS = 3
 # A running or reviewing task without a status change for this long probably lost its session (a crash, a reboot):
-# summary lists it as stale (stale_hours of config/parallel.json; this when it does not say). Nothing releases it by itself, since a live session may just be slow.
+# summary lists it as stale (stale_hours of config/parallel.json; this when it does not say). Nothing releases it by
+# itself, since a live session may just be slow.
 STALE_HOURS = 2
 STALE_STATES = ('running', REVIEWING)
 MAX_FIXUP_ROUNDS = 2

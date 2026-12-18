@@ -519,7 +519,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(line)
         else:
             change(args)
-    except (LookupError, OSError) as error:
+    except (LookupError, OSError, OverflowError) as error:  # OverflowError: kept days past the last date
         print(f'run_progress: {error}', file=sys.stderr)
     return 0
 

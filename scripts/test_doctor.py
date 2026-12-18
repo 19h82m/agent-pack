@@ -251,6 +251,12 @@ class DoctorTests(DoctorTestCase):
         self.assertEqual(self.levels('tracker'),
                          [('WARN', "config/tracker.json: create must be one of ask, never, not 'always'")])
 
+    def test_an_invalid_ci_checks_config_warns(self):
+        (self.root / 'config').mkdir(exist_ok=True)
+        (self.root / 'config/ci-checks.json').write_text('{"timeout_seconds": "900"}')
+        self.assertEqual(self.levels('ci-checks'),
+                         [('WARN', 'config/ci-checks.json: timeout_seconds must be a positive number')])
+
     def test_an_invalid_usage_config_warns(self):
         self.assertEqual(self.levels('usage'), [])  # neither the file nor its template: the defaults
         (self.root / 'config').mkdir(exist_ok=True)

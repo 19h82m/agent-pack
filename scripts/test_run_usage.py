@@ -81,6 +81,7 @@ class RunUsageTests(unittest.TestCase):
             self.write(prices=bad)
             with self.assertRaisesRegex(ValueError, 'prices'):
                 ru.load_config(self.root)
+            self.assertEqual(ru.load_config(self.root, prices=False)['prices'], ru.PRICES)  # records go on
 
     def test_codex_has_calls_but_no_contexts(self):
         out = lines({'type': 'thread.started', 'thread_id': 'none-saved'}, command('git diff a..b', 'd' * 25000),

@@ -94,8 +94,11 @@ def checks(root, timeout=10):
     if (root / 'config/task-workflow.json').is_file():
         results.append(('WARN', 'task workflow', 'config/task-workflow.json is unused, the pack no longer has the task '
                                                  'workflow; delete it'))
-    for warning in workflow_drift(root):
-        results.append(('WARN', 'ci-checks', warning))
+    try:
+        for warning in workflow_drift(root):
+            results.append(('WARN', 'ci-checks', warning))
+    except (ValueError, OSError) as error:
+        results.append(('WARN', 'ci-checks', f'config/ci-checks.json: {str(error).removeprefix("config/ci-checks.json: ")}'))
     parallel_cfg = root / 'config/parallel.json'
     if parallel_cfg.is_file():
         try:

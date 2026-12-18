@@ -2030,6 +2030,14 @@ class FreeModelTests(CrossCheckTestCase):
                 self.assertEqual([entry['model'] for entry in status['free_models']],
                                  [None, f'opencode/{order[-1]}-free'])
 
+    def test_a_limit_without_a_reset_time_waits_as_the_settings_say(self):
+        # Both the choice of the earliest model (launch) and the wait itself (runner) take limit_wait_seconds.
+        self.config.update(fallbacks=[], limit_wait_seconds=60)
+        self.behave(opencode=['free-limit', 'limit-300', 'ok'])
+        status = self.start(max_rounds=0)
+        self.assertEqual((status['status'], self.slept), ('done', [120]), status.get('error'))
+        self.assertEqual(self.models(), ['opencode/a-free', 'opencode/b-free', 'opencode/a-free'])
+
     def test_a_refused_model_is_skipped_after_a_limit_wait(self):
         self.config.update(fallbacks=[])
         self.behave(opencode=['limit-30', 'model', 'ok'])
