@@ -87,6 +87,7 @@ def settings(root: Path | None = None) -> dict[str, Any]:
 
 
 deadline: float | None = None   # time.monotonic() at which this hook run starts no more Git calls
+gave_up = False                 # a Git call of this hook run took too long, so an empty answer may be wrong
 
 
 def time_left() -> float:
@@ -95,11 +96,16 @@ def time_left() -> float:
 
 def git(folder: Path | str, *args: str) -> str | None:
     """Output of a read-only git command in folder, or None when it fails or the hook's time is over."""
+    global gave_up
     if (limit := time_left()) <= 0:
+        gave_up = True
         return None
     try:
         done = subprocess.run(['git', '--no-optional-locks', '-C', str(folder), '-c', 'core.quotepath=off', *args],
                               capture_output=True, text=True, errors='replace', timeout=limit)
+    except subprocess.TimeoutExpired:
+        gave_up = True
+        return None
     except (OSError, subprocess.SubprocessError):
         return None
     return done.stdout if done.returncode == 0 else None
@@ -126,7 +132,7 @@ def started(pid: int) -> str | None:
             return None
     try:
         return subprocess.run(['ps', '-o', 'lstart=', '-p', str(pid)], capture_output=True, text=True,
-                              timeout=4).stdout.strip() or None
+                              timeout=max(0.1, time_left())).stdout.strip() or None
     except (OSError, subprocess.SubprocessError):
         return None
 
@@ -140,7 +146,7 @@ def client_pid() -> int:
                 argv, above = argv_of(pid), (PROC / str(pid) / 'stat').read_text().rpartition(')')[2].split()[1]
             else:
                 above, *argv = subprocess.run(['ps', '-o', 'ppid=,args=', '-p', str(pid)], capture_output=True, text=True,
-                                              timeout=4).stdout.split()
+                                              timeout=max(0.1, time_left())).stdout.split()
             if any(os.path.basename(part) == 'claude' for part in argv[:2]):
                 return pid
             pid = int(above)
@@ -244,6 +250,8 @@ def idle_and_clean(top: Path, holder: dict[str, Any], found: dict[str, Any]) -> 
 
 def refusal(top: Path, who: str, session: str) -> str:
     command = own_worktree(top, session)
+    if command is None and gave_up:
+        return f'{who}. Nothing was changed. Git answers too slowly now to name a free worktree: try again in a moment.'
     if command is None:
         return (f'{who}. Nothing was changed. The repository has no commit yet, so it cannot have a second worktree: leave '
                 'the files alone, and ask the user to let the other session make the first commit.')
@@ -278,9 +286,20 @@ def hold(wanted: dict[Path, Path], mine: dict[str, Any], found: dict[str, Any]) 
                 texts.append(f'{top} holds uncommitted changes of a session that ended: {", ".join(left[:5])}'
                              f'{f" and {len(left) - 5} more" if len(left) > 5 else ""}. Do not discard them or put them in '
                              'your commit unless the user says so.')
-        if all([take(common, {top: branches[top] for top in wanted if wanted[top] == common}, seen, mine)
-                for common in dict.fromkeys(wanted.values())]):
+        took: list[Path] = []
+        for common in dict.fromkeys(wanted.values()):
+            if not take(common, {top: branches[top] for top in wanted if wanted[top] == common}, seen, mine):
+                break
+            took.append(common)
+        else:
             return False, texts
+        for common in took:   # the call may be refused now: give back what it took in the other repositories
+            with state(common) as data:
+                for top in [top for top in wanted if wanted[top] == common and same(data['folders'].get(str(top), {}), mine)]:
+                    if before := seen[top]:
+                        data['folders'][str(top)] = before
+                    else:
+                        del data['folders'][str(top)]
     raise RuntimeError('the holders keep changing')
 
 
@@ -352,7 +371,7 @@ def elsewhere(top: Path, common: Path, mine: dict[str, Any], found: dict[str, An
                 branch = str(item.get('branch', 'no branch')).removeprefix('refs/heads/')
                 lines.append(f"- {rel}: {branch} ({item['worktree']})")
         seen[f'{top}/{rel}'] = [now, told]
-    if time_left() > 0:   # else some worktrees were not asked: look again at the next edit
+    if not gave_up:   # else a worktree may not have answered: look again at the next edit
         with state(common) as data:
             data['files'][key] = {**data['files'].get(key, {}), **seen, 'at': now}
     if not lines:
@@ -370,6 +389,8 @@ def previews(command: str, args: list[str]) -> bool:
     if args[:1] in (['--help'], ['-h']) or command == 'stash' and args[:1] in (['list'], ['show']):
         return True
     options = args[:args.index('--')] if '--' in args else args
+    options = [option for before, option in zip(['', *options], options, strict=False)   # not the text of a message
+               if not re.fullmatch(r'-[a-zA-Z]*[mF]|--message|--file', before)]
     return ('--dry-run' in options
             or command in PREVIEW_N and any(re.fullmatch(r'-[a-zA-Z]*n[a-zA-Z]*', option) for option in options)
             or command == 'apply' and '--apply' not in options and bool(PREVIEW_APPLY & set(options)))
@@ -471,6 +492,8 @@ def others_text(folder: Path, mine: dict[str, Any] | None) -> str | None:
 
 
 def hook(event: dict[str, Any]) -> dict[str, Any]:
+    global gave_up
+    gave_up = False
     name = event.get('hook_event_name')
     if os.environ.get('AGENT_PACK_SESSION_GUARD') == '0':
         return {}

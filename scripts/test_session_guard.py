@@ -108,7 +108,7 @@ class GuardTests(unittest.TestCase):
                         f"cat > f <<'E'\nit's\nE\ncd {side} && git add -A", f'git -C {side} checkout-index -f -a',
                         f'git --git-dir={side}/.git --work-tree={side} add -A', f'git --work-tree {side} add -A',
                         f'if true; then git -C {side} add -A; fi', f'cd {side}; (cd {self.repo}); git add -A',
-                        f'git -C {side} commit -n -m x', f'git -C {side} add -- -n'):
+                        f'git -C {side} commit -n -m x', f'git -C {side} commit -am --dry-run', f'git -C {side} add -- -n'):
             with self.subTest(command=command):
                 self.assertEqual(self.bash('b', command)[0], 'deny')
         for command in (f'cd {side} && git status', f'git -C {side} log', f'git -C {side} stash list', f'cd {side} && ls',
@@ -123,6 +123,22 @@ class GuardTests(unittest.TestCase):
         self.edit('a', self.repo / 'one.py')
         self.assertEqual(self.bash('b', f'git -C {self.side} add -A && git add -A')[0], 'deny')
         self.assertEqual(self.edit('a', self.side / 'one.py'), ('allow', None))
+
+    def test_a_call_refused_at_the_last_moment_gives_back_the_other_repository(self):
+        new = self.repo.with_name('new')
+        new.mkdir()
+        self.git('init', '-q', '-b', 'main', at=new)
+        self.procs['c'] = subprocess.Popen(['sleep', '60'])
+        real, first = sg.take, [True]
+
+        def race(common, *args):
+            if common == self.repo / '.git' and first:
+                first.pop()
+                self.edit('c', self.repo / 'one.py')   # after b looked at the folder, before b takes it
+            return real(common, *args)
+        with patch.object(sg, 'take', race):
+            self.assertEqual(self.bash('b', f'git -C {new} add -A && git add -A')[0], 'deny')
+        self.assertEqual(self.edit('a', new / 'one.py'), ('allow', None))
 
     def test_git_never_runs_under_the_lock(self):
         real, ran = sg.git, []
@@ -167,6 +183,19 @@ class GuardTests(unittest.TestCase):
         with patch.object(sg, 'elsewhere', late):
             self.assertEqual(self.edit('a', self.repo / 'two.py'), ('allow', None))
         self.assertIn('two.py: side', self.edit('a', self.repo / 'two.py')[1])   # not noted as looked up
+        run = subprocess.run
+
+        def slow(command, **more):
+            if 'merge-base' in command or '--porcelain' in command and 'worktree' in command:
+                raise subprocess.TimeoutExpired(command, 4)
+            return run(command, **more)
+        (self.side / 'new.py').write_text('side\n')
+        with patch.object(sg.subprocess, 'run', slow):
+            self.assertEqual(self.edit('a', self.repo / 'new.py'), ('allow', None))
+        self.assertIn('new.py: side', self.edit('a', self.repo / 'new.py')[1])
+        with patch.object(sg, 'own_worktree', lambda *args: sg.git(self.repo, 'merge-base')), \
+                patch.object(sg.subprocess, 'run', slow):
+            self.assertIn('too slowly', self.edit('b', self.repo / 'one.py')[1])
 
     def test_a_repository_without_a_commit_gets_no_worktree_command(self):
         new = self.repo.with_name('new')
