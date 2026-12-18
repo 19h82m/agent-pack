@@ -90,6 +90,5 @@ def prompt(folder, status, config, side, agent, round_no, worktree, resumed=Fals
 
 
 def fill(template, values):
-    for key, value in values.items():
-        template = template.replace('{{' + key + '}}', value)
-    return template
+    """template with each {{KEY}} of values replaced, in one pass: a placeholder inside a value (a brief, a diff) stays."""
+    return re.sub(r'\{\{(\w+)\}\}', lambda found: values.get(found[1], found[0]), template)

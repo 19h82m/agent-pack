@@ -619,6 +619,10 @@ config/check-levels.json (project-owned, from templates/check-levels.json) sets 
 step 7a of ap-docs-sync-before-push and `/ap-cross-check` use; `scripts/check_levels.py` prints them
 ([check levels](cross-check.md#check-levels)).
 
+scripts/review_package.py prepares the changed files, matching rules, callers and diff of a range for the prompt of
+`cross_check.py review`, when `review_package.enabled` of config/cross-check.json is true (off by default;
+[review package](cross-check.md#review-package)).
+
 scripts/run_usage.py keeps one record per agent run in `<git-common-dir>/agent-pack-run-usage.jsonl` (private to the
 machine, never committed): role, task, check level and reason (`--task`, `--level`, `--reason` of `cross_check.py
 review` and `start`), model and effort, fresh, cache read, cache write and output tokens, requests, first and largest

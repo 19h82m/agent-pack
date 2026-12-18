@@ -2294,8 +2294,9 @@ class ReviewTests(CrossCheckTestCase):
         first = self.sha
         (self.repo / 'app.py').write_text('print("{{TASK}} {{SHA}}")\n')
         git(self.repo, 'commit', '-q', '-am', 'a change')
-        self.assertEqual(self.main('--since', first)[0], 0)
+        self.assertEqual(self.main('--since', first, brief='Review {{PACKAGE}} and {{SHA}}')[0], 0)
         self.assertNotIn('<package>', self.calls('codex')[-1]['stdin'])
+        self.assertIn('<brief>\nReview {{PACKAGE}} and {{SHA}}\n</brief>', self.calls('codex')[-1]['stdin'])
         self.config['review_package'] = {'enabled': True}
         (self.repo / cc.CONFIG).write_text(json.dumps(self.config))
         self.assertEqual(self.main('--since', first)[0], 0)
@@ -2306,6 +2307,20 @@ class ReviewTests(CrossCheckTestCase):
         self.assertNotIn('<package>', self.calls('codex')[-1]['stdin'])
         self.config['review_package'] = {'enabled': 'yes'}
         self.assertIn('review_package.enabled is true or false', cc.config_errors(self.config))
+
+    def test_a_package_that_cannot_be_made_costs_no_review(self):
+        self.agents()
+        first = self.sha
+        (self.repo / 'app.py').write_text('print(2)\n')
+        git(self.repo, 'commit', '-q', '-am', 'a change')
+        self.config['review_package'] = {'enabled': True}
+        (self.repo / cc.CONFIG).write_text(json.dumps(self.config))
+        for error in (RecursionError('too deep'), ValueError('too large')):
+            with self.subTest(error=error), patch.object(cc, 'package_section', side_effect=error):
+                code, out = self.main('--since', first)
+                self.assertEqual(code, 0, out)
+                self.assertIn(f'note: no review package: {error}', out)
+                self.assertNotIn('<package>', self.calls('codex')[-1]['stdin'])
 
     def test_a_saved_session_is_continued_once(self):
         first = self.first_review()

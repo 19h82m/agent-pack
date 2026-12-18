@@ -206,7 +206,7 @@ Defined in `config/commands/*.md` and invoked as `/NAME` in Claude Code, OpenCod
 
 ### `/ap-cross-check` — Multi-Agent Independent Analysis & Debate
 - **Use it to:** Have two independent agents (default for new projects: Antigravity vs. Codex; configurable in `config/agents.json` with ordered fallbacks per side) analyze a task, plan or architecture decision in isolated temporary worktrees across multiple rounds, then verify every point in the coordinating session before writing `reports/cross-check/<run>/final-result.md`.
-- **Key features:** Read-only worktree isolation, per-step fallback chains when a client hits a usage limit or error, Claude Code budget cap (`max_budget_usd`, default `$10`), `--pending` / `--status` / `--resume RUN` to continue interrupted runs, and single-round external reviews via `scripts/cross_check.py review`.
+- **Key features:** Read-only worktree isolation, per-step fallback chains when a client hits a usage limit or error, Claude Code budget cap (`max_budget_usd`, default `$10`), `--pending` / `--status` / `--resume RUN` to continue interrupted runs, and single-round external reviews via `scripts/cross_check.py review`, optionally with the changed files, rules, callers and diff [prepared in the prompt](docs/cross-check.md#review-package) (off by default).
 - **Details:** [docs/cross-check.md](docs/cross-check.md).
 
 ### `/ap-parallel` — Wave & Unattended Queue Execution in Worktrees

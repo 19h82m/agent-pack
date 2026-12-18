@@ -556,7 +556,7 @@ def review_package(config, worktree, start, sha):
         return ''
     try:
         return package_section(Path(worktree), start, sha, found['max_chars'])
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, RecursionError) as error:
         print(f'note: no review package: {error}', flush=True)
         return ''
 
@@ -623,7 +623,7 @@ def review(repo, config, brief, output, ref=None, with_changes=False, now=None, 
                 values['SINCE'] = went['sha']
                 # Used once: its totals are the baseline of this run only, so a second one would count this run again.
                 went['file'].unlink(missing_ok=True)
-            values['PACKAGE'] = package   # last, so that a placeholder in the diff stays as it is
+            values['PACKAGE'] = package
             log = logs / f"{entry}{'-continued' if went else ''}.log"
             result, answer, used, changed = launch(repo, settings, entry, worktree, fill(
                 (TEMPLATES / ('review-fixup.md' if went else 'review.md')).read_text(), values), log,
