@@ -8,4 +8,4 @@ End your answer with the line `Findings: N blocking, N fix before deploy, N low`
 
 <brief>
 {{TASK}}
-</brief>
+</brief>{{PACKAGE}}

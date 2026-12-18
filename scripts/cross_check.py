@@ -178,6 +178,7 @@ from cross_check_worktree import (  # noqa: F401 - re-exported for `import cross
     worktree_lock,
 )
 from redact import redact
+from review_package import DEFAULTS as PACKAGE_DEFAULTS, section as package_section
 from sync_backups import atomic_bytes
 
 # Commands
@@ -547,6 +548,19 @@ def session_start(config, earlier, worktree):
     return start is not False, start or None
 
 
+def review_package(config, worktree, start, sha):
+    """The package of start..sha for the prompt when review_package is enabled, else ''. A package that cannot be made
+    costs no review: the reviewer then collects what it needs, as without one."""
+    found = {**PACKAGE_DEFAULTS, **config.get('review_package', {})}
+    if not found['enabled']:
+        return ''
+    try:
+        return package_section(Path(worktree), start, sha, found['max_chars'])
+    except (OSError, ValueError, RecursionError) as error:
+        print(f'note: no review package: {error}', flush=True)
+        return ''
+
+
 def review(repo, config, brief, output, ref=None, with_changes=False, now=None, author=None, start=None,
            check=None, keep=False, earlier=None):  # noqa: F811 - the param shadows check()
     """One read-only answer to brief from the first agent of the step's chain (config['chain']) whose client is ready,
@@ -563,7 +577,7 @@ def review(repo, config, brief, output, ref=None, with_changes=False, now=None, 
         raise RunError('the brief is empty')
     if with_changes and ref:
         raise RunError('--with-changes applies to HEAD only, not to --ref')
-    triggers, tried = triggers_of(config), []
+    triggers, tried, package = triggers_of(config), [], ''
     sha = git(repo, 'rev-parse', '--verify', f'{ref or "HEAD"}^{{commit}}')
     output = Path(output).resolve()
     logs = logs_of(output)
@@ -595,6 +609,7 @@ def review(repo, config, brief, output, ref=None, with_changes=False, now=None, 
                 continue
             if worktree is None:
                 worktree = add_worktree(repo, base, name, sha, patch)
+                package = review_package(config, worktree, start, sha) if start and not with_changes else ''
             going, home = session_start(config, went, worktree) if went else (False, None)
             if went and not going:
                 tried.append(f'{entry}: its earlier session cannot be continued')
@@ -608,6 +623,7 @@ def review(repo, config, brief, output, ref=None, with_changes=False, now=None, 
                 values['SINCE'] = went['sha']
                 # Used once: its totals are the baseline of this run only, so a second one would count this run again.
                 went['file'].unlink(missing_ok=True)
+            values['PACKAGE'] = package
             log = logs / f"{entry}{'-continued' if went else ''}.log"
             result, answer, used, changed = launch(repo, settings, entry, worktree, fill(
                 (TEMPLATES / ('review-fixup.md' if went else 'review.md')).read_text(), values), log,

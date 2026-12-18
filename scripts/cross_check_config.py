@@ -28,6 +28,7 @@ from cross_check_common import (
     WHEN,
     RunError,
 )
+from review_package import settings_error as package_error
 
 # Settings
 
@@ -397,6 +398,8 @@ def config_errors(config: dict[str, Any], review: bool = False, agents: bool = T
         errors.append('max_budget_usd is a dollar amount above 0, or null')
     if not isinstance(config.get('reuse_sessions', True), bool):
         errors.append('reuse_sessions is true or false')
+    if why := package_error(config.get('review_package', {})):
+        errors.append(why)
     if not isinstance(config.get('extra_read_dirs', []), list):
         errors.append('extra_read_dirs is a list of folders')
     if not isinstance(config.get('env_allowlist'), list):
