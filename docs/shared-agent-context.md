@@ -306,7 +306,7 @@ preview and apply list what such a kept file still lacks or still refers to (MAN
 and .env.* (git check-ignore on .env and a made-up .env.* name inside Git, so tracked templates such as !.env.local are
 fine; exact lines outside), a Claude PostToolUse command with scripts/sync_agents.py --hook, a SessionStart command with
 scripts/bootstrap_claude_memory.py --hook, PreToolUse commands with scripts/note_context.py --hook and
-scripts/agent_model_guard.py --hook, a SubagentStop command with scripts/run_usage.py --hook, PreToolUse,
+scripts/agent_model_guard.py --hook, PreToolUse and SessionStart commands with scripts/session_guard.py --hook, a SubagentStop command with scripts/run_usage.py --hook, PreToolUse,
 Notification and Stop commands with scripts/notify.py --hook, PostToolUse and UserPromptSubmit commands with
 scripts/context_watch.py --hook, Claude hooks that still run .cursor/hooks scripts, a pack rule duplicated by a project
 rule of the same name, pack Python files that no exclude pattern of the pre-commit config matches while it runs ruff,
@@ -746,6 +746,25 @@ main checkout belongs to one; numbered entries in shared files (decision numbers
 the integration branch after a fetch before a merge; writes to a shared environment (staging, a shared database) come
 from one session at a time, the one the person names; and ap-handoff fetches and reads the day's handoffs of the other
 sessions first, so it does not report as open what they closed.
+
+### Parallel sessions
+
+scripts/session_guard.py enforces the first point for Claude Code (user decision 2026-12-18: by a script, not by messages
+between sessions). As a PreToolUse hook of the editing tools and Bash it notes who holds a checkout or worktree: the first
+session that edits a file in it, or runs a git command that changes it (add, commit, checkout, reset, stash and the like).
+The folder of the file counts, not the one the session started in. Another live session is refused there and gets a
+`git worktree add` command, so it goes on in its own worktree without waiting for the person; nothing is moved or
+stashed. A session is its process, so /clear keeps its folders and its subagents share them. The folder is free once the
+process ended (changes it left uncommitted are named to the next session) or once it changed nothing for
+`sessions.idle_minutes` and left nothing uncommitted. Files that Git ignores hold nothing.
+
+The hook also names, once per session, a file that another worktree changed since its merge base, before the edit, or at
+`git commit` for files changed through the shell. Git is the source, so the changes of Codex, OpenCode and Antigravity
+count too, but those clients run no such hook yet: they are neither refused nor warned. At SessionStart the session learns
+which folders the others hold. An edit through the shell (sed, a script) is seen only at the next git command.
+`python3 -B scripts/session_guard.py status` lists the holders, and `release [FOLDER]` frees one when the person decides so.
+The state is `<git-common-dir>/agent-pack-sessions.json`, on this machine only. The settings are `sessions` of
+config/agent-pack.json ([configuration](configuration.md#configagent-packjson)).
 
 Claude Code's built-in `/batch` fits one uniform mechanical change across many places: it splits the change into 5 to 30
 units, and each unit's worker opens a pull request. ap-parallel only points to it. Agent teams are not used: they are

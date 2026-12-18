@@ -90,6 +90,15 @@
       }
     }
   },
+  "sessions": {
+    "same_folder": "block",
+    "same_file": "warn",
+    "idle_minutes": 30,
+    "recent_days": 3,
+    "ignore_paths": [
+      "docs/agent-pack-changelog.md"
+    ]
+  },
   "context": {
     "window_tokens": 200000,
     "handoff_at_percent": [40, 50],

@@ -20,6 +20,7 @@ sys.dont_write_bytecode = True
 # Imported after dont_write_bytecode so that they leave no __pycache__.
 from check_memory import scoped_notes  # noqa: E402
 from context_watch import context_settings  # noqa: E402
+from session_guard import guard_settings  # noqa: E402
 from sync_backups import BACKUPS, apply_with_backup, check_parents, prune, rollback as restore_backup  # noqa: E402
 
 START = "<!-- BEGIN SHARED AGENT RULES -->"
@@ -68,7 +69,7 @@ CODEX_HOOKS = {"hooks": {"PostToolUse": [{"hooks": [{
 # settings write it, python3 "${CLAUDE_PROJECT_DIR}/scripts/<script>.py" ...; a project's own hook that merely mentions
 # the variable or the path is not one.
 PACK_CLAUDE_HOOK = re.compile(r'\s*python3 "\$\{CLAUDE_PROJECT_DIR\}/scripts/(?:sync_agents|context_watch'
-                              r'|bootstrap_claude_memory|note_context|agent_model_guard|notify|run_usage)\.py"(?:\s|$)')
+                              r'|bootstrap_claude_memory|note_context|session_guard|agent_model_guard|notify|run_usage)\.py"(?:\s|$)')
 
 
 def commands(value):
@@ -388,10 +389,11 @@ def desired(root, pack=None, kept=()):
     if not isinstance(config, dict):
         raise ValueError("Agent-pack configuration must be an object")
     if not all(isinstance(config.get(key, {}), dict) for key in ("mcpServers", "agents", "clients", "context",
-                                                                 "invocation")):
-        raise ValueError("mcpServers, agents, clients, context and invocation must be objects")
-    if set(config) - {"mcpServers", "agents", "clients", "context", "invocation"}:
+                                                                 "invocation", "sessions")):
+        raise ValueError("mcpServers, agents, clients, context, invocation and sessions must be objects")
+    if set(config) - {"mcpServers", "agents", "clients", "context", "invocation", "sessions"}:
         raise ValueError("Unknown agent-pack configuration keys")
+    guard_settings(config)
     context_warn_percent(config)
     clients = config.get("clients", {})
     if set(clients) - {"codex", "opencode"} or not all(isinstance(v, dict) for v in clients.values()):

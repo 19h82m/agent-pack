@@ -78,6 +78,11 @@ the order or drop an agent in `steps`.
 | `context` → `window_tokens` | 200000 | tokens of the model's context window, for the handoff hook and doctor's context share; `AGENT_PACK_CONTEXT_WINDOW` overrides it |
 | `context` → `handoff_at_percent` | `[40, 50]` | context percentages at which the hook asks for a handoff; from the second one the agent starts no new work and hands over once the running work ended; `AGENT_PACK_HANDOFF_AT` overrides it |
 | `context` → `subagent_handoff_at_tokens` | 200000 | tokens in a Claude Code, Codex, OpenCode or Antigravity subagent's own context at which the hook tells it once (OpenCode: on every model request from then on), unless its final commit is already made, to finish the step without committing and end with `STATUS: PARTIAL` and a handoff; `AGENT_PACK_SUBAGENT_HANDOFF_AT` overrides it |
+| `sessions` → `same_folder` | `block` | a second live Claude Code session that edits, or changes with git, the checkout or worktree another one holds: `block` refuses and gives the command for a worktree of its own, `warn` only says so, `off` ([shared context](shared-agent-context.md#parallel-sessions)) |
+| `sessions` → `same_file` | `warn` | a file another worktree of the repository changed too: `warn` names it once before the edit or the commit, `off` |
+| `sessions` → `idle_minutes` | 30 | minutes without a change after which a live session loses a folder that has no uncommitted changes |
+| `sessions` → `recent_days` | 3 | a file changed in another worktree longer ago is not named |
+| `sessions` → `ignore_paths` | `[]` | globs of files never named, such as a changelog that every branch adds a line to |
 
 ## config/agents.json
 
@@ -222,6 +227,7 @@ project, not in Git).
 | `AGENT_PACK_SUBAGENT_HANDOFF_AT` | unset | a whole number above 0 replaces `context.subagent_handoff_at_tokens` (OpenCode reads it in its server's environment, with `opencode serve --service` the service's) |
 | `AGENT_PACK_CONTEXT_WATCH` | on | `0` turns the context hook off |
 | `AGENT_PACK_NEW_SESSION` | unset | a launcher command (for example `ap-launch --`) that `scripts/new_session.py` runs to start the next session when `invocation.new_session` allows it; it must exit 0 only once the new session started. What the script refuses and when it closes the old session: [shared context](shared-agent-context.md#synchronization-and-conflicts) |
+| `AGENT_PACK_SESSION_GUARD` | on | `0` turns off the hook that keeps parallel sessions apart |
 | `AGENT_PACK_MODEL_GUARD` | on | `0` turns off the subagent model guard |
 | `AGENT_PACK_NOTIFY` | on | `0` turns off the terminal bell when Claude Code waits for you (Linux) |
 | `AGENT_PACK_NOTIFY_SOUND` | on | `0` keeps the bell but drops the sound |
