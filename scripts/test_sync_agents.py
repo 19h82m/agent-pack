@@ -666,7 +666,7 @@ class PackTests(unittest.TestCase):
         for phrase in ('authorization', 'injection', 'secret', 'migration', 'threat'):
             self.assertIn(phrase, prompts['ap-security-reviewer'].lower())
         implementer = prompts['ap-task-implementer']
-        for phrase in ('STATUS: NEEDS_DECISION', 'git checkout --', 'git apply', 'Never use git stash', 'test_lock',
+        for phrase in ('STATUS: NEEDS_DECISION', '[contract]', 'SendMessage', 'git checkout --', 'git apply', 'Never use git stash', 'test_lock',
                        'Never push'):
             self.assertIn(phrase, implementer)
         queue = (sa.ROOT / 'config/commands/ap-parallel/queue.md').read_text()
