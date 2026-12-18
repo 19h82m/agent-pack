@@ -300,7 +300,8 @@ class GuardTests(unittest.TestCase):
         for branch, numbers in (('fix/123-title', ['123']), ('chore/1065-1085-tidy', ['1065', '1085']), ('issue-7', ['7']),
                                 ('feat/gh-12-x', ['12']), ('0042-x', ['42']), ('batch/20261217-2', []), ('release/2.9.0', []),
                                 ('docs/2026-12-18-notes', []), ('docs/2026-12-plan', []), ('feat/top-10', []),
-                                ('feat/2fa', []), ('main', []), ('', [])):
+                                ('feat/2fa', []), ('fix/123-2fa', ['123']), ('fix/1000001-x', ['1000001']), ('fix/1٢-x', []),
+                                ('main', []), ('', [])):
             with self.subTest(branch=branch):
                 self.assertEqual(sg.branch_issues(branch), numbers)
 
@@ -314,7 +315,8 @@ class GuardTests(unittest.TestCase):
         self.assertNotIn('#14', self.claim(two, 'status')[1])
         self.claim(two, 'unclaim', '13')
         self.assertEqual(self.claim(two, 'claim', '14', '13')[0], 0)
-        for wrong in (('claim',), ('claim', 'x'), ('claim', '0')):
+        self.assertEqual(self.claim(one, 'claim', '0014')[0], 1)   # the same issue as 14
+        for wrong in (('claim',), ('claim', 'x'), ('claim', '0'), ('claim', '1٢'), ('claim', '1' * 4301)):
             self.assertEqual(self.claim(one, *wrong)[0], 2)
 
     def test_claims_at_the_same_moment_give_one_winner(self):
@@ -354,8 +356,44 @@ class GuardTests(unittest.TestCase):
         later = time.time() + self.settings['claim_hours'] * 3600 + 5
         with patch.object(sg.time, 'time', lambda: later):
             self.assertIsNone(sg.claims_text(self.repo))
-            self.edit('a', self.side / 'one.py')   # an edit keeps it
+            (self.side / 'one.py').write_text('2\n')   # an edit of any client keeps it
+            os.utime(self.side / 'one.py', (later, later))
             self.assertIn('#5: branch side', sg.claims_text(self.repo))
+            self.git('checkout', '-q', '.', at=self.side)
+            self.assertIsNone(sg.claims_text(self.repo))
+            self.edit('a', self.side / 'one.py')
+            self.assertIn('#5: branch side', sg.claims_text(self.repo))
+
+    def test_a_branch_from_merged_work_keeps_its_claim_until_its_own_merge(self):
+        one, two = self.worktree('feat/one'), self.worktree('feat/two')
+        for at in (one, two):
+            (at / 'one.py').write_text('2\n')
+            self.git('commit', '-qam', 'work', at=one) if at == one else self.git('checkout', '-q', '.', at=two)
+        self.git('merge', '-q', '--no-ff', '-m', 'merge', 'feat/one')
+        self.git('reset', '-q', '--hard', 'feat/one', at=two)   # goes on from the merged tip
+        self.assertEqual(self.claim(two, 'claim', '5')[0], 0)
+        self.assertEqual(self.claim(self.side, 'claim', '5')[0], 1)
+        (two / 'two.py').write_text('2\n')
+        self.git('commit', '-qam', 'more', at=two)
+        self.git('merge', '-q', '--no-ff', '-m', 'merge', 'feat/two')
+        self.assertEqual(self.claim(self.side, 'claim', '5')[0], 0)
+
+    def test_the_base_may_be_a_local_branch_and_without_one_no_merge_is_seen(self):
+        self.git('branch', '-m', 'main', 'develop')
+        self.assertEqual(sg.base_of(self.repo), 'HEAD')
+        self.assertFalse(sg.merged(self.repo, 'HEAD', 'HEAD'))
+        with patch.object(sg, 'resolved_pr_base', lambda top: 'develop'):
+            self.assertEqual(sg.base_of(self.side), 'develop')
+
+    def test_reading_the_claims_writes_nothing_and_drops_wrong_numbers(self):
+        self.assertEqual(sg.active_claims(self.repo), {})
+        self.assertFalse((self.repo / '.git' / f'{sg.STATE}.lock').exists())
+        self.claim(self.side, 'claim', '5')
+        path = self.repo / '.git' / sg.STATE
+        data = json.loads(path.read_text())
+        data['claims']['1' * 4301] = data['claims']['x'] = data['claims']['5']
+        path.write_text(json.dumps(data))
+        self.assertEqual(list(sg.active_claims(self.repo)), ['5'])
 
     def test_the_branch_name_claims_and_a_taken_issue_is_named_once(self):
         one, two = self.worktree('fix/12-13-one'), self.worktree('fix/13-two')
@@ -364,6 +402,9 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(decision, 'allow')
         self.assertIn(f'- #13: branch fix/12-13-one ({one})', text)
         self.assertEqual(self.edit('b', two / 'two.py'), ('allow', None))
+        self.claim(one, 'unclaim', '13')
+        self.edit('b', two / 'two.py')   # named before, and taken now that it is free
+        self.assertIn('#13: branch fix/13-two', self.claim(one, 'status')[1])
         text = self.call('b', None, {}, event='SessionStart')[1]
         self.assertIn('- #12: branch fix/12-13-one', text)
         self.settings['claim_from_branch'] = False

@@ -729,14 +729,14 @@ def print_issues(root: Path, closed_since: str | None, raw: bool) -> int:
     try:
         from session_guard import active_claims  # here: only this command needs it
 
-        claims = active_claims(root)
-    except (ImportError, OSError):
+        claims = {} if closed_since else active_claims(root)
+    except (ImportError, OSError, ValueError):
         claims = {}
     for issue in issues:
         labels = f" [{', '.join(issue['labels'])}]" if issue["labels"] else ""
         what = "closed" if closed_since else "updated"
         line = f"#{issue['number']} {issue['title']}{labels} · {what} {issue['date'][:10]} · {issue['url']}"
-        if not closed_since and (claim := claims.get(str(issue['number']))):
+        if claim := claims.get(str(issue['number'])):
             line += f" · claimed by {claim.get('branch') or 'a session without a branch yet'}"
         print(line if raw else redact(line))
     state = f"issues closed since {closed_since}" if closed_since else "open issues"

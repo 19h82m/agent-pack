@@ -60,6 +60,7 @@ SHELL_WORDS = {'if', 'then', 'else', 'elif', 'while', 'until', 'do', '!', '{', '
 BUDGET = 6.0         # seconds for all Git calls of one hook run, below the hook's timeout of 10 in .claude/settings.json
 RECHECK = 600        # seconds until a file that was clean elsewhere is looked up again
 LOCK_WAIT = 2.0
+ISSUE = re.compile(r'[1-9][0-9]{0,8}')   # an issue number as the state keeps it
 KEEP = 7 * 86400     # seconds a session's list of checked files is kept
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n.*?\n\s*\2(?=\n|$)", re.S)
 
@@ -187,11 +188,27 @@ def alive(holder: dict[str, Any]) -> bool:
 
 # The state file
 
+def read_state(common: Path) -> tuple[str, dict[str, Any]]:
+    """(text, state) of the file, which is always replaced as a whole; ('', an empty state) when it cannot be read."""
+    try:
+        text = (common / STATE).read_text(encoding='utf-8')
+        data = json.loads(text)
+        if not all(isinstance(data[key], dict) and all(isinstance(item, dict) for item in data[key].values())
+                   for key in ('folders', 'files')):
+            raise ValueError
+    except (OSError, ValueError, TypeError, KeyError):
+        text, data = '', {'folders': {}, 'files': {}}
+    claims = data.get('claims')
+    data['claims'] = {number: item for number, item in (claims if isinstance(claims, dict) else {}).items()
+                      if ISSUE.fullmatch(number) and isinstance(item, dict)}
+    return text, data
+
+
 @contextlib.contextmanager
 def state(common: Path) -> Iterator[dict[str, Any]]:
     """The repository's state under a lock, written back when it changed; a file that cannot be read starts anew."""
     with open(common / f'{STATE}.lock', 'a', encoding='utf-8') as lock:
-        end = time.monotonic() + LOCK_WAIT
+        end = time.monotonic() + min(LOCK_WAIT, max(0.1, time_left()))
         while True:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -201,16 +218,7 @@ def state(common: Path) -> Iterator[dict[str, Any]]:
                     raise
                 time.sleep(0.02)
         path = common / STATE
-        try:
-            text = path.read_text(encoding='utf-8')
-            data = json.loads(text)
-            if not all(isinstance(data[key], dict) and all(isinstance(item, dict) for item in data[key].values())
-                       for key in ('folders', 'files')):
-                raise ValueError
-        except (OSError, ValueError, TypeError, KeyError):
-            text, data = '', {'folders': {}, 'files': {}}
-        if not isinstance(data.setdefault('claims', {}), dict) or not all(isinstance(c, dict) for c in data['claims'].values()):
-            data['claims'] = {}
+        text, data = read_state(common)
         yield data
         if (new := json.dumps(data, indent=1, sort_keys=True)) != text:
             temporary = path.with_name(f'{STATE}.tmp')
@@ -254,7 +262,7 @@ def base_of(top: Path) -> str:
     except (OSError, ValueError, SystemExit):
         named = None
     default = (git(top, 'symbolic-ref', '--short', 'refs/remotes/origin/HEAD') or '').strip()
-    for base in (f'origin/{named}' if named else '', default, 'origin/main', 'main', 'origin/master', 'master'):
+    for base in (f'origin/{named}' if named else '', named, default, 'origin/main', 'main', 'origin/master', 'master'):
         if base and git(top, 'rev-parse', '--verify', '-q', base) is not None:
             return base
     return 'HEAD'
@@ -407,7 +415,7 @@ def elsewhere(top: Path, common: Path, mine: dict[str, Any], found: dict[str, An
 def branch_issues(branch: str) -> list[str]:
     """The issue numbers a branch name starts with after its last slash: fix/123-title, chore/1065-1085-tidy, issue-7.
     A date (2026-12-18-notes, 20261218-2) is none."""
-    found = re.match(r'(?:(?:issues?|gh)-)?(\d{1,6}(?:-\d{1,6})*)(?=-[^\W\d]|$)', branch.rpartition('/')[2], re.I)
+    found = re.match(r'(?:(?:issues?|gh)-)?([0-9]{1,7}(?:-[0-9]{1,7})*)(?=-[0-9]*[^\W\d]|$)', branch.rpartition('/')[2], re.I)
     if not found or re.match(r'20\d\d-(0[1-9]|1[0-2])(-|$)', found[1]):
         return []
     return list(dict.fromkeys(str(int(number)) for number in found[1].split('-') if int(number)))
@@ -418,40 +426,64 @@ def claims_it(claim_: dict[str, Any], branch: str, mine: dict[str, Any]) -> bool
 
 
 def claim_ended(top: Path, claim_: dict[str, Any], base: str, found: dict[str, Any]) -> bool:
-    """Its branch was merged or deleted (a claim without a branch: its session ended), or nothing happened for claim_hours.
-    A merged tip is in the base but not on its first-parent line, where the tip of a branch without commits is. A squash
-    merge and a fast-forward are not seen: there the branch's deletion or the time ends the claim."""
+    """Its branch was merged or deleted (a claim without a branch: its session ended), or nothing happened for claim_hours."""
     at, branch = float(claim_.get('at') or 0), claim_.get('branch')
+    oldest = time.time() - found['claim_hours'] * 3600
     if not branch:
-        return not alive(claim_) or time.time() - at > found['claim_hours'] * 3600
+        return not alive(claim_) or at < oldest
     tip = git(top, 'log', '-1', '--format=%H %ct', f'refs/heads/{branch}')
     if tip is None:
         return not gave_up
     commit, committed = tip.split()
-    if time.time() - max(at, float(committed)) > found['claim_hours'] * 3600:
-        return True
-    return (git(top, 'merge-base', '--is-ancestor', commit, base) is not None
-            and commit not in (git(top, 'log', '--first-parent', '-5000', '--format=%H', base) or commit).split())
+    if max(at, float(committed)) < oldest and last_edit(Path(str(claim_.get('folder'))), branch) < oldest:
+        return not gave_up
+    return commit != claim_.get('merged_tip') and merged(top, commit, base)
+
+
+def merged(top: Path, commit: str, base: str) -> bool:
+    """commit came into base with a merge commit: it is in base but not on its first-parent line, where the tip of a
+    branch without commits of its own is. A squash merge and a fast-forward are not seen."""
+    if base == 'HEAD' or git(top, 'merge-base', '--is-ancestor', commit, base) is None:
+        return False
+    line = git(top, 'log', '--first-parent', '--format=%H', base)
+    return line is not None and commit not in line.split()
+
+
+def last_edit(folder: Path, branch: str) -> float:
+    """When an uncommitted file of the branch's worktree was changed last, by any client; 0 when there is none."""
+    if (git(folder, 'branch', '--show-current') or '').strip() != branch:
+        return 0
+    times = [0.0]
+    for line in (git(folder, 'status', '--porcelain', '-z', '-uall') or '').split('\0'):
+        with contextlib.suppress(OSError):
+            times.append((folder / line[3:]).lstat().st_mtime if line[3:] else 0)
+    return max(times)
 
 
 def claim_text(number: str, claim_: dict[str, Any]) -> str:
     return f"#{number}: branch {claim_.get('branch') or 'not made yet'} ({claim_.get('folder')}), last change {ago(float(claim_.get('at') or 0))}"
 
 
-def claim(numbers: list[str], top: Path, common: Path, branch: str, mine: dict[str, Any], found: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """Take the issues for the branch, all or none; returns the claims of others that stand in the way."""
-    base = base_of(top)
+def claim(numbers: list[str], top: Path, common: Path, branch: str, mine: dict[str, Any], found: dict[str, Any],
+          base: str, partly: bool = False) -> dict[str, dict[str, Any]]:
+    """Take the issues for the branch, all or none (partly: those that are free); returns the claims of others that stand
+    in the way. merged_tip is the branch's tip when base has it already: a later branch can start from merged work."""
+    tip = (git(top, 'rev-parse', '--verify', '-q', f'refs/heads/{branch}') or '').strip() if branch else ''
+    merged_tip = tip if tip and merged(top, tip, base) else None
     for _ in range(5):
         with state(common) as data:
             seen = {number: data['claims'].get(number) for number in numbers}
-        if taken := {number: other for number, other in seen.items()
-                     if other and not claims_it(other, branch, mine) and not claim_ended(top, other, base, found)}:
+        taken = {number: other for number, other in seen.items()
+                 if other and not claims_it(other, branch, mine) and not claim_ended(top, other, base, found)}
+        free = [number for number in numbers if number not in taken]
+        if not free or taken and not partly:
             return taken
         with state(common) as data:
-            if all(data['claims'].get(number) in (None, seen[number]) for number in numbers):
-                for number in numbers:
-                    data['claims'][number] = {**mine, 'branch': branch, 'folder': str(top), 'at': time.time()}
-                return {}
+            if all(data['claims'].get(number) in (None, seen[number]) for number in free):
+                for number in free:
+                    data['claims'][number] = {**mine, 'branch': branch, 'folder': str(top), 'at': time.time(),
+                                              'merged_tip': merged_tip}
+                return taken
     raise RuntimeError('the claims keep changing')
 
 
@@ -465,30 +497,26 @@ def claims_of_edit(top: Path, common: Path, mine: dict[str, Any], found: dict[st
         for number in own:
             data['claims'][number]['at'] = now
         told = data['files'].get(key, {})
-        wanted = [number for number in branch_issues(branch) if number not in own and f'#{number}' not in told]
+    wanted = [number for number in branch_issues(branch) if number not in own]
     if not found['claim_from_branch'] or not wanted:
         return None
-    taken: dict[str, dict[str, Any]] = {}
-    for number in wanted:
-        taken |= claim([number], top, common, branch, mine, found)
-    if not taken:
+    taken = claim(wanted, top, common, branch, mine, found, base_of(top), partly=True)
+    if not (new := {number: item for number, item in taken.items() if f'#{number}' not in told}):
         return None
     with state(common) as data:
-        data['files'].setdefault(key, {'at': now}).update({f'#{number}': [now, []] for number in taken})
+        data['files'].setdefault(key, {'at': now}).update({f'#{number}': [now, []] for number in new})
     return ('The name of this branch holds an issue that another branch works on:\n'
-            + '\n'.join(f'- {claim_text(number, item)}' for number, item in taken.items())
+            + '\n'.join(f'- {claim_text(number, item)}' for number, item in new.items())
             + '\nLook at that branch first. If it is the same work, stop and tell the user.')
 
 
 def active_claims(folder: Path) -> dict[str, dict[str, Any]]:
-    """The claims of the repository that have not ended, by issue number."""
+    """The claims of the repository that have not ended, by issue number; reads only."""
     if not (where := repository(folder)):
         return {}
-    top, found = where[0], settings()
-    with state(where[1]) as data:
-        claims = sorted(data['claims'].items(), key=lambda item: int(item[0]) if item[0].isdigit() else 0)
-    base = base_of(top) if claims else ''
-    return {number: item for number, item in claims if not claim_ended(top, item, base, found)}
+    claims = sorted(read_state(where[1])[1]['claims'].items(), key=lambda item: int(item[0]))
+    base, found = base_of(where[0]) if claims else '', settings()
+    return {number: item for number, item in claims if not claim_ended(where[0], item, base, found)}
 
 
 def claims_text(folder: Path, all_of_them: bool = False) -> str | None:
@@ -517,7 +545,7 @@ def claim_command(action: str, numbers: list[str]) -> int:
         print('make the branch for the work first, then claim the issue in its folder', file=sys.stderr)
         return 1
     mine = {'session': '', 'pid': pid, 'start': started(pid) if pid else None}
-    if taken := claim(numbers, top, common, branch, mine, settings()):
+    if taken := claim(numbers, top, common, branch, mine, settings(), base):
         print('Taken, nothing was claimed. Leave it to that branch and take another issue, or ask the user:\n'
               + '\n'.join(f'- {claim_text(number, item)}' for number, item in taken.items()))
         return 1
@@ -617,13 +645,14 @@ def before_tool(event: dict[str, Any]) -> tuple[bool, str | None]:
         if refused:
             return True, said[0]
         texts += said
-    for top, common in {top: common for top, common, _, _ in targets}.items():
-        texts.append(claims_of_edit(top, common, mine, found))
     for top, common, rel, command in targets:
         if found['same_file'] != 'off' and (rel or command == 'commit'):
             rels = [rel] if rel else sorted(
                 tracked_changes(top, (git(top, 'merge-base', base_of(top), 'HEAD') or 'HEAD').strip(), []))
             texts.append(elsewhere(top, common, mine, found, rels))
+    for top, common in {top: common for top, common, _, _ in targets}.items():
+        with contextlib.suppress(OSError, RuntimeError):   # what is said above counts more
+            texts.append(claims_of_edit(top, common, mine, found))
     return False, '\n\n'.join(filter(None, texts)) or None
 
 
@@ -676,9 +705,9 @@ def main(argv: list[str] | None = None) -> int:
         print(others_text(Path.cwd(), None) or 'No live session holds a folder of this repository.')
         print(f'Claimed issues:\n{claimed}' if (claimed := claims_text(Path.cwd(), True)) else 'No issue is claimed.')
         return 0
-    if args[:1] in (['claim'], ['unclaim']) and len(args) > 1 and all(re.fullmatch(r'#?[1-9]\d*', arg) for arg in args[1:]):
+    if args[:1] in (['claim'], ['unclaim']) and len(args) > 1 and all(re.fullmatch(r'#?0*[1-9][0-9]{0,8}', arg) for arg in args[1:]):
         try:
-            return claim_command(args[0], list(dict.fromkeys(arg.lstrip('#') for arg in args[1:])))
+            return claim_command(args[0], list(dict.fromkeys(str(int(arg.lstrip('#'))) for arg in args[1:])))
         except OSError as error:
             print(f'the claims cannot be written ({error}); in a sandbox, run this outside it', file=sys.stderr)
             return 1
