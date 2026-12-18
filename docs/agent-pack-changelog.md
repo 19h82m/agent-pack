@@ -4,6 +4,8 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+## [2.9.0] - 2026-12-18
+
 ### Added
 
 - Reliable telemetry & strict preflight status:
