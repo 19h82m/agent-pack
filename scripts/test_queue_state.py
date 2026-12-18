@@ -131,6 +131,35 @@ class QueueStateTests(unittest.TestCase):
             queue_state.claim_task(q, 'T-1')
             self.assertEqual([t['id'] for t in queue_state.next_runnable(queue_state.read_queue(q))], ['T-3'])
 
+    def test_a_glob_overlaps_a_folder_it_reaches_into(self):
+        overlap = queue_state.writes_overlap
+        for glob, folder in (('src/**/*.py', 'src/sub'), ('src/*/x.py', 'src/sub'), ('**/*.py', 'src'), ('src/a**', 'src/ab/c')):
+            self.assertTrue(overlap(glob, folder), (glob, folder))
+            self.assertTrue(overlap(folder, glob), (folder, glob))
+        self.assertFalse(overlap('src/*.py', 'src/sub'))
+        self.assertFalse(overlap('src/*/x.py', 'src/sub/y.py'))
+        self.assertFalse(overlap('src/**/*.py', 'docs'))
+
+    def test_resuming_after_a_decision_repeats_the_claim_checks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            q = self.make_queue(tmp, [
+                {'id': 'T-1', 'line': 'A', 'writes': ['a.py']},
+                {'id': 'T-2', 'line': 'A', 'writes': ['a.py']},
+                {'id': 'T-3', 'line': 'B', 'writes': ['b.py']},
+            ], max_lines=1)
+            queue_state.claim_task(q, 'T-1')
+            queue_state.release_task(q, 'T-1', 'needs_decision')
+            queue_state.claim_task(q, 'T-2')
+            with self.assertRaisesRegex(ValueError, 'no free slot.*line A is busy.*overlaps a running task'):
+                queue_state.release_task(q, 'T-1', 'running')
+            self.assertEqual(queue_state.read_queue(q)['tasks'][0]['status'], 'needs_decision')
+            queue_state.release_task(q, 'T-2', 'done')
+            queue_state.claim_task(q, 'T-3')
+            with self.assertRaisesRegex(ValueError, 'no free slot'):
+                queue_state.release_task(q, 'T-1', 'running')
+            queue_state.release_task(q, 'T-3', 'done')
+            self.assertEqual(queue_state.release_task(q, 'T-1', 'running')['status'], 'running')
+
     def test_review_and_release_refuse_impossible_transitions(self):
         with tempfile.TemporaryDirectory() as tmp:
             q = self.make_queue(tmp, [{'id': 'T-1', 'line': 'A'}, {'id': 'T-2', 'line': 'B'}])

@@ -13,6 +13,7 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 ### Fixed
 
 - Usage ledger: `scripts/cross_check.py review` records the usage of every run, with a `status` (`answered`, `cut_off`, `empty`, `changed_worktree` or the error), not only of the one that answered, so failed and fallback runs count when their client reports tokens; Codex rollout input in `clients.csv` no longer includes the cache-write tokens that have their own column.
+- `scripts/queue_state.py`: a glob and a folder it reaches into (`src/**/*.py` and `src/sub`) now overlap, so such tasks no longer run at once; `release --status running` after `needs_decision` repeats the checks of a claim (free slot, busy line, dependencies, write set) and refuses with the reasons.
 
 ## [2.8.0] - 2026-12-16
 

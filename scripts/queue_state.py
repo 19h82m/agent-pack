@@ -217,6 +217,20 @@ def _under(path: str, folder: str) -> bool:
     return folder == '' or path == folder or path.startswith(folder + '/')
 
 
+def _glob_reaches(glob: list[str], path: list[str]) -> bool:
+    """Whether a glob (its segments) may name the path or something below it."""
+    if not path:
+        return True
+    if not glob:
+        return False
+    head = glob[0]
+    if head == '**':
+        return _glob_reaches(glob[1:], path) or _glob_reaches(glob, path[1:])
+    if '**' in head:
+        return True  # ** inside a segment crosses folders: cannot tell
+    return bool(glob_regex(head).fullmatch(path[0])) and _glob_reaches(glob[1:], path[1:])
+
+
 def writes_overlap(a: str, b: str) -> bool:
     """Whether two write-set entries (paths, folders or globs with * ? **) may name a common file.
 
@@ -226,9 +240,9 @@ def writes_overlap(a: str, b: str) -> bool:
     if not wild_a and not wild_b:
         return _under(a, b) or _under(b, a)          # equal, or one is a folder holding the other
     if not wild_b:
-        return bool(glob_regex(a).fullmatch(b)) or _under(_literal_prefix(a), b)
+        return _glob_reaches(a.split('/'), b.split('/') if b else [])
     if not wild_a:
-        return bool(glob_regex(b).fullmatch(a)) or _under(_literal_prefix(b), a)
+        return _glob_reaches(b.split('/'), a.split('/') if a else [])
     pa, pb = _literal_prefix(a), _literal_prefix(b)
     return _under(pa, pb) or _under(pb, pa)
 
@@ -404,6 +418,12 @@ def release_task(path: Path, task_id: str, status: str, note: str = '') -> dict:
             raise ValueError(f"task {task_id} has no commit under review (it was not '{REVIEWING}')")
         if status == REVIEWING:
             task['committed'] = True
+        if task['status'] == 'needs_decision' and status == 'running':
+            # It gave up its line and slot while it waited: the checks of a claim from queued apply again.
+            reasons = _blockers(data, {**task, 'status': 'queued'}, int(data.get('max_lines', 6)))
+            if reasons:
+                raise ValueError(f"task {task_id} cannot run now: {'; '.join(reasons)}; release it again when that ends, "
+                                 'or release --status queued')
         if task['status'] == 'needs_decision' and status in ('queued', 'running'):
             # The user decided to go on: a new budget of starts and fixup rounds.
             task['starts'] = task['fixup_rounds'] = 0
