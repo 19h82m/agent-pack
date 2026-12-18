@@ -1,5 +1,6 @@
 """run_progress.py keeps one progress file per run in FLEET_HOME/runs/ for the Fleet panel, atomically, and never
 stops the command that calls it."""
+import contextlib
 import io
 import json
 import os
@@ -131,6 +132,25 @@ class RunProgressTests(unittest.TestCase):
         self.assertTrue(Path(data['project_root']).is_absolute())
         self.assertEqual(data['tasks'][0]['for_tasks'], ['T-1', 'T-2', 'T-3'])
         self.assertEqual(data['events'][-1]['for_tasks'], ['T-1', 'T-2', 'T-3'])
+
+    def test_sweep_keeps_a_run_resumed_before_it_got_the_lock(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'FLEET_HOME': tmp}):
+            folder, path = Path(tmp) / 'runs/r1', Path(tmp) / 'runs/r1.json'
+            folder.mkdir(parents=True)
+            data = {'kind': 'parallel', 'run': 'r1', 'status': 'done', 'finished': '2026-01-01T00:00:00+00:00'}
+            path.write_text(json.dumps(data))
+            for one in (folder, path):
+                os.utime(one, (1, 1))
+            real = run_progress.try_lock
+
+            @contextlib.contextmanager
+            def resumed_first(run):
+                path.write_text(json.dumps({**data, 'status': 'running', 'finished': None}))
+                with real(run) as free:
+                    yield free
+            with patch.object(run_progress, 'try_lock', resumed_first):
+                self.assertEqual(run_progress.sweep(days=7, stale_days=14), [])
+            self.assertTrue(folder.is_dir() and path.is_file())
 
     def test_start_avoids_reusing_archived_run_id_and_sweep_skips_on_archive_error(self):
         # Archived ID forces a -2 suffix on a later start --run with the same name
