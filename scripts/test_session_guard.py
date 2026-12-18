@@ -115,7 +115,7 @@ class GuardTests(unittest.TestCase):
                         f"cat <<'E'\ncd {side}\ngit reset --hard\nE", f'cd {side}; cd "$X" && git commit',
                         f'echo "git -C {side} reset"', f'cd {side} && git push', f"git -C {side} log 'open",
                         f'(cd {side}); git add -A', f'(cd {side} && ls) && git add -A', f'git -C {side} clean -nd',
-                        f'git -C {side} add --dry-run .', f'git -C {side} apply --check p'):
+                        f'git -C {side} add --dry-run .', f'git -C {side} commit -m -m --dry-run', f'git -C {side} apply --check p'):
             with self.subTest(command=command):
                 self.assertEqual(self.bash('b', command), ('allow', None))
 
@@ -139,6 +139,26 @@ class GuardTests(unittest.TestCase):
         with patch.object(sg, 'take', race):
             self.assertEqual(self.bash('b', f'git -C {new} add -A && git add -A')[0], 'deny')
         self.assertEqual(self.edit('a', new / 'one.py'), ('allow', None))
+        self.end('a')
+        sg.main(['release', str(self.repo)])
+        first.append(True)
+
+        def race_with_own(common, *args):
+            if common == self.repo / '.git' and first:
+                self.edit('b', new / 'two.py')   # a parallel call of b itself, which goes on
+            return race(common, *args)
+        with patch.object(sg, 'take', race_with_own):
+            self.assertEqual(self.bash('b', f'git -C {new} add -A && git add -A')[0], 'deny')
+        self.assertEqual(self.edit('c', new / 'one.py')[0], 'deny')
+
+    def test_a_holder_whose_process_cannot_be_looked_up_keeps_its_folder(self):
+        with patch.object(sg, 'PROC', Path('/nonexistent')):
+            self.edit('a', self.repo / 'one.py')
+            holder = json.loads((self.repo / '.git' / sg.STATE).read_text())['folders'][str(self.repo)]
+            with patch.object(sg.subprocess, 'run', side_effect=subprocess.TimeoutExpired('ps', 1)):
+                self.assertTrue(sg.alive(holder))
+            self.end('a')
+            self.assertFalse(sg.alive(holder))
 
     def test_git_never_runs_under_the_lock(self):
         real, ran = sg.git, []

@@ -124,7 +124,8 @@ def repository(path: Path) -> tuple[Path, Path] | None:
 # The session
 
 def started(pid: int) -> str | None:
-    """When the process began, in the system's own notation, or None when it does not run: a pid is used again."""
+    """When the process began, in the system's own notation, or None when it does not run: a pid is used again. Raises
+    subprocess.TimeoutExpired when ps does not answer in time."""
     if PROC.is_dir():
         try:
             return (PROC / str(pid) / 'stat').read_text().rpartition(')')[2].split()[19]
@@ -133,7 +134,7 @@ def started(pid: int) -> str | None:
     try:
         return subprocess.run(['ps', '-o', 'lstart=', '-p', str(pid)], capture_output=True, text=True,
                               timeout=max(0.1, time_left())).stdout.strip() or None
-    except (OSError, subprocess.SubprocessError):
+    except OSError:
         return None
 
 
@@ -167,7 +168,10 @@ def same(one: dict[str, Any], other: dict[str, Any]) -> bool:
 
 def alive(holder: dict[str, Any]) -> bool:
     pid = holder.get('pid')
-    return isinstance(pid, int) and bool(holder.get('start')) and started(pid) == holder['start']
+    try:
+        return isinstance(pid, int) and bool(holder.get('start')) and started(pid) == holder['start']
+    except subprocess.TimeoutExpired:
+        return True   # not known to have ended, so its folder is not taken
 
 
 # The state file
@@ -286,25 +290,28 @@ def hold(wanted: dict[Path, Path], mine: dict[str, Any], found: dict[str, Any]) 
                 texts.append(f'{top} holds uncommitted changes of a session that ended: {", ".join(left[:5])}'
                              f'{f" and {len(left) - 5} more" if len(left) > 5 else ""}. Do not discard them or put them in '
                              'your commit unless the user says so.')
-        took: list[Path] = []
+        took: dict[Path, dict[str, Any]] = {}   # the records as written: a parallel call of this session writes its own
         for common in dict.fromkeys(wanted.values()):
-            if not take(common, {top: branches[top] for top in wanted if wanted[top] == common}, seen, mine):
+            written = take(common, {top: branches[top] for top in wanted if wanted[top] == common}, seen, mine)
+            if written is None:
                 break
-            took.append(common)
+            took |= written
         else:
             return False, texts
-        for common in took:   # the call may be refused now: give back what it took in the other repositories
-            with state(common) as data:
-                for top in [top for top in wanted if wanted[top] == common and same(data['folders'].get(str(top), {}), mine)]:
-                    if before := seen[top]:
-                        data['folders'][str(top)] = before
-                    else:
-                        del data['folders'][str(top)]
+        for top, record in took.items():   # the call may be refused now: give back what it took in the other repositories
+            with state(wanted[top]) as data:
+                if data['folders'].get(str(top)) != record:
+                    continue
+                if before := seen[top]:
+                    data['folders'][str(top)] = before
+                else:
+                    del data['folders'][str(top)]
     raise RuntimeError('the holders keep changing')
 
 
-def take(common: Path, branches: dict[Path, str], seen: dict[Path, Any], mine: dict[str, Any]) -> bool:
-    """Write this session as the holder, unless another one took a folder since it was looked at."""
+def take(common: Path, branches: dict[Path, str], seen: dict[Path, Any], mine: dict[str, Any]
+         ) -> dict[Path, dict[str, Any]] | None:
+    """Write this session as the holder and return the records, or None when another one took a folder since it was seen."""
     with state(common) as data:
         folders = data['folders']
         for gone in [path for path in folders if not Path(path).is_dir()]:
@@ -312,10 +319,10 @@ def take(common: Path, branches: dict[Path, str], seen: dict[Path, Any], mine: d
         for top in branches:
             now = folders.get(str(top))
             if now and now != seen[top] and not same(now, mine):
-                return False
-        for top, branch in branches.items():
-            folders[str(top)] = {**mine, 'at': time.time(), 'branch': branch}
-    return True
+                return None
+        written = {top: {**mine, 'at': time.time(), 'branch': branch} for top, branch in branches.items()}
+        folders.update({str(top): record for top, record in written.items()})
+    return written
 
 
 # The same file in another worktree
@@ -388,9 +395,11 @@ def previews(command: str, args: list[str]) -> bool:
     """A call of a command of CHANGES that only shows something."""
     if args[:1] in (['--help'], ['-h']) or command == 'stash' and args[:1] in (['list'], ['show']):
         return True
-    options = args[:args.index('--')] if '--' in args else args
-    options = [option for before, option in zip(['', *options], options, strict=False)   # not the text of a message
-               if not re.fullmatch(r'-[a-zA-Z]*[mF]|--message|--file', before)]
+    options, given = [], iter(args[:args.index('--')] if '--' in args else args)
+    for option in given:
+        options.append(option)
+        if re.fullmatch(r'-[a-zA-Z]*[mF]|--message|--file', option):
+            next(given, None)   # the text of a message is no option
     return ('--dry-run' in options
             or command in PREVIEW_N and any(re.fullmatch(r'-[a-zA-Z]*n[a-zA-Z]*', option) for option in options)
             or command == 'apply' and '--apply' not in options and bool(PREVIEW_APPLY & set(options)))
