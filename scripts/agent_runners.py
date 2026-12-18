@@ -128,6 +128,9 @@ class Result:
     skipped: list = field(default_factory=list)
     # The log of this attempt (run() sets it).
     log: str | None = None
+    # When this attempt began, and (from cross_check_launch.launch) every attempt of the run with what each one used.
+    began: datetime | None = None
+    attempts: list = field(default_factory=list)
 
     def summary(self):
         if self.error == 'missing_cli':

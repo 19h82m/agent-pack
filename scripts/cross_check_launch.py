@@ -5,12 +5,14 @@ import shutil
 import subprocess
 import tempfile
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 
 import agent_runners as ar
 from cross_check_common import APART, CLAUDE_TOOLS, NO_FREE_MODEL, TOKEN_KINDS, TRIGGER_OF, RunError
 from cross_check_status import combine
 from redact import redact
+from run_usage import record_external
 from sync_backups import atomic_bytes
 
 # The start folder of an agent of APART, one level below the temp directory, so the runner can make it again.
@@ -79,7 +81,7 @@ def launch(repo, config, agent, worktree, text, log, on_start=None, session=None
             extra = ar.opencode_env(worktree, scratch / 'config')
         # OpenCode's auto-free: the free models in their order, the next one after a refused model or a limit.
         free = agent == 'opencode' and config[agent]['model'] == ar.AUTO_FREE
-        models, result, skipped, used, limited = [None], None, [], None, []
+        models, result, skipped, used, limited, attempts = [None], None, [], None, [], []
         if free:
             listed, result = ar.opencode_models(config['env_allowlist'])
             models = free_order(listed, free_state)
@@ -96,11 +98,14 @@ def launch(repo, config, agent, worktree, text, log, on_start=None, session=None
             if stopped and stopped():
                 raise RunError(f'{agent}: stopped')
             argv = command(repo, config, agent, worktree, output, prompt_file, session, keep, model)
-            begun = time.monotonic()
+            begun, began = time.monotonic(), datetime.now(UTC)
             result = ar.run(argv, cwd=cwd, env_allowlist=config['env_allowlist'], timeout=config['timeout_seconds'],
                             log_path=Path(log).with_name(f'{Path(log).stem}-free{index}.log') if index else log,
                             stdin_text=stdin, on_start=on_start, env_extra=extra)
-            used = combine(used, run_usage(result, time.monotonic() - begun))
+            own = run_usage(result, time.monotonic() - begun)
+            result.began = began
+            attempts.append((result, own))
+            used = combine(used, own)
             if not free or TRIGGER_OF.get(result.error) not in ('limit', 'model'):
                 result.model, result.skipped = model, skipped
                 break
@@ -121,6 +126,7 @@ def launch(repo, config, agent, worktree, text, log, on_start=None, session=None
                     free_state['next'] = result.model
         # The folder the run began in: a session it started continues only from there (OpenCode 2.5.1).
         result.home = str(home) if home else None
+        result.attempts = attempts
         answer = (output.read_text() if agent == 'codex' and output.is_file() else
                   str(ar.antigravity_result(result.stdout).get('response') or '') if agent == 'antigravity' else
                   ar.opencode_text(result.stdout) if agent == 'opencode' else claude_answer(result.stdout))
@@ -139,6 +145,21 @@ def launch(repo, config, agent, worktree, text, log, on_start=None, session=None
     if before is not None and head_of(worktree) != head:
         changed.insert(0, 'HEAD')  # a commit leaves the tree clean, so tree_state alone misses it
     return result, answer, used, changed
+
+
+def record_runs(repo, config, agent, result, spent, status, **fields):
+    """Write the usage record (run_usage.py) of each attempt of one launch(): the last one with status, an earlier one
+    (a free model that gave way) with its own error. spent: what a single attempt used by itself, the totals of a
+    continued session taken off. Returns the record id of the attempt that gave result, or None."""
+    found, attempts = None, getattr(result, 'attempts', None) or []
+    for attempt, used in attempts:
+        used = spent if len(attempts) == 1 else used
+        run = record_external(repo, agent, attempt.stdout, used,
+                              status=status if attempt is result else attempt.error or 'answered', since=attempt.began,
+                              model=attempt.model or ar.reported_model(attempt) or config[agent].get('model'),
+                              effort=config[agent].get('effort'), **fields)
+        found = run if attempt is result else found
+    return found
 
 
 def changed_text(changed):

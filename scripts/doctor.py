@@ -14,6 +14,7 @@ from clients import CLIENT_NAMES as CLIENTS
 from context_watch import window
 from preflight import workflow_drift
 from queue_state import parallel_errors
+from run_usage import load_config as usage_config
 from sessions import tracker_config
 from sync_agents import (
     ANTIGRAVITY_HOOKS,
@@ -106,6 +107,10 @@ def checks(root, timeout=10):
         tracker_config(root)
     except ValueError as error:
         results.append(('WARN', 'tracker', str(error)))
+    try:
+        usage_config(root)
+    except ValueError as error:
+        results.append(('WARN', 'usage', str(error)))
     removable = [item['path'] for item in inspect_worktrees(root) if item['removable']]
     if removable:
         results.append(('WARN', 'worktrees', f"{len(removable)} merged clean worktree(s) can be removed "
