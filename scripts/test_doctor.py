@@ -137,6 +137,7 @@ class DoctorTests(DoctorTestCase):
             '.claude/settings.json: add a SessionStart hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/bootstrap_claude_memory.py" --hook',
             '.claude/settings.json: add a PreToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/note_context.py" --hook',
             '.claude/settings.json: add a PreToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/agent_model_guard.py" --hook',
+            '.claude/settings.json: add a SubagentStop hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/run_usage.py" --hook and "async": true',
             '.claude/settings.json: add a PreToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/notify.py" --hook',
             '.claude/settings.json: add a Notification hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/notify.py" --hook',
             '.claude/settings.json: add a Stop hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/notify.py" --hook',
@@ -249,6 +250,13 @@ class DoctorTests(DoctorTestCase):
         (self.root / 'config/tracker.json').write_text('{"kind": "github", "create": "always"}')
         self.assertEqual(self.levels('tracker'),
                          [('WARN', "config/tracker.json: create must be one of ask, never, not 'always'")])
+
+    def test_an_invalid_usage_config_warns(self):
+        self.assertEqual(self.levels('usage'), [])  # neither the file nor its template: the defaults
+        (self.root / 'config').mkdir(exist_ok=True)
+        (self.root / 'config/usage.json').write_text('{"large_output_chars": 0}')
+        self.assertEqual(self.levels('usage'),
+                         [('WARN', 'config/usage.json: large_output_chars must be a positive integer')])
 
     def test_skill_metadata_tokens_and_unpinned_mcp_servers_are_reported(self):
         skill = self.root / '.agents/skills/demo-skill'

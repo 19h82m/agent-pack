@@ -1,0 +1,249 @@
+"""scripts/run_usage.py: what each client's output gives, the record file, the hook and the settings."""
+import contextlib
+import io
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from unittest import mock
+
+import run_usage as ru
+from cross_check_launch import record_runs
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def lines(*events):
+    return '\n'.join(json.dumps(event) for event in events) + '\n'
+
+
+def command(text, output):
+    return {'type': 'item.completed', 'item': {'type': 'command_execution', 'command': text, 'aggregated_output': output}}
+
+
+def assistant(mid, at, usage, *tools):
+    return {'type': 'assistant', 'timestamp': at, 'effort': 'medium', 'message': {
+        'id': mid, 'model': 'claude-sonnet-5-5', 'usage': usage,
+        'content': [{'type': 'tool_use', 'id': i, 'name': name, 'input': given} for i, name, given in tools]}}
+
+
+def result_of(tool, at, text):
+    return {'type': 'user', 'timestamp': at, 'message': {'content': [
+        {'type': 'tool_result', 'tool_use_id': tool, 'content': [{'type': 'text', 'text': text}]}]}}
+
+
+TRANSCRIPT = (
+    assistant('m1', '2026-12-18T10:00:00Z', {'input_tokens': 5, 'cache_creation_input_tokens': 100, 'output_tokens': 7},
+              ('t1', 'Read', {'file_path': '/r/a.py'})),
+    # The same message again, with its second tool call: its usage counts once, its call too.
+    assistant('m1', '2026-12-18T10:00:01Z', {'input_tokens': 5, 'cache_creation_input_tokens': 100, 'output_tokens': 7},
+              ('t2', 'Bash', {'command': 'git diff main'})),
+    result_of('t1', '2026-12-18T10:00:02Z', 'x' * 30), result_of('t2', '2026-12-18T10:00:03Z', 'y' * 50),
+    assistant('m2', '2026-12-18T10:01:00Z', {'input_tokens': 2, 'cache_read_input_tokens': 200, 'output_tokens': 3}))
+
+
+class Attempt:
+    def __init__(self, stdout, error=None, model=None):
+        self.stdout, self.error, self.model, self.began, self.attempts = stdout, error, model, None, []
+        self.argv = ['opencode']
+
+
+class RunUsageTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+        subprocess.run(['git', 'init', '-q', str(self.root)], check=True)
+        (self.root / 'config').mkdir()
+        (self.root / 'templates').mkdir()
+        self.template = json.loads((ROOT / 'templates/usage.json').read_text())
+        (self.root / 'templates/usage.json').write_text(json.dumps(self.template))
+        self.config = ru.load_config(self.root)
+        (self.root / 'src').mkdir()
+        (self.root / 'src/x.py').write_text('')
+        subprocess.run(['git', '-C', str(self.root), 'add', 'src/x.py'], check=True)
+        self.settings = mock.patch.multiple(ru, SETTLED_SECONDS=0.0, ROOT=self.root)
+        self.settings.start()
+        self.addCleanup(self.settings.stop)
+
+    def write(self, **values):
+        (self.root / 'config/usage.json').write_text(json.dumps(values))
+
+    def test_codex_has_calls_but_no_contexts(self):
+        out = lines({'type': 'thread.started', 'thread_id': 'none-saved'}, command('git diff a..b', 'd' * 25000),
+                    command('sed -n 1,9p src/x.py', 'c' * 10), command('cat /tmp/review-1/src/x.py', 'c' * 10))
+        with mock.patch.dict(os.environ, {'CODEX_HOME': str(self.root)}):
+            found = ru.run_details('codex', out, self.config, repo=self.root)
+        self.assertEqual((found['requests'], found['requests_estimated']), (4, True))
+        self.assertIsNone(found['first_context'])
+        self.assertEqual(found['input_sources'], {'diff': {'calls': 1, 'chars': 25000}, 'code': {'calls': 2, 'chars': 20}})
+        self.assertEqual((found['large_outputs'], found['largest_output']), (1, 25000))
+        self.assertEqual((found['repeated_reads'], found['repeated_files']), (1, ['src/x.py']))
+
+    def test_a_saved_codex_session_gives_the_contexts_of_this_run_only(self):
+        folder = self.root / 'sessions/2026/12/18'
+        folder.mkdir(parents=True)
+        usage = lambda at, n, total: {'timestamp': at, 'type': 'event_msg', 'payload': {'type': 'token_count', 'info': {
+            'last_token_usage': {'input_tokens': n}, 'total_token_usage': {'input_tokens': total}}}}
+        (folder / 'rollout-2026-abc-1.jsonl').write_text(lines(
+            usage('2026-12-18T09:00:00Z', 10, 10), usage('2026-12-18T10:00:00Z', 50, 60),
+            usage('2026-12-18T10:00:01Z', 50, 60), usage('2026-12-18T10:01:00Z', 90, 150)))
+        with mock.patch.dict(os.environ, {'CODEX_HOME': str(self.root)}):
+            found = ru.run_details('codex', lines({'type': 'thread.started', 'thread_id': 'abc-1'}), self.config,
+                                   datetime(2026, 12, 18, 9, 30, tzinfo=UTC))
+        self.assertEqual((found['requests'], found['requests_estimated'], found['first_context'], found['max_context']),
+                         (2, False, 50, 90))
+
+    def test_opencode_reports_each_step(self):
+        step = lambda n, read: {'type': 'step_finish', 'part': {'tokens': {'input': n, 'cache': {'read': read}}}}
+        found = ru.run_details('opencode', lines(
+            {'type': 'tool_use', 'part': {'tool': 'read', 'state': {'input': {'path': '/w/AGENTS.md'}, 'output': 'abc'}}},
+            step(5, 10), step(1, 40)), self.config)
+        self.assertEqual((found['requests'], found['first_context'], found['max_context']), (2, 15, 41))
+        self.assertEqual(found['input_sources'], {'rules': {'calls': 1, 'chars': 3}})
+
+    def test_antigravity_gives_the_size_of_a_read_file(self):
+        step = lambda state: {'event': 'step_update', 'step_update': {
+            'state': state, 'step_type': 'tool', 'tool_name': 'read_file',
+            'tool_info': {'parameters': {'Path': '/w/src/a.py'}, 'output': '509 lines, 85470 bytes'}}}
+        found = ru.run_details('antigravity', lines(step('ACTIVE'), step('DONE')), self.config)
+        self.assertEqual(found['input_sources'], {'code': {'calls': 1, 'chars': 85470}})
+
+    def test_the_hook_records_a_subagent_and_a_resumed_one_replaces_it(self):
+        folder = self.root / 's/subagents'
+        folder.mkdir(parents=True)
+        path = folder / 'agent-a1.jsonl'
+        path.with_suffix('.meta.json').write_text('{"agentType": "ap-reviewer", "description": "review 7"}')
+        data = {'agent_id': 'a1', 'transcript_path': str(self.root / 's.jsonl'), 'cwd': '/', 'session_id': 's'}
+        for transcript in (TRANSCRIPT[:1], TRANSCRIPT):
+            path.write_text(lines(*transcript))
+            with mock.patch('sys.stdin', io.StringIO(json.dumps(data))), contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(ru.main(['--hook']), 0)
+            self.assertEqual(out.getvalue(), '{}\n')
+        row, = ru.read_records(self.root)
+        self.assertEqual((row['role'], row['task'], row['model'], row['effort'], row['seconds']),
+                         ('ap-reviewer', 'review 7', 'claude-sonnet-5-5', 'medium', 60.0))
+        self.assertEqual([row[k] for k in ru.TOKENS], [7, 200, 100, 10])
+        self.assertEqual((row['requests'], row['first_context'], row['max_context']), (2, 105, 202))
+        self.assertEqual(row['input_sources'], {'code': {'calls': 1, 'chars': 30}, 'diff': {'calls': 1, 'chars': 50}})
+
+    def test_what_the_client_does_not_say_is_null(self):
+        silent = {'event': 'step_update', 'step_update': {'state': 'DONE', 'step_type': 'tool', 'tool_name': 'read_file',
+                                                          'tool_info': {'parameters': {'Path': '/w/a.py'}}}}
+        found = ru.run_details('antigravity', lines(silent), self.config)
+        self.assertEqual(found['input_sources'], {'code': {'calls': 1, 'chars': None}})
+        self.assertEqual((found['large_outputs'], found['largest_output']), (None, None))
+        found = ru.run_details('codex', lines(command('cat a', None), command('cat b', 'b')), self.config)
+        self.assertEqual((found['input_sources'], found['largest_output']), ({'code': {'calls': 2, 'chars': None}}, None))
+        with mock.patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': str(self.root)}):
+            found = ru.run_details('claude', lines({'session_id': 'gone'}), self.config)
+            self.assertEqual((found['requests'], found['requests_estimated']), (None, None))
+            found = ru.run_details('claude', lines({'session_id': 'gone'}), self.config, steps=7)
+        self.assertEqual((found['requests'], found['requests_estimated']), (7, True))
+        self.assertEqual([found[k] for k in ('input_sources', 'repeated_reads', 'largest_output')], [None] * 3)
+
+    def test_code_in_a_claude_worktree_is_code(self):
+        for path, kind in (('/p/.claude/worktrees/a/src/x.py', 'code'), ('/p/.claude/settings.json', 'rules')):
+            found = ru.input_details([ru.call_of('Read', {'file_path': path}, 1)], self.config, set())
+            self.assertEqual(list(found['input_sources']), [kind])
+
+    def test_a_raw_line_separator_inside_json_keeps_the_event(self):
+        self.assertEqual(list(ru.events('{"a": "x\u2028y"}\n')), [{'a': 'x\u2028y'}])
+
+    def test_the_hook_survives_bad_input(self):
+        for text in ('', '[]', '{"agent_id": "../x"}', '{"agent_id": "gone"}'):
+            with self.subTest(text), mock.patch('sys.stdin', io.StringIO(text)), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(ru.main(['--hook']), 0)
+        self.assertEqual(ru.read_records(self.root), [])
+
+    def test_a_record_holds_no_command_text_and_is_private(self):
+        call = command('PGPASSWORD=hunter2.secret psql -c x', 'hunter2.secret')
+        ru.record_external(self.root, 'codex', lines(call, call), {}, status='answered')
+        path = ru.records_path(self.root)
+        self.assertEqual(path, self.root / '.git' / ru.RECORDS_NAME)
+        self.assertNotIn('hunter2', path.read_text())
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def test_switches_turn_records_off(self):
+        self.write(records=False)
+        self.assertIsNone(ru.record_external(self.root, 'codex', '', {}, status='answered'))
+        self.write(subagents=False)
+        ru.record_subagent({'agent_id': 'a1', 'cwd': str(self.root)})
+        self.assertFalse(ru.records_path(self.root).exists())
+
+    def test_input_sources_of_the_project_replace_the_defaults(self):
+        self.write(input_sources={'schema': ['\\.sql$']})
+        found = ru.input_details([('cat db/x.sql', 4, None), ('cat y.py', 1, None)], ru.load_config(self.root), set())
+        self.assertEqual(found['input_sources'], {'schema': {'calls': 1, 'chars': 4}, 'other': {'calls': 1, 'chars': 1}})
+
+    def test_invalid_settings_are_named(self):
+        for values, said in (({'recods': True}, 'unknown key recods'), ({'records': 1}, 'true or false'),
+                             ({'large_output_chars': 0}, 'positive integer'), ({'input_sources': {'a': ['(']}}, 'input_sources.a'),
+                             ({'input_sources': {'a': 'x'}}, 'list of regular expressions')):
+            with self.subTest(values):
+                self.write(**values)
+                with self.assertRaisesRegex(ValueError, said):
+                    ru.load_config(self.root)
+
+    def test_a_failure_to_record_never_reaches_the_review(self):
+        self.write(records='x')
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertIsNone(ru.record_external(self.root, 'codex', '', {}, status='answered'))
+        self.assertIn('not recorded', err.getvalue())
+
+    def test_each_free_model_that_gave_way_has_its_own_record(self):
+        first, last = Attempt('', 'limit', 'free-a'), Attempt('', None, 'free-b')
+        last.attempts = [(first, {'input_tokens': 1}), (last, {'input_tokens': 2})]
+        run = record_runs(self.root, {'opencode': {'model': 'auto-free'}}, 'opencode', last, {'input_tokens': 3},
+                          'cut_off', role='review')
+        rows = ru.read_records(self.root)
+        self.assertEqual([(r['model'], r['status'], r['fresh']) for r in rows],
+                         [('free-a', 'limit', 1), ('free-b', 'cut_off', 2)])
+        self.assertEqual(run, rows[1]['run'])
+
+    def test_a_continued_session_records_its_own_tokens(self):
+        only = Attempt('', None, 'm')
+        only.attempts = [(only, {'input_tokens': 900})]
+        record_runs(self.root, {'codex': {}}, 'codex', only, {'input_tokens': 100}, 'answered')
+        self.assertEqual(ru.read_records(self.root)[0]['fresh'], 100)
+
+    def test_outcome_and_report(self):
+        run = ru.record_external(self.root, 'codex', '', {'input_tokens': 1500000}, status='answered', role='review',
+                                 task='T-7', level='2', findings=(1, 0, 2))
+        ru.outcome(self.root, run, 1, 2, None)
+        text = ru.report(self.root, 7)
+        self.assertIn('| 2 | T-7 | 1.5M/-/-/- |', text)
+        self.assertIn('1/0/2 | 1/2/-', text)
+        self.assertIn('no recorded runs', ru.report(self.root, 7, task='other'))
+        with self.assertRaises(SystemExit):
+            ru.outcome(self.root, 'missing', 0, 0, None)
+
+    def test_old_runs_leave_the_report(self):
+        ru.append(self.root, {'run': 'old', 'at': (datetime.now(UTC) - timedelta(days=9)).isoformat()})
+        self.assertIn('no recorded runs', ru.report(self.root, 7))
+
+    def test_diff_size(self):
+        git = lambda *a: subprocess.run(['git', '-C', str(self.root), '-c', 'user.name=t', '-c', 'user.email=t@t', *a],
+                                        check=True, capture_output=True, text=True).stdout.strip()
+        (self.root / 'a').write_text('1\n2\n')
+        git('add', 'a')
+        git('commit', '-qm', 'one')
+        start = git('rev-parse', 'HEAD')
+        (self.root / 'a').write_text('1\n3\n4\n')
+        git('commit', '-qam', 'two')
+        self.assertEqual(ru.diff_size(self.root, start, 'HEAD'), {'files': 1, 'added': 2, 'removed': 1})
+        self.assertIsNone(ru.diff_size(self.root, None, 'HEAD'))
+        git('config', 'core.quotepath', 'false')
+        (self.root / os.fsdecode(b'\xff.txt')).write_text('1\n')
+        git('add', '-A')
+        git('commit', '-qm', 'a name that is not UTF-8')
+        self.assertGreaterEqual(ru.diff_size(self.root, start, 'HEAD')['files'], 2)
+        self.assertIsNone(ru.diff_size(self.root, 'nope', 'HEAD'))
+
+
+if __name__ == '__main__':
+    unittest.main()

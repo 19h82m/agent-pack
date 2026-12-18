@@ -128,6 +128,7 @@ from cross_check_launch import (  # noqa: F401 - re-exported for `import cross_c
     free_order,
     launch,
     over_budget,
+    record_runs,
     run_usage,
     tree_state,
 )
@@ -181,8 +182,9 @@ from sync_backups import atomic_bytes
 
 
 def start(repo, config, task, name=None, max_rounds=None, with_changes=False, ref=None, efforts=None, now=None,
-          sleep=time.sleep):
-    """Start a run; efforts maps an agent to its effort for this run, in place of the settings'."""
+          sleep=time.sleep, check=None):  # noqa: F811 - the param shadows check()
+    """Start a run; efforts maps an agent to its effort for this run, in place of the settings'. check: the task, level
+    and reason its usage records carry (check_fields)."""
     if not task.strip():
         raise RunError('the task is empty')
     efforts = {a: e for a, e in (efforts or {}).items() if e is not None}
@@ -228,7 +230,7 @@ def start(repo, config, task, name=None, max_rounds=None, with_changes=False, re
               'reuse_sessions': config.get('reuse_sessions', True),
               **{a: config[a] for a in taking_part}, 'status': 'starting', 'pid': os.getpid(),
               'pid_started': process_started(os.getpid()),
-              **({'agy_versions': [version]} if version else {})}
+              **({'agy_versions': [version]} if version else {}), **({'check': check} if check else {})}
     if status['rounds'] < 0:
         raise RunError('--rounds is a whole number from 0')
     write_status(folder, status)
@@ -379,6 +381,12 @@ def review_start(repo, ref=None, base=None, since=None):
     return None
 
 
+def check_fields(args):
+    """What --task, --level and --reason say about the checked work, for its usage records; only those given."""
+    return {name: value for name, value in (('task', args.task), ('level', args.level), ('reason', args.reason))
+            if value is not None}
+
+
 def comment_line(found, start=None, author=None, with_changes=False):
     """The PR comment line of step 7a of the ap-docs-sync-before-push skill for an answered review: `Review: <agent>,
     <start>..<head>, N blocking, N fix before deploy, N low` (review_start; without one only the head)."""
@@ -445,14 +453,16 @@ def record_review_usage(repo, client, model, sha, step, used, now=None, status='
         return
 
 
-def review(repo, config, brief, output, ref=None, with_changes=False, now=None, author=None):
+def review(repo, config, brief, output, ref=None, with_changes=False, now=None, author=None, start=None,
+           check=None):  # noqa: F811 - the param shadows check()
     """One read-only answer to brief from the first agent of the step's chain (config['chain']) whose client is ready,
     in a temporary worktree of ref (HEAD, with the uncommitted changes of tracked files when with_changes), written to
     output; logs go to the folder <output stem>-logs next to it. An agent whose run ends on a trigger of fallback_on
     hands over to the next; no usage limit is waited for. Returns {'agent', 'answered', 'tried', 'usage'}: answered
     False when the chain reached a `subagent:NAME` entry (agent), which the session then runs. With author, the agent
     that wrote the work, an answer by that same agent is marked not independent in output's header. Paths into the
-    temporary worktree in the answer become relative to the project root, since the worktree is removed."""
+    temporary worktree in the answer become relative to the project root, since the worktree is removed. start: the commit
+    the reviewed range begins at, and check (check_fields): both only for the usage record, whose id is 'record'."""
     if not brief.strip():
         raise RunError('the brief is empty')
     if with_changes and ref:
@@ -504,6 +514,9 @@ def review(repo, config, brief, output, ref=None, with_changes=False, now=None, 
                       'cut_off' if body is None and answer.strip() else 'empty'))
             record_review_usage(repo, entry, reported or section.get('model') or '?', sha,
                                 config.get('step') or '', used, now=now, status=status)
+            record = record_runs(repo, config, entry, result, used, status, role='review', step=config.get('step'),
+                                 sha=sha, start=None if with_changes else start, author=author,
+                                 findings=findings_counts(body or ''), **(check or {}))
             if changed:
                 raise RunError(f'{entry}: the worktree changed during its run ({changed_text(changed)}); its answer is '
                                f'not used (log {log})')
@@ -527,7 +540,7 @@ def review(repo, config, brief, output, ref=None, with_changes=False, now=None, 
                                   f"{', with uncommitted changes' if with_changes else ''}"
                                   f"{f', not independent: the author is also {entry}' if entry == author else ''} -->\n\n"
                                   + redact(relative_paths(answer.strip(), worktree)) + '\n').encode(), 0o644)
-            return {'agent': entry, 'answered': True, 'tried': tried, 'usage': used, 'sha': sha,
+            return {'agent': entry, 'answered': True, 'tried': tried, 'usage': used, 'sha': sha, 'record': record,
                     'counts': findings_counts(answer), 'warning': ar.model_mismatch(section['model'], reported)}
         raise RunError(f"no agent of step {config.get('step')} answered: " + ('; '.join(tried) or 'none is named'))
     finally:
@@ -591,6 +604,10 @@ def main(argv=None):
     one.add_argument('--author', choices=AGENTS,
                      help='the agent that wrote the work (/ap-parallel: claude); a review by it is marked not '
                           'independent')
+    for command in (begin, one):  # noqa: F402 - shadows command() only here
+        command.add_argument('--task', help='the task this checks, for the usage record (scripts/run_usage.py)')
+        command.add_argument('--level', help='the check level chosen for it, for the usage record')
+        command.add_argument('--reason', help='why that level, for the usage record')
     for command in (begin, ready, one):  # noqa: F402 - shadows command() only here
         command.add_argument('--step', help=f'the step of {AGENTS_CONFIG} that names the agents and their fallbacks '
                                             f'(default {DEFAULT_STEP}, for review {REVIEW_STEP})')
@@ -612,7 +629,7 @@ def main(argv=None):
             head = git(repo, 'rev-parse', '--verify', f'{args.ref or "HEAD"}^{{commit}}')   # one head for both
             review_from = review_start(repo, head, args.base, args.since)
             found = review(repo, config, brief, args.output, head if args.ref else None, args.with_changes,
-                           author=args.author)
+                           author=args.author, start=(review_from or '').rpartition(' ')[2], check=check_fields(args))
             print('\n'.join(f'skipped {line}' for line in found['tried']))
             if not found['answered']:
                 print(f"review: no external agent of step {config['step']} answered; run the subagent {found['agent']}")
@@ -630,6 +647,9 @@ def main(argv=None):
             if found['agent'] == args.author:
                 print(f"review: not independent: {NAMES[args.author]} reviewed work written by {NAMES[args.author]}; "
                       'say so with its findings')
+            if found.get('record'):
+                print(f"usage record: {found['record']}; once its findings are checked: python3 -B scripts/run_usage.py "
+                      f"outcome {found['record']} --confirmed N --rejected N")
             print('pr-comment: ' + comment_line(found, review_from, args.author, args.with_changes))
             return 0
         if args.command == 'check' and args.review:
@@ -682,7 +702,8 @@ def main(argv=None):
             # depend on the model, so only --opencode-effort sets one.
             efforts = {a: getattr(args, f'{a}_effort') or (args.effort if a != 'opencode' and a in run_agents(config)
                                                            else None) for a in AGENTS}
-            status = start(repo, config, task, args.name, args.rounds, args.with_changes, args.ref, efforts)
+            status = start(repo, config, task, args.name, args.rounds, args.with_changes, args.ref, efforts,
+                           check=check_fields(args))
         elif args.command == 'resume':
             status = resume(repo, config, args.run)
         elif args.command == 'status':

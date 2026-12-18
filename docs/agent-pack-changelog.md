@@ -4,6 +4,15 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+### Upgrade
+
+- `.claude/settings.json` is project-owned: add the SubagentStop hook by hand (the preview and doctor name the command), with `"async": true` as in the pack's file. Without it subagents leave no usage record; everything else works.
+
+### Added
+
+- `scripts/run_usage.py`: one usage record per agent run, written by a script right after the run (external reviews and cross-check rounds through `cross_check.py`, Claude Code subagents through the new SubagentStop hook) to `<git-common-dir>/agent-pack-run-usage.jsonl`: tokens by kind, requests, first and largest context, input by source, repeated reads, large outputs, diff size and findings. `report` lists them, `outcome` adds confirmed and rejected findings. `cross_check.py review` and `start` take `--task`, `--level` and `--reason` for the record.
+- `config/usage.json` (project-owned, from `templates/usage.json`): switches for the records, the size of a large output and the input sources.
+
 ## [2.9.0] - 2026-12-18
 
 ### Added

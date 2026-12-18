@@ -25,6 +25,7 @@ import cross_check_launch as ccl
 import cross_check_prompts as ccp
 import cross_check_runner as ccr
 import cross_check_worktree as ccw
+import run_usage
 
 # Runs in these tests must not reach the real Fleet panel's folder; the stand-in goes when the tests end.
 os.environ['FLEET_HOME'] = tempfile.mkdtemp(prefix='fleet-')
@@ -1355,6 +1356,15 @@ class SecondAgentTests(CrossCheckTestCase):
         # The section of an agent that takes no part is not checked.
         self.assertEqual(cc.config_errors({**self.config, 'codex': {'model': None}}), [])
 
+    def test_each_agent_run_of_a_round_leaves_a_usage_record(self):
+        status = self.start(max_rounds=1, check={'task': 'T-9', 'level': '4'})
+        rows = run_usage.read_records(self.repo)
+        self.assertEqual(sorted((row['round'], row['side']) for row in rows),
+                         [(n, side) for n in range(status['completed_round'] + 1) for side in (0, 1)])
+        for row in rows:
+            self.assertEqual((row['role'], row['cross_check'], row['task'], row['level'], row['status']),
+                             ('cross-check', status['run'], 'T-9', '4', 'answered'))
+
     def test_efforts_belong_to_the_agents_of_the_run(self):
         status = self.start(max_rounds=0, efforts={'antigravity': 'high'})
         self.assertEqual(status['antigravity']['effort'], 'high')
@@ -1665,7 +1675,7 @@ class AgentsConfigTests(CrossCheckTestCase):
         self.write(self.template)
         seen = []
 
-        def started(*args):
+        def started(*args, **kwargs):
             seen.append(args[7])
             raise cc.RunError('stop')
 
@@ -2030,9 +2040,13 @@ class FreeModelTests(CrossCheckTestCase):
         self.assertEqual(self.calls('opencode'), [])
         self.behave(opencode=['limit', 'ok'])
         asked = []
-        with self.assertRaisesRegex(cc.RunError, 'opencode: stopped'):
+        with self.assertRaisesRegex(cc.RunError, 'opencode: stopped') as stopped:
             cc.launch(self.repo, self.config, 'opencode', self.repo, 'Check', log,
                       stopped=lambda: asked.append(1) or len(asked) > 1)
+        # The model that already ran keeps its usage record.
+        cc.record_runs(self.repo, self.config, 'opencode', stopped.exception, None, None)
+        self.assertEqual([(row['model'], row['status']) for row in run_usage.read_records(self.repo)],
+                         [('opencode/a-free', 'limit')])
         self.assertEqual(self.models(), ['opencode/a-free'])
 
     def test_a_named_model_runs_once_as_before(self):
@@ -2113,6 +2127,22 @@ class ReviewTests(CrossCheckTestCase):
 
     def usage_rows(self):
         return [json.loads(line) for line in cc.review_usage_path(self.repo).read_text().splitlines()]
+
+    def run_records(self):
+        return run_usage.read_records(self.repo)
+
+    def test_each_run_leaves_a_usage_record_with_the_task_and_level(self):
+        self.agents()
+        self.behave(codex=['limit'])
+        code, out = self.main('--task', 'T-1', '--level', '2', '--reason', 'ordinary logic')
+        self.assertEqual(code, 0, out)
+        failed, answered = self.run_records()
+        self.assertEqual((failed['client'], failed['status']), ('codex', 'limit'))
+        self.assertEqual((answered['client'], answered['status'], answered['role']), ('antigravity', 'answered', 'review'))
+        for row in (failed, answered):
+            self.assertEqual((row['task'], row['level'], row['reason'], row['sha']),
+                             ('T-1', '2', 'ordinary logic', self.sha))
+        self.assertIn(f"usage record: {answered['run']}; once its findings", out)
 
     def test_a_failed_run_and_its_fallback_both_record_their_usage(self):
         self.agents()
@@ -2526,7 +2556,7 @@ class SidesTests(CrossCheckTestCase):
                 cc.pair_list(wrong)
         seen = []
 
-        def started(*args):
+        def started(*args, **kwargs):
             seen.append(args)
             raise cc.RunError('stop')
 

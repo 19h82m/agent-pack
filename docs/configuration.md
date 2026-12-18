@@ -14,6 +14,7 @@ The detailed behaviour stays in the linked pages; this page is the map. After an
 | `config/parallel.json` | project | `/ap-parallel`: how many lines, what is risky, reviews, pushes, test resources | [below](#configparalleljson), `config/commands/ap-parallel/queue.md` section 7.1 |
 | `config/ci-checks.json` | project | the checks `/ap-preflight` runs before a push, the PR base | [below](#configci-checksjson) |
 | `config/tracker.json` | project | the issue tracker of handoffs and `/ap-one-by-one` | [below](#configtrackerjson) |
+| `config/usage.json` | project | the usage record of each agent run: on or off, what counts as a large output, how input is sorted by source | [below](#configusagejson) |
 | `.claude/settings.json` | project | Claude Code hooks (sync, notify, context watch, model guard) and permissions | [shared context](shared-agent-context.md) |
 | `config/subagents/*.md`, `config/commands/` | pack | the shipped subagent prompts and shared commands; replaced on upgrade | a project's own prompt goes inline (`prompt`) or in a file outside `config/subagents/` |
 | `config/agent-pack.version`, `config/agent-pack.lock.json` | pack, bootstrap | the pack version and the installed files | not settings |
@@ -163,6 +164,18 @@ Merge these keys into the project's `config/parallel.json`; `python3 -B scripts/
 |---|---|---|
 | `kind` | `auto` | `auto` (from the origin URL), `github`, `gitlab` or `none` |
 | `create` | `ask` | `ask`: handoffs propose issues and create them on your yes; `never`: propose none |
+
+## config/usage.json
+
+One record per agent run (external review, cross-check round, Claude Code subagent), written by `scripts/run_usage.py`;
+see [shared context](shared-agent-context.md). Doctor warns about an invalid file.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `records` | true | false: no usage records at all |
+| `subagents` | true | false: none for Claude Code subagents (the SubagentStop hook then writes nothing) |
+| `large_output_chars` | 20000 | a tool output above this many characters counts as large |
+| `input_sources` | `diff`, `rules`, `tests`, `search`, `code` | source name to regular expressions; a tool call (its shell command, or `read PATH`) belongs to the first source with a match, in the file's order, else to `other`; a command that does several things counts whole under that one; naming this key replaces the whole list. The names `diff`, `search` and `tests` are special: their calls are never counted as repeated reads |
 
 ## Environment variables
 

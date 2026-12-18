@@ -307,7 +307,7 @@ preview and apply list what such a kept file still lacks or still refers to (MAN
 and .env.* (git check-ignore on .env and a made-up .env.* name inside Git, so tracked templates such as !.env.local are
 fine; exact lines outside), a Claude PostToolUse command with scripts/sync_agents.py --hook, a SessionStart command with
 scripts/bootstrap_claude_memory.py --hook, PreToolUse commands with scripts/note_context.py --hook and
-scripts/agent_model_guard.py --hook, PreToolUse,
+scripts/agent_model_guard.py --hook, a SubagentStop command with scripts/run_usage.py --hook, PreToolUse,
 Notification and Stop commands with scripts/notify.py --hook, PostToolUse and UserPromptSubmit commands with
 scripts/context_watch.py --hook, Claude hooks that still run .cursor/hooks scripts, a pack rule duplicated by a project
 rule of the same name, pack Python files that no exclude pattern of the pre-commit config matches while it runs ruff,
@@ -615,6 +615,22 @@ dropped and written again, and a lock on reports/usage/ keeps two updates apart.
 day and divides by the calendar days the ledger covers; clients.csv has a `none` row on a day without Codex or
 OpenCode use and starts with the pack's first update, so a ledger begun earlier has no rows for them before that (user
 decision 2026-12-15: no backfill). The first `update` writes reports/usage/README.md with the method and prices.
+
+scripts/run_usage.py keeps one record per agent run in `<git-common-dir>/agent-pack-run-usage.jsonl` (private to the
+machine, never committed): role, task, check level and reason (`--task`, `--level`, `--reason` of `cross_check.py
+review` and `start`), model and effort, fresh, cache read, cache write and output tokens, requests, first and largest
+context, characters of input by source, files read again, large outputs, the size of the reviewed diff and the counts of
+findings. It holds sizes, kinds and file paths, never the text of a command or its output; from a shell command only words that are
+tracked files count as paths. `cross_check.py` writes the
+record right after each external run, from the client's own output, so nothing depends on finding a log later; Claude
+Code subagents are recorded by the SubagentStop hook, which runs with `async` and waits up to 15 seconds for the
+transcript to stop growing, since Claude Code writes it asynchronously. A subagent that is resumed is recorded again and
+the later line replaces the earlier. What a client does not report is null: single requests of Codex with
+`--ephemeral` and of Antigravity, so their context is unknown and `requests` (tool calls plus one) is marked estimated; input by source
+of a Claude Code round whose transcript is not found, and sizes Antigravity leaves out.
+`run_usage.py report [--days N] [--task TEXT]` lists the runs; `run_usage.py outcome RUN --confirmed N --rejected N
+[--fixups N]` adds what became of a review's findings. The records overlap with the ledger above, which does not read
+them, so never add the two. Settings: config/usage.json ([configuration](configuration.md#configusagejson)).
 
 The optional wiki skill creates llm-wiki/ on first ingest (raw/ sources, wiki/ articles). Never ingest agent
 configuration, product docs or secrets. Ordinary wiki queries do not write files.
