@@ -246,7 +246,8 @@ def run_shell(cmd: str, root: Path, timeout: float) -> tuple[int | None, str]:
         try:
             output, _ = process.communicate(timeout=KILL_GRACE)
         except subprocess.TimeoutExpired as error:
-            process.stdout.close()
+            if process.stdout:
+                process.stdout.close()
             # The partial output is bytes here, also with text=True.
             output = error.output or ''
             if isinstance(output, bytes):
