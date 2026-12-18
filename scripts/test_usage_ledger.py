@@ -164,6 +164,17 @@ class Clients(unittest.TestCase):
         self.assertEqual(got[(date(2026, 12, 11), "gpt-x")], [1, 50, 100, 0, 7])
         self.assertEqual(len(got), 2)
 
+    def test_a_kept_review_session_counts_from_its_review_record_only(self):
+        ev = [self.token("2026-12-10T10:00:00Z", 100, 100, 40, 5)]
+        self.rollout("a", "cx-1", str(self.proj), ev)
+        self.rollout("b", "cx-review", str(self.proj), ev)
+        log = self.proj / "reports/cross-check/review-usage.jsonl"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text(json.dumps({"at": "2026-12-10T10:00:00Z", "client": "codex", "session": "cx-review"}) + "\n"
+                       + json.dumps({"at": "2026-12-10T10:00:00Z", "client": "codex"}) + "\n")
+        got = usage_ledger.codex_usage(self.keep, self.since, [self.proj])
+        self.assertEqual(got[(date(2026, 12, 10), "gpt-x")], [1, 60, 40, 0, 5])
+
     def test_codex_input_leaves_out_the_cache_write_part(self):
         ev = self.token("2026-12-10T10:00:00Z", 110, 100, 40, 10)
         ev["payload"]["info"]["last_token_usage"]["cache_write_input_tokens"] = 30

@@ -1401,6 +1401,55 @@ class SecondAgentTests(CrossCheckTestCase):
         self.assertEqual(len(cc.check(self.repo)), 1)
 
 
+class LevelStartTests(CrossCheckTestCase):
+    """start --level: the rounds and the step of a cross-check level."""
+    def setUp(self):
+        super().setUp()
+        (self.repo / 'config').mkdir()
+        (self.repo / cc.CONFIG).write_text(json.dumps(self.config))
+        (self.repo / cc.AGENTS_CONFIG).write_text((cc.ROOT / 'templates/agents.json').read_text())
+
+    def main(self, *args, command='start'):
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(cc, 'ROOT', self.repo), patch('sys.stdin', io.StringIO('Check the imports')), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cc.main([command, *args])
+        return code, out.getvalue() + err.getvalue()
+
+    def test_check_takes_the_step_and_rounds_start_would(self):
+        path = self.repo / cc.AGENTS_CONFIG
+        data = json.loads(path.read_text())
+        data['steps']['own.check'] = data['steps']['cross-check.second']
+        path.write_text(json.dumps(data))
+        (self.repo / 'config/check-levels.json').write_text('{"levels": {"4": {"steps": ["own.check"]}}}')
+        for level, rounds, step in (('4', 0, 'own.check'), ('5', 2, 'cross-check.second')):
+            with self.subTest(level=level):
+                code, out = self.main('--level', level, command='check')   # no reason needed to ask
+                self.assertEqual(code, 0, out)
+                self.assertIn(f'rounds: {rounds}\n', out)
+                self.assertIn(f'step: {step} of', out)
+        self.assertIn('level 2 is a review', self.main('--level', '2', command='check')[1])
+        self.assertIn('step parallel.review-low:', self.main('--review', '--level', '1', command='check')[1])
+
+    def test_the_level_sets_the_rounds_and_an_option_wins(self):
+        for args, rounds in ((('--level', '4', '--reason', 'a shared contract'), 0), (('--level', '5'), 2),
+                             (('--level', '5', '--rounds', '1'), 1)):
+            with self.subTest(args=args):
+                code, out = self.main('--name', f'r{rounds}', *args)
+                self.assertEqual(code, 0, out)
+                status = next(s for s in map(cc.read_status, cc.reports_dir(self.repo, self.config).glob(f'*-r{rounds}')))
+                self.assertEqual((status['rounds'], status['step'], status['check']['level']),
+                                 (rounds, 'cross-check.second', args[1]))
+
+    def test_a_review_level_and_a_missing_reason_are_refused(self):
+        for args, message in ((('--level', '2'), 'level 2 is a review: use review --level 2'),
+                              (('--level', '4'), 'level 4 needs --reason')):
+            code, out = self.main(*args)
+            self.assertEqual(code, 1)
+            self.assertIn(message, out)
+        self.assertEqual(self.calls(), [])
+
+
 class FallbackTests(CrossCheckTestCase):
     """The fallback second agent: Antigravity takes over at once when Codex hits its usage limit."""
     def setUp(self):
@@ -2162,6 +2211,174 @@ class ReviewTests(CrossCheckTestCase):
             self.assertEqual((row['task'], row['level'], row['reason'], row['sha']),
                              ('T-1', '2', 'ordinary logic', self.sha))
         self.assertIn(f"usage record: {answered['run']}; once its findings", out)
+
+    def refused(self, *args):
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(self.main(*args)[0], 1)
+        return err.getvalue()
+
+    def test_the_level_chooses_the_step(self):
+        self.agents()
+        for args, step in ((('--level', '1'), 'parallel.review-low'), (('--level', '2'), 'queue.task-review'),
+                           (('--level', '1', '--step', 'parallel.review'), 'parallel.review')):
+            with self.subTest(args=args):
+                code, out = self.main(*args)
+                self.assertEqual(code, 0, out)
+                self.assertEqual(self.run_records()[-1]['step'], step)
+                self.assertNotIn('also a review', out)
+        code, out = self.main('--level', '3')
+        self.assertEqual(self.run_records()[-1]['step'], 'queue.task-review')
+        self.assertIn('by another agent: --level 3 --step parallel.review-2', out)
+        code, out = self.main('--level', '3', '--step', 'parallel.review-2')
+        self.assertEqual(self.run_records()[-1]['step'], 'parallel.review-2')
+        self.assertNotIn('also a review', out)
+
+    def test_a_level_that_is_no_review_is_refused(self):
+        self.agents()
+        self.assertIn('level 0 is no check', self.refused('--level', '0'))
+        self.assertIn('level 4 is a cross-check: use start --level 4', self.refused('--level', '4', '--reason', 'x'))
+        self.assertEqual(self.calls(), [])
+        (self.repo / 'config/check-levels.json').write_text('{"levels": {"2": {"needs_reason": true}}}')
+        self.assertIn('level 2 needs --reason', self.refused('--level', '2', '--reason', ' '))
+        (self.repo / 'config/check-levels.json').write_text('{"levels": 1}')
+        self.assertIn('levels must be a JSON object', self.refused('--level', '2'))
+        self.assertEqual(self.main()[0], 0)  # without a level the file is not read
+
+    def test_a_fixup_takes_the_lighter_step(self):
+        self.agents()
+        self.assertIn('name it with --since', self.refused('--fixup'))
+        code, out = self.main('--fixup', '--since', 'HEAD', '--level', '5')
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.run_records()[-1]['step'], self.run_records()[-1]['level']), ('parallel.review-low', '5'))
+        self.assertIn('fixup reviews: at most 2 per change, then the user decides', out)
+
+    def first_review(self, *args):
+        """A level 2 review that keeps its session, then another output for its fixup's review; the first output."""
+        self.agents()
+        (self.repo / 'config/check-levels.json').write_text('{"fixup": {"same_reviewer": true}}')
+        code, out = self.main('--level', '2', *args)
+        self.assertEqual(code, 0, out)
+        first, self.output = self.output, self.output.with_name('T-1-fixup.md')
+        self.assertIn(f'session kept: review a fixup in it with --fixup --since {self.sha} --continue {first}', out)
+        return first
+
+    def fixup(self, first):
+        return self.main('--fixup', '--since', 'HEAD', '--continue', str(first), brief='The fixup of T-1')
+
+    def test_the_same_reviewer_continues_its_session_for_the_fixup(self):
+        first = self.first_review()
+        code, out = self.fixup(first)
+        self.assertEqual(code, 0, out)
+        self.assertIn('it continued its earlier session', out)
+        one, two = self.calls('codex')
+        self.assertNotIn('--ephemeral', one['argv'])
+        self.assertEqual(two['argv'][-3:], ['resume', 'codex-1', '-'])
+        self.assertEqual(two['argv'][two['argv'].index('-s') + 1], 'read-only')
+        # The first review's model goes on, not the lighter step's, in a worktree the prompt names as new.
+        self.assertEqual(two['argv'][two['argv'].index('-m') + 1], 'gpt-6.2-sol')
+        self.assertIn('<brief>\nThe fixup of T-1\n</brief>', two['stdin'])
+        self.assertIn(f'after the commit you reviewed, {self.sha}', two['stdin'])
+        self.assertNotIn('{{', two['stdin'])
+        # Codex reports the session's totals: the fixup counts only its own, and the ledger finds the session's id.
+        rows = self.usage_rows()
+        self.assertEqual([(r['session'], r['ephemeral'], r['input'], r['output']) for r in rows],
+                         [('codex-1', False, 100, 34)] * 2)
+        self.assertEqual([r.get('resumed') for r in self.run_records()], [None, True])
+        # The fixup's review can be continued too, from its own totals.
+        second, self.output = self.output, self.output.with_name('T-1-fixup-2.md')
+        self.assertEqual(self.fixup(second)[0], 0)
+        self.assertEqual(self.usage_rows()[-1]['input'], 100)
+
+    def test_a_saved_session_is_continued_once(self):
+        first = self.first_review()
+        self.assertEqual(self.fixup(first)[0], 0)
+        self.output = self.output.with_name('T-1-fixup-again.md')
+        code, out = self.fixup(first)
+        self.assertEqual(code, 0, out)
+        self.assertIn('saved none; a new one starts', out)
+        self.assertNotIn('resume', self.calls('codex')[-1]['argv'])
+
+    def test_a_session_of_another_head_is_not_continued(self):
+        first = self.first_review()
+        git(self.repo, 'commit', '--allow-empty', '-m', 'a later head')
+        code, out = self.fixup(first)   # --since HEAD is now that later head
+        self.assertEqual(code, 0, out)
+        self.assertIn(f'reviewed {self.sha}, not', out)
+        self.assertNotIn('it continued its earlier session', out)
+        self.assertNotIn('resume', self.calls('codex')[-1]['argv'])
+
+    def test_no_fixup_reviews_leaves_them_to_the_user(self):
+        self.agents()
+        (self.repo / 'config/check-levels.json').write_text('{"fixup": {"max_rounds": 0}}')
+        self.assertIn('the user decides', self.refused('--fixup', '--since', 'HEAD'))
+        self.assertEqual(self.calls(), [])
+
+    def test_a_missing_second_step_names_another_agent_instead(self):
+        self.agents()
+        path = self.repo / cc.AGENTS_CONFIG
+        data = json.loads(path.read_text())
+        del data['steps']['parallel.review-2']
+        path.write_text(json.dumps(data))
+        code, out = self.main('--level', '3')
+        self.assertEqual(code, 0, out)
+        self.assertNotIn('--step parallel.review-2', out)
+        self.assertIn('--level 3 --step queue.task-review --second <an agent that has not reviewed it> --fallback none', out)
+        code, out = self.main('--level', '3', '--step', 'queue.task-review', '--second', 'antigravity', '--fallback', 'none')
+        self.assertEqual(code, 0, out)
+        self.assertIn('review: antigravity', out)
+        self.assertNotIn('also a review', out)
+
+    def test_a_session_that_cannot_go_on_gives_way_to_a_new_one_on_the_lighter_step(self):
+        first = self.first_review()
+        (self.bin / 'lost-codex').write_text('')
+        code, out = self.fixup(first)
+        self.assertEqual(code, 0, out)
+        self.assertIn('skipped codex:', out)
+        self.assertNotIn('it continued its earlier session', out)
+        last = self.calls('codex')[-1]
+        self.assertNotIn('resume', last['argv'])
+        self.assertEqual(last['argv'][last['argv'].index('-m') + 1], 'gpt-6.1-terra')
+        self.assertIn('You are Codex, the reviewer of one change', last['stdin'])
+
+    def test_opencode_continues_from_the_folder_its_session_began_in(self):
+        self.agents()
+        first = self.first_review('--second', 'opencode', '--fallback', 'none')
+        code, out = self.fixup(first)
+        self.assertEqual(code, 0, out)
+        one, two = self.calls('opencode')
+        self.assertEqual((one['cwd'], two['argv'][two['argv'].index('--session') + 1]), (two['cwd'], 'opencode-1'))
+        self.assertFalse(Path(two['cwd']).exists())
+        (self.bin / 'lost-opencode').write_text('')
+        second, self.output = self.output, self.output.with_name('T-1-fixup-2.md')
+        code, out = self.fixup(second)
+        self.assertIn('opencode: its earlier session cannot be continued', out)
+        self.assertIn('review: codex (Codex) answered', out)
+
+    def test_without_same_reviewer_no_session_is_kept_or_continued(self):
+        self.agents()
+        code, out = self.main('--level', '2')
+        self.assertNotIn('session kept', out)
+        self.assertIn('--ephemeral', self.calls('codex')[0]['argv'])
+        code, out = self.main('--fixup', '--since', 'HEAD', '--continue', str(self.output))
+        self.assertEqual(code, 0, out)
+        self.assertIn('no session to continue: fixup.same_reviewer is false', out)
+        self.assertIn('--continue goes with --fixup', self.refused('--level', '2', '--continue', 'x'))
+        self.assertIn('--continue goes with --fixup', self.refused('--fixup', '--since', 'HEAD', '--continue', 'x',
+                                                                 '--second', 'codex'))
+        (self.repo / 'config/check-levels.json').write_text('{"fixup": {"same_reviewer": true}}')
+        self.assertIn('x saved none', self.main('--fixup', '--since', 'HEAD', '--continue', 'x')[1])
+
+    def test_a_missing_step_falls_back_and_the_subagent_s_model_is_named(self):
+        # Without config/agents.json there is no parallel.review-low, and the default step is the subagent.
+        code, out = self.main('--level', '1')
+        self.assertEqual(code, cc.USE_SUBAGENT, out)
+        self.assertIn('has no step parallel.review-low; queue.task-review is used', out)
+        self.assertIn('run the subagent ap-reviewer with model sonnet', out)
+        self.assertIn('run the subagent ap-reviewer on its own model', self.main('--level', '2')[1])
+        # The lighter step ends without a subagent: the error names the model too.
+        self.agents()
+        self.behave(codex=['auth'], agy=['auth'], opencode=['auth'])
+        self.assertIn('a subagent that reviews instead runs with model sonnet', self.refused('--level', '1'))
 
     def test_a_failed_run_and_its_fallback_both_record_their_usage(self):
         self.agents()

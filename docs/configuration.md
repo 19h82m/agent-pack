@@ -15,6 +15,7 @@ The detailed behaviour stays in the linked pages; this page is the map. After an
 | `config/ci-checks.json` | project | the checks `/ap-preflight` runs before a push, the PR base | [below](#configci-checksjson) |
 | `config/tracker.json` | project | the issue tracker of handoffs and `/ap-one-by-one` | [below](#configtrackerjson) |
 | `config/usage.json` | project | the usage record of each agent run: on or off, what counts as a large output, how input is sorted by source | [below](#configusagejson) |
+| `config/check-levels.json` | project | the check levels 0-5 of a change: which review or cross-check each runs, who decides it, and the lighter review of a fixup | [below](#configcheck-levelsjson) |
 | `.claude/settings.json` | project | Claude Code hooks (sync, notify, context watch, model guard) and permissions | [shared context](shared-agent-context.md) |
 | `config/subagents/*.md`, `config/commands/` | pack | the shipped subagent prompts and shared commands; replaced on upgrade | a project's own prompt goes inline (`prompt`) or in a file outside `config/subagents/` |
 | `config/agent-pack.version`, `config/agent-pack.lock.json` | pack, bootstrap | the pack version and the installed files | not settings |
@@ -185,6 +186,28 @@ see [shared context](shared-agent-context.md). Doctor warns about an invalid fil
 | `large_output_chars` | 20000 | a tool output above this many characters counts as large |
 | `prices` | `opus` 4 / 20 / 0.2, `sonnet` 2 / 10 / 0.1, `haiku` 1 / 5 / 0.1 | list prices in dollars per 1M tokens (`input`, `output`, `cache_read`) that `scripts/usage_ledger.py` counts with; a family left out keeps its default, another family is refused (the ledger counts an unknown model as `opus`). A change applies to the days added after it |
 | `input_sources` | `diff`, `rules`, `tests`, `search`, `code` | source name to regular expressions; a tool call (its shell command, or `read PATH`) belongs to the first source with a match, in the file's order, else to `other`; a command that does several things counts whole under that one; naming this key replaces the whole list. The names `diff`, `search` and `tests` are special: their calls are never counted as repeated reads |
+
+## config/check-levels.json
+
+One level is chosen per change and levels do not add up; [cross-check](cross-check.md#check-levels) says how.
+`python3 -B scripts/check_levels.py` prints them as they apply here. A project's file may name only the levels and keys
+it changes; a level whose `check` it changes takes no other run settings (`steps`, `subagent_model`, `rounds`,
+`needs_reason`) from the template. Doctor warns about an invalid file.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `wait_minutes` | 30 | how long an agent waits for the answer on a level the user decides, before it takes level 4 |
+| `levels` | `0` none; `1`, `2`, `3` review; `4`, `5` cross-check | the six levels by number; no others |
+| `check` | | `none`, `review` (`cross_check.py review --level N`) or `cross-check` (`cross_check.py start --level N`) |
+| `for` | | which changes take the level, in words, for the agent that chooses |
+| `steps` | `1` `parallel.review-low`; `2` `queue.task-review`; `3` `queue.task-review` and `parallel.review-2`; `4`, `5` `cross-check.second` | steps of `config/agents.json`: a review runs each, by different agents; a cross-check takes one |
+| `subagent_model` | `1` `sonnet`, else null | the model of the `ap-reviewer` subagent when no external agent answers; null: its own |
+| `rounds` | `4` 0, `5` 2 | cross-check rounds after round 0 |
+| `needs_reason` | `4` true, else false | the command refuses the level without `--reason` |
+| `decides` | `5` `user`, else `agent` | who chooses the level |
+| `merge` | `5` `user`, else `project` | `user`: the merge always waits for the user; `project`: the project's rules |
+| `fixup` | `step` `parallel.review-low`, `subagent_model` `sonnet`, `max_rounds` 2, `same_reviewer` false | the review of a fixup's own diff (`review --fixup --since <reviewed head>`) at every level; after `max_rounds` of them per change the user decides |
+| `same_reviewer` | false | true: reviews with `--level` or `--fixup` save the reviewer's session, and `--continue <the earlier --output>` reviews the fixup in it, with that review's model; it knows the change already, but each step carries its whole earlier context. A session that cannot go on gives way to a new one on the fixup's step |
 
 ## Environment variables
 

@@ -314,10 +314,12 @@ def codex_usage(keep, since: datetime, paths: list[Path]) -> dict[tuple, list[in
     """{(day, model): [requests, input, cached, write, output]} from Codex rollouts. A token_count event carries the
     last request's usage; one whose running total did not change repeats it and is skipped. Codex input includes the
     cached and cache-write parts, which have their own columns; output includes reasoning. Counted: threads started in
-    the project and cross-check threads it recorded, with their subagent threads."""
+    the project and cross-check threads it recorded, with their subagent threads. Left out: the kept session of a one-shot
+    review, which review_usage counts."""
     home = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
     out: dict[tuple, list[int]] = defaultdict(lambda: [0] * 5)
     ids = cross_check_sessions(paths, "codex")
+    reviews = {r["session"] for r in review_rows(paths) if isinstance(r.get("session"), str)}
     files = [f for d in ("sessions", "archived_sessions") for f in (home / d).rglob("rollout-*.jsonl")]
     # A thread whose rollout is in both sessions/ and archived_sessions/ counts once, from the longer copy.
     best: dict[object, Path] = {}
@@ -344,7 +346,8 @@ def codex_usage(keep, since: datetime, paths: list[Path]) -> dict[tuple, list[in
                 except (ValueError, AttributeError):
                     continue
                 if t == "session_meta":
-                    matched = bool({pl.get("id"), pl.get("parent_thread_id")} & ids) or counted(pl.get("cwd"), paths)
+                    threads = {pl.get("id"), pl.get("parent_thread_id")}
+                    matched = not threads & reviews and (bool(threads & ids) or counted(pl.get("cwd"), paths))
                 if not matched:
                     if t != "session_meta":
                         break
@@ -471,10 +474,9 @@ cross-check sessions whose id was not recorded.
 """
 
 
-def review_usage(keep, paths: list[Path], root: Path = ROOT) -> dict[tuple[date, str, str], list[int]]:
-    """Runner-level token usage from <git-common-dir>/agent-pack-review-usage.jsonl (plus legacy
-    reports/cross-check/review-usage.jsonl if present) for one-shot external reviews."""
-    counts: dict[tuple[date, str, str], list[int]] = defaultdict(lambda: [0] * 5)
+def review_rows(paths: list[Path], root: Path = ROOT) -> Iterator[dict]:
+    """The records of one-shot external reviews: <git-common-dir>/agent-pack-review-usage.jsonl, plus the legacy
+    reports/cross-check/review-usage.jsonl if present."""
     candidates: list[Path] = []
     common = git_common_dir(root)
     if common:
@@ -502,24 +504,30 @@ def review_usage(keep, paths: list[Path], root: Path = ROOT) -> dict[tuple[date,
                 r = json.loads(line)
             except ValueError:
                 continue
-            if not isinstance(r, dict):
-                continue
-            client = r.get("client")
-            if client not in RUNNER_ONLY_CLIENTS:
-                continue
-            d = day_of(r.get("at"))
-            if not d or not keep(d):
-                continue
-            model = str(r.get("model") or "?")
-            vals = [int(r.get(k) or 0) for k in ("input", "cached", "write", "output")]
-            if not any(vals):
-                continue
-            reqs = r.get("requests")
-            req_n = reqs if isinstance(reqs, int) and reqs > 0 else 1
-            row = counts[(d, str(client), model)]
-            row[0] += req_n
-            for i, v in enumerate(vals, 1):
-                row[i] += v
+            if isinstance(r, dict):
+                yield r
+
+
+def review_usage(keep, paths: list[Path], root: Path = ROOT) -> dict[tuple[date, str, str], list[int]]:
+    """Runner-level token usage of one-shot external reviews (review_rows)."""
+    counts: dict[tuple[date, str, str], list[int]] = defaultdict(lambda: [0] * 5)
+    for r in review_rows(paths, root):
+        client = r.get("client")
+        if client not in RUNNER_ONLY_CLIENTS:
+            continue
+        d = day_of(r.get("at"))
+        if not d or not keep(d):
+            continue
+        model = str(r.get("model") or "?")
+        vals = [int(r.get(k) or 0) for k in ("input", "cached", "write", "output")]
+        if not any(vals):
+            continue
+        reqs = r.get("requests")
+        req_n = reqs if isinstance(reqs, int) and reqs > 0 else 1
+        row = counts[(d, str(client), model)]
+        row[0] += req_n
+        for i, v in enumerate(vals, 1):
+            row[i] += v
     return counts
 
 

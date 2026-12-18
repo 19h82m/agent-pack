@@ -1,0 +1,86 @@
+"""config/check-levels.json: the levels 0-5, the project's file over the template, and what is refused."""
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import bootstrap
+import check_levels as cl
+
+
+class CheckLevelsTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        (self.root / 'config').mkdir()
+
+    def load(self, **values):
+        (self.root / cl.CONFIG).write_text(json.dumps(values))
+        return cl.load_levels(self.root)
+
+    def test_the_pack_s_own_file_is_the_template_and_projects_get_it(self):
+        self.assertEqual(json.loads((cl.ROOT / cl.CONFIG).read_text()), json.loads(cl.TEMPLATE.read_text()))
+        self.assertIn(cl.CONFIG, bootstrap.PACK_FILES)
+        self.assertIn(cl.CONFIG, bootstrap.PROJECT_OWNED)
+
+    def test_the_default_levels_are_the_agreed_ones(self):
+        found = cl.load_levels(self.root)  # a project without the file
+        levels = found['levels']
+        self.assertEqual([levels[n]['check'] for n in cl.LEVELS],
+                         ['none', 'review', 'review', 'review', 'cross-check', 'cross-check'])
+        self.assertEqual([len(levels[n]['steps']) for n in '123'], [1, 1, 2])
+        self.assertEqual((levels['4']['rounds'], levels['5']['rounds']), (0, 2))
+        self.assertEqual([n for n in cl.LEVELS if levels[n]['needs_reason']], ['4'])
+        self.assertEqual([n for n in cl.LEVELS if 'user' in (levels[n]['decides'], levels[n]['merge'])], ['5'])
+        self.assertEqual((found['wait_minutes'], found['fixup']['max_rounds']), (30, 2))
+        self.assertIs(found['fixup']['same_reviewer'], False)
+
+    def test_a_project_changes_single_keys(self):
+        found = self.load(wait_minutes=5, levels={'2': {'subagent_model': 'haiku'}}, fixup={'max_rounds': 1})
+        self.assertEqual((found['wait_minutes'], found['fixup']['max_rounds']), (5, 1))
+        self.assertEqual(found['fixup']['step'], 'parallel.review-low')
+        self.assertEqual((found['levels']['2']['subagent_model'], found['levels']['2']['steps']),
+                         ('haiku', ['queue.task-review']))
+
+    def test_another_check_takes_no_steps_or_rounds_from_the_template(self):
+        with self.assertRaisesRegex(ValueError, r'levels\.5: a review needs steps'):
+            self.load(levels={'5': {'check': 'review'}})
+        level = self.load(levels={'4': {'check': 'review', 'steps': ['parallel.review']}})['levels']['4']
+        self.assertEqual((level['steps'], level['needs_reason']), (['parallel.review'], False))
+
+    def test_invalid_settings_are_refused(self):
+        for values, message in (
+                ({'wait_minutes': -1}, 'wait_minutes'), ({'wait_minutes': True}, 'wait_minutes'),
+                ({'wait': 3}, 'unknown key wait'), ({'levels': {'6': {}}}, 'unknown key 6 in levels'),
+                ({'levels': []}, 'levels must be a JSON object'), ({'levels': {'1': {'model': 'x'}}}, 'unknown key model'),
+                ({'levels': {'1': {'check': 'all'}}}, 'check must be one of'),
+                ({'levels': {'1': {'steps': 'parallel.review'}}}, 'steps must be a list'),
+                ({'levels': {'4': {'steps': ['a', 'b']}}}, 'exactly one step'),
+                ({'levels': {'4': {'rounds': '0'}}}, 'rounds must be'),
+                ({'levels': {'4': {'needs_reason': 1}}}, 'needs_reason must be'),
+                ({'levels': {'5': {'decides': 'nobody'}}}, 'decides must be'),
+                ({'levels': {'5': {'merge': 'never'}}}, 'merge must be'),
+                ({'levels': {'1': {'for': ''}}}, 'for must say'),
+                ({'levels': {'1': {'subagent_model': ''}}}, r'levels\.1: subagent_model'),
+                ({'fixup': {'step': None}}, r'fixup\.step'), ({'fixup': {'rounds': 1}}, 'unknown key rounds in fixup'),
+                ({'fixup': {'subagent_model': 1}}, r'fixup\.subagent_model'),
+                ({'fixup': {'max_rounds': 1.5}}, r'fixup\.max_rounds'),
+                ({'fixup': {'same_reviewer': 'yes'}}, r'fixup\.same_reviewer')):
+            with self.subTest(values=values), self.assertRaisesRegex(ValueError, message):
+                self.load(**values)
+        (self.root / cl.CONFIG).write_text('{')
+        with self.assertRaisesRegex(ValueError, cl.CONFIG):
+            cl.load_levels(self.root)
+
+    def test_the_command_prints_the_table(self):
+        done = subprocess.run([sys.executable, '-B', cl.__file__], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(sum(line.startswith(f'| {n} |') for n in cl.LEVELS for line in done.stdout.splitlines()), 6)
+        self.assertIn('at most 2 per change', done.stdout)
+
+
+if __name__ == '__main__':
+    unittest.main()

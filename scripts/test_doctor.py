@@ -264,6 +264,13 @@ class DoctorTests(DoctorTestCase):
         self.assertEqual(self.levels('usage'),
                          [('WARN', 'config/usage.json: large_output_chars must be a positive integer')])
 
+    def test_invalid_check_levels_warn(self):
+        self.assertEqual(self.levels('check levels'), [])
+        (self.root / 'config').mkdir(exist_ok=True)
+        (self.root / 'config/check-levels.json').write_text('{"wait_minutes": "30"}')
+        self.assertEqual(self.levels('check levels'),
+                         [('WARN', 'config/check-levels.json: wait_minutes must be a whole number from 0')])
+
     def test_skill_metadata_tokens_and_unpinned_mcp_servers_are_reported(self):
         skill = self.root / '.agents/skills/demo-skill'
         skill.mkdir(parents=True)

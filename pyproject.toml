@@ -21,6 +21,7 @@ py-modules = [
   "bootstrap",
   "bootstrap_claude_memory",
   "check_clients",
+  "check_levels",
   "check_memory",
   "cli",
   "clients",
