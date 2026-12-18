@@ -117,13 +117,13 @@ def inner(value: object, *keys: str) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-def size_of(content: object) -> int:
-    """Characters of a tool result: a string or Claude Code's list of text parts."""
+def size_of(content: object) -> int | None:
+    """Characters of a tool result: a string or Claude Code's list of text parts; None when the client gave neither."""
     if isinstance(content, str):
         return len(content)
     if isinstance(content, list):
         return sum(len(str(part.get('text') or '')) for part in content if isinstance(part, dict))
-    return 0
+    return None
 
 
 def call_of(tool: str, arguments: object, size: int | None = None) -> Call:
@@ -335,7 +335,8 @@ def run_details(client: str, stdout: str, config: dict[str, Any], since: datetim
 
 
 def context_fields(contexts: list[int], estimate: int | None) -> dict[str, Any]:
-    return {'requests': len(contexts) or estimate, 'requests_estimated': not contexts,
+    requests = len(contexts) or estimate
+    return {'requests': requests, 'requests_estimated': None if requests is None else not contexts,
             'first_context': contexts[0] if contexts else None, 'max_context': max(contexts, default=None)}
 
 
@@ -375,8 +376,7 @@ def record_external(repo: Path, client: str, stdout: str, used: dict[str, Any] |
             return None
         used = used or {}
         run = uuid.uuid4().hex[:12]
-        if start:
-            fields['diff'] = diff_size(Path(repo), start, str(fields.get('sha')))
+        fields['diff'] = diff_size(Path(repo), start, str(fields.get('sha')))
         append(repo, {'run': run, 'at': stamp(), 'client': client, 'status': status, **fields,
                       **{name: used.get(key) for name, key in TOKENS.items()}, 'seconds': used.get('seconds'),
                       **run_details(client, stdout, config, since, Path(repo), used.get('steps'))})
@@ -466,7 +466,7 @@ def report(repo: Path, days: int, task: str | None = None) -> str:
             row['run'], str(row.get('at'))[:16], f"{row.get('role')}{failed}", client,
             str(row['level'] if row.get('level') is not None else '-'), str(row.get('task') or '-')[:40],
             '/'.join(short(row.get(name)) for name in TOKENS),
-            f"{'~' if row.get('requests_estimated') else ''}{row.get('requests', '-')}",
+            f"{'~' if row.get('requests_estimated') else ''}{short(row.get('requests'))}",
             f"{short(row.get('first_context'))}/{short(row.get('max_context'))}", sources or '-', counts, after]))
     return '\n'.join(lines)
 

@@ -136,7 +136,11 @@ class RunUsageTests(unittest.TestCase):
         found = ru.run_details('antigravity', lines(silent), self.config)
         self.assertEqual(found['input_sources'], {'code': {'calls': 1, 'chars': None}})
         self.assertEqual((found['large_outputs'], found['largest_output']), (None, None))
+        found = ru.run_details('codex', lines(command('cat a', None), command('cat b', 'b')), self.config)
+        self.assertEqual((found['input_sources'], found['largest_output']), ({'code': {'calls': 2, 'chars': None}}, None))
         with mock.patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': str(self.root)}):
+            found = ru.run_details('claude', lines({'session_id': 'gone'}), self.config)
+            self.assertEqual((found['requests'], found['requests_estimated']), (None, None))
             found = ru.run_details('claude', lines({'session_id': 'gone'}), self.config, steps=7)
         self.assertEqual((found['requests'], found['requests_estimated']), (7, True))
         self.assertEqual([found[k] for k in ('input_sources', 'repeated_reads', 'largest_output')], [None] * 3)
