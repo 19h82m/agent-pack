@@ -600,7 +600,8 @@ by command, trigger, context size, subagent run, Bash call, work vs. rework & re
 `update` at least every three weeks; past rows are never rewritten, and a method change starts new columns or a new
 file. Claude Code goes into daily.csv, segments.csv and subagents.csv in list-price dollars, Codex (rollouts under
 CODEX_HOME), OpenCode 2 (its database) and one-shot external reviews (from `<git-common-dir>/agent-pack-review-usage.jsonl`,
-covering Codex `--ephemeral`, OpenCode and Antigravity reviews) into clients.csv in tokens; interactive Antigravity
+covering Codex `--ephemeral`, OpenCode and Antigravity reviews; every run has a row with its `status`, failed ones
+included, but a run whose client reported no tokens, such as a timeout, adds nothing) into clients.csv in tokens; interactive Antigravity
 sessions keep no readable token counts and are not counted. A session counts when it started in the checkout or a worktree from `git worktree list`, or in a removed
 worktree named <checkout>-* next to the checkout unless a longer-named existing sibling (another repository) claims it.
 Cross-check limits: OpenCode reviewers start in a temporary folder, so they count only through the session id their

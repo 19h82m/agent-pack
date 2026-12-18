@@ -407,9 +407,10 @@ def review_usage_path(repo):
     return Path(repo) / REVIEW_USAGE_FALLBACK
 
 
-def record_review_usage(repo, client, model, sha, step, used, now=None):
-    """Append one JSONL usage record for a completed one-shot external review so usage_ledger.py can count
-    ephemeral Codex, OpenCode and Antigravity reviews without double-counting transcripts."""
+def record_review_usage(repo, client, model, sha, step, used, now=None, status='answered'):
+    """Append one JSONL usage record for a one-shot external review run, answered or not, so usage_ledger.py can count
+    ephemeral Codex, OpenCode and Antigravity reviews without double-counting transcripts. status: answered, cut_off,
+    empty, changed_worktree or the run's error (limit, timeout, ...)."""
     if not isinstance(used, dict):
         return
     stamp = (now() if callable(now) else datetime.now(UTC)).astimezone(UTC).isoformat(timespec='seconds')
@@ -421,6 +422,7 @@ def record_review_usage(repo, client, model, sha, step, used, now=None):
         'model': model,
         'sha': sha,
         'step': step,
+        'status': status,
         'requests': req_count,
         'input': int(used.get('input_tokens') or 0),
         'cached': int(used.get('cache_read_tokens') or 0),
@@ -494,12 +496,19 @@ def review(repo, config, brief, output, ref=None, with_changes=False, now=None, 
             result, answer, used, changed = launch(repo, config, entry, worktree, fill(
                 (TEMPLATES / 'review.md').read_text(), values), log)
             log = Path(result.log or log)
+            section = config[entry]
+            reported = (used or {}).get('model')
+            body = None if result.error else ended(answer)
+            # Every run is recorded before its outcome is handled: a failed one used tokens too.
+            status = ('changed_worktree' if changed else result.error or ('answered' if (body or '').strip() else
+                      'cut_off' if body is None and answer.strip() else 'empty'))
+            record_review_usage(repo, entry, reported or section.get('model') or '?', sha,
+                                config.get('step') or '', used, now=now, status=status)
             if changed:
                 raise RunError(f'{entry}: the worktree changed during its run ({changed_text(changed)}); its answer is '
                                f'not used (log {log})')
             tried += [f"{entry} free model {skip['model']}: {skip['why']}" for skip in result.skipped]
             if not result.error:
-                body = ended(answer)
                 if body is None and answer.strip():
                     tried.append(f'{entry}: an answer without its end line, likely cut off (log {log})')
                     continue
@@ -512,16 +521,12 @@ def review(repo, config, brief, output, ref=None, with_changes=False, now=None, 
                 if TRIGGER_OF.get(result.error) in triggers:
                     continue
                 raise RunError('; '.join(tried))
-            section = config[entry]
-            reported = (used or {}).get('model')
             model = f"{section['model']}, reported {ar.reported_text(used)}"
             atomic_bytes(output, (f"<!-- review by {entry}, model {model}, effort "
                                   f"{section.get('effort') or 'default'}, commit {sha}"
                                   f"{', with uncommitted changes' if with_changes else ''}"
                                   f"{f', not independent: the author is also {entry}' if entry == author else ''} -->\n\n"
                                   + redact(relative_paths(answer.strip(), worktree)) + '\n').encode(), 0o644)
-            record_review_usage(repo, entry, reported or section.get('model') or '?', sha,
-                                config.get('step') or '', used, now=now)
             return {'agent': entry, 'answered': True, 'tried': tried, 'usage': used, 'sha': sha,
                     'counts': findings_counts(answer), 'warning': ar.model_mismatch(section['model'], reported)}
         raise RunError(f"no agent of step {config.get('step')} answered: " + ('; '.join(tried) or 'none is named'))

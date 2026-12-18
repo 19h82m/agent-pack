@@ -301,8 +301,8 @@ def day_of(stamp: object) -> date | None:
 def codex_usage(keep, since: datetime, paths: list[Path]) -> dict[tuple, list[int]]:
     """{(day, model): [requests, input, cached, write, output]} from Codex rollouts. A token_count event carries the
     last request's usage; one whose running total did not change repeats it and is skipped. Codex input includes the
-    cached part, which is moved to cached; output includes reasoning. Counted: threads started in the project and
-    cross-check threads it recorded, with their subagent threads."""
+    cached and cache-write parts, which have their own columns; output includes reasoning. Counted: threads started in
+    the project and cross-check threads it recorded, with their subagent threads."""
     home = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
     out: dict[tuple, list[int]] = defaultdict(lambda: [0] * 5)
     ids = cross_check_sessions(paths, "codex")
@@ -353,7 +353,7 @@ def codex_usage(keep, since: datetime, paths: list[Path]) -> dict[tuple, list[in
                                                        "cache_write_input_tokens", "output_tokens")}
                 row = out[(day, model)]
                 row[0] += 1
-                row[1] += max(n["input_tokens"] - n["cached_input_tokens"], 0)
+                row[1] += max(n["input_tokens"] - n["cached_input_tokens"] - n["cache_write_input_tokens"], 0)
                 row[2] += n["cached_input_tokens"]
                 row[3] += n["cache_write_input_tokens"]
                 row[4] += n["output_tokens"]

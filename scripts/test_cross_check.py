@@ -2100,6 +2100,32 @@ class ReviewTests(CrossCheckTestCase):
         self.assertIn('model gemini-4-neon, reported gemini-other, effort', self.output.read_text().splitlines()[0])
         self.assertIn('warning: antigravity reported model gemini-other, not gemini-4-neon', out)
 
+    def usage_rows(self):
+        return [json.loads(line) for line in cc.review_usage_path(self.repo).read_text().splitlines()]
+
+    def test_a_failed_run_and_its_fallback_both_record_their_usage(self):
+        self.agents()
+        for step, status in (('limit', 'limit'), ('unfinished', 'cut_off')):
+            with self.subTest(step=step):
+                cc.review_usage_path(self.repo).unlink(missing_ok=True)
+                self.behave(codex=[step])
+                code, out = self.main()
+                self.assertEqual(code, 0, out)
+                rows = self.usage_rows()
+                self.assertEqual([(r['client'], r['status']) for r in rows], [('codex', status), ('antigravity', 'answered')])
+                self.assertGreater(rows[1]['output'], 0)
+        # The cut-off answer cost tokens too: they are on its own row.
+        self.assertEqual((rows[0]['input'], rows[0]['cached'], rows[0]['write'], rows[0]['output']), (100, 1000, 100, 34))
+
+    def test_a_run_that_changed_the_worktree_records_its_usage(self):
+        self.agents()
+        self.behave(codex=['limit'], agy=['write'])
+        code, out = self.main()
+        self.assertNotEqual(code, 0, out)
+        rows = self.usage_rows()
+        self.assertEqual([(r['client'], r['status']) for r in rows], [('codex', 'limit'), ('antigravity', 'changed_worktree')])
+        self.assertGreater(rows[1]['output'], 0)
+
     def test_the_answer_masks_credentials_it_quotes(self):
         self.agents()
         self.behave(codex=['secret'])
