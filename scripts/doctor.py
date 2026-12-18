@@ -9,6 +9,7 @@ from pathlib import Path
 
 from bootstrap import LOCK, integration_gaps, load_lock, local_hash, pack_version
 from check_clients import readiness, too_old
+from check_levels import load_levels
 from check_memory import candidates, inspect_memory
 from clients import CLIENT_NAMES as CLIENTS
 from context_watch import window
@@ -114,6 +115,10 @@ def checks(root, timeout=10):
         usage_config(root)
     except ValueError as error:
         results.append(('WARN', 'usage', str(error)))
+    try:
+        load_levels(root)
+    except ValueError as error:
+        results.append(('WARN', 'check levels', str(error)))
     removable = [item['path'] for item in inspect_worktrees(root) if item['removable']]
     if removable:
         results.append(('WARN', 'worktrees', f"{len(removable)} merged clean worktree(s) can be removed "

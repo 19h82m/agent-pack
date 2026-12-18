@@ -2,12 +2,13 @@
 
 Status: approved
 Created: 2026-12-10
-Updated: 2026-12-11
+Updated: 2026-12-18
 Source: User decisions 2026-12-10 (review on commit as variant B; review only the fixup; mixed coverage) and 2026-12-11 (review before the push); #138, #139, #141, #145, #146 (`preflight.py --review-needed`, step 7a of the ap-docs-sync-before-push skill)
 Paths: `scripts/preflight.py`, `.agents/skills/ap-docs-sync-before-push/SKILL.md`, `docs/cross-check.md`
 
 ## Validation
 
+- 2026-12-18: User decisions (check levels 0-5; lighter fixup reviews, on the user's instruction to build them), recorded in the handoffs 2026-12-18-audit-fixes-and-review-cost.md and 2026-12-18-check-levels.md; branch feat/check-levels implements them in `config/check-levels.json`, step 7a and docs/cross-check.md. The decisions below still hold with the two entries added.
 - 2026-12-10: User decisions, recorded in the 2026-12-10 handoff and in the changelog entries of #138 and #141; checked against main @ f98bd02: `preflight.py --review-needed [PR]` and step 7a implement them. The user merged #141 by hand (not an unknown actor).
 - 2026-12-10: User decision on mixed review coverage, recorded in #145 (step 7a and the changelog).
 - 2026-12-10: Checked against #146: step 7a carries a review over only on the reviewed base branch, which the PR comment records; the decisions below still hold (user yes to fixing the retarget gap).
@@ -30,6 +31,8 @@ Paths: `scripts/preflight.py`, `.agents/skills/ap-docs-sync-before-push/SKILL.md
 - After the first review, review only the fixup, and a small one not at all: #138 took three full rounds of about 600k tokens each with shrinking findings. docs/cross-check.md (Review before the push) defines when a fixup counts as small and when an earlier review carries over.
 - In the review of a fixup only a blocking or fix-before-deploy finding in the branch's own changes gets another fixup; low and pre-existing ones are listed for the user to put in an issue (user decision 2026-12-11: rounds that chase pre-existing and low findings).
 - A range with mixed coverage (an `/ap-parallel` run whose low tasks got no review) gets a review of only the unreviewed commits; an earlier review counts when it would count at step 7a, the `ap-reviewer` fallback included (user decision 2026-12-10, #145). A retargeted PR (a changed base branch, even with the same SHAs) or a rewritten branch is still reviewed whole (#146).
+- One check level 0-5 per change, and levels do not add up: the agent picks 0-4, level 4 (light cross-check) with a recorded reason, the user decides level 5 and its merge (user decision 2026-12-18: 85 % of the weekly Codex limit went in two days). The table is `config/check-levels.json`, so a project can change it.
+- A fixup is reviewed on the lighter models and only its own diff, at most twice per change; then the user decides (2026-12-18).
 - A range that changes only documentation, the changelog and the version files (a release) is reviewed on `parallel.review-low`, the cheaper models, and the review prompt asks for about 15 commands and no simulated install or upgrade (user decision 2026-12-11: about 2.7M review tokens in one session, 721k for the 5-file 2.4.0 release). The limit stays soft: a run cut off by a hard one lacks `End of review.` and hands over to the next agent.
 
 ## Working agreement

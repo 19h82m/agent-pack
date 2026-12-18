@@ -615,6 +615,10 @@ day and divides by the calendar days the ledger covers; clients.csv has a `none`
 OpenCode use and starts with the pack's first update, so a ledger begun earlier has no rows for them before that (user
 decision 2026-12-15: no backfill). The first `update` writes reports/usage/README.md with the method; the prices are `prices` of config/usage.json.
 
+config/check-levels.json (project-owned, from templates/check-levels.json) sets the check levels 0-5 of a change, which
+step 7a of ap-docs-sync-before-push and `/ap-cross-check` use; `scripts/check_levels.py` prints them
+([check levels](cross-check.md#check-levels)).
+
 scripts/run_usage.py keeps one record per agent run in `<git-common-dir>/agent-pack-run-usage.jsonl` (private to the
 machine, never committed): role, task, check level and reason (`--task`, `--level`, `--reason` of `cross_check.py
 review` and `start`), model and effort, fresh, cache read, cache write and output tokens, requests, first and largest

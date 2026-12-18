@@ -1401,6 +1401,40 @@ class SecondAgentTests(CrossCheckTestCase):
         self.assertEqual(len(cc.check(self.repo)), 1)
 
 
+class LevelStartTests(CrossCheckTestCase):
+    """start --level: the rounds and the step of a cross-check level."""
+    def setUp(self):
+        super().setUp()
+        (self.repo / 'config').mkdir()
+        (self.repo / cc.CONFIG).write_text(json.dumps(self.config))
+        (self.repo / cc.AGENTS_CONFIG).write_text((cc.ROOT / 'templates/agents.json').read_text())
+
+    def main(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(cc, 'ROOT', self.repo), patch('sys.stdin', io.StringIO('Check the imports')), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cc.main(['start', *args])
+        return code, out.getvalue() + err.getvalue()
+
+    def test_the_level_sets_the_rounds_and_an_option_wins(self):
+        for args, rounds in ((('--level', '4', '--reason', 'a shared contract'), 0), (('--level', '5'), 2),
+                             (('--level', '5', '--rounds', '1'), 1)):
+            with self.subTest(args=args):
+                code, out = self.main('--name', f'r{rounds}', *args)
+                self.assertEqual(code, 0, out)
+                status = next(s for s in map(cc.read_status, cc.reports_dir(self.repo, self.config).glob(f'*-r{rounds}')))
+                self.assertEqual((status['rounds'], status['step'], status['check']['level']),
+                                 (rounds, 'cross-check.second', args[1]))
+
+    def test_a_review_level_and_a_missing_reason_are_refused(self):
+        for args, message in ((('--level', '2'), 'level 2 is a review: use review --level 2'),
+                              (('--level', '4'), 'level 4 needs --reason')):
+            code, out = self.main(*args)
+            self.assertEqual(code, 1)
+            self.assertIn(message, out)
+        self.assertEqual(self.calls(), [])
+
+
 class FallbackTests(CrossCheckTestCase):
     """The fallback second agent: Antigravity takes over at once when Codex hits its usage limit."""
     def setUp(self):
@@ -2162,6 +2196,58 @@ class ReviewTests(CrossCheckTestCase):
             self.assertEqual((row['task'], row['level'], row['reason'], row['sha']),
                              ('T-1', '2', 'ordinary logic', self.sha))
         self.assertIn(f"usage record: {answered['run']}; once its findings", out)
+
+    def refused(self, *args):
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(self.main(*args)[0], 1)
+        return err.getvalue()
+
+    def test_the_level_chooses_the_step(self):
+        self.agents()
+        for args, step in ((('--level', '1'), 'parallel.review-low'), (('--level', '2'), 'queue.task-review'),
+                           (('--level', '1', '--step', 'parallel.review'), 'parallel.review')):
+            with self.subTest(args=args):
+                code, out = self.main(*args)
+                self.assertEqual(code, 0, out)
+                self.assertEqual(self.run_records()[-1]['step'], step)
+                self.assertNotIn('also a review', out)
+        code, out = self.main('--level', '3')
+        self.assertEqual(self.run_records()[-1]['step'], 'queue.task-review')
+        self.assertIn('by another agent: --level 3 --step parallel.review-2', out)
+        code, out = self.main('--level', '3', '--step', 'parallel.review-2')
+        self.assertEqual(self.run_records()[-1]['step'], 'parallel.review-2')
+        self.assertNotIn('also a review', out)
+
+    def test_a_level_that_is_no_review_is_refused(self):
+        self.agents()
+        self.assertIn('level 0 is no check', self.refused('--level', '0'))
+        self.assertIn('level 4 is a cross-check: use start --level 4', self.refused('--level', '4', '--reason', 'x'))
+        self.assertEqual(self.calls(), [])
+        (self.repo / 'config/check-levels.json').write_text('{"levels": {"2": {"needs_reason": true}}}')
+        self.assertIn('level 2 needs --reason', self.refused('--level', '2', '--reason', ' '))
+        (self.repo / 'config/check-levels.json').write_text('{"levels": 1}')
+        self.assertIn('levels must be a JSON object', self.refused('--level', '2'))
+        self.assertEqual(self.main()[0], 0)  # without a level the file is not read
+
+    def test_a_fixup_takes_the_lighter_step(self):
+        self.agents()
+        self.assertIn('name it with --since', self.refused('--fixup'))
+        code, out = self.main('--fixup', '--since', 'HEAD', '--level', '5')
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.run_records()[-1]['step'], self.run_records()[-1]['level']), ('parallel.review-low', '5'))
+        self.assertIn('fixup reviews: at most 2 per change, then the user decides', out)
+
+    def test_a_missing_step_falls_back_and_the_subagent_s_model_is_named(self):
+        # Without config/agents.json there is no parallel.review-low, and the default step is the subagent.
+        code, out = self.main('--level', '1')
+        self.assertEqual(code, cc.USE_SUBAGENT, out)
+        self.assertIn('has no step parallel.review-low; queue.task-review is used', out)
+        self.assertIn('run the subagent ap-reviewer with model sonnet', out)
+        self.assertIn('run the subagent ap-reviewer on its own model', self.main('--level', '2')[1])
+        # The lighter step ends without a subagent: the error names the model too.
+        self.agents()
+        self.behave(codex=['auth'], agy=['auth'], opencode=['auth'])
+        self.assertIn('a subagent that reviews instead runs with model sonnet', self.refused('--level', '1'))
 
     def test_a_failed_run_and_its_fallback_both_record_their_usage(self):
         self.agents()

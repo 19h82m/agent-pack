@@ -52,9 +52,9 @@ class CommandTests(unittest.TestCase):
         step7a = gate.split('\n7a. ', 1)[1].split('\n8. ', 1)[0]
         self.assertLess(len(step7a.split()), 400)
         self.assertIn('docs/cross-check.md#review-before-the-push-step-7a', step7a)
-        for text in ('--review-needed', 'cross_check.py review --step queue.task-review', '--fallback none', '`ap-reviewer`',
+        for text in ('--review-needed', 'cross_check.py review --level N', '--fallback none', '`ap-reviewer`',
                      '`<reviewed head>..<new head>`', '`Review: <agent>, origin/<name> <merge base>..<head>, N blocking',
-                     '`--step parallel.review-low` (cheaper models)'):
+                     'A release range is level 1', '`--fixup --since <reviewed head>`'):
             self.assertIn(text, step7a)
         # Fewer review rounds: after the first fixup only its own blocking or fix-before-deploy findings hold the push.
         self.assertIn("only blocking and fix-before-deploy findings in the branch's own changes get another fixup", step7a)
