@@ -25,6 +25,22 @@ from usage_ledger import (
 )
 
 
+class Prices(unittest.TestCase):
+    def test_the_ledger_counts_with_the_configured_prices_and_refuses_wrong_ones(self):
+        usage_ledger.prices.cache_clear()
+        self.addCleanup(usage_ledger.prices.cache_clear)
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(usage_ledger, "ROOT", Path(folder)):
+            (Path(folder) / "config").mkdir()
+            config = Path(folder) / "config/usage.json"
+            config.write_text(json.dumps({"prices": {"opus": {"input": 9, "output": 8, "cache_read": 7}}}))
+            self.assertEqual(usage_ledger.price("claude-opus-5-5"), (9, 8, 7))
+            self.assertEqual(usage_ledger.price("claude-haiku-5-5"), (1, 5, 0.1))
+            usage_ledger.prices.cache_clear()
+            config.write_text(json.dumps({"prices": {"opus": 9}}))
+            with self.assertRaisesRegex(SystemExit, "prices.opus"):
+                usage_ledger.price("claude-opus-5-5")
+
+
 class BashKind(unittest.TestCase):
     def test_groups_git_and_gh_by_subcommand(self):
         self.assertEqual(bash_kind("git status --short"), "git status")

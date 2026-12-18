@@ -4,7 +4,7 @@
 The pack's .claude/settings.json calls it on PostToolUse (every tool) and UserPromptSubmit. It reads
 the usage of the last main-conversation reply in the session's transcript (input, cache read, cache
 creation and output tokens: what the context holds now; synthetic replies with no usage are skipped) and compares it with the context window. When
-the context first reaches a level of AGENT_PACK_HANDOFF_AT (percent, default "40,50"), the agent
+the context first reaches a level of context.handoff_at_percent (default 40 and 50), the agent
 gets added context. At the lowest level: if the task is finished, update the handoff and suggest /clear or a
 new session from its Resume text; mid-task, go on. At a higher level: run /ap-handoff now, updating the
 handoff this session already wrote today, and start no new work: finish only the step in progress, wait for
@@ -17,13 +17,14 @@ ask the person first and run it with --confirmed after their yes; at manual (the
 Each level is named once per session; when the context drops below the lowest level again (after
 a compaction), the levels start over. State: a 0600 file in the temp directory.
 
-The window is AGENT_PACK_CONTEXT_WINDOW tokens (default 200000), for example 400000 in the env of
-~/.claude/settings.json; the transcript does not record it. AGENT_PACK_CONTEXT_WATCH=0 turns the
-hook off, subagents included. The main-session levels are Claude Code only; for Codex, OpenCode and
+The window is context.window_tokens (default 200000); the transcript does not record it. The settings are in the context
+object of config/agent-pack.json; AGENT_PACK_CONTEXT_WINDOW, AGENT_PACK_HANDOFF_AT (such as "40,50") and
+AGENT_PACK_SUBAGENT_HANDOFF_AT in the environment, such as the env of ~/.claude/settings.json, override them.
+AGENT_PACK_CONTEXT_WATCH=0 turns the hook off, subagents included. The main-session levels are Claude Code only; for Codex, OpenCode and
 Antigravity /ap-handoff tells the agent to write a handoff at about 40 %.
 A hook event inside a Claude Code subagent (agent_id in the input) is checked on its own: its tokens come from
 <transcript_path without .jsonl>/subagents/agent-<agent_id>.jsonl, and once the count reaches
-AGENT_PACK_SUBAGENT_HANDOFF_AT tokens (default 200000; invalid or <= 0 gives the default) the subagent is told to
+context.subagent_handoff_at_tokens (default 200000) the subagent is told to
 finish the step in progress without committing, and end with STATUS: PARTIAL and a handoff so the parent can
 start a fresh subagent on the uncommitted edits. Named once per subagent (a marker keyed by session and agent,
 created with O_EXCL so overlapping hooks warn once), apart from the main session's levels.
@@ -55,37 +56,59 @@ import sys
 import tempfile
 from pathlib import Path
 
+ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_WINDOW = 200_000
 DEFAULT_LEVELS = (40, 50)
 DEFAULT_SUBAGENT_AT = 200_000
 TAIL_BYTES = 4 * 1024 * 1024
 
 
-def window():
+def context_settings(config):
+    """(window, levels, subagent threshold) of the context object of config/agent-pack.json; raises ValueError."""
+    context = config.get("context", {})
+    size = context.get("window_tokens", DEFAULT_WINDOW)
+    marks = context.get("handoff_at_percent", list(DEFAULT_LEVELS))
+    subagent = context.get("subagent_handoff_at_tokens", DEFAULT_SUBAGENT_AT)
+    for key, value in (("window_tokens", size), ("subagent_handoff_at_tokens", subagent)):
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise ValueError(f"context.{key} is a whole number above 0")
+    if not isinstance(marks, list) or not marks or not all(
+            isinstance(mark, int) and not isinstance(mark, bool) and 0 < mark < 100 for mark in marks):
+        raise ValueError("context.handoff_at_percent is a list of whole numbers above 0 and below 100")
+    return size, tuple(sorted(set(marks))), subagent
+
+
+def settings(root=None):
+    """context_settings of root's config; the defaults when it is missing or invalid (the sync names the error)."""
     try:
-        value = int(os.environ.get("AGENT_PACK_CONTEXT_WINDOW", DEFAULT_WINDOW))
+        return context_settings(json.loads(((root or ROOT) / "config/agent-pack.json").read_text(encoding="utf-8")))
+    except (OSError, ValueError, AttributeError):
+        return DEFAULT_WINDOW, DEFAULT_LEVELS, DEFAULT_SUBAGENT_AT
+
+
+def from_env(name):
+    """A whole number above 0 from the environment, or None when it is unset or invalid."""
+    try:
+        value = int(os.environ.get(name, ""))
     except ValueError:
-        return DEFAULT_WINDOW
-    return value if value > 0 else DEFAULT_WINDOW
+        return None
+    return value if value > 0 else None
+
+
+def window(root=None):
+    return from_env("AGENT_PACK_CONTEXT_WINDOW") or settings(root)[0]
 
 
 def subagent_threshold():
-    try:
-        value = int(os.environ.get("AGENT_PACK_SUBAGENT_HANDOFF_AT", DEFAULT_SUBAGENT_AT))
-    except ValueError:
-        return DEFAULT_SUBAGENT_AT
-    return value if value > 0 else DEFAULT_SUBAGENT_AT
+    return from_env("AGENT_PACK_SUBAGENT_HANDOFF_AT") or settings()[2]
 
 
 def levels():
-    raw = os.environ.get("AGENT_PACK_HANDOFF_AT")
-    if raw is None:
-        return DEFAULT_LEVELS
     try:
-        found = sorted({int(part) for part in raw.split(",") if part.strip()})
+        found = sorted({int(part) for part in os.environ.get("AGENT_PACK_HANDOFF_AT", "").split(",") if part.strip()})
     except ValueError:
-        return DEFAULT_LEVELS
-    return tuple(level for level in found if 0 < level < 100) or DEFAULT_LEVELS
+        found = []
+    return tuple(level for level in found if 0 < level < 100) or settings()[1]
 
 
 def used_tokens(transcript, sidechain=False):

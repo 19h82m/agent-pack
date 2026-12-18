@@ -90,6 +90,11 @@
       }
     }
   },
+  "context": {
+    "window_tokens": 200000,
+    "handoff_at_percent": [40, 50],
+    "subagent_handoff_at_tokens": 200000
+  },
   "invocation": {
     "new_session": "auto"
   }

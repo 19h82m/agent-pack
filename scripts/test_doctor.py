@@ -181,7 +181,7 @@ class DoctorTests(DoctorTestCase):
                 with self.assertRaisesRegex(ValueError, 'always_on_warn_percent'):
                     sa.sync_pack(self.root, check=True)
         (self.root / 'config/agent-pack.json').write_text('{"context": {"other": 1}}')
-        with self.assertRaisesRegex(ValueError, 'context supports always_on_warn_percent only'):
+        with self.assertRaisesRegex(ValueError, 'unknown context key other'):
             sa.sync_pack(self.root, check=True)
 
     def test_lock_version_mismatch_warns_and_bad_lock_fails(self):
@@ -250,6 +250,12 @@ class DoctorTests(DoctorTestCase):
         (self.root / 'config/tracker.json').write_text('{"kind": "github", "create": "always"}')
         self.assertEqual(self.levels('tracker'),
                          [('WARN', "config/tracker.json: create must be one of ask, never, not 'always'")])
+
+    def test_an_invalid_ci_checks_config_warns(self):
+        (self.root / 'config').mkdir(exist_ok=True)
+        (self.root / 'config/ci-checks.json').write_text('{"timeout_seconds": "900"}')
+        self.assertEqual(self.levels('ci-checks'),
+                         [('WARN', 'config/ci-checks.json: timeout_seconds must be a positive number')])
 
     def test_an_invalid_usage_config_warns(self):
         self.assertEqual(self.levels('usage'), [])  # neither the file nor its template: the defaults

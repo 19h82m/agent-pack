@@ -23,7 +23,7 @@ CONFIG_REL = 'config/ci-checks.json'
 TEMPLATE_REL = 'templates/ci-checks.json'
 # After a timeout's kill, how long to wait for the rest of the output.
 KILL_GRACE = 5
-# Each install step and each check command gets this long unless the check sets timeout_seconds.
+# Each install step and each check command gets this long unless the check or the file's top level sets timeout_seconds.
 DEFAULT_TIMEOUT = 900
 GH_TIMEOUT = 'pr-guard: gh pr view did not answer within'
 STAMP_NAME = 'agent-pack-preflight.json'
@@ -176,6 +176,10 @@ def preflight_status(root: Path = ROOT, require_full: bool = False) -> tuple[int
     return 2, f'preflight: stale (last {verdict} at {at} on tree {recorded[:12]}, current tree {cur}{scope})'
 
 
+def positive(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
+
+
 def load_config(root: Path = ROOT) -> dict:
     """Load config/ci-checks.json with defaults from templates/ci-checks.json."""
     defaults: dict = {'pr_base': None, 'workflow': None, 'checks': []}
@@ -188,6 +192,12 @@ def load_config(root: Path = ROOT) -> dict:
             defaults.update(data)
     if not isinstance(defaults.get('checks'), list):
         raise ValueError(f'{CONFIG_REL}: checks must be a list')
+    timeout = defaults.setdefault('timeout_seconds', DEFAULT_TIMEOUT)
+    if not positive(timeout):
+        raise ValueError(f'{CONFIG_REL}: timeout_seconds must be a positive number')
+    for check in defaults['checks']:
+        if isinstance(check, dict):
+            check.setdefault('timeout_seconds', timeout)
     return defaults
 
 
@@ -257,7 +267,7 @@ def run_shell(cmd: str, root: Path, timeout: float) -> tuple[int | None, str]:
 
 def check_timeout(check: dict) -> float:
     value = check.get('timeout_seconds', DEFAULT_TIMEOUT)
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+    if not positive(value):
         raise ValueError(f'{CONFIG_REL}: timeout_seconds of "{check.get("name", "<unnamed>")}" must be a positive number')
     return value
 

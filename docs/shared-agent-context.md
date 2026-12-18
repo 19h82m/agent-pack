@@ -192,9 +192,8 @@ nothing happens. It does nothing outside Linux or with AGENT_PACK_NOTIFY=0 (for 
 .claude/settings.local.json); AGENT_PACK_NOTIFY_SOUND=0 there rings the bell without the sound. It never blocks and
 prints nothing. Claude PostToolUse (every tool) and UserPromptSubmit run scripts/context_watch.py: it reads the usage of
 the last main-conversation reply in the session's transcript (input, cache read, cache creation and output tokens) and,
-the first time the context reaches a level of AGENT_PACK_HANDOFF_AT (percent, default 40,50) of
-AGENT_PACK_CONTEXT_WINDOW tokens (default 200000; the transcript does not record the window, so set it in the env of
-~/.claude/settings.json when the account has another), gives the agent added context. At the lowest level: if the task is
+the first time the context reaches a level of `context.handoff_at_percent` (default 40 and 50) of
+`context.window_tokens` (default 200000; the transcript does not record the window) in config/agent-pack.json, gives the agent added context. At the lowest level: if the task is
 finished, update the handoff and suggest /clear or a new session from its Resume text, else go on; at a higher level
 (or a jump past both): write or update the session's handoff with /ap-handoff now, updating the file this session
 already wrote today (never another session's), then start no new work (no new task, subagent, background run, review,
@@ -204,9 +203,9 @@ counts input, cache read, cache creation and output tokens; Claude Code's synthe
 none and are skipped. Each level is named once per session (a 0600 file in the temp directory); when the context falls
 below the lowest level again, after a compaction, the levels start over. A hook event inside a Claude Code subagent (agent_id in the input) is
 checked on its own, from the subagent's transcript (<transcript_path without .jsonl>/subagents/agent-<agent_id>.jsonl): at
-AGENT_PACK_SUBAGENT_HANDOFF_AT tokens (default 200000; invalid or <= 0 gives the default) the subagent is told once to finish the
+`context.subagent_handoff_at_tokens` (default 200000) the subagent is told once to finish the
 step in progress without committing, unless its final commit is already made (the edits stay uncommitted or go into the patch its brief names) and end with STATUS: PARTIAL and a handoff for a fresh subagent; overlapping hooks of one subagent warn once (an O_EXCL marker); the
-main session's levels are unaffected. AGENT_PACK_CONTEXT_WATCH=0 turns it all off, and it never blocks (prints {} on any error; a failed invocation.new_session lookup gives the manual text). Codex
+main session's levels are unaffected. AGENT_PACK_CONTEXT_WINDOW, AGENT_PACK_HANDOFF_AT and AGENT_PACK_SUBAGENT_HANDOFF_AT in the environment (such as the env of ~/.claude/settings.json) override these three settings on one machine; an invalid value is ignored. AGENT_PACK_CONTEXT_WATCH=0 turns it all off, and it never blocks (prints {} on any error; a failed invocation.new_session lookup gives the manual text). Codex
 subagents get the same warning from the generated .codex/hooks.json (PostToolUse, `context_watch.py --hook --client
 codex`): a Codex subagent's hook input carries agent_id and its own rollout as transcript_path, whose last usage
 record gives the context (token_usage_record usage.total_tokens, written before the tool output, or token_count
@@ -362,7 +361,7 @@ outside its sandbox in your sessions (each "always allow" adds one; /ap-cross-ch
 below 1.5.17 or an OpenCode below 2.3.2, for a .agents/hooks.json that differs from the generated one (agy runs its commands, also in a project that is
 not trusted) and for a left config/task-workflow.json. It also estimates the always-on context every session loads before
 the first message (about four characters per token): for Claude Code CLAUDE.md plus the always-on rules, or AGENTS.md
-when CLAUDE.md imports it; for Codex, OpenCode and Antigravity AGENTS.md; plus the count and estimated tokens of skill frontmatter metadata under `.agents/skills/*/SKILL.md` when present (not the user's own files). It is OK up to `context.always_on_warn_percent` of config/agent-pack.json (default 5) of the window of AGENT_PACK_CONTEXT_WINDOW (default 200000, as for the handoff hook) and WARN above, naming the fix (scoped or on-demand rules, shorter CLAUDE.md and AGENTS.md); sync refuses a value that is not a number above 0 and below 100. When `mcpServers` in `config/agent-pack.json` is non-empty, doctor also lists the configured servers and warns on unpinned or floating `npx` (`@X.Y.Z`) and `uvx` (`==X.Y.Z` or `@X.Y.Z`) packages.
+when CLAUDE.md imports it; for Codex, OpenCode and Antigravity AGENTS.md; plus the count and estimated tokens of skill frontmatter metadata under `.agents/skills/*/SKILL.md` when present (not the user's own files). It is OK up to `context.always_on_warn_percent` of config/agent-pack.json (default 5) of the context window (`context.window_tokens` or AGENT_PACK_CONTEXT_WINDOW, as for the handoff hook) and WARN above, naming the fix (scoped or on-demand rules, shorter CLAUDE.md and AGENTS.md); sync refuses a value that is not a number above 0 and below 100. When `mcpServers` in `config/agent-pack.json` is non-empty, doctor also lists the configured servers and warns on unpinned or floating `npx` (`@X.Y.Z`) and `uvx` (`==X.Y.Z` or `@X.Y.Z`) packages.
 Errors are FAIL and exit 1; gaps, warnings and missing clients are
 WARN. scripts/projects.py (`agent-pack projects`) gives the same view across projects, one line each: every subfolder of `--dir` (repeatable; default the current folder,
 or its parent inside a project) that has config/agent-pack.version and scripts/sync_agents.py, with the lock's pack
@@ -614,7 +613,7 @@ window (zero on a day without use); rows of the other files after the marked day
 dropped and written again, and a lock on reports/usage/ keeps two updates apart. report reads rows up to the marked
 day and divides by the calendar days the ledger covers; clients.csv has a `none` row on a day without Codex or
 OpenCode use and starts with the pack's first update, so a ledger begun earlier has no rows for them before that (user
-decision 2026-12-15: no backfill). The first `update` writes reports/usage/README.md with the method and prices.
+decision 2026-12-15: no backfill). The first `update` writes reports/usage/README.md with the method; the prices are `prices` of config/usage.json.
 
 scripts/run_usage.py keeps one record per agent run in `<git-common-dir>/agent-pack-run-usage.jsonl` (private to the
 machine, never committed): role, task, check level and reason (`--task`, `--level`, `--reason` of `cross_check.py
@@ -713,8 +712,8 @@ shared database, port or service, never for tests on a line's own, a disposable 
 acquire timeout on a path every worktree shares, such as `flock -w 600 -E 75 "$(git rev-parse
 --git-common-dir)/<project>-tests.lock"`, so an agent whose lock stays busy for 10 minutes reports BLOCKED, "lock busy
 for 10 min", instead of waiting forever), `line_setup`, `line_teardown`, `line_env`, `checks`, `prechecks`,
-`constraints` (free-text rules every brief carries), `cross_check_command`, `wait_poll_minutes`, `keep_days_done` and
-`keep_days_stale`, and `max_groups_per_wave` for the default mode; the command documents each key.
+`constraints` (free-text rules every brief carries), `cross_check_command`, `wait_poll_minutes`, `stale_hours`, `keep_days_done` and
+`keep_days_stale`, `tier_models` for both modes and `max_groups_per_wave` for the default mode; the command documents each key.
 
 A PostgreSQL project gives each line its own test database like this (the commands are the project's, run by the session
 in the line's worktree): `"line_setup": "createdb -T app_test_template app_test_{line_id}"`, `"line_teardown": "dropdb

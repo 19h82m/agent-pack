@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 import queue_state
 
@@ -480,6 +481,26 @@ class StaleTests(unittest.TestCase):
         data = {'updated': '2026-01-01T00:00:00+00:00',
                 'tasks': [{'id': 'T-1', 'status': 'running', 'title': 'old', 'needs': []}]}
         self.assertIn('T-1 [stale] running', queue_state.format_summary(data))
+
+    def test_summary_takes_stale_hours_from_the_settings(self):
+        with tempfile.TemporaryDirectory() as folder, patch('run_progress.ROOT', Path(folder)):
+            root = Path(folder)
+            (root / 'config').mkdir()
+            q = root / 'queue.json'
+            changed = (datetime.now(UTC) - timedelta(hours=3)).isoformat()
+            q.write_text(json.dumps({'tasks': [{'id': 'T-1', 'status': 'running', 'changed_at': changed, 'needs': []}]}))
+            for value, stale in ((2, True), (5, False), (0, False), ('x', True)):  # invalid: the default, 2
+                (root / 'config/parallel.json').write_text(json.dumps({'stale_hours': value}))
+                with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+                    self.assertEqual(queue_state.main(['summary', '--file', str(q)]), 0)
+                self.assertEqual('[stale]' in out.getvalue(), stale, value)
+                self.assertEqual('stale_hours' in err.getvalue(), value == 'x')
+
+    def test_tier_models_are_checked(self):
+        self.assertEqual(queue_state.parallel_errors({'tier_models': {'high': 'sonnet'}}), [])
+        self.assertEqual(queue_state.parallel_errors({'tier_models': {'huge': 'opus', 'low': 1}}),
+                         ["unknown key 'tier_models.huge' in config/parallel.json",
+                          "'tier_models.low' must be a model name"])
 
     def test_an_age_under_an_hour_shows_in_minutes(self):
         changed = (datetime.now(UTC) - timedelta(minutes=25)).isoformat()

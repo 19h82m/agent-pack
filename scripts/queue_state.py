@@ -16,6 +16,7 @@ from typing import Any
 
 import preflight
 from check_memory import glob_regex
+from run_progress import parallel_setting
 
 ROOT = Path(__file__).resolve().parents[1]
 # A dependency is met only when its change is on the integration line: a held task waits for the user's
@@ -50,7 +51,8 @@ TRANSITIONS = {
 # made before the limits gets these defaults. Leaving needs_decision for queued or running gives a new budget.
 MAX_TASK_STARTS = 3
 # A running or reviewing task without a status change for this long probably lost its session (a crash, a reboot):
-# summary lists it as stale. Nothing releases it by itself, since a live session may just be slow.
+# summary lists it as stale (stale_hours of config/parallel.json; this when it does not say). Nothing releases it by
+# itself, since a live session may just be slow.
 STALE_HOURS = 2
 STALE_STATES = ('running', REVIEWING)
 MAX_FIXUP_ROUNDS = 2
@@ -103,6 +105,12 @@ def parallel_errors(config: dict, template: dict | None = None) -> list[str]:
                 for subkey in value:
                     if subkey not in expected:
                         errors.append(f"unknown key 'risky.{subkey}' in config/parallel.json")
+            elif key == 'tier_models':
+                for tier, model in value.items():
+                    if tier not in expected:
+                        errors.append(f"unknown key 'tier_models.{tier}' in config/parallel.json")
+                    elif not isinstance(model, str) or not model:
+                        errors.append(f"'tier_models.{tier}' must be a model name")
     if 'autostart' in config and config['autostart'] not in VALID_AUTOSTART:
         errors.append(f"'autostart' must be one of {', '.join(VALID_AUTOSTART)}")
     if 'push' in config and config['push'] not in VALID_PUSH:
@@ -610,8 +618,8 @@ def main(argv: list[str] | None = None) -> int:
 
     p_sum = sub.add_parser('summary', help='print queue status summary')
     p_sum.add_argument('--file', type=Path, required=True)
-    p_sum.add_argument('--stale-hours', type=float, default=STALE_HOURS,
-                       help=f'list running or reviewing tasks unchanged this long (default {STALE_HOURS}; 0: off)')
+    p_sum.add_argument('--stale-hours', type=float,
+                       help='list running or reviewing tasks unchanged this long (default: stale_hours; 0: off)')
 
     p_ver = sub.add_parser('verify', help="check a worker's branch: base, commits, write set, clean worktree")
     p_ver.add_argument('--repo', type=Path, default=Path('.'), help='the repository (default: the current folder)')
@@ -665,7 +673,8 @@ def main(argv: list[str] | None = None) -> int:
             task = release_task(args.file, args.task, args.status, args.note)
             print(f"released {task['id']} -> {task['status']}")
         elif args.command == 'summary':
-            print(format_summary(read_queue(args.file), args.stale_hours))
+            hours = parallel_setting('stale_hours', STALE_HOURS) if args.stale_hours is None else args.stale_hours
+            print(format_summary(read_queue(args.file), hours))
         elif args.command == 'verify':
             writes = list(args.writes or [])
             if args.task:

@@ -94,8 +94,11 @@ def checks(root, timeout=10):
     if (root / 'config/task-workflow.json').is_file():
         results.append(('WARN', 'task workflow', 'config/task-workflow.json is unused, the pack no longer has the task '
                                                  'workflow; delete it'))
-    for warning in workflow_drift(root):
-        results.append(('WARN', 'ci-checks', warning))
+    try:
+        for warning in workflow_drift(root):
+            results.append(('WARN', 'ci-checks', warning))
+    except (ValueError, OSError) as error:
+        results.append(('WARN', 'ci-checks', f'config/ci-checks.json: {str(error).removeprefix("config/ci-checks.json: ")}'))
     parallel_cfg = root / 'config/parallel.json'
     if parallel_cfg.is_file():
         try:
@@ -133,7 +136,7 @@ def context_tokens(root):
     agents = len(text('AGENTS.md')) // 4
     claude = (len(text('CLAUDE.md')) + (len(text('AGENTS.md')) if claude_imports_agents(root)
                                         else sum(len(text(rel)) for rel in always))) // 4
-    return claude, agents, window(), limit
+    return claude, agents, window(root), limit
 
 
 def skill_description_tokens(root):
@@ -252,7 +255,7 @@ def context_size(root):
     if max(claude, agents) * 100 / size <= limit:
         return 'OK', 'context', detail
     return 'WARN', 'context', (f'{detail}; above {limit:g} % of the window (context.always_on_warn_percent in '
-                               'config/agent-pack.json, window from AGENT_PACK_CONTEXT_WINDOW): make rules that not every '
+                               'config/agent-pack.json, window: window_tokens there or AGENT_PACK_CONTEXT_WINDOW): make rules that not every '
                                'session needs scoped or on-demand, and shorten CLAUDE.md and AGENTS.md')
 
 

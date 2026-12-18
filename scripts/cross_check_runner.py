@@ -247,9 +247,10 @@ class Runner:
                               resumed=bool(session))
                 waits = retried = limit_waited = restarts = 0
                 continue
-            if result.error == 'limit' and waits < LIMIT_WAITS and not self.stopping:
+            if result.error == 'limit' and waits < self.config.get('limit_waits', LIMIT_WAITS) and not self.stopping:
                 waits += 1
-                seconds = (result.reset if result.reset is not None else ar.LIMIT_WAIT) + 60
+                seconds = (result.reset if result.reset is not None
+                           else self.config.get('limit_wait_seconds', ar.LIMIT_WAIT)) + 60
                 until = (self.now() + timedelta(seconds=seconds)).isoformat(timespec='seconds')
                 cap = self.config.get('max_limit_wait_seconds', MAX_LIMIT_WAIT)
                 if limit_waited + seconds > cap:

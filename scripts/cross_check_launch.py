@@ -123,7 +123,8 @@ def launch(repo, config, agent, worktree, text, log, on_start=None, session=None
         else:
             if limited:
                 # Every free model failed: the run waits for the earliest reset of a limited one and starts there.
-                result = min(limited, key=lambda found: ar.LIMIT_WAIT if found.reset is None else found.reset)
+                unknown = config.get('limit_wait_seconds', ar.LIMIT_WAIT)
+                result = min(limited, key=lambda found: unknown if found.reset is None else found.reset)
                 if free_state is not None:
                     free_state['next'] = result.model
         # The folder the run began in: a session it started continues only from there (OpenCode 2.5.1).

@@ -2,6 +2,11 @@
   "records": true,
   "subagents": true,
   "large_output_chars": 20000,
+  "prices": {
+    "opus": {"input": 4, "output": 20, "cache_read": 0.2},
+    "sonnet": {"input": 2, "output": 10, "cache_read": 0.1},
+    "haiku": {"input": 1, "output": 5, "cache_read": 0.1}
+  },
   "input_sources": {
     "diff": ["\\bgit\\b[^|;&]*\\b(diff|show|log|blame)\\b", "\\.patch\\b"],
     "rules": ["SKILL\\.md", "\\.agents/(rules|skills)/", "\\.claude/(?!worktrees/)", "\\b(AGENTS|CLAUDE|DECISIONS)\\.md\\b", "\\bdocs/"],

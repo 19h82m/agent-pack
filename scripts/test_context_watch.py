@@ -373,6 +373,28 @@ class ContextWatchTests(unittest.TestCase):
             self.session += "-c"
             self.assertIsNone(context_watch.context(self.event()))
 
+    def test_the_config_sets_the_limits_and_the_environment_overrides_it(self):
+        names = ("AGENT_PACK_CONTEXT_WINDOW", "AGENT_PACK_HANDOFF_AT", "AGENT_PACK_SUBAGENT_HANDOFF_AT")
+        clean = {key: value for key, value in os.environ.items() if key not in names}
+        with tempfile.TemporaryDirectory() as folder, patch.object(context_watch, "ROOT", Path(folder)), \
+                patch.dict(os.environ, clean, clear=True):
+            read = lambda: (context_watch.window(), context_watch.levels(), context_watch.subagent_threshold())
+            self.assertEqual(read(), (200_000, (40, 50), 200_000))  # no file
+            (Path(folder) / "config").mkdir()
+            config = Path(folder) / "config/agent-pack.json"
+            config.write_text(json.dumps({"context": {"window_tokens": 300_000, "handoff_at_percent": [60, 30],
+                                                      "subagent_handoff_at_tokens": 90_000}}))
+            self.assertEqual(read(), (300_000, (30, 60), 90_000))
+            with patch.dict(os.environ, dict(zip(names, ("400000", "25", "70000"), strict=True))):
+                self.assertEqual(read(), (400_000, (25,), 70_000))
+            with patch.dict(os.environ, dict(zip(names, ("x", "x", "0"), strict=True))):
+                self.assertEqual(read(), (300_000, (30, 60), 90_000))
+            for bad in ({"window_tokens": 0}, {"handoff_at_percent": "40"}, {"subagent_handoff_at_tokens": True}):
+                config.write_text(json.dumps({"context": bad}))
+                self.assertEqual(read(), (200_000, (40, 50), 200_000), bad)  # a hook never fails
+                with self.assertRaises(ValueError):  # the sync does
+                    context_watch.context_settings({"context": bad})
+
     def test_missing_or_broken_transcript_never_blocks(self):
         for stdin in ('{"session_id": "x", "transcript_path": "/nonexistent.jsonl"}', "not json", ""):
             with patch("sys.stdin", io.StringIO(stdin)), patch("sys.stdout", new_callable=io.StringIO) as out, \

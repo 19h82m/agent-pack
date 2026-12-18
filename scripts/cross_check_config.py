@@ -17,6 +17,7 @@ from cross_check_common import (
     CONFIG,
     DEFAULT_STEP,
     LEGACY_TRIGGERS,
+    LIMIT_WAITS,
     MAX_LIMIT_WAIT,
     REVIEW_STEP,
     REVIEW_STEPS,
@@ -387,6 +388,10 @@ def config_errors(config: dict[str, Any], review: bool = False, agents: bool = T
     cap = config.get('max_limit_wait_seconds', MAX_LIMIT_WAIT)
     if not isinstance(cap, int) or isinstance(cap, bool) or cap < 0:
         errors.append('max_limit_wait_seconds is a whole number of seconds from 0')
+    for key, default in (('limit_waits', LIMIT_WAITS), ('limit_wait_seconds', ar.LIMIT_WAIT)):
+        value = config.get(key, default)
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            errors.append(f'{key} is a whole number from 0')
     budget = config.get('max_budget_usd')
     if budget is not None and (isinstance(budget, bool) or not isinstance(budget, (int, float)) or budget <= 0):
         errors.append('max_budget_usd is a dollar amount above 0, or null')
