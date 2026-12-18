@@ -83,6 +83,8 @@ the order or drop an agent in `steps`.
 | `sessions` → `idle_minutes` | 30 | minutes without a change after which a live session loses a folder that has no uncommitted changes |
 | `sessions` → `recent_days` | 3 | a file changed in another worktree longer ago is not named; the file's modification time on disk decides, so a deleted file is always named |
 | `sessions` → `ignore_paths` | `[]` | globs of files never named, such as a changelog that every branch adds a line to |
+| `sessions` → `claim_from_branch` | `true` | an edit on a branch whose name starts with an issue number (`fix/123-title`) claims that issue |
+| `sessions` → `claim_hours` | 24 | hours without an edit or a commit on its branch after which the claim of an issue ends |
 
 ## config/agents.json
 

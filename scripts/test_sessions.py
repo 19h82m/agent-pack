@@ -643,6 +643,18 @@ class IssuesTests(unittest.TestCase):
         self.assertIn("gh issue list", self.called())
         self.assertIn("--state open", self.called())
 
+    def test_an_open_issue_names_the_branch_that_claimed_it(self):
+        self.remote("git@github.com:me/repo.git")
+        git = ["git", "-C", str(self.project), "-c", "user.name=T", "-c", "user.email=t@example.com"]
+        subprocess.run([*git, "checkout", "-q", "-b", "fix/one"], check=True)
+        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+        subprocess.run([sys.executable, "-B", str(SCRIPT.with_name("session_guard.py")), "claim", "19"], cwd=self.project,
+                       check=True, capture_output=True)
+        rows = [{"number": number, "title": "T", "labels": [], "updatedAt": "2026-12-06T01:27:43Z", "url": f"u{number}"}
+                for number in (19, 20)]
+        self.assertEqual(results(self.run_issues(rows=rows)), ["#19 T · updated 2026-12-06 · u19 · claimed by fix/one",
+                                                               "#20 T · updated 2026-12-06 · u20"])
+
     def test_github_closed_since_searches_by_close_date(self):
         self.remote("https://github.com/me/repo")
         out = self.run_issues("--closed-since", "2026-12-06", rows=[

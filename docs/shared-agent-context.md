@@ -764,8 +764,18 @@ The hook also names, once per session, a file that another worktree changed sinc
 count too, but those clients run no such hook yet: they are neither refused nor warned. At SessionStart the session learns
 which folders the others hold. An edit through the shell (sed, a script) is seen only at the next git command.
 `python3 -B scripts/session_guard.py status` lists the holders, and `release [FOLDER]` frees one when the person decides so.
-The state is `<git-common-dir>/agent-pack-sessions.json`, on this machine only. The settings are `sessions` of
-config/agent-pack.json ([configuration](configuration.md#configagent-packjson)).
+The state is `<git-common-dir>/agent-pack-sessions.json`, on this machine only.
+
+An issue goes to one branch (user decision 2026-12-18). `python3 -B scripts/session_guard.py claim N` takes it for the branch
+of the current folder, or exits 1 and names the branch that has it; several numbers are taken all or none. It is a command,
+so every client can use it; `unclaim N` gives an issue free. The claim belongs to the branch, so it outlives /clear and a
+handoff. It ends when the branch was merged with a merge commit or deleted, or after `sessions.claim_hours` without an edit
+or a commit (a squash merge is seen only then). On the integration branch the claim belongs to the Claude Code session until
+it is claimed again in the folder of its branch; another client makes the branch first. In Claude Code an edit on a branch
+whose name starts with a number (`fix/123-title`, `chore/12-13-tidy`; not a date) claims it by itself; a taken issue is then
+only named, since the number is a guess. SessionStart, `status` and `sessions.py issues` name the claims.
+
+The settings are `sessions` of config/agent-pack.json ([configuration](configuration.md#configagent-packjson)).
 
 Claude Code's built-in `/batch` fits one uniform mechanical change across many places: it splits the change into 5 to 30
 units, and each unit's worker opens a pull request. ap-parallel only points to it. Agent teams are not used: they are

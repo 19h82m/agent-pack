@@ -280,6 +280,97 @@ class GuardTests(unittest.TestCase):
             (at / 'one.py').write_text('1\n')
         self.assertIn('- one.py: side', self.bash('a', 'git commit -m x')[1])
 
+    def worktree(self, branch):
+        path = self.repo.with_name(branch.replace('/', '-'))
+        self.git('worktree', 'add', '-q', '-b', branch, str(path), 'main')
+        return path
+
+    # The command line in a client that is not Claude Code: the tests themselves may run under one.
+    CLAIM = ('import sys; sys.path.insert(0, sys.argv.pop(1)); import session_guard as s; s.claude_above = lambda: None; '
+             'sys.exit(s.main(sys.argv[1:]))')
+
+    def command(self, *args):
+        return [sys.executable, '-B', '-c', self.CLAIM, str(Path(sg.__file__).parent), *args]
+
+    def claim(self, folder, *args):
+        done = subprocess.run(self.command(*args), cwd=folder, capture_output=True, text=True)
+        return done.returncode, done.stdout + done.stderr
+
+    def test_issue_numbers_of_a_branch_name(self):
+        for branch, numbers in (('fix/123-title', ['123']), ('chore/1065-1085-tidy', ['1065', '1085']), ('issue-7', ['7']),
+                                ('feat/gh-12-x', ['12']), ('0042-x', ['42']), ('batch/20261217-2', []), ('release/2.9.0', []),
+                                ('docs/2026-12-18-notes', []), ('docs/2026-12-plan', []), ('feat/top-10', []),
+                                ('feat/2fa', []), ('main', []), ('', [])):
+            with self.subTest(branch=branch):
+                self.assertEqual(sg.branch_issues(branch), numbers)
+
+    def test_one_branch_gets_an_issue_and_a_call_takes_all_or_none(self):
+        one, two = self.worktree('feat/one'), self.worktree('feat/two')
+        self.assertEqual(self.claim(one, 'claim', '12', '#13')[0], 0)
+        self.assertEqual(self.claim(one, 'claim', '12')[0], 0)   # again, after a handoff
+        code, text = self.claim(two, 'claim', '14', '13')
+        self.assertEqual(code, 1)
+        self.assertIn(f'#13: branch feat/one ({one})', text)
+        self.assertNotIn('#14', self.claim(two, 'status')[1])
+        self.claim(two, 'unclaim', '13')
+        self.assertEqual(self.claim(two, 'claim', '14', '13')[0], 0)
+        for wrong in (('claim',), ('claim', 'x'), ('claim', '0')):
+            self.assertEqual(self.claim(one, *wrong)[0], 2)
+
+    def test_claims_at_the_same_moment_give_one_winner(self):
+        folders = [self.worktree(f'feat/w{number}') for number in range(6)]
+        procs = [subprocess.Popen(self.command('claim', '5'), cwd=folder, stdout=subprocess.DEVNULL)
+                 for folder in folders]
+        self.assertEqual(sorted(proc.wait() for proc in procs), [0, 1, 1, 1, 1, 1])
+
+    def test_a_claim_before_the_branch_belongs_to_the_session(self):
+        two = self.worktree('feat/two')
+        with patch.object(sg, 'claude_above', lambda: None), patch.object(sg.Path, 'cwd', lambda: self.repo):
+            self.assertEqual(sg.main(['claim', '5']), 1)
+        with patch.object(sg, 'claude_above', lambda: self.procs['a'].pid):
+            with patch.object(sg.Path, 'cwd', lambda: self.repo):
+                self.assertEqual(sg.main(['claim', '5']), 0)
+            self.assertIn('branch not made yet', self.claim(two, 'claim', '5')[1])
+            with patch.object(sg.Path, 'cwd', lambda: self.side):
+                self.assertEqual(sg.main(['claim', '5']), 0)
+        self.end('a')
+        self.assertIn('branch side', self.claim(two, 'claim', '5')[1])   # now it outlives the session
+
+    def test_a_claim_ends_with_its_branch_or_after_a_time(self):
+        one, two = self.worktree('feat/one'), self.worktree('feat/two')
+        self.claim(one, 'claim', '5')
+        (self.repo / 'two.py').write_text('2\n')
+        self.git('commit', '-qam', 'main goes on')
+        self.git('merge', '-q', '--ff-only', 'main', at=one)
+        self.assertEqual(self.claim(two, 'claim', '5')[0], 1)   # no commit of its own yet: not a merged branch
+        (one / 'one.py').write_text('2\n')
+        self.git('commit', '-qam', 'work', at=one)
+        self.assertEqual(self.claim(two, 'claim', '5')[0], 1)
+        self.git('merge', '-q', '--no-ff', '-m', 'merge', 'feat/one')
+        self.assertEqual(self.claim(two, 'claim', '5')[0], 0)
+        self.git('worktree', 'remove', str(two))
+        self.git('branch', '-D', 'feat/two')
+        self.assertEqual(self.claim(self.side, 'claim', '5')[0], 0)
+        later = time.time() + self.settings['claim_hours'] * 3600 + 5
+        with patch.object(sg.time, 'time', lambda: later):
+            self.assertIsNone(sg.claims_text(self.repo))
+            self.edit('a', self.side / 'one.py')   # an edit keeps it
+            self.assertIn('#5: branch side', sg.claims_text(self.repo))
+
+    def test_the_branch_name_claims_and_a_taken_issue_is_named_once(self):
+        one, two = self.worktree('fix/12-13-one'), self.worktree('fix/13-two')
+        self.assertEqual(self.edit('a', one / 'one.py'), ('allow', None))
+        decision, text = self.edit('b', two / 'two.py')
+        self.assertEqual(decision, 'allow')
+        self.assertIn(f'- #13: branch fix/12-13-one ({one})', text)
+        self.assertEqual(self.edit('b', two / 'two.py'), ('allow', None))
+        text = self.call('b', None, {}, event='SessionStart')[1]
+        self.assertIn('- #12: branch fix/12-13-one', text)
+        self.settings['claim_from_branch'] = False
+        three = self.worktree('fix/14-three')
+        self.edit('b', three / 'two.py')
+        self.assertNotIn('#14', self.claim(one, 'status')[1])
+
     def test_modes(self):
         self.edit('a', self.repo / 'one.py')
         self.settings['same_folder'] = 'warn'
@@ -328,7 +419,7 @@ class GuardTests(unittest.TestCase):
     def test_invalid_settings_are_named(self):
         self.assertEqual(sg.guard_settings({}), sg.DEFAULTS)
         for own in (1, {'on': True}, {'same_folder': 'yes'}, {'same_file': 'block'}, {'idle_minutes': 0},
-                    {'recent_days': True}, {'ignore_paths': 'a'}):
+                    {'recent_days': True}, {'ignore_paths': 'a'}, {'claim_hours': 0}, {'claim_from_branch': 1}):
             with self.subTest(own=own), self.assertRaisesRegex(ValueError, 'sessions'):
                 sg.guard_settings({'sessions': own})
 
