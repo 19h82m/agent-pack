@@ -1232,6 +1232,17 @@ class SecondAgentTests(CrossCheckTestCase):
             before = cc.tree_state(path)
         cc.remove_worktree(self.repo, self.base(), path)
 
+    def test_a_commit_made_during_a_run_counts_as_a_change(self):
+        def commit(*args, **kwargs):
+            (self.repo / 'app.py').write_text('print(2)\n')
+            git(self.repo, 'commit', '-q', '-am', 'by the agent')
+            return real(*args, **kwargs)
+        real = ccl.ar.run
+        with patch.object(ccl.ar, 'run', commit):
+            *_, changed = ccl.launch(self.repo, self.config, 'antigravity', self.repo, 'brief', Path(self.tmp.name) / 'a.log')
+        self.assertEqual(cc.tree_state(self.repo), {})
+        self.assertEqual(changed, ['HEAD'])
+
     def test_tree_state_names_every_kind_of_change(self):
         (self.repo / 'gone.py').write_text('x\n')
         (self.repo / 'link').symlink_to('app.py')

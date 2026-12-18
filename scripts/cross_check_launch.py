@@ -62,6 +62,7 @@ def launch(repo, config, agent, worktree, text, log, on_start=None, session=None
     scratch = None
     try:
         before = tree_state(worktree) if agent in APART else None
+        head = head_of(worktree) if agent in APART else None
         scratch = Path(tempfile.mkdtemp(prefix='cross-check-'))
         output = scratch / 'final.md'
         cwd, stdin, extra, prompt_file = worktree, text, None, None
@@ -135,11 +136,18 @@ def launch(repo, config, agent, worktree, text, log, on_start=None, session=None
             shutil.rmtree(home, ignore_errors=True)
     after = tree_state(worktree) if before is not None else None
     changed = sorted(name for name in {*before, *after} if before.get(name) != after.get(name)) if after != before else []
+    if before is not None and head_of(worktree) != head:
+        changed.insert(0, 'HEAD')  # a commit leaves the tree clean, so tree_state alone misses it
     return result, answer, used, changed
 
 
 def changed_text(changed):
     return ', '.join(changed[:10]) + (f' and {len(changed) - 10} more' if len(changed) > 10 else '')
+
+
+def head_of(worktree):
+    return subprocess.run(['git', '-C', str(worktree), 'rev-parse', 'HEAD'], capture_output=True, text=True,
+                          check=True).stdout.strip()
 
 
 def tree_state(worktree):
