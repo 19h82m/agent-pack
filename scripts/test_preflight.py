@@ -289,6 +289,15 @@ class PreflightTests(unittest.TestCase):
                 preflight.run_check(root, {'name': 'bad', 'command': 'true', 'timeout_seconds': 0})
 
 
+    def test_a_detached_child_that_keeps_the_pipe_does_not_outlast_the_timeout(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(preflight, 'KILL_GRACE', 0.5):
+            start = time.monotonic()
+            # setsid leaves the process group, so the kill does not reach it and it holds stdout.
+            code, output = preflight.run_shell('echo started; setsid sleep 12 & sleep 12', Path(tmp), 1)
+            self.assertLess(time.monotonic() - start, 8)
+            self.assertIsNone(code)
+            self.assertIn('started', output)
+
     def test_review_needed_follows_the_base_setting_and_skips_a_docs_only_branch(self):
         def git(cwd, *args):
             subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', *args], cwd=cwd,
