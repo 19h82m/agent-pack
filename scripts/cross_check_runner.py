@@ -204,8 +204,15 @@ class Runner:
                 text += INVALID.format(why=retried_why) if retried else ''
                 start = None
             # launch removes start, the folder made again, on every path.
-            result, answer, spent, changed = launch(self.repo, self.config, agent, worktree, text, log, self.started,
-                                                    session, keep, free_state, lambda: self.stopping, start)
+            about = {'role': 'cross-check', 'step': self.status.get('step'), 'cross_check': self.status['run'],
+                     'round': round_no, 'side': side, 'resumed': bool(session), 'sha': self.status['sha'],
+                     **(self.status.get('check') or {})}
+            try:
+                result, answer, spent, changed = launch(self.repo, self.config, agent, worktree, text, log, self.started,
+                                                        session, keep, free_state, lambda: self.stopping, start)
+            except RunError as error:
+                record_runs(self.repo, self.config, agent, error, None, None, **about)
+                raise
             # The log of the attempt that gave this result (a later free model's own log).
             log = Path(result.log or log)
             if agent == 'opencode' and self.config['opencode']['model'] == ar.AUTO_FREE:
@@ -222,9 +229,7 @@ class Runner:
             # Each attempt leaves its record at once, also one whose answer is then not used.
             status = 'changed_worktree' if changed else result.error or (
                 'answered' if parse_block(answer)[0] is not None else 'invalid')
-            record_runs(self.repo, self.config, agent, result, spent, status, role='cross-check',
-                        step=self.status.get('step'), cross_check=self.status['run'], round=round_no, side=side,
-                        resumed=bool(session), sha=self.status['sha'], **(self.status.get('check') or {}))
+            record_runs(self.repo, self.config, agent, result, spent, status, **about)
             if changed:
                 raise RunError(f'{agent}, round {round_no}: the worktree changed during its run ({changed_text(changed)}); '
                                f'its answer is not used (log {log})')

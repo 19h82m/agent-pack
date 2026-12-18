@@ -620,12 +620,14 @@ scripts/run_usage.py keeps one record per agent run in `<git-common-dir>/agent-p
 machine, never committed): role, task, check level and reason (`--task`, `--level`, `--reason` of `cross_check.py
 review` and `start`), model and effort, fresh, cache read, cache write and output tokens, requests, first and largest
 context, characters of input by source, files read again, large outputs, the size of the reviewed diff and the counts of
-findings. It holds sizes, kinds and file paths, never the text of a command or its output. `cross_check.py` writes the
+findings. It holds sizes, kinds and file paths, never the text of a command or its output; from a shell command only words that are
+tracked files count as paths. `cross_check.py` writes the
 record right after each external run, from the client's own output, so nothing depends on finding a log later; Claude
 Code subagents are recorded by the SubagentStop hook, which runs with `async` and waits up to 15 seconds for the
 transcript to stop growing, since Claude Code writes it asynchronously. A subagent that is resumed is recorded again and
 the later line replaces the earlier. What a client does not report is null: single requests of Codex with
-`--ephemeral` and of Antigravity, so their context is unknown and `requests` (tool calls plus one) is marked estimated.
+`--ephemeral` and of Antigravity, so their context is unknown and `requests` (tool calls plus one) is marked estimated; input by source
+of a Claude Code round whose transcript is not found, and sizes Antigravity leaves out.
 `run_usage.py report [--days N] [--task TEXT]` lists the runs; `run_usage.py outcome RUN --confirmed N --rejected N
 [--fixups N]` adds what became of a review's findings. The records overlap with the ledger above, which does not read
 them, so never add the two. Settings: config/usage.json ([configuration](configuration.md#configusagejson)).

@@ -300,7 +300,8 @@ def integration_gaps(source, root):
         except (ValueError, AttributeError):
             found = []
         if not any(script in command and '--hook' in command for command in found):
-            gaps.append(f'{rel}: add a {event} hook with command {wanted}')
+            extra = ' and "async": true' if event == 'SubagentStop' else ''  # it waits for the transcript
+            gaps.append(f'{rel}: add a {event} hook with command {wanted}{extra}')
     settings = pack_destination(root, '.claude/settings.json')
     try:
         found = commands(json.loads(settings.read_text()).get('hooks', {})) if settings.is_file() else []

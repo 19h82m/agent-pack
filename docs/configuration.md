@@ -175,7 +175,7 @@ see [shared context](shared-agent-context.md). Doctor warns about an invalid fil
 | `records` | true | false: no usage records at all |
 | `subagents` | true | false: none for Claude Code subagents (the SubagentStop hook then writes nothing) |
 | `large_output_chars` | 20000 | a tool output above this many characters counts as large |
-| `input_sources` | `diff`, `rules`, `tests`, `search`, `code` | source name to regular expressions; a tool call (its shell command, or `read PATH`) belongs to the first source with a match, in the file's order, else to `other`; a command that does several things counts whole under that one; naming this key replaces the whole list |
+| `input_sources` | `diff`, `rules`, `tests`, `search`, `code` | source name to regular expressions; a tool call (its shell command, or `read PATH`) belongs to the first source with a match, in the file's order, else to `other`; a command that does several things counts whole under that one; naming this key replaces the whole list. The names `diff`, `search` and `tests` are special: their calls are never counted as repeated reads |
 
 ## Environment variables
 

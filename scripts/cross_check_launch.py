@@ -96,7 +96,9 @@ def launch(repo, config, agent, worktree, text, log, on_start=None, session=None
                 used = run_usage(result, 0)
         for index, model in enumerate(models):
             if stopped and stopped():
-                raise RunError(f'{agent}: stopped')
+                error = RunError(f'{agent}: stopped')
+                error.attempts = attempts  # what already ran keeps its usage record
+                raise error
             argv = command(repo, config, agent, worktree, output, prompt_file, session, keep, model)
             begun, began = time.monotonic(), datetime.now(UTC)
             result = ar.run(argv, cwd=cwd, env_allowlist=config['env_allowlist'], timeout=config['timeout_seconds'],
@@ -150,10 +152,10 @@ def launch(repo, config, agent, worktree, text, log, on_start=None, session=None
 def record_runs(repo, config, agent, result, spent, status, **fields):
     """Write the usage record (run_usage.py) of each attempt of one launch(): the last one with status, an earlier one
     (a free model that gave way) with its own error. spent: what a single attempt used by itself, the totals of a
-    continued session taken off. Returns the record id of the attempt that gave result, or None."""
+    continued session taken off. result may be the RunError of a stopped launch, whose attempts count as they ended. Returns the record id of the attempt that gave result, or None."""
     found, attempts = None, getattr(result, 'attempts', None) or []
     for attempt, used in attempts:
-        used = spent if len(attempts) == 1 else used
+        used = spent if len(attempts) == 1 and attempt is result else used
         run = record_external(repo, agent, attempt.stdout, used,
                               status=status if attempt is result else attempt.error or 'answered', since=attempt.began,
                               model=attempt.model or ar.reported_model(attempt) or config[agent].get('model'),

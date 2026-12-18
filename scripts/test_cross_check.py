@@ -2040,9 +2040,13 @@ class FreeModelTests(CrossCheckTestCase):
         self.assertEqual(self.calls('opencode'), [])
         self.behave(opencode=['limit', 'ok'])
         asked = []
-        with self.assertRaisesRegex(cc.RunError, 'opencode: stopped'):
+        with self.assertRaisesRegex(cc.RunError, 'opencode: stopped') as stopped:
             cc.launch(self.repo, self.config, 'opencode', self.repo, 'Check', log,
                       stopped=lambda: asked.append(1) or len(asked) > 1)
+        # The model that already ran keeps its usage record.
+        cc.record_runs(self.repo, self.config, 'opencode', stopped.exception, None, None)
+        self.assertEqual([(row['model'], row['status']) for row in run_usage.read_records(self.repo)],
+                         [('opencode/a-free', 'limit')])
         self.assertEqual(self.models(), ['opencode/a-free'])
 
     def test_a_named_model_runs_once_as_before(self):

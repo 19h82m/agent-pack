@@ -46,10 +46,13 @@ TOKENS = {'fresh': 'input_tokens', 'cached': 'cache_read_tokens', 'write': 'cach
 FILE = re.compile(r'[\w@./+-]*[\w-]\.[A-Za-z]\w{0,5}\b')
 # Claude Code writes the transcript asynchronously, so the hook waits until the file stops growing, within a deadline.
 SETTLED_SECONDS, SETTLE_DEADLINE = 1.0, 15.0
+# Sources whose calls name files without reading them whole, so they are no repeated reads (docs/configuration.md).
+NOT_READS = ('diff', 'search', 'tests')
 MOST_REPEATED = 5  # how many of the files read again a record names
 
-# One tool call of a run: what it ran ("read PATH", a shell command) and how many characters came back (None: unknown).
-Call = tuple[str, int | None]
+# One tool call of a run: what it ran ("read PATH", a shell command), how many characters came back (None: unknown) and
+# the file a file tool named (None for a shell command).
+Call = tuple[str, int | None, str | None]
 
 
 def load_config(root: Path = ROOT) -> dict[str, Any]:
@@ -97,7 +100,7 @@ def records_path(repo: Path) -> Path:
 
 
 def events(text: str) -> Iterator[dict[str, Any]]:
-    for line in text.splitlines():
+    for line in text.split('\n'):  # not splitlines(): JSON may hold a raw U+2028
         if line.startswith('{'):
             try:
                 event = json.loads(line)
@@ -123,14 +126,14 @@ def size_of(content: object) -> int:
     return 0
 
 
-def call_text(tool: str, arguments: object) -> str:
-    """What a tool call ran, in the words input_sources matches: a shell command as it is, else the tool and its file."""
+def call_of(tool: str, arguments: object, size: int | None = None) -> Call:
+    """A tool call in the words input_sources matches: a shell command as it is, else the tool and its file."""
     values = arguments if isinstance(arguments, dict) else {}
     command = values.get('command')
     if isinstance(command, str):
-        return command
+        return command, size, None
     path = next((values[key] for key in ('file_path', 'filePath', 'path', 'Path') if isinstance(values.get(key), str)), '')
-    return f"{tool.lower().removesuffix('_file')} {path}".strip()
+    return f"{tool.lower().removesuffix('_file')} {path}".strip(), size, path or None
 
 
 def codex_stream(text: str) -> tuple[list[int], list[Call]]:
@@ -139,7 +142,7 @@ def codex_stream(text: str) -> tuple[list[int], list[Call]]:
     for event in events(text):
         item = inner(event, 'item')
         if event.get('type') == 'item.completed' and item.get('type') == 'command_execution':
-            calls.append((str(item.get('command') or ''), size_of(item.get('aggregated_output'))))
+            calls.append((str(item.get('command') or ''), size_of(item.get('aggregated_output')), None))
     return [], calls
 
 
@@ -164,7 +167,7 @@ def opencode_stream(text: str) -> tuple[list[int], list[Call]]:
         part = inner(event, 'part')
         if event.get('type') == 'tool_use':
             state = inner(part, 'state')
-            calls.append((call_text(str(part.get('tool') or ''), state.get('input')), size_of(state.get('output'))))
+            calls.append(call_of(str(part.get('tool') or ''), state.get('input'), size_of(state.get('output'))))
         elif event.get('type') == 'step_finish':
             tokens, cache = inner(part, 'tokens'), inner(part, 'tokens', 'cache')
             contexts.append(sum(int(n or 0) for n in (tokens.get('input'), cache.get('read'), cache.get('write'))))
@@ -179,8 +182,8 @@ def antigravity_stream(text: str) -> tuple[list[int], list[Call]]:
         if step.get('step_type') == 'tool' and step.get('state') == 'DONE':
             tool = inner(step, 'tool_info')
             size = re.search(r'(\d+) bytes', str(tool.get('output') or ''))
-            calls.append((call_text(str(step.get('tool_name') or ''), tool.get('parameters')),
-                          int(size[1]) if size else None))
+            calls.append(call_of(str(step.get('tool_name') or ''), tool.get('parameters'),
+                                 int(size[1]) if size else None))
     return [], calls
 
 
@@ -198,7 +201,7 @@ def claude_transcript(path: Path, since: datetime | None = None) -> dict[str, An
     used: Counter[str] = Counter()
     contexts: list[int] = []
     calls: list[Call] = []
-    names: dict[str, str] = {}
+    names: dict[str, Call] = {}
     seen: set[str] = set()
     model = effort = None
     stamps: list[str] = []
@@ -211,14 +214,15 @@ def claude_transcript(path: Path, since: datetime | None = None) -> dict[str, An
         if entry.get('timestamp'):
             stamps.append(str(entry['timestamp']))
         if entry.get('type') == 'user':
-            calls += [(names[part['tool_use_id']], size_of(part.get('content'))) for part in parts
+            calls += [(names[part['tool_use_id']][0], size_of(part.get('content')), names[part['tool_use_id']][2])
+                      for part in parts
                       if part.get('type') == 'tool_result' and part.get('tool_use_id') in names]
             continue
         if entry.get('type') != 'assistant':
             continue
         for part in parts:
             if part.get('type') == 'tool_use':
-                names[str(part.get('id'))] = call_text(str(part.get('name') or ''), part.get('input'))
+                names[str(part.get('id'))] = call_of(str(part.get('name') or ''), part.get('input'))
         usage, mid = inner(message, 'usage'), str(message.get('id') or '')
         if not usage or not mid or message.get('model') == '<synthetic>':
             continue
@@ -260,37 +264,65 @@ def session_in(client: str, stdout: str) -> str | None:
     return None
 
 
-def input_details(calls: Iterable[Call], config: dict[str, Any]) -> dict[str, Any]:
-    """Where the input came from: calls and characters per source, files read more than once, large outputs."""
+def tracked_files(repo: Path) -> set[str]:
+    done = subprocess.run(['git', 'ls-files', '-z'], cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    return set(done.stdout.decode(errors='replace').split('\0')) - {''}
+
+
+def files_in(call: Call, tracked: set[str]) -> set[str]:
+    """The files one call names: a file tool's own argument, or the words of a shell command that are tracked files
+    (by their longest tracked ending, since a review reads a worktree). Any other word may be a secret."""
+    text, _, path = call
+    found = set()
+    for word in [path] if path else FILE.findall(text):
+        parts = word.split('/')
+        known = next((tail for n in range(len(parts)) if (tail := '/'.join(parts[n:])) in tracked), None)
+        if known or path:
+            found.add(known or word)
+    return found
+
+
+def input_details(calls: Iterable[Call] | None, config: dict[str, Any], tracked: set[str]) -> dict[str, Any]:
+    """Where the input came from: calls and characters per source, files read more than once, large outputs. Null where
+    the client did not say: every field without calls (None), the sizes when one of them is unknown."""
+    if calls is None:
+        return dict.fromkeys(('input_sources', 'repeated_reads', 'repeated_files', 'large_outputs', 'largest_output'))
     sources = {name: [re.compile(p) for p in patterns] for name, patterns in config['input_sources'].items()}
-    found: dict[str, dict[str, int]] = {}
+    found: dict[str, dict[str, int | None]] = {}
     reads: Counter[str] = Counter()
-    large = largest = 0
-    for text, size in calls:
+    sizes: list[int | None] = []
+    for call in calls:
+        text, size, _ = call
         kind = next((name for name, patterns in sources.items() if any(p.search(text) for p in patterns)), 'other')
         entry = found.setdefault(kind, {'calls': 0, 'chars': 0})
-        entry['calls'] += 1
-        entry['chars'] += size or 0
-        largest = max(largest, size or 0)
-        large += (size or 0) > config['large_output_chars']
-        if kind not in ('diff', 'search', 'tests'):
-            reads.update(set(FILE.findall(text)))
+        entry['calls'] = (entry['calls'] or 0) + 1
+        entry['chars'] = None if size is None or entry['chars'] is None else entry['chars'] + size
+        sizes.append(size)
+        if kind not in NOT_READS:
+            reads.update(files_in(call, tracked))
     again = [(path, count) for path, count in reads.most_common() if count > 1]
+    known = [size for size in sizes if size is not None]
+    whole = len(known) == len(sizes)
     return {'input_sources': found, 'repeated_reads': sum(count - 1 for _, count in again),
-            'repeated_files': [path for path, _ in again[:MOST_REPEATED]], 'large_outputs': large,
-            'largest_output': largest}
+            'repeated_files': [path for path, _ in again[:MOST_REPEATED]],
+            'large_outputs': sum(size > config['large_output_chars'] for size in known) if whole else None,
+            'largest_output': max(known, default=0) if whole else None}
 
 
-def run_details(client: str, stdout: str, config: dict[str, Any], since: datetime | None = None) -> dict[str, Any]:
-    """What the stream of one external run, and the session the client saved for it, say beyond the token totals."""
+def run_details(client: str, stdout: str, config: dict[str, Any], since: datetime | None = None,
+                repo: Path = ROOT, steps: object = None) -> dict[str, Any]:
+    """What the stream of one external run, and the session the client saved for it, say beyond the token totals. steps:
+    the turns the client reported, the only count of a Claude Code run whose transcript is not found."""
     contexts: list[int] = []
-    calls: list[Call] = []
+    calls: list[Call] | None = []
     if client == 'codex':
         contexts, calls = codex_stream(stdout)
     elif client == 'opencode':
         contexts, calls = opencode_stream(stdout)
     elif client == 'antigravity':
         contexts, calls = antigravity_stream(stdout)
+    else:
+        calls = None  # `claude -p --output-format json` prints only the totals
     session = session_in(client, stdout) if client in ('claude', 'codex') else None
     saved = saved_session(client, session) if session else None
     if saved and client == 'codex':
@@ -298,11 +330,12 @@ def run_details(client: str, stdout: str, config: dict[str, Any], since: datetim
     elif saved:
         transcript = claude_transcript(saved, since)
         contexts, calls = transcript['contexts'], transcript['calls']
-    return {**context_fields(contexts, len(calls)), **input_details(calls, config)}
+    requests = len(calls) + 1 if calls is not None else steps if isinstance(steps, int) else None
+    return {**context_fields(contexts, requests), **input_details(calls, config, tracked_files(repo))}
 
 
-def context_fields(contexts: list[int], calls: int) -> dict[str, Any]:
-    return {'requests': len(contexts) or calls + 1, 'requests_estimated': not contexts,
+def context_fields(contexts: list[int], estimate: int | None) -> dict[str, Any]:
+    return {'requests': len(contexts) or estimate, 'requests_estimated': not contexts,
             'first_context': contexts[0] if contexts else None, 'max_context': max(contexts, default=None)}
 
 
@@ -311,7 +344,7 @@ def diff_size(repo: Path, start: str | None, head: str) -> dict[str, int] | None
     if not start:
         return None
     done = subprocess.run(['git', 'diff', '--numstat', start, head], cwd=repo, stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL, text=True)
+                          stderr=subprocess.DEVNULL, text=True, errors='replace')
     if done.returncode:
         return None
     rows = [line.split('\t') for line in done.stdout.splitlines()]
@@ -332,18 +365,21 @@ def stamp() -> str:
 
 
 def record_external(repo: Path, client: str, stdout: str, used: dict[str, Any] | None, *, status: str,
-                    since: datetime | None = None, **fields: Any) -> str | None:
+                    since: datetime | None = None, start: str | None = None, **fields: Any) -> str | None:
     """Record one run of an external client: its id, or None when records are off or it could not be written. A record
-    never fails the run it describes: a problem is a line on stderr."""
+    never fails the run it describes: a problem is a line on stderr. start: where the reviewed range up to the field sha
+    begins, for the size of its diff."""
     try:
         config = load_config(Path(repo))
         if not config['records']:
             return None
         used = used or {}
         run = uuid.uuid4().hex[:12]
+        if start:
+            fields['diff'] = diff_size(Path(repo), start, str(fields.get('sha')))
         append(repo, {'run': run, 'at': stamp(), 'client': client, 'status': status, **fields,
                       **{name: used.get(key) for name, key in TOKENS.items()}, 'seconds': used.get('seconds'),
-                      **run_details(client, stdout, config, since)})
+                      **run_details(client, stdout, config, since, Path(repo), used.get('steps'))})
         return run
     except Exception as error:  # noqa: BLE001 - client formats are undocumented; the paid answer matters more
         print(f'run_usage: {client} run not recorded: {type(error).__name__}: {error}', file=sys.stderr)
@@ -360,7 +396,7 @@ def settle(path: Path) -> None:
 
 def record_subagent(data: dict[str, Any]) -> None:
     """One record per Claude Code subagent from its SubagentStop input; a resumed one is recorded again, whole."""
-    agent, cwd = str(data.get('agent_id') or ''), Path(str(data.get('cwd') or ROOT))
+    agent = str(data.get('agent_id') or '')
     config = load_config(ROOT)
     if not (config['records'] and config['subagents']) or not re.fullmatch(r'[\w-]+', agent):
         return
@@ -377,11 +413,11 @@ def record_subagent(data: dict[str, Any]) -> None:
         meta = json.loads(path.with_suffix('.meta.json').read_text(encoding='utf-8'))
     except (OSError, ValueError):
         meta = {}
-    append(cwd if cwd.is_dir() else ROOT, {
+    append(ROOT, {  # the project whose hook ran, not the folder the session happens to be in
         'run': agent, 'at': stamp(), 'client': 'claude', 'status': 'answered',
         'role': str(data.get('agent_type') or inner({'meta': meta}, 'meta').get('agentType') or 'subagent'),
         'task': inner({'meta': meta}, 'meta').get('description'), 'session': data.get('session_id'),
-        **found, **context_fields(contexts, len(calls)), **input_details(calls, config)})
+        **found, **context_fields(contexts, None), **input_details(calls, config, tracked_files(ROOT))})
 
 
 def read_records(repo: Path) -> list[dict[str, Any]]:

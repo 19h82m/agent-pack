@@ -176,7 +176,6 @@ from cross_check_worktree import (  # noqa: F401 - re-exported for `import cross
     worktree_lock,
 )
 from redact import redact
-from run_usage import diff_size
 from sync_backups import atomic_bytes
 
 # Commands
@@ -516,7 +515,7 @@ def review(repo, config, brief, output, ref=None, with_changes=False, now=None, 
             record_review_usage(repo, entry, reported or section.get('model') or '?', sha,
                                 config.get('step') or '', used, now=now, status=status)
             record = record_runs(repo, config, entry, result, used, status, role='review', step=config.get('step'),
-                                 sha=sha, diff=diff_size(repo, start, sha), author=author,
+                                 sha=sha, start=None if with_changes else start, author=author,
                                  findings=findings_counts(body or ''), **(check or {}))
             if changed:
                 raise RunError(f'{entry}: the worktree changed during its run ({changed_text(changed)}); its answer is '

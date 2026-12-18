@@ -2,13 +2,14 @@
 
 Status: approved
 Created: 2026-10-27
-Updated: 2026-12-14
+Updated: 2026-12-18
 Source: Commits f9fc88d and e1c7ff7 (scripts/bootstrap.py PROJECT_OWNED, inventory, upgrade_plan); user asked for this candidate note 2026-10-27, see sessions/2026-10-27-codex-review-improvements.md
 Paths: `scripts/bootstrap.py`
 Review after: 2027-01-31
 
 ## Validation
 
+- 2026-12-18: Branch feat/run-usage-records: `config/usage.json` joins PACK_FILES and PROJECT_OWNED (template `templates/usage.json`), so an upgrade adds it to a project without one; HOOKS gains the SubagentStop command. The earlier commits since 843ed54 were not checked again here.
 - 2026-12-14: Branch fix/bootstrap-preview-mismatches (#204): bootstrap.unmanaged_outputs reads a symlinked legacy .codex/hooks.json through the link, reports an edited state-listed output that sync would delete as a conflict, and compares unlisted agent files with the shipped prompt the plan leaves (pack copy unless KEPT). PROJECT_OWNED, PACK_FILES and PACK_TREES are unchanged. The note still holds.
 - 2026-12-14: Branch feat/antigravity-subagent-context: .agents/hooks.json joins the generated CONFIGS (sync_agents.py), so bootstrap.unmanaged_outputs reports a project's own file there as a conflict; it is generated, not a pack file, and PROJECT_OWNED, PACK_FILES and PACK_TREES are unchanged. The note still holds.
 - 2026-12-14: Checked b725a74 (branch feat/opencode-subagent-context): `.opencode/plugins/agent-pack-context/index.ts` joins PACK_FILES, pack-owned (not PROJECT_OWNED), so an upgrade adds and replaces it; PROJECT_OWNED and PACK_TREES are unchanged. The note still holds.
@@ -47,7 +48,7 @@ Bootstrap and upgrade sort every path into pack-managed, project-owned or genera
 
 ## Decisions (why)
 
-- Project-owned files (AGENTS.md, CLAUDE.md, .gitignore, config/agent-pack.json, config/cross-check.json, config/parallel.json, config/agents.json, config/ci-checks.json, config/tracker.json, docs/agent-memory/README.md, .claude/settings.json, .pre-commit-config.yaml) are copied only when absent and never overwritten; an upgrade also adds one the pack introduced after the lock was written. Projects customise them, so a pack update can only flag them for a manual merge.
+- Project-owned files (AGENTS.md, CLAUDE.md, .gitignore, config/agent-pack.json, config/cross-check.json, config/parallel.json, config/agents.json, config/ci-checks.json, config/tracker.json, config/usage.json, docs/agent-memory/README.md, .claude/settings.json, .pre-commit-config.yaml) are copied only when absent and never overwritten; an upgrade also adds one the pack introduced after the lock was written. Projects customise them, so a pack update can only flag them for a manual merge.
 - Defaults of a project-owned file that tests or tools need live in a separate pack-managed copy (templates/cross-check.json): the project's own file may differ, and an upgrade must still keep the defaults current.
 - The pack has no task workflow since 2026-11-25. Since 1.0 a lock older than 0.97.0 (or one that may still record the workflow) is refused in every bootstrap mode with the 0.99 command, which removes it with --no-task-workflow, so the removal is never silent or skipped; the new lock says false.
 - config/agent-pack.lock.json is the base for a three-way upgrade. Without a base, a local edit cannot be told apart from an outdated copy.

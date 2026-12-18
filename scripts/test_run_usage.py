@@ -62,6 +62,9 @@ class RunUsageTests(unittest.TestCase):
         self.template = json.loads((ROOT / 'templates/usage.json').read_text())
         (self.root / 'templates/usage.json').write_text(json.dumps(self.template))
         self.config = ru.load_config(self.root)
+        (self.root / 'src').mkdir()
+        (self.root / 'src/x.py').write_text('')
+        subprocess.run(['git', '-C', str(self.root), 'add', 'src/x.py'], check=True)
         self.settings = mock.patch.multiple(ru, SETTLED_SECONDS=0.0, ROOT=self.root)
         self.settings.start()
         self.addCleanup(self.settings.stop)
@@ -71,9 +74,9 @@ class RunUsageTests(unittest.TestCase):
 
     def test_codex_has_calls_but_no_contexts(self):
         out = lines({'type': 'thread.started', 'thread_id': 'none-saved'}, command('git diff a..b', 'd' * 25000),
-                    command('sed -n 1,9p src/x.py', 'c' * 10), command('cat src/x.py', 'c' * 10))
+                    command('sed -n 1,9p src/x.py', 'c' * 10), command('cat /tmp/review-1/src/x.py', 'c' * 10))
         with mock.patch.dict(os.environ, {'CODEX_HOME': str(self.root)}):
-            found = ru.run_details('codex', out, self.config)
+            found = ru.run_details('codex', out, self.config, repo=self.root)
         self.assertEqual((found['requests'], found['requests_estimated']), (4, True))
         self.assertIsNone(found['first_context'])
         self.assertEqual(found['input_sources'], {'diff': {'calls': 1, 'chars': 25000}, 'code': {'calls': 2, 'chars': 20}})
@@ -114,7 +117,7 @@ class RunUsageTests(unittest.TestCase):
         folder.mkdir(parents=True)
         path = folder / 'agent-a1.jsonl'
         path.with_suffix('.meta.json').write_text('{"agentType": "ap-reviewer", "description": "review 7"}')
-        data = {'agent_id': 'a1', 'transcript_path': str(self.root / 's.jsonl'), 'cwd': str(self.root), 'session_id': 's'}
+        data = {'agent_id': 'a1', 'transcript_path': str(self.root / 's.jsonl'), 'cwd': '/', 'session_id': 's'}
         for transcript in (TRANSCRIPT[:1], TRANSCRIPT):
             path.write_text(lines(*transcript))
             with mock.patch('sys.stdin', io.StringIO(json.dumps(data))), contextlib.redirect_stdout(io.StringIO()) as out:
@@ -127,6 +130,25 @@ class RunUsageTests(unittest.TestCase):
         self.assertEqual((row['requests'], row['first_context'], row['max_context']), (2, 105, 202))
         self.assertEqual(row['input_sources'], {'code': {'calls': 1, 'chars': 30}, 'diff': {'calls': 1, 'chars': 50}})
 
+    def test_what_the_client_does_not_say_is_null(self):
+        silent = {'event': 'step_update', 'step_update': {'state': 'DONE', 'step_type': 'tool', 'tool_name': 'read_file',
+                                                          'tool_info': {'parameters': {'Path': '/w/a.py'}}}}
+        found = ru.run_details('antigravity', lines(silent), self.config)
+        self.assertEqual(found['input_sources'], {'code': {'calls': 1, 'chars': None}})
+        self.assertEqual((found['large_outputs'], found['largest_output']), (None, None))
+        with mock.patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': str(self.root)}):
+            found = ru.run_details('claude', lines({'session_id': 'gone'}), self.config, steps=7)
+        self.assertEqual((found['requests'], found['requests_estimated']), (7, True))
+        self.assertEqual([found[k] for k in ('input_sources', 'repeated_reads', 'largest_output')], [None] * 3)
+
+    def test_code_in_a_claude_worktree_is_code(self):
+        for path, kind in (('/p/.claude/worktrees/a/src/x.py', 'code'), ('/p/.claude/settings.json', 'rules')):
+            found = ru.input_details([ru.call_of('Read', {'file_path': path}, 1)], self.config, set())
+            self.assertEqual(list(found['input_sources']), [kind])
+
+    def test_a_raw_line_separator_inside_json_keeps_the_event(self):
+        self.assertEqual(list(ru.events('{"a": "x\u2028y"}\n')), [{'a': 'x\u2028y'}])
+
     def test_the_hook_survives_bad_input(self):
         for text in ('', '[]', '{"agent_id": "../x"}', '{"agent_id": "gone"}'):
             with self.subTest(text), mock.patch('sys.stdin', io.StringIO(text)), \
@@ -135,11 +157,11 @@ class RunUsageTests(unittest.TestCase):
         self.assertEqual(ru.read_records(self.root), [])
 
     def test_a_record_holds_no_command_text_and_is_private(self):
-        ru.record_external(self.root, 'codex', lines(command('curl -H "X: hunter2secret" u', 'hunter2secret')), {},
-                           status='answered')
+        call = command('PGPASSWORD=hunter2.secret psql -c x', 'hunter2.secret')
+        ru.record_external(self.root, 'codex', lines(call, call), {}, status='answered')
         path = ru.records_path(self.root)
         self.assertEqual(path, self.root / '.git' / ru.RECORDS_NAME)
-        self.assertNotIn('hunter2secret', path.read_text())
+        self.assertNotIn('hunter2', path.read_text())
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
     def test_switches_turn_records_off(self):
@@ -151,7 +173,7 @@ class RunUsageTests(unittest.TestCase):
 
     def test_input_sources_of_the_project_replace_the_defaults(self):
         self.write(input_sources={'schema': ['\\.sql$']})
-        found = ru.input_details([('cat db/x.sql', 4), ('cat y.py', 1)], ru.load_config(self.root))
+        found = ru.input_details([('cat db/x.sql', 4, None), ('cat y.py', 1, None)], ru.load_config(self.root), set())
         self.assertEqual(found['input_sources'], {'schema': {'calls': 1, 'chars': 4}, 'other': {'calls': 1, 'chars': 1}})
 
     def test_invalid_settings_are_named(self):
@@ -211,6 +233,11 @@ class RunUsageTests(unittest.TestCase):
         git('commit', '-qam', 'two')
         self.assertEqual(ru.diff_size(self.root, start, 'HEAD'), {'files': 1, 'added': 2, 'removed': 1})
         self.assertIsNone(ru.diff_size(self.root, None, 'HEAD'))
+        git('config', 'core.quotepath', 'false')
+        (self.root / os.fsdecode(b'\xff.txt')).write_text('1\n')
+        git('add', '-A')
+        git('commit', '-qm', 'a name that is not UTF-8')
+        self.assertGreaterEqual(ru.diff_size(self.root, start, 'HEAD')['files'], 2)
         self.assertIsNone(ru.diff_size(self.root, 'nope', 'HEAD'))
 
 
