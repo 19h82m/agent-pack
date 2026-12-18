@@ -46,11 +46,14 @@ def has_root_owned(path: Path) -> bool:
 
 def parse_worktrees(root: Path) -> list[dict]:
     done = git(root, 'worktree', 'list', '--porcelain')
-    if done.returncode != 0:
-        return []
+    return worktree_items(done.stdout) if done.returncode == 0 else []
+
+
+def worktree_items(text: str) -> list[dict]:
+    """The entries of `git worktree list --porcelain`, the main checkout first."""
     items: list[dict] = []
     current: dict[str, str | bool] = {}
-    for line in done.stdout.splitlines():
+    for line in text.splitlines():
         if not line.strip():
             if current:
                 items.append(current)

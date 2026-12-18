@@ -1,0 +1,552 @@
+#!/usr/bin/env python3
+"""Keep parallel sessions out of each other's way. Claude Code hook (PreToolUse of the editing tools and Bash, SessionStart).
+
+- One folder, one session. The first session that edits files of a Git checkout or worktree, or runs a git command that
+  changes it, holds that folder. Another live session is refused there and gets the command for a worktree of its own.
+  Nothing is moved or stashed. The folder is free once the holder's process ended, or once the holder changed nothing
+  there for idle_minutes and left no uncommitted changes.
+- The same file in another worktree: the session is told once, before the edit, or at `git commit` for files that were
+  changed through the shell. Git is the source, so changes of any client count.
+- SessionStart names the folders that other live sessions hold.
+
+The holders are in <git common dir>/agent-pack-sessions.json, which all worktrees of a repository share. The settings are
+`sessions` of config/agent-pack.json; AGENT_PACK_SESSION_GUARD=0 turns the hook off. A problem of the hook's own never
+stops a tool call: it prints {} and exits 0. An edit made through the shell is seen only at the next git command.
+
+Usage:
+  session_guard.py --hook              # stdin: the hook's JSON input
+  session_guard.py status              # who holds which folder of this repository
+  session_guard.py release [FOLDER]    # give a folder (default: this one) free; for the user to decide
+"""
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import time
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any
+
+sys.dont_write_bytecode = True
+from check_memory import matches  # noqa: E402 (after dont_write_bytecode)
+from preflight import resolved_pr_base  # noqa: E402
+from session_work import PROC, argv_of  # noqa: E402
+from worktrees import worktree_items  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
+STATE = 'agent-pack-sessions.json'
+DEFAULTS: dict[str, Any] = {'same_folder': 'block', 'same_file': 'warn', 'idle_minutes': 30, 'recent_days': 3,
+                            'ignore_paths': []}
+MODES = {'same_folder': ('block', 'warn', 'off'), 'same_file': ('warn', 'off')}
+EDITS = ('Edit', 'Write', 'MultiEdit', 'NotebookEdit')
+# git commands that change the files, the index or the branch of the folder they run in.
+CHANGES = {'add', 'am', 'apply', 'checkout', 'checkout-index', 'cherry-pick', 'clean', 'commit', 'merge', 'mv', 'pull', 'rebase', 'reset',
+           'restore', 'revert', 'rm', 'stash', 'switch'}
+PREVIEW_N = {'add', 'clean', 'mv', 'rm'}   # here -n is --dry-run; for commit, merge and others it means something else
+PREVIEW_APPLY = {'--check', '--stat', '--numstat', '--summary'}
+SHELL_WORDS = {'if', 'then', 'else', 'elif', 'while', 'until', 'do', '!', '{', 'time', 'command', 'exec', 'env'}
+BUDGET = 6.0         # seconds for all Git calls of one hook run, below the hook's timeout of 10 in .claude/settings.json
+RECHECK = 600        # seconds until a file that was clean elsewhere is looked up again
+LOCK_WAIT = 2.0
+KEEP = 7 * 86400     # seconds a session's list of checked files is kept
+HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n.*?\n\s*\2(?=\n|$)", re.S)
+
+
+def guard_settings(config: dict[str, Any]) -> dict[str, Any]:
+    """`sessions` of config/agent-pack.json over the defaults; raises ValueError."""
+    own = config.get('sessions', {})
+    if not isinstance(own, dict):
+        raise ValueError('sessions must be an object')
+    if unknown := sorted(set(own) - set(DEFAULTS)):
+        raise ValueError(f"unknown sessions key {', '.join(unknown)}; known: {', '.join(DEFAULTS)}")
+    found = {**DEFAULTS, **own}
+    for key, known in MODES.items():
+        if found[key] not in known:
+            raise ValueError(f"sessions.{key} is one of {', '.join(known)}")
+    for key in ('idle_minutes', 'recent_days'):
+        if isinstance(found[key], bool) or not isinstance(found[key], int) or found[key] <= 0:
+            raise ValueError(f'sessions.{key} is a whole number above 0')
+    if not isinstance(found['ignore_paths'], list) or not all(isinstance(item, str) and item for item in found['ignore_paths']):
+        raise ValueError('sessions.ignore_paths is a list of globs')
+    return found
+
+
+def settings(root: Path | None = None) -> dict[str, Any]:
+    """guard_settings of root's config; the defaults when it is missing or invalid (the sync names the error)."""
+    try:
+        return guard_settings(json.loads(((root or ROOT) / 'config/agent-pack.json').read_text(encoding='utf-8')))
+    except (OSError, ValueError, AttributeError):
+        return dict(DEFAULTS)
+
+
+deadline: float | None = None   # time.monotonic() at which this hook run starts no more Git calls
+gave_up = False                 # a Git call of this hook run took too long, so an empty answer may be wrong
+
+
+def time_left() -> float:
+    return 4.0 if deadline is None else min(4.0, deadline - time.monotonic())
+
+
+def git(folder: Path | str, *args: str) -> str | None:
+    """Output of a read-only git command in folder, or None when it fails or the hook's time is over."""
+    global gave_up
+    if (limit := time_left()) <= 0:
+        gave_up = True
+        return None
+    try:
+        done = subprocess.run(['git', '--no-optional-locks', '-C', str(folder), '-c', 'core.quotepath=off', *args],
+                              capture_output=True, text=True, errors='replace', timeout=limit)
+    except subprocess.TimeoutExpired:
+        gave_up = True
+        return None
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout if done.returncode == 0 else None
+
+
+def repository(path: Path) -> tuple[Path, Path] | None:
+    """(top folder of the checkout or worktree, common Git folder) of a path that may not exist yet."""
+    while not path.is_dir():
+        if path == path.parent:
+            return None
+        path = path.parent
+    found = (git(path, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir') or '').splitlines()
+    return (Path(found[0]), Path(found[1])) if len(found) == 2 else None
+
+
+# The session
+
+def started(pid: int) -> str | None:
+    """When the process began, in the system's own notation, or None when it does not run: a pid is used again. Raises
+    subprocess.TimeoutExpired when ps does not answer in time."""
+    if PROC.is_dir():
+        try:
+            return (PROC / str(pid) / 'stat').read_text().rpartition(')')[2].split()[19]
+        except (OSError, IndexError):
+            return None
+    try:
+        return subprocess.run(['ps', '-o', 'lstart=', '-p', str(pid)], capture_output=True, text=True,
+                              timeout=max(0.1, time_left())).stdout.strip() or None
+    except OSError:
+        return None
+
+
+def client_pid() -> int:
+    """The Claude Code process that runs this hook: the nearest one above it, else the direct parent."""
+    pid = os.getppid()
+    while pid > 1:
+        try:
+            if PROC.is_dir():
+                argv, above = argv_of(pid), (PROC / str(pid) / 'stat').read_text().rpartition(')')[2].split()[1]
+            else:
+                above, *argv = subprocess.run(['ps', '-o', 'ppid=,args=', '-p', str(pid)], capture_output=True, text=True,
+                                              timeout=max(0.1, time_left())).stdout.split()
+            if any(os.path.basename(part) == 'claude' for part in argv[:2]):
+                return pid
+            pid = int(above)
+        except (OSError, IndexError, ValueError, subprocess.SubprocessError):
+            break
+    return os.getppid()
+
+
+def me(event: dict[str, Any]) -> dict[str, Any]:
+    pid = client_pid()
+    return {'session': str(event.get('session_id') or ''), 'pid': pid, 'start': started(pid)}
+
+
+def same(one: dict[str, Any], other: dict[str, Any]) -> bool:
+    """One session is one process: after /clear it has a new id, and one id can be resumed in two live processes."""
+    return (one.get('pid'), one.get('start')) == (other.get('pid'), other.get('start'))
+
+
+def alive(holder: dict[str, Any]) -> bool:
+    pid = holder.get('pid')
+    try:
+        return isinstance(pid, int) and bool(holder.get('start')) and started(pid) == holder['start']
+    except subprocess.TimeoutExpired:
+        return True   # not known to have ended, so its folder is not taken
+
+
+# The state file
+
+@contextlib.contextmanager
+def state(common: Path) -> Iterator[dict[str, Any]]:
+    """The repository's state under a lock, written back when it changed; a file that cannot be read starts anew."""
+    with open(common / f'{STATE}.lock', 'a', encoding='utf-8') as lock:
+        end = time.monotonic() + LOCK_WAIT
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() > end:
+                    raise
+                time.sleep(0.02)
+        path = common / STATE
+        try:
+            text = path.read_text(encoding='utf-8')
+            data = json.loads(text)
+            if not all(isinstance(data[key], dict) and all(isinstance(item, dict) for item in data[key].values())
+                       for key in ('folders', 'files')):
+                raise ValueError
+        except (OSError, ValueError, TypeError, KeyError):
+            text, data = '', {'folders': {}, 'files': {}}
+        yield data
+        if (new := json.dumps(data, indent=1, sort_keys=True)) != text:
+            temporary = path.with_name(f'{STATE}.tmp')
+            temporary.write_text(new, encoding='utf-8')
+            temporary.replace(path)
+
+
+def uncommitted(top: Path) -> list[str] | None:
+    found = git(top, 'status', '--porcelain')
+    return None if found is None else [line[3:] for line in found.splitlines()]
+
+
+def ago(then: float) -> str:
+    minutes = max(0, int((time.time() - then) / 60))
+    return f'{minutes} min ago' if minutes < 120 else f'{minutes // 60} h ago'
+
+
+def worktrees_of(top: Path) -> list[dict[str, Any]]:
+    return worktree_items(git(top, 'worktree', 'list', '--porcelain') or '')
+
+
+def own_worktree(top: Path, session: str) -> str | None:
+    """The command that makes this session's own worktree next to the main checkout; None before the first commit."""
+    base = base_of(top)
+    if git(top, 'rev-parse', '--verify', '-q', f'{base}^{{commit}}') is None:
+        return None
+    listed = worktrees_of(top)
+    main = Path(str(listed[0]['worktree'])) if listed else top
+    name = re.sub(r'\W', '', session)[:8] or str(os.getpid())
+    path, branch, number = main.with_name(f'{main.name}-{name}'), f'session-{name}', 1
+    while path.exists() or git(top, 'rev-parse', '--verify', '-q', f'refs/heads/{branch}') is not None:
+        number += 1
+        path, branch = main.with_name(f'{main.name}-{name}-{number}'), f'session-{name}-{number}'
+    return shlex.join(['git', '-C', str(main), 'worktree', 'add', '-b', branch, str(path), base])
+
+
+def base_of(top: Path) -> str:
+    """The integration branch as Git can resolve it here: the project's pr_base, else the usual names, else HEAD."""
+    try:
+        named = resolved_pr_base(top)
+    except (OSError, ValueError, SystemExit):
+        named = None
+    default = (git(top, 'symbolic-ref', '--short', 'refs/remotes/origin/HEAD') or '').strip()
+    for base in (f'origin/{named}' if named else '', default, 'origin/main', 'main', 'origin/master', 'master'):
+        if base and git(top, 'rev-parse', '--verify', '-q', base) is not None:
+            return base
+    return 'HEAD'
+
+
+def idle_and_clean(top: Path, holder: dict[str, Any], found: dict[str, Any]) -> bool:
+    """A live holder that changed nothing for idle_minutes and left nothing uncommitted: the folder can be taken over."""
+    return time.time() - float(holder.get('at') or 0) > found['idle_minutes'] * 60 and uncommitted(top) == []
+
+
+def refusal(top: Path, who: str, session: str) -> str:
+    command = own_worktree(top, session)
+    if command is None and gave_up:
+        return f'{who}. Nothing was changed. Git answers too slowly now to name a free worktree: try again in a moment.'
+    if command is None:
+        return (f'{who}. Nothing was changed. The repository has no commit yet, so it cannot have a second worktree: leave '
+                'the files alone, and ask the user to let the other session make the first commit.')
+    return (f'{who}. Nothing was changed. Do not work around this: make your own worktree and go on there '
+            f'without asking, with absolute paths:\n{command}\n'
+            'Start it from another ref when your task builds on one. Leave the files of the other session '
+            'alone. Ask the user only when your task needs its uncommitted changes.')
+
+
+def hold(wanted: dict[Path, Path], mine: dict[str, Any], found: dict[str, Any]) -> tuple[bool, list[str]]:
+    """(refused, texts): take the folders {top: common Git folder} for this session, or none of them when another session
+    holds one. A folder is taken over from a session that ended, or that is idle and left nothing uncommitted. Git runs
+    outside the lock, so that a slow repository does not make another session's hook give up on it; a folder whose holder
+    changed meanwhile is looked at again."""
+    branches = {top: (git(top, 'branch', '--show-current') or '').strip() for top in wanted}
+    for _ in range(5):
+        texts, seen = [], {}
+        for top, common in wanted.items():
+            with state(common) as data:
+                holder = seen[top] = data['folders'].get(str(top))
+            if not holder or same(holder, mine):
+                continue
+            if alive(holder):
+                if idle_and_clean(top, holder, found):
+                    continue
+                who = (f"{top} is in use by another live session (pid {holder['pid']}, branch "
+                       f"{holder.get('branch') or '?'}, last change {ago(float(holder.get('at') or 0))})")
+                if found['same_folder'] == 'block':
+                    return True, [refusal(top, who, mine['session'])]
+                texts.append(f'{who}. Your changes can mix with its own; a worktree of your own avoids that.')
+            elif (not mine['session'] or holder.get('session') != mine['session']) and (left := uncommitted(top)):
+                texts.append(f'{top} holds uncommitted changes of a session that ended: {", ".join(left[:5])}'
+                             f'{f" and {len(left) - 5} more" if len(left) > 5 else ""}. Do not discard them or put them in '
+                             'your commit unless the user says so.')
+        took: dict[Path, dict[str, Any]] = {}   # the records as written: a parallel call of this session writes its own
+        for common in dict.fromkeys(wanted.values()):
+            written = take(common, {top: branches[top] for top in wanted if wanted[top] == common}, seen, mine)
+            if written is None:
+                break
+            took |= written
+        else:
+            return False, texts
+        for top, record in took.items():   # the call may be refused now: give back what it took in the other repositories
+            with state(wanted[top]) as data:
+                if data['folders'].get(str(top)) != record:
+                    continue
+                if before := seen[top]:
+                    data['folders'][str(top)] = before
+                else:
+                    del data['folders'][str(top)]
+    raise RuntimeError('the holders keep changing')
+
+
+def take(common: Path, branches: dict[Path, str], seen: dict[Path, Any], mine: dict[str, Any]
+         ) -> dict[Path, dict[str, Any]] | None:
+    """Write this session as the holder and return the records, or None when another one took a folder since it was seen."""
+    with state(common) as data:
+        folders = data['folders']
+        for gone in [path for path in folders if not Path(path).is_dir()]:
+            del folders[gone]
+        for top in branches:
+            now = folders.get(str(top))
+            if now and now != seen[top] and not same(now, mine):
+                return None
+        written = {top: {**mine, 'at': time.time(), 'branch': branch} for top, branch in branches.items()}
+        folders.update({str(top): record for top, record in written.items()})
+    return written
+
+
+# The same file in another worktree
+
+def changed_in(folder: Path, base: str, rels: list[str], since: float) -> list[str]:
+    """Those of rels that the worktree changed against its merge base with base, committed or not. A file untouched on
+    disk since `since` is left out without asking Git: with many old worktrees that is nearly all of them."""
+    likely = []
+    for rel in rels:
+        try:
+            if (folder / rel).lstat().st_mtime < since:
+                continue
+        except OSError:
+            pass   # deleted there, or not there yet: Git knows
+        likely.append(rel)
+    if not likely:
+        return []
+    start = (git(folder, 'merge-base', base, 'HEAD') or 'HEAD').strip()
+    specs = [f':(literal){rel}' for rel in likely]
+    named = git(folder, 'ls-files', '--others', '--exclude-standard', '-z', '--', *specs) or ''
+    return sorted({*tracked_changes(folder, start, specs), *filter(None, named.split('\0'))})
+
+
+def tracked_changes(folder: Path, start: str, specs: list[str]) -> set[str]:
+    """Files that differ from start on disk or in the index: a staged edit can be undone on disk and still be committed."""
+    return {rel for cached in ([], ['--cached'])
+            for rel in (git(folder, 'diff', *cached, '--name-only', '-z', start, '--', *specs) or '').split('\0') if rel}
+
+
+def elsewhere(top: Path, common: Path, mine: dict[str, Any], found: dict[str, Any], rels: list[str]) -> str | None:
+    """Which of rels another worktree changed too, each named once per session and worktree."""
+    key = f"{mine['pid']}:{mine['start']}"
+    now = time.time()
+    with state(common) as data:
+        for old in [name for name, files in data['files'].items() if now - float(files.get('at') or 0) > KEEP]:
+            del data['files'][old]
+        seen = dict(data['files'].get(key, {}))
+    rels = [rel for rel in rels if not matches(found['ignore_paths'], rel)
+            and now - float(seen.get(f'{top}/{rel}', [0])[0]) > RECHECK]
+    if not rels:
+        return None
+    others = [item for item in worktrees_of(top) if 'bare' not in item and 'prunable' not in item
+              and Path(str(item['worktree'])) != top and Path(str(item['worktree'])).is_dir()]
+    base, since = base_of(top), now - found['recent_days'] * 86400
+    with ThreadPoolExecutor(8) as pool:
+        both = list(pool.map(lambda item: changed_in(Path(str(item['worktree'])), base, rels, since), others))
+    lines = []
+    for rel in rels:
+        told = list(seen.get(f'{top}/{rel}', [0, []])[1])
+        for item, files in zip(others, both, strict=True):
+            if rel in files and item['worktree'] not in told:
+                told.append(item['worktree'])
+                branch = str(item.get('branch', 'no branch')).removeprefix('refs/heads/')
+                lines.append(f"- {rel}: {branch} ({item['worktree']})")
+        seen[f'{top}/{rel}'] = [now, told]
+    if not gave_up:   # else a worktree may not have answered: look again at the next edit
+        with state(common) as data:
+            data['files'][key] = {**data['files'].get(key, {}), **seen, 'at': now}
+    if not lines:
+        return None
+    more = f'\n- and {len(lines) - 10} more' if len(lines) > 10 else ''
+    return ('Also changed in another worktree of this repository, so a merge conflict is likely:\n' + '\n'.join(lines[:10])
+            + more + '\nLook at that change first (git -C <worktree> diff) and keep yours small there. When both change the '
+            'same lines or the same behaviour, tell the user.')
+
+
+# What a tool call touches
+
+def previews(command: str, args: list[str]) -> bool:
+    """A call of a command of CHANGES that only shows something."""
+    if args[:1] in (['--help'], ['-h']) or command == 'stash' and args[:1] in (['list'], ['show']):
+        return True
+    options, given = [], iter(args[:args.index('--')] if '--' in args else args)
+    for option in given:
+        options.append(option)
+        if re.fullmatch(r'-[a-zA-Z]*[mF]|--message|--file', option):
+            next(given, None)   # the text of a message is no option
+    return ('--dry-run' in options
+            or command in PREVIEW_N and any(re.fullmatch(r'-[a-zA-Z]*n[a-zA-Z]*', option) for option in options)
+            or command == 'apply' and '--apply' not in options and bool(PREVIEW_APPLY & set(options)))
+
+
+def git_folders(command: str, cwd: Path) -> list[tuple[Path, str]]:
+    """(folder, git command) for each git command in a shell command that changes the folder it runs in. `cd` and `git -C`
+    and --work-tree are followed, and so is the end of a ( subshell ); a folder named by a variable is unknown and left out."""
+    lexer = shlex.shlex(HEREDOC.sub(r'\3', command), posix=True, punctuation_chars='();<>|&\n')
+    lexer.whitespace, lexer.whitespace_split, lexer.commenters = ' \t\r', True, ''
+    runs: list[list[str] | str] = [[]]   # the words of each command; '(' and ')' between them
+    with contextlib.suppress(ValueError):   # an open quote: what came before it still counts
+        for word in lexer:
+            if word and set(word) <= set('();|&\n'):
+                runs += [*(sign for sign in word if sign in '()'), []]
+            else:
+                runs[-1].append(word)   # type: ignore[union-attr]   # the last one is always a list
+
+    def moved(folder: Path | None, to: str) -> Path | None:
+        to = os.path.expanduser(to)
+        if re.search(r'[$`*]', to) or (folder is None and not os.path.isabs(to)):
+            return None
+        return Path(os.path.normpath((folder or Path('/')) / to))
+
+    found, folder = [], cwd if cwd.is_absolute() else None
+    outer: list[Path | None] = []
+    for words in runs:
+        if isinstance(words, str):
+            if words == '(':
+                outer.append(folder)
+            elif outer:
+                folder = outer.pop()
+            continue
+        while words and (words[0] in SHELL_WORDS or re.fullmatch(r'\w+=.*', words[0], re.S)):
+            words = words[1:]
+        if words[:1] == ['cd'] and len(words) > 1:
+            folder = moved(folder, words[1])
+        elif words[:1] == ['git']:
+            at, rest = folder, words[1:]
+            while rest and rest[0].startswith('-'):
+                if rest[0] in ('-C', '--work-tree') and len(rest) > 1:
+                    at = moved(at, rest[1])
+                elif rest[0].startswith('--work-tree='):
+                    at = moved(at, rest[0].partition('=')[2])
+                rest = rest[2 if rest[0] in ('-C', '-c', '--git-dir', '--work-tree') else 1:]
+            if at and rest and rest[0] in CHANGES and not previews(rest[0], rest[1:]):
+                found.append((at, rest[0]))
+    return found
+
+
+def before_tool(event: dict[str, Any]) -> tuple[bool, str | None]:
+    """(refused, text) for a tool call that is about to run."""
+    found, tool, given = settings(), event.get('tool_name'), event.get('tool_input')
+    if not isinstance(given, dict):
+        return False, None
+    cwd = Path(str(event.get('cwd') or ROOT))
+    wanted: list[tuple[Path, str | None]] = []   # (path, git command or None for an edit)
+    if tool in EDITS:
+        path = given.get('file_path') or given.get('notebook_path')
+        if isinstance(path, str) and path:
+            wanted.append((Path(os.path.normpath(cwd / path)), None))
+    elif tool == 'Bash' and 'git' in str(given.get('command')):
+        wanted += git_folders(str(given['command']), cwd)
+    mine = me(event)
+    targets: list[tuple[Path, Path, str | None, str | None]] = []   # (top, common Git folder, edited file, git command)
+    for path, command in wanted:
+        if not (where := repository(path)):
+            continue
+        rel = None
+        if command is None:
+            rel = os.path.relpath(path.parent.resolve() / path.name, where[0])
+            if rel.split(os.sep)[0] == '..' or git(where[0], 'check-ignore', '-q', '--', rel) is not None:
+                continue   # inside .git, or a file Git ignores: no commit can mix it up
+        targets.append((*where, rel, command))
+    texts: list[str | None] = []
+    if found['same_folder'] != 'off' and targets:
+        refused, said = hold({top: common for top, common, _, _ in targets}, mine, found)
+        if refused:
+            return True, said[0]
+        texts += said
+    for top, common, rel, command in targets:
+        if found['same_file'] != 'off' and (rel or command == 'commit'):
+            rels = [rel] if rel else sorted(
+                tracked_changes(top, (git(top, 'merge-base', base_of(top), 'HEAD') or 'HEAD').strip(), []))
+            texts.append(elsewhere(top, common, mine, found, rels))
+    return False, '\n\n'.join(filter(None, texts)) or None
+
+
+def others_text(folder: Path, mine: dict[str, Any] | None) -> str | None:
+    """The folders of this repository that live sessions other than mine hold and that cannot be taken over yet."""
+    if not (where := repository(folder)):
+        return None
+    with state(where[1]) as data:
+        folders = sorted(data['folders'].items())
+    found = settings()
+    return '\n'.join(f"- {path}: branch {holder.get('branch') or '?'}, pid {holder['pid']}, last change {ago(holder['at'])}"
+                     for path, holder in folders if Path(path).is_dir() and alive(holder)
+                     and not (mine and same(holder, mine)) and not idle_and_clean(Path(path), holder, found)) or None
+
+
+def hook(event: dict[str, Any]) -> dict[str, Any]:
+    global gave_up
+    gave_up = False
+    name = event.get('hook_event_name')
+    if os.environ.get('AGENT_PACK_SESSION_GUARD') == '0':
+        return {}
+    if name == 'SessionStart':
+        if settings()['same_folder'] == 'off' or not (
+                text := others_text(Path(str(event.get('cwd') or ROOT)), me(event))):
+            return {}
+        return {'hookSpecificOutput': {'hookEventName': name, 'additionalContext':
+                'Other live sessions work in this repository; do not edit in their folders, use a worktree of your own:\n' + text}}
+    refused, text = before_tool(event)
+    if not text:
+        return {}
+    answer = {'permissionDecision': 'deny', 'permissionDecisionReason': text} if refused else {'additionalContext': text}
+    return {'hookSpecificOutput': {'hookEventName': 'PreToolUse', **answer}}
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    if args == ['--hook']:
+        global deadline
+        output: dict[str, Any] = {}
+        deadline = time.monotonic() + BUDGET
+        try:
+            event = json.loads(sys.stdin.read() or '{}')
+            output = hook(event) if isinstance(event, dict) else {}
+        except Exception:  # a hook must never break the tool call
+            output = {}
+        print(json.dumps(output))
+        return 0
+    if args == ['status']:
+        print(others_text(Path.cwd(), None) or 'No live session holds a folder of this repository.')
+        return 0
+    if args[:1] == ['release'] and len(args) <= 2:
+        where = repository(Path(args[1] if len(args) == 2 else '.').resolve())
+        if not where:
+            print('not a Git checkout', file=sys.stderr)
+            return 1
+        with state(where[1]) as data:
+            holder = data['folders'].pop(str(where[0]), None)
+        print(f'{where[0]}: ' + (f"released (it was held by pid {holder['pid']})" if holder else 'nobody held it'))
+        return 0
+    print((__doc__ or '').strip(), file=sys.stderr)
+    return 2
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

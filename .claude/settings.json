@@ -28,6 +28,11 @@
             "type": "command",
             "command": "python3 \"${CLAUDE_PROJECT_DIR}/scripts/bootstrap_claude_memory.py\" --hook",
             "timeout": 8
+          },
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PROJECT_DIR}/scripts/session_guard.py\" --hook",
+            "timeout": 10
           }
         ]
       }
@@ -40,6 +45,16 @@
             "type": "command",
             "command": "python3 \"${CLAUDE_PROJECT_DIR}/scripts/note_context.py\" --hook",
             "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PROJECT_DIR}/scripts/session_guard.py\" --hook",
+            "timeout": 10
           }
         ]
       },
