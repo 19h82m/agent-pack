@@ -81,7 +81,7 @@ the order or drop an agent in `steps`.
 | `sessions` → `same_folder` | `block` | a second live Claude Code session that edits, or changes with git, the checkout or worktree another one holds: `block` refuses and gives the command for a worktree of its own, `warn` only says so, `off` ([shared context](shared-agent-context.md#parallel-sessions)) |
 | `sessions` → `same_file` | `warn` | a file another worktree of the repository changed too: `warn` names it once before the edit or the commit, `off` |
 | `sessions` → `idle_minutes` | 30 | minutes without a change after which a live session loses a folder that has no uncommitted changes |
-| `sessions` → `recent_days` | 3 | a file changed in another worktree longer ago is not named |
+| `sessions` → `recent_days` | 3 | a file changed in another worktree longer ago is not named; the file's modification time on disk decides, so a deleted file is always named |
 | `sessions` → `ignore_paths` | `[]` | globs of files never named, such as a changelog that every branch adds a line to |
 
 ## config/agents.json

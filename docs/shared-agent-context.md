@@ -754,7 +754,8 @@ between sessions). As a PreToolUse hook of the editing tools and Bash it notes w
 session that edits a file in it, or runs a git command that changes it (add, commit, checkout, reset, stash and the like).
 The folder of the file counts, not the one the session started in. Another live session is refused there and gets a
 `git worktree add` command, so it goes on in its own worktree without waiting for the person; nothing is moved or
-stashed. A session is its process, so /clear keeps its folders and its subagents share them. The folder is free once the
+stashed. A session is its process, so /clear keeps its folders and its subagents share them, while one session resumed in
+two live processes counts as two. A git preview (`--dry-run`, `clean -n`, `apply --check`) holds nothing. The folder is free once the
 process ended (changes it left uncommitted are named to the next session) or once it changed nothing for
 `sessions.idle_minutes` and left nothing uncommitted. Files that Git ignores hold nothing.
 

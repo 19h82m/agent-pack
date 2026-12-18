@@ -1,4 +1,5 @@
 """scripts/session_guard.py: one folder for one live session, and the same file changed in two worktrees."""
+import fcntl
 import json
 import os
 import subprocess
@@ -69,12 +70,16 @@ class GuardTests(unittest.TestCase):
         self.edit('a', self.side / 'one.py')
         self.assertEqual(self.edit('b', self.repo / 'two.py')[0], 'allow')
         self.assertEqual(self.edit('b', self.side / 'new/deep.py')[0], 'deny')
+        self.assertEqual(self.edit('b', self.side / '..notes')[0], 'deny')
         self.assertEqual(self.edit('b', Path(self.tmp.name) / 'outside.txt'), ('allow', None))
 
     def test_one_process_is_one_session_after_clear(self):
         self.edit('a', self.repo / 'one.py')
         self.assertEqual(self.edit('a', self.repo / 'one.py', session='after-clear')[0], 'allow')
-        self.assertEqual(self.edit('b', self.repo / 'one.py', session='after-clear')[0], 'allow')   # resumed elsewhere
+        self.assertEqual(self.edit('b', self.repo / 'one.py', session='after-clear')[0], 'deny')   # resumed while a lives
+        (self.repo / 'one.py').write_text('a\n')
+        self.end('a')
+        self.assertEqual(self.edit('b', self.repo / 'one.py', session='after-clear'), ('allow', None))   # its own changes
 
     def test_an_ended_session_frees_the_folder_and_its_changes_are_named(self):
         self.edit('a', self.repo / 'one.py')
@@ -100,14 +105,90 @@ class GuardTests(unittest.TestCase):
         side = self.side
         for command in (f'cd {side} && git commit -qam x', f'git -C {side} reset --hard', f'cd {side}\ngit stash',
                         f'cd {side.parent}; cd {side.name} && X=1 git -c a=b checkout -q main',
-                        f"cat > f <<'E'\nit's\nE\ncd {side} && git add -A"):
+                        f"cat > f <<'E'\nit's\nE\ncd {side} && git add -A", f'git -C {side} checkout-index -f -a',
+                        f'git --git-dir={side}/.git --work-tree={side} add -A', f'git --work-tree {side} add -A',
+                        f'if true; then git -C {side} add -A; fi', f'cd {side}; (cd {self.repo}); git add -A',
+                        f'git -C {side} commit -n -m x', f'git -C {side} add -- -n'):
             with self.subTest(command=command):
                 self.assertEqual(self.bash('b', command)[0], 'deny')
         for command in (f'cd {side} && git status', f'git -C {side} log', f'git -C {side} stash list', f'cd {side} && ls',
                         f"cat <<'E'\ncd {side}\ngit reset --hard\nE", f'cd {side}; cd "$X" && git commit',
-                        f'echo "git -C {side} reset"', f'cd {side} && git push', f"git -C {side} log 'open"):
+                        f'echo "git -C {side} reset"', f'cd {side} && git push', f"git -C {side} log 'open",
+                        f'(cd {side}); git add -A', f'(cd {side} && ls) && git add -A', f'git -C {side} clean -nd',
+                        f'git -C {side} add --dry-run .', f'git -C {side} apply --check p'):
             with self.subTest(command=command):
                 self.assertEqual(self.bash('b', command), ('allow', None))
+
+    def test_a_refused_call_takes_none_of_its_folders(self):
+        self.edit('a', self.repo / 'one.py')
+        self.assertEqual(self.bash('b', f'git -C {self.side} add -A && git add -A')[0], 'deny')
+        self.assertEqual(self.edit('a', self.side / 'one.py'), ('allow', None))
+
+    def test_git_never_runs_under_the_lock(self):
+        real, ran = sg.git, []
+
+        def unlocked(folder, *args):
+            with open(self.repo / '.git' / f'{sg.STATE}.lock', 'a') as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)   # BlockingIOError when the hook holds it
+            ran.append(args[0])
+            return real(folder, *args)
+        (self.side / 'one.py').write_text('side\n')
+        self.edit('a', self.repo / 'one.py')
+        (self.repo / 'one.py').write_text('a\n')
+        with patch.object(sg, 'git', unlocked):
+            self.assertEqual(self.edit('b', self.repo / 'two.py')[0], 'deny')
+            self.end('a')
+            self.assertIn('session that ended', self.edit('b', self.repo / 'one.py')[1])
+        self.assertIn('status', ran)
+
+    def test_a_folder_taken_while_it_was_looked_at_is_refused(self):
+        self.edit('a', self.repo / 'one.py')
+        self.end('a')
+        self.procs['c'] = subprocess.Popen(['sleep', '60'])
+        real, first = sg.uncommitted, [True]
+
+        def meanwhile(top):
+            if first.pop() if first else False:
+                self.edit('c', self.repo / 'one.py')
+            return real(top)
+        with patch.object(sg, 'uncommitted', meanwhile):
+            self.assertEqual(self.edit('b', self.repo / 'two.py')[0], 'deny')
+
+    def test_a_slow_git_does_not_outlast_the_hook(self):
+        self.edit('a', self.repo / 'one.py')
+        with patch.object(sg, 'deadline', time.monotonic() - 1):
+            self.assertIsNone(sg.git(self.repo, 'status'))
+        (self.side / 'two.py').write_text('side\n')
+        real = sg.elsewhere
+
+        def late(*args):
+            with patch.object(sg, 'deadline', time.monotonic() - 1):
+                return real(*args)
+        with patch.object(sg, 'elsewhere', late):
+            self.assertEqual(self.edit('a', self.repo / 'two.py'), ('allow', None))
+        self.assertIn('two.py: side', self.edit('a', self.repo / 'two.py')[1])   # not noted as looked up
+
+    def test_a_repository_without_a_commit_gets_no_worktree_command(self):
+        new = self.repo.with_name('new')
+        new.mkdir()
+        self.git('init', '-q', '-b', 'main', at=new)
+        self.edit('a', new / 'one.py')
+        decision, text = self.edit('b', new / 'two.py')
+        self.assertEqual(decision, 'deny')
+        self.assertIn('no commit yet', text)
+        self.assertNotIn('worktree add', text)
+
+    def test_the_client_is_found_above_a_shell_with_and_without_proc(self):
+        client = Path(self.tmp.name) / 'claude'
+        client.write_text('import os, subprocess, sys\nprint(os.getpid(), flush=True)\n'
+                          'subprocess.run(["sh", "-c", \'"$0" -B -c "$1"; true\', sys.executable, sys.argv[1]])\n')
+        for proc in ('/proc', '/nonexistent'):
+            with self.subTest(proc=proc):
+                code = (f'import sys; sys.path.insert(0, {str(Path(sg.__file__).parent)!r}); import session_guard as s; '
+                        f's.PROC = s.Path({proc!r}); print(s.client_pid())')
+                pids = subprocess.run([sys.executable, str(client), code], capture_output=True, text=True).stdout.split()
+                self.assertEqual(len(pids), 2)
+                self.assertEqual(pids[0], pids[1])
 
     def test_ignored_files_and_git_internals_hold_nothing(self):
         self.edit('a', self.repo / 'reports/a.md')
@@ -143,6 +224,13 @@ class GuardTests(unittest.TestCase):
         self.assertIsNone(self.bash('a', 'git add one.py')[1])
         self.assertIn('- one.py: side', self.bash('a', 'git commit -m x')[1])
 
+    def test_a_staged_change_undone_on_disk_still_counts(self):
+        for at in (self.repo, self.side):
+            (at / 'one.py').write_text('staged\n')
+            self.git('add', 'one.py', at=at)
+            (at / 'one.py').write_text('1\n')
+        self.assertIn('- one.py: side', self.bash('a', 'git commit -m x')[1])
+
     def test_modes(self):
         self.edit('a', self.repo / 'one.py')
         self.settings['same_folder'] = 'warn'
@@ -161,6 +249,9 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(self.call('a', None, {}, event='SessionStart')[1], None)
         text = self.call('b', None, {}, event='SessionStart')[1]
         self.assertIn(f'- {self.side}: branch side, pid {self.procs["a"].pid}', text)
+        later = time.time() + self.settings['idle_minutes'] * 60 + 5
+        with patch.object(sg.time, 'time', lambda: later):   # free to take over, so not named
+            self.assertEqual(self.call('b', None, {}, event='SessionStart')[1], None)
         self.end('a')
         self.assertEqual(self.call('b', None, {}, event='SessionStart')[1], None)
 
