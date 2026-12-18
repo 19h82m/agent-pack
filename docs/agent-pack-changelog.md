@@ -17,6 +17,7 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 - `scripts/preflight.py`: a child that left the process group (`setsid`, a daemon) and keeps the output pipe open no longer blocks a check past its timeout.
 - `scripts/cross_check_launch.py`: a commit made by an Antigravity or OpenCode reviewer in its worktree counts as a change (`HEAD`), so its answer is not used.
 - `scripts/run_progress.py sweep` reads a run again under its lock, so a run resumed in between is kept.
+- `scripts/bootstrap.py`: the upgrade journal, which holds the content of replaced files, is written with mode 0600 in a 0700 folder.
 
 ## [2.8.0] - 2026-12-16
 

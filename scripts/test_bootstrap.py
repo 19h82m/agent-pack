@@ -826,6 +826,13 @@ class ExistingProjectTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Not a pack path: .cursor/hooks/other.py'):
             bootstrap.load_lock(self.project)
 
+    def test_the_journal_is_readable_by_its_owner_only(self):
+        path = bootstrap.journal_path(self.project)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.parent.chmod(0o755)  # left by an earlier version
+        bootstrap.write_journal(self.project, {'version': 1})
+        self.assertEqual((path.stat().st_mode & 0o777, path.parent.stat().st_mode & 0o777), (0o600, 0o700))
+
     def test_recover_restores_a_retired_file_from_a_0_99_journal(self):
         self.run_bootstrap()
         rel, data = '.cursor/hooks/sync_claude_rules.py', b'# old pack\n'
