@@ -43,6 +43,7 @@ py-modules = [
   "projects",
   "queue_state",
   "redact",
+  "review_package",
   "run_progress",
   "run_usage",
   "session_work",

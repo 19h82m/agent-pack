@@ -2289,6 +2289,24 @@ class ReviewTests(CrossCheckTestCase):
         self.assertEqual(self.fixup(second)[0], 0)
         self.assertEqual(self.usage_rows()[-1]['input'], 100)
 
+    def test_the_package_goes_in_the_prompt_only_when_enabled(self):
+        self.agents()
+        first = self.sha
+        (self.repo / 'app.py').write_text('print("{{TASK}} {{SHA}}")\n')
+        git(self.repo, 'commit', '-q', '-am', 'a change')
+        self.assertEqual(self.main('--since', first)[0], 0)
+        self.assertNotIn('<package>', self.calls('codex')[-1]['stdin'])
+        self.config['review_package'] = {'enabled': True}
+        (self.repo / cc.CONFIG).write_text(json.dumps(self.config))
+        self.assertEqual(self.main('--since', first)[0], 0)
+        prompt = self.calls('codex')[-1]['stdin']
+        self.assertIn('+print("{{TASK}} {{SHA}}")', prompt)   # the diff's own placeholders are not filled
+        self.assertTrue(prompt.rstrip().endswith('</package>'))
+        self.assertEqual(self.main()[0], 0)   # no range, no package
+        self.assertNotIn('<package>', self.calls('codex')[-1]['stdin'])
+        self.config['review_package'] = {'enabled': 'yes'}
+        self.assertIn('review_package.enabled is true or false', cc.config_errors(self.config))
+
     def test_a_saved_session_is_continued_once(self):
         first = self.first_review()
         self.assertEqual(self.fixup(first)[0], 0)

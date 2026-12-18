@@ -1,6 +1,7 @@
 {
   "rounds": 2,
   "reuse_sessions": true,
+  "review_package": {"enabled": false, "max_chars": 60000},
   "reports_dir": "reports/cross-check",
   "worktrees_dir": null,
   "language": null,
