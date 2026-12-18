@@ -58,6 +58,7 @@ PREVIEW_N = {'add', 'clean', 'mv', 'rm'}   # here -n is --dry-run; for commit, m
 PREVIEW_APPLY = {'--check', '--stat', '--numstat', '--summary'}
 SHELL_WORDS = {'if', 'then', 'else', 'elif', 'while', 'until', 'do', '!', '{', 'time', 'command', 'exec', 'env'}
 BUDGET = 6.0         # seconds for all Git calls of one hook run, below the hook's timeout of 10 in .claude/settings.json
+CLAIM_TIME = 1.5     # seconds of BUDGET that the look into the other worktrees leaves for the claims
 RECHECK = 600        # seconds until a file that was clean elsewhere is looked up again
 LOCK_WAIT = 2.0
 ISSUE = re.compile(r'[1-9][0-9]{0,8}')   # an issue number as the state keeps it
@@ -435,7 +436,7 @@ def claim_ended(top: Path, claim_: dict[str, Any], base: str, found: dict[str, A
     if tip is None:
         return not gave_up
     commit, committed = tip.split()
-    if max(at, float(committed)) < oldest and last_edit(Path(str(claim_.get('folder'))), branch) < oldest:
+    if max(at, float(committed)) < oldest and last_edit(top, branch) < oldest:
         return not gave_up
     return commit != claim_.get('merged_tip') and merged(top, commit, base)
 
@@ -449,14 +450,17 @@ def merged(top: Path, commit: str, base: str) -> bool:
     return line is not None and commit not in line.split()
 
 
-def last_edit(folder: Path, branch: str) -> float:
-    """When an uncommitted file of the branch's worktree was changed last, by any client; 0 when there is none."""
-    if (git(folder, 'branch', '--show-current') or '').strip() != branch:
-        return 0
+def last_edit(top: Path, branch: str) -> float:
+    """When an uncommitted file of the branch's worktree, wherever that is now, was changed last, by any client; 0 when
+    there is none. For a deleted file the folder it was in has the time."""
     times = [0.0]
-    for line in (git(folder, 'status', '--porcelain', '-z', '-uall') or '').split('\0'):
-        with contextlib.suppress(OSError):
-            times.append((folder / line[3:]).lstat().st_mtime if line[3:] else 0)
+    for folder in [Path(str(item['worktree'])) for item in worktrees_of(top) if item.get('branch') == f'refs/heads/{branch}']:
+        for line in filter(None, (git(folder, 'status', '--porcelain', '-z', '-uall', '--no-renames') or '').split('\0')):
+            path = folder / line[3:]
+            while not os.path.lexists(path) and path != folder:
+                path = path.parent
+            with contextlib.suppress(OSError):
+                times.append(path.lstat().st_mtime)
     return max(times)
 
 
@@ -617,6 +621,7 @@ def git_folders(command: str, cwd: Path) -> list[tuple[Path, str]]:
 
 def before_tool(event: dict[str, Any]) -> tuple[bool, str | None]:
     """(refused, text) for a tool call that is about to run."""
+    global deadline, gave_up
     found, tool, given = settings(), event.get('tool_name'), event.get('tool_input')
     if not isinstance(given, dict):
         return False, None
@@ -645,11 +650,14 @@ def before_tool(event: dict[str, Any]) -> tuple[bool, str | None]:
         if refused:
             return True, said[0]
         texts += said
+    end = deadline
+    deadline = None if end is None else end - CLAIM_TIME
     for top, common, rel, command in targets:
         if found['same_file'] != 'off' and (rel or command == 'commit'):
             rels = [rel] if rel else sorted(
                 tracked_changes(top, (git(top, 'merge-base', base_of(top), 'HEAD') or 'HEAD').strip(), []))
             texts.append(elsewhere(top, common, mine, found, rels))
+    deadline, gave_up = end, False   # a late answer about the files says nothing about the claims
     for top, common in {top: common for top, common, _, _ in targets}.items():
         with contextlib.suppress(OSError, RuntimeError):   # what is said above counts more
             texts.append(claims_of_edit(top, common, mine, found))
@@ -707,7 +715,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args[:1] in (['claim'], ['unclaim']) and len(args) > 1 and all(re.fullmatch(r'#?0*[1-9][0-9]{0,8}', arg) for arg in args[1:]):
         try:
-            return claim_command(args[0], list(dict.fromkeys(str(int(arg.lstrip('#'))) for arg in args[1:])))
+            return claim_command(args[0], list(dict.fromkeys(arg.lstrip('#0') for arg in args[1:])))
         except OSError as error:
             print(f'the claims cannot be written ({error}); in a sandbox, run this outside it', file=sys.stderr)
             return 1

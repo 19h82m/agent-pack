@@ -315,7 +315,10 @@ class GuardTests(unittest.TestCase):
         self.assertNotIn('#14', self.claim(two, 'status')[1])
         self.claim(two, 'unclaim', '13')
         self.assertEqual(self.claim(two, 'claim', '14', '13')[0], 0)
-        self.assertEqual(self.claim(one, 'claim', '0014')[0], 1)   # the same issue as 14
+        for same in ('0014', '#14', '0' * 4301 + '14'):
+            code, text = self.claim(one, 'claim', same)
+            self.assertEqual(code, 1)
+            self.assertIn('#14: branch', text)
         for wrong in (('claim',), ('claim', 'x'), ('claim', '0'), ('claim', '1٢'), ('claim', '1' * 4301)):
             self.assertEqual(self.claim(one, *wrong)[0], 2)
 
@@ -363,6 +366,33 @@ class GuardTests(unittest.TestCase):
             self.assertIsNone(sg.claims_text(self.repo))
             self.edit('a', self.side / 'one.py')
             self.assertIn('#5: branch side', sg.claims_text(self.repo))
+
+    def test_an_edit_in_a_moved_worktree_and_a_deletion_keep_a_claim(self):
+        self.claim(self.side, 'claim', '5')
+        moved = self.side.with_name('moved')
+        self.git('worktree', 'move', str(self.side), str(moved))
+        later = time.time() + self.settings['claim_hours'] * 3600 + 5
+        with patch.object(sg.time, 'time', lambda: later):
+            (moved / 'one.py').write_text('2\n')
+            os.utime(moved / 'one.py', (later, later))
+            self.assertIn('#5: branch side', sg.claims_text(self.repo))
+            self.git('checkout', '-q', '.', at=moved)
+            self.assertIsNone(sg.claims_text(self.repo))
+            (moved / 'one.py').unlink()
+            os.utime(moved, (later, later))   # what the deletion does to its folder at that time
+            self.assertIn('#5: branch side', sg.claims_text(self.repo))
+
+    def test_a_slow_look_into_the_other_worktrees_leaves_time_for_the_claim(self):
+        one = self.worktree('fix/12-one')
+
+        def slow(*_):
+            while sg.time_left() > 0:
+                time.sleep(0.02)
+            self.assertIsNone(sg.git(one, 'status'))
+
+        with patch.object(sg, 'deadline', time.monotonic() + sg.CLAIM_TIME + 1), patch.object(sg, 'elsewhere', slow):
+            self.edit('a', one / 'one.py')
+        self.assertIn('#12: branch fix/12-one', self.claim(one, 'status')[1])
 
     def test_a_branch_from_merged_work_keeps_its_claim_until_its_own_merge(self):
         one, two = self.worktree('feat/one'), self.worktree('feat/two')
