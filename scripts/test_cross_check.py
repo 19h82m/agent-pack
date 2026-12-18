@@ -1409,12 +1409,27 @@ class LevelStartTests(CrossCheckTestCase):
         (self.repo / cc.CONFIG).write_text(json.dumps(self.config))
         (self.repo / cc.AGENTS_CONFIG).write_text((cc.ROOT / 'templates/agents.json').read_text())
 
-    def main(self, *args):
+    def main(self, *args, command='start'):
         out, err = io.StringIO(), io.StringIO()
         with patch.object(cc, 'ROOT', self.repo), patch('sys.stdin', io.StringIO('Check the imports')), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = cc.main(['start', *args])
+            code = cc.main([command, *args])
         return code, out.getvalue() + err.getvalue()
+
+    def test_check_takes_the_step_and_rounds_start_would(self):
+        path = self.repo / cc.AGENTS_CONFIG
+        data = json.loads(path.read_text())
+        data['steps']['own.check'] = data['steps']['cross-check.second']
+        path.write_text(json.dumps(data))
+        (self.repo / 'config/check-levels.json').write_text('{"levels": {"4": {"steps": ["own.check"]}}}')
+        for level, rounds, step in (('4', 0, 'own.check'), ('5', 2, 'cross-check.second')):
+            with self.subTest(level=level):
+                code, out = self.main('--level', level, command='check')   # no reason needed to ask
+                self.assertEqual(code, 0, out)
+                self.assertIn(f'rounds: {rounds}\n', out)
+                self.assertIn(f'step: {step} of', out)
+        self.assertIn('level 2 is a review', self.main('--level', '2', command='check')[1])
+        self.assertIn('step parallel.review-low:', self.main('--review', '--level', '1', command='check')[1])
 
     def test_the_level_sets_the_rounds_and_an_option_wins(self):
         for args, rounds in ((('--level', '4', '--reason', 'a shared contract'), 0), (('--level', '5'), 2),
@@ -2273,6 +2288,45 @@ class ReviewTests(CrossCheckTestCase):
         second, self.output = self.output, self.output.with_name('T-1-fixup-2.md')
         self.assertEqual(self.fixup(second)[0], 0)
         self.assertEqual(self.usage_rows()[-1]['input'], 100)
+
+    def test_a_saved_session_is_continued_once(self):
+        first = self.first_review()
+        self.assertEqual(self.fixup(first)[0], 0)
+        self.output = self.output.with_name('T-1-fixup-again.md')
+        code, out = self.fixup(first)
+        self.assertEqual(code, 0, out)
+        self.assertIn('saved none; a new one starts', out)
+        self.assertNotIn('resume', self.calls('codex')[-1]['argv'])
+
+    def test_a_session_of_another_head_is_not_continued(self):
+        first = self.first_review()
+        git(self.repo, 'commit', '--allow-empty', '-m', 'a later head')
+        code, out = self.fixup(first)   # --since HEAD is now that later head
+        self.assertEqual(code, 0, out)
+        self.assertIn(f'reviewed {self.sha}, not', out)
+        self.assertNotIn('it continued its earlier session', out)
+        self.assertNotIn('resume', self.calls('codex')[-1]['argv'])
+
+    def test_no_fixup_reviews_leaves_them_to_the_user(self):
+        self.agents()
+        (self.repo / 'config/check-levels.json').write_text('{"fixup": {"max_rounds": 0}}')
+        self.assertIn('the user decides', self.refused('--fixup', '--since', 'HEAD'))
+        self.assertEqual(self.calls(), [])
+
+    def test_a_missing_second_step_names_another_agent_instead(self):
+        self.agents()
+        path = self.repo / cc.AGENTS_CONFIG
+        data = json.loads(path.read_text())
+        del data['steps']['parallel.review-2']
+        path.write_text(json.dumps(data))
+        code, out = self.main('--level', '3')
+        self.assertEqual(code, 0, out)
+        self.assertNotIn('--step parallel.review-2', out)
+        self.assertIn('--level 3 --step queue.task-review --second <an agent that has not reviewed it> --fallback none', out)
+        code, out = self.main('--level', '3', '--step', 'queue.task-review', '--second', 'antigravity', '--fallback', 'none')
+        self.assertEqual(code, 0, out)
+        self.assertIn('review: antigravity', out)
+        self.assertNotIn('also a review', out)
 
     def test_a_session_that_cannot_go_on_gives_way_to_a_new_one_on_the_lighter_step(self):
         first = self.first_review()

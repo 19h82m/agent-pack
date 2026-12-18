@@ -389,12 +389,17 @@ def check_fields(args):
             if value is not None}
 
 
+def lacks_step(repo, step):
+    """The file whose steps lack step, or None when it has it."""
+    if not (repo / CONFIG).is_file():
+        return None   # load_config names the missing file
+    agents, source = load_agents(repo, read_json(repo, CONFIG))
+    return None if step in agents['steps'] else source
+
+
 def step_or(repo, step, default):
     """step, or default (with a note) when the project's config/agents.json lacks it."""
-    if not (repo / CONFIG).is_file():
-        return step   # load_config names the missing file
-    agents, source = load_agents(repo, read_json(repo, CONFIG))
-    if step in agents['steps']:
+    if not (source := lacks_step(repo, step)):
         return step
     print(f'note: {source} has no step {step}; {default} is used', flush=True)
     return default
@@ -403,7 +408,7 @@ def step_or(repo, step, default):
 def level_plan(repo, args):
     """What --level, and --fixup of review, choose: {'step', 'rounds', 'model', 'next', 'left'}, or {} without them. step:
     the --step given, else the level's first (a fixup's own), else the default one when the project lacks it; model: the
-    fallback subagent's; next: the steps of the level's further reviews; left: how many fixup reviews a change gets;
+    fallback subagent's; next: the options of the level's further reviews; left: how many fixup reviews a change gets;
     keep: save the reviewer's session for its fixup (fixup.same_reviewer).
     Refuses a level whose check is another command's and one that needs a reason and has none."""
     fixup = getattr(args, 'fixup', False)
@@ -419,18 +424,24 @@ def level_plan(repo, args):
         raise RunError(str(error)) from None
     if fixup:
         found = levels['fixup']
+        if not found['max_rounds']:
+            raise RunError('fixup.max_rounds is 0: the user decides about a fixup; on their yes review it without --fixup')
         return {'step': args.step or step_or(repo, found['step'], REVIEW_STEP), 'model': found['subagent_model'],
                 'next': [], 'left': found['max_rounds'], 'keep': found['same_reviewer']}
-    level, wanted = levels['levels'][args.level], 'cross-check' if args.command == 'start' else 'review'
+    level = levels['levels'][args.level]
+    wanted = 'review' if args.command == 'review' or getattr(args, 'review', False) else 'cross-check'
     if level['check'] != wanted:
         raise RunError(f'level {args.level} is ' + {
             'none': 'no check: tests and the diff', 'review': f'a review: use review --level {args.level}',
             'cross-check': f'a cross-check: use start --level {args.level}'}[level['check']])
-    if level['needs_reason'] and not (args.reason or '').strip():
+    if level['needs_reason'] and args.command != 'check' and not (args.reason or '').strip():
         raise RunError(f'level {args.level} needs --reason: why a lighter level is not enough')
     default = DEFAULT_STEP if wanted == 'cross-check' else REVIEW_STEP
-    return {'step': args.step or step_or(repo, level['steps'][0], default), 'rounds': level['rounds'],
-            'model': level['subagent_model'], 'next': [] if args.step else level['steps'][1:],
+    step = args.step or step_or(repo, level['steps'][0], default)
+    # A further step the project lacks would go along the first one's chain again, so another agent is named instead.
+    further = [] if args.step else [f'--step {step} --second <an agent that has not reviewed it> --fallback none'
+                                    if lacks_step(repo, other) else f'--step {other}' for other in level['steps'][1:]]
+    return {'step': step, 'rounds': level['rounds'], 'model': level['subagent_model'], 'next': further,
             'keep': levels['fixup']['same_reviewer']}
 
 
@@ -512,14 +523,15 @@ def logs_of(output):
 
 def saved_review(output):
     """The session an earlier review saved next to its logs (review with keep): {'agent', 'session', 'section', 'totals',
-    'home', 'sha'}, or None when there is none that can be continued."""
+    'home', 'sha', 'file'}, or None when there is none that can be continued."""
+    path = logs_of(Path(output).resolve()) / SESSION_FILE
     try:
-        found = json.loads((logs_of(Path(output).resolve()) / SESSION_FILE).read_text())
+        found = json.loads(path.read_text())
     except (OSError, ValueError):
         return None
     good = (isinstance(found, dict) and found.get('agent') in SECONDS and isinstance(found.get('session'), str)
             and isinstance(found.get('section'), dict) and isinstance(found.get('sha'), str))
-    return found if good else None
+    return {**found, 'file': path} if good else None
 
 
 def session_start(config, earlier, worktree):
@@ -594,6 +606,8 @@ def review(repo, config, brief, output, ref=None, with_changes=False, now=None, 
                       'CHANGES': 'with the uncommitted changes of tracked files applied' if with_changes else 'as committed'}
             if went:
                 values['SINCE'] = went['sha']
+                # Used once: its totals are the baseline of this run only, so a second one would count this run again.
+                went['file'].unlink(missing_ok=True)
             log = logs / f"{entry}{'-continued' if went else ''}.log"
             result, answer, used, changed = launch(repo, settings, entry, worktree, fill(
                 (TEMPLATES / ('review-fixup.md' if went else 'review.md')).read_text(), values), log,
@@ -640,7 +654,9 @@ def review(repo, config, brief, output, ref=None, with_changes=False, now=None, 
                                   + redact(relative_paths(answer.strip(), worktree)) + '\n').encode(), 0o644)
             if session:
                 atomic_bytes(logs / SESSION_FILE, (json.dumps({
-                    'agent': entry, 'session': session, 'section': section, 'totals': totals,
+                    # auto-free: the free model that answered, not another search for one.
+                    'agent': entry, 'session': session, 'totals': totals,
+                    'section': {**section, 'model': getattr(result, 'model', None) or section['model']},
                     'home': getattr(result, 'home', None), 'sha': sha}, indent=2) + '\n').encode(), 0o600)
             return {'agent': entry, 'answered': True, 'kept': bool(session), 'continued': bool(went), 'tried': tried, 'usage': used, 'sha': sha, 'record': record,
                     'counts': findings_counts(answer), 'warning': ar.model_mismatch(section['model'], reported)}
@@ -653,8 +669,8 @@ def review(repo, config, brief, output, ref=None, with_changes=False, now=None, 
 
 def print_next(args, plan):
     """What the level still asks for after this review."""
-    for step in plan.get('next', ()):
-        print(f'level {args.level}: also a review of the same range by another agent: --level {args.level} --step {step}')
+    for options in plan.get('next', ()):
+        print(f'level {args.level}: also a review of the same range by another agent: --level {args.level} {options}')
     if 'left' in plan:
         print(f"fixup reviews: at most {plan['left']} per change, then the user decides")
 
@@ -720,11 +736,11 @@ def main(argv=None):
                      help='with --fixup and fixup.same_reviewer: the --output of the earlier review, whose session goes on')
     for command in (begin, one):  # noqa: F402 - shadows command() only here
         command.add_argument('--task', help='the task this checks, for the usage record (scripts/run_usage.py)')
+        command.add_argument('--reason', help='why that level, for the usage record')
+    for command in (begin, ready, one):  # noqa: F402 - shadows command() only here
         command.add_argument('--level', choices=LEVELS,
                              help='the check level chosen for it (config/check-levels.json): sets the step, and for '
                                   'start the rounds, unless given; also for the usage record')
-        command.add_argument('--reason', help='why that level, for the usage record')
-    for command in (begin, ready, one):  # noqa: F402 - shadows command() only here
         command.add_argument('--step', help=f'the step of {AGENTS_CONFIG} that names the agents and their fallbacks '
                                             f'(default {DEFAULT_STEP}, for review {REVIEW_STEP})')
         command.add_argument('--second', choices=SECONDS,
@@ -749,6 +765,10 @@ def main(argv=None):
             if args.continues and not earlier:
                 print('note: no session to continue: ' + (f'{args.continues} saved none' if plan['keep'] else
                                                           'fixup.same_reviewer is false') + '; a new one starts')
+            if earlier and earlier['sha'] != review_from:
+                print(f"note: the session of {args.continues} reviewed {earlier['sha']}, not {review_from} of --since; "
+                      'a new one starts')
+                earlier = None
             try:
                 found = review(repo, config, brief, args.output, head if args.ref else None, args.with_changes,
                                author=args.author, start=(review_from or '').rpartition(' ')[2], check=check_fields(args),
@@ -787,6 +807,9 @@ def main(argv=None):
             print('pr-comment: ' + comment_line(found, review_from, args.author, args.with_changes))
             print_next(args, plan)
             return 0
+        if args.command == 'check':
+            plan = level_plan(repo, args)
+            args.step = plan.get('step', args.step)
         if args.command == 'check' and args.review:
             config = load_config(repo, args.second, args.fallback, args.step, review=True, pair=args.pair)
             lines, ready = review_check(repo, config)
@@ -798,6 +821,7 @@ def main(argv=None):
                 print('\n'.join(problems))
                 return 1
             config = load_config(repo, args.second, args.fallback, args.step, pair=args.pair)
+            config['rounds'] = plan.get('rounds', config['rounds'])
             print('full mode: ready', f"rounds: {config['rounds']}", sep='\n')
             sides = sides_of(config)
             for side in sides:
