@@ -503,7 +503,7 @@ keeps working. The generated ap-handoff skill stays denied, which hides it from 
 docs do not say whether an explicit @ap-handoff mention is checked too, so use /ap-handoff. OpenCode 2 reads AGENTS.md
 only, with no CLAUDE.md fallback; this pack already keeps its shared rules there. It discovers skills in both
 .claude/skills and .agents/skills, which point to the same directory, so its log shows harmless duplicate skill name
-warnings. The pack ships one OpenCode plugin, the subagent context watch above.
+warnings. The pack ships two OpenCode plugins: the subagent context watch above and the session guard (Parallel sessions).
 
 ## Memory and wiki
 
@@ -749,7 +749,7 @@ sessions first, so it does not report as open what they closed.
 
 ### Parallel sessions
 
-scripts/session_guard.py enforces the first point for Claude Code (user decision 2026-12-18: by a script, not by messages
+scripts/session_guard.py enforces the first point for Claude Code and OpenCode (user decision 2026-12-18: by a script, not by messages
 between sessions). As a PreToolUse hook of the editing tools and Bash it notes who holds a checkout or worktree: the first
 session that edits a file in it, or runs a git command that changes it (add, commit, checkout, reset, stash and the like).
 The folder of the file counts, not the one the session started in. Another live session is refused there and gets a
@@ -761,17 +761,25 @@ process ended (changes it left uncommitted are named to the next session) or onc
 
 The hook also names, once per session, a file that another worktree changed since its merge base, before the edit, or at
 `git commit` for files changed through the shell. Git is the source, so the changes of Codex, OpenCode and Antigravity
-count too, but those clients run no such hook yet: they are neither refused nor warned. At SessionStart the session learns
+count too, but Codex and Antigravity run no such hook yet: they are neither refused nor warned. At SessionStart a Claude Code session learns
 which folders the others hold. An edit through the shell (sed, a script) is seen only at the next git command.
 `python3 -B scripts/session_guard.py status` lists the holders, and `release [FOLDER]` frees one when the person decides so.
 The state is `<git-common-dir>/agent-pack-sessions.json`, on this machine only.
+
+OpenCode gets the same refusal and warnings from the pack's plugin .opencode/plugins/agent-pack-session-guard/index.ts (a
+pack file), before `edit`, `write`, `patch` and a `shell` command with git. A refusal is an error the model reads; a
+warning is added to the result of the session's next tool that completes. One OpenCode server runs many sessions, so the
+holder is the main session, whose subagents share its folders, and not the process. The end of a session does not show
+while the server runs: one that changed nothing for `sessions.idle_minutes` counts as ended, also when it left
+uncommitted changes, which are then named to the next session. AGENT_PACK_SESSION_GUARD is read in the server's
+environment. There is no text at session start. When the script fails or does not answer in 8 s, the tool runs.
 
 An issue goes to one branch (user decision 2026-12-18). `python3 -B scripts/session_guard.py claim N` takes it for the branch
 of the current folder, or exits 1 and names the branch that has it; several numbers are taken all or none. It is a command,
 so every client can use it; `unclaim N` gives an issue free. The claim belongs to the branch, so it outlives /clear and a
 handoff. It ends when the branch was merged with a merge commit or deleted, or after `sessions.claim_hours` without an edit
 or a commit on it by any client (uncommitted files count by their modification time, a deleted one by its folder's; a squash merge is seen only then). On the integration branch the claim belongs to the Claude Code session until
-it is claimed again in the folder of its branch; another client makes the branch first. In Claude Code an edit on a branch
+it is claimed again in the folder of its branch; another client makes the branch first. In Claude Code and OpenCode an edit on a branch
 whose name starts with a number (`fix/123-title`, `chore/12-13-tidy`; not a date) claims it by itself; a taken issue is then
 only named, since the number is a guess. SessionStart, `status` and `sessions.py issues` name the claims.
 
