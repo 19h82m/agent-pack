@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Keep parallel sessions out of each other's way. Claude Code hook (PreToolUse of the editing tools and Bash, SessionStart).
+"""Keep parallel sessions out of each other's way. Claude Code hook (PreToolUse of the editing tools and Bash, SessionStart);
+OpenCode calls it from the pack's .opencode/plugins/agent-pack-session-guard/index.ts before edit, write, patch and shell.
 
 - One folder, one session. The first session that edits files of a Git checkout or worktree, or runs a git command that
   changes it, holds that folder. Another live session is refused there and gets the command for a worktree of its own.
@@ -18,6 +19,7 @@ stops a tool call: it prints {} and exits 0. An edit made through the shell is s
 
 Usage:
   session_guard.py --hook              # stdin: the hook's JSON input
+  session_guard.py --hook --client opencode   # stdin: {tool, input, sessionID, pid, directory} from the plugin
   session_guard.py status              # who holds which folder of this repository
   session_guard.py release [FOLDER]    # give a folder (default: this one) free; for the user to decide
   session_guard.py claim N [N ...]     # take these issues for this folder's branch: all or, with exit 1, none
@@ -62,6 +64,7 @@ CLAIM_TIME = 1.5     # seconds of BUDGET that the look into the other worktrees 
 RECHECK = 600        # seconds until a file that was clean elsewhere is looked up again
 LOCK_WAIT = 2.0
 ISSUE = re.compile(r'[1-9][0-9]{0,8}')   # an issue number as the state keeps it
+PATCHED = re.compile(r'^\*\*\* (?:(?:Add|Update|Delete) File|Move to): ([^\r\n]+)', re.M)   # the files of a patch
 KEEP = 7 * 86400     # seconds a session's list of checked files is kept
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n.*?\n\s*\2(?=\n|$)", re.S)
 
@@ -170,17 +173,37 @@ def claude_above() -> int | None:
 
 
 def me(event: dict[str, Any]) -> dict[str, Any]:
+    session = str(event.get('session_id') or '')
+    if 'server_pid' in event:
+        return {'session': session, 'pid': event['server_pid'], 'start': started(event['server_pid']), 'thread': session}
     pid = client_pid()
-    return {'session': str(event.get('session_id') or ''), 'pid': pid, 'start': started(pid)}
+    return {'session': session, 'pid': pid, 'start': started(pid)}
+
+
+def identity(holder: dict[str, Any]) -> tuple[Any, ...]:
+    """One Claude Code session is one process: after /clear it has a new id, and one id can be resumed in two live
+    processes. One OpenCode server runs many sessions, so there the session's id (thread) counts too."""
+    return holder.get('pid'), holder.get('start'), holder.get('thread')
 
 
 def same(one: dict[str, Any], other: dict[str, Any]) -> bool:
-    """One session is one process: after /clear it has a new id, and one id can be resumed in two live processes."""
-    return (one.get('pid'), one.get('start')) == (other.get('pid'), other.get('start'))
+    return identity(one) == identity(other)
+
+
+def files_key(mine: dict[str, Any]) -> str:
+    return ':'.join(str(part) for part in identity(mine) if part is not None)
+
+
+def named(holder: dict[str, Any]) -> str:
+    return f"OpenCode session {holder['thread']}" if holder.get('thread') else f"pid {holder['pid']}"
 
 
 def alive(holder: dict[str, Any]) -> bool:
+    """Its process runs. The end of an OpenCode session does not show while its server runs, so there one that changed
+    nothing for idle_minutes has ended."""
     pid = holder.get('pid')
+    if holder.get('thread') and time.time() - float(holder.get('at') or 0) > settings()['idle_minutes'] * 60:
+        return False
     try:
         return isinstance(pid, int) and bool(holder.get('start')) and started(pid) == holder['start']
     except subprocess.TimeoutExpired:
@@ -248,7 +271,7 @@ def own_worktree(top: Path, session: str) -> str | None:
         return None
     listed = worktrees_of(top)
     main = Path(str(listed[0]['worktree'])) if listed else top
-    name = re.sub(r'\W', '', session)[:8] or str(os.getpid())
+    name = re.sub(r'\W', '', session.removeprefix('ses_'))[:8] or str(os.getpid())
     path, branch, number = main.with_name(f'{main.name}-{name}'), f'session-{name}', 1
     while path.exists() or git(top, 'rev-parse', '--verify', '-q', f'refs/heads/{branch}') is not None:
         number += 1
@@ -303,7 +326,7 @@ def hold(wanted: dict[Path, Path], mine: dict[str, Any], found: dict[str, Any]) 
             if alive(holder):
                 if idle_and_clean(top, holder, found):
                     continue
-                who = (f"{top} is in use by another live session (pid {holder['pid']}, branch "
+                who = (f"{top} is in use by another live session ({named(holder)}, branch "
                        f"{holder.get('branch') or '?'}, last change {ago(float(holder.get('at') or 0))})")
                 if found['same_folder'] == 'block':
                     return True, [refusal(top, who, mine['session'])]
@@ -376,7 +399,7 @@ def tracked_changes(folder: Path, start: str, specs: list[str]) -> set[str]:
 
 def elsewhere(top: Path, common: Path, mine: dict[str, Any], found: dict[str, Any], rels: list[str]) -> str | None:
     """Which of rels another worktree changed too, each named once per session and worktree."""
-    key = f"{mine['pid']}:{mine['start']}"
+    key = files_key(mine)
     now = time.time()
     with state(common) as data:
         for old in [name for name, files in data['files'].items() if now - float(files.get('at') or 0) > KEEP]:
@@ -391,22 +414,26 @@ def elsewhere(top: Path, common: Path, mine: dict[str, Any], found: dict[str, An
     base, since = base_of(top), now - found['recent_days'] * 86400
     with ThreadPoolExecutor(8) as pool:
         both = list(pool.map(lambda item: changed_in(Path(str(item['worktree'])), base, rels, since), others))
-    lines = []
+    lines: list[str] = []
+    hidden = 0
     for rel in rels:
-        told = list(seen.get(f'{top}/{rel}', [0, []])[1])
+        told, looked = list(seen.get(f'{top}/{rel}', [0, []])[1]), now
         for item, files in zip(others, both, strict=True):
             if rel in files and item['worktree'] not in told:
+                if len(lines) == 10:
+                    hidden, looked = hidden + 1, 0   # not named yet: the next call on this file names it
+                    continue
                 told.append(item['worktree'])
                 branch = str(item.get('branch', 'no branch')).removeprefix('refs/heads/')
                 lines.append(f"- {rel}: {branch} ({item['worktree']})")
-        seen[f'{top}/{rel}'] = [now, told]
+        seen[f'{top}/{rel}'] = [looked, told]
     if not gave_up:   # else a worktree may not have answered: look again at the next edit
         with state(common) as data:
             data['files'][key] = {**data['files'].get(key, {}), **seen, 'at': now}
     if not lines:
         return None
-    more = f'\n- and {len(lines) - 10} more' if len(lines) > 10 else ''
-    return ('Also changed in another worktree of this repository, so a merge conflict is likely:\n' + '\n'.join(lines[:10])
+    more = f'\n- and {hidden} more' if hidden else ''
+    return ('Also changed in another worktree of this repository, so a merge conflict is likely:\n' + '\n'.join(lines)
             + more + '\nLook at that change first (git -C <worktree> diff) and keep yours small there. When both change the '
             'same lines or the same behaviour, tell the user.')
 
@@ -494,7 +521,7 @@ def claim(numbers: list[str], top: Path, common: Path, branch: str, mine: dict[s
 def claims_of_edit(top: Path, common: Path, mine: dict[str, Any], found: dict[str, Any]) -> str | None:
     """An edit in top: its branch's claims stay active, and the issues its name holds are claimed. Names, once per
     session, those that another branch has."""
-    branch, key = (git(top, 'branch', '--show-current') or '').strip(), f"{mine['pid']}:{mine['start']}"
+    branch, key = (git(top, 'branch', '--show-current') or '').strip(), files_key(mine)
     now = time.time()
     with state(common) as data:
         own = [number for number, item in data['claims'].items() if branch and item.get('branch') == branch]
@@ -619,6 +646,19 @@ def git_folders(command: str, cwd: Path) -> list[tuple[Path, str]]:
     return found
 
 
+def from_opencode(event: dict[str, Any]) -> dict[str, Any]:
+    """The plugin's input in the form of Claude Code's hook input."""
+    tool, given, cwd = event.get('tool'), event.get('input'), Path(str(event.get('directory') or ROOT))
+    given = given if isinstance(given, dict) else {}
+    made = {'hook_event_name': 'PreToolUse', 'session_id': event['sessionID'], 'server_pid': int(event['pid'])}
+    if tool == 'shell':
+        return {**made, 'cwd': str(cwd / str(given.get('workdir') or '')), 'tool_name': 'Bash', 'tool_input': given}
+    paths = [given.get('path')] if tool in ('edit', 'write') else []
+    if tool == 'patch':
+        paths = [path.strip() for path in PATCHED.findall(str(given.get('patchText')))]
+    return {**made, 'cwd': str(cwd), 'tool_name': 'Edit', 'tool_input': {'file_paths': paths}}
+
+
 def before_tool(event: dict[str, Any]) -> tuple[bool, str | None]:
     """(refused, text) for a tool call that is about to run."""
     global deadline, gave_up
@@ -628,22 +668,26 @@ def before_tool(event: dict[str, Any]) -> tuple[bool, str | None]:
     cwd = Path(str(event.get('cwd') or ROOT))
     wanted: list[tuple[Path, str | None]] = []   # (path, git command or None for an edit)
     if tool in EDITS:
-        path = given.get('file_path') or given.get('notebook_path')
-        if isinstance(path, str) and path:
-            wanted.append((Path(os.path.normpath(cwd / path)), None))
+        for path in given.get('file_paths') or [given.get('file_path') or given.get('notebook_path')]:
+            if isinstance(path, str) and path:
+                wanted.append((Path(os.path.normpath(cwd / path)), None))
     elif tool == 'Bash' and 'git' in str(given.get('command')):
         wanted += git_folders(str(given['command']), cwd)
     mine = me(event)
     targets: list[tuple[Path, Path, str | None, str | None]] = []   # (top, common Git folder, edited file, git command)
+    places: dict[Path, tuple[Path, Path] | None] = {}   # a patch can name many files: Git is asked once per folder
     for path, command in wanted:
-        if not (where := repository(path)):
+        folder = path if command else path.parent
+        if folder not in places:
+            places[folder] = repository(folder)
+        if not (where := places[folder]):
             continue
-        rel = None
-        if command is None:
-            rel = os.path.relpath(path.parent.resolve() / path.name, where[0])
-            if rel.split(os.sep)[0] == '..' or git(where[0], 'check-ignore', '-q', '--', rel) is not None:
-                continue   # inside .git, or a file Git ignores: no commit can mix it up
-        targets.append((*where, rel, command))
+        rel = None if command else os.path.relpath(path.parent.resolve() / path.name, where[0])
+        if rel is None or rel.split(os.sep)[0] != '..':   # else inside .git
+            targets.append((*where, rel, command))
+    for at in {top for top, _, rel, _ in targets if rel}:   # a file Git ignores: no commit can mix it up
+        ignored = (git(at, 'check-ignore', '--', *(rel for top, _, rel, _ in targets if top == at and rel)) or '').splitlines()
+        targets = [target for target in targets if target[0] != at or target[2] not in ignored]
     texts: list[str | None] = []
     if found['same_folder'] != 'off' and targets:
         refused, said = hold({top: common for top, common, _, _ in targets}, mine, found)
@@ -652,11 +696,12 @@ def before_tool(event: dict[str, Any]) -> tuple[bool, str | None]:
         texts += said
     end = deadline
     deadline = None if end is None else end - CLAIM_TIME
-    for top, common, rel, command in targets:
-        if found['same_file'] != 'off' and (rel or command == 'commit'):
-            rels = [rel] if rel else sorted(
-                tracked_changes(top, (git(top, 'merge-base', base_of(top), 'HEAD') or 'HEAD').strip(), []))
-            texts.append(elsewhere(top, common, mine, found, rels))
+    for top, common in {top: common for top, common, _, _ in targets}.items() if found['same_file'] != 'off' else ():
+        rels = {rel for at, _, rel, _ in targets if at == top and rel}
+        if any(at == top and command == 'commit' for at, _, _, command in targets):
+            rels |= tracked_changes(top, (git(top, 'merge-base', base_of(top), 'HEAD') or 'HEAD').strip(), [])
+        if rels:
+            texts.append(elsewhere(top, common, mine, found, sorted(rels)))
     deadline, gave_up = end, False   # a late answer about the files says nothing about the claims
     for top, common in {top: common for top, common, _, _ in targets}.items():
         with contextlib.suppress(OSError, RuntimeError):   # what is said above counts more
@@ -671,7 +716,7 @@ def others_text(folder: Path, mine: dict[str, Any] | None) -> str | None:
     with state(where[1]) as data:
         folders = sorted(data['folders'].items())
     found = settings()
-    return '\n'.join(f"- {path}: branch {holder.get('branch') or '?'}, pid {holder['pid']}, last change {ago(holder['at'])}"
+    return '\n'.join(f"- {path}: branch {holder.get('branch') or '?'}, {named(holder)}, last change {ago(holder['at'])}"
                      for path, holder in folders if Path(path).is_dir() and alive(holder)
                      and not (mine and same(holder, mine)) and not idle_and_clean(Path(path), holder, found)) or None
 
@@ -698,13 +743,14 @@ def hook(event: dict[str, Any]) -> dict[str, Any]:
 
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
-    if args == ['--hook']:
+    if args in (['--hook'], ['--hook', '--client', 'opencode']):
         global deadline
         output: dict[str, Any] = {}
         deadline = time.monotonic() + BUDGET
         try:
             event = json.loads(sys.stdin.read() or '{}')
-            output = hook(event) if isinstance(event, dict) else {}
+            if isinstance(event, dict):
+                output = hook(event if args == ['--hook'] else from_opencode(event))
         except Exception:  # a hook must never break the tool call
             output = {}
         print(json.dumps(output))
@@ -726,7 +772,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         with state(where[1]) as data:
             holder = data['folders'].pop(str(where[0]), None)
-        print(f'{where[0]}: ' + (f"released (it was held by pid {holder['pid']})" if holder else 'nobody held it'))
+        print(f'{where[0]}: ' + (f"released (it was held by {named(holder)})" if holder else 'nobody held it'))
         return 0
     print((__doc__ or '').strip(), file=sys.stderr)
     return 2

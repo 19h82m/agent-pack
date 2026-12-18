@@ -1,5 +1,7 @@
 """scripts/session_guard.py: one folder for one live session, and the same file changed in two worktrees."""
+import contextlib
 import fcntl
+import io
 import json
 import os
 import subprocess
@@ -72,6 +74,70 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(self.edit('b', self.side / 'new/deep.py')[0], 'deny')
         self.assertEqual(self.edit('b', self.side / '..notes')[0], 'deny')
         self.assertEqual(self.edit('b', Path(self.tmp.name) / 'outside.txt'), ('allow', None))
+
+    def opencode(self, who, tool, given, server='a'):
+        event = {'tool': tool, 'input': given, 'sessionID': f'ses_{who * 8}', 'pid': self.procs[server].pid, 'directory': str(self.repo)}
+        answer = sg.hook(sg.from_opencode(event)).get('hookSpecificOutput', {})
+        return answer.get('permissionDecision', 'allow'), answer.get('permissionDecisionReason') or answer.get('additionalContext')
+
+    def test_two_opencode_sessions_of_one_server_are_two_sessions(self):
+        self.assertEqual(self.opencode('x', 'edit', {'path': 'one.py'}), ('allow', None))
+        self.assertEqual(self.opencode('x', 'write', {'path': str(self.repo / 'two.py')}), ('allow', None))
+        decision, text = self.opencode('y', 'edit', {'path': 'two.py'})
+        self.assertEqual(decision, 'deny')
+        self.assertIn('OpenCode session ses_xxxxxxxx', text)
+        self.assertIn('app-yyyyyyyy', text)
+        self.assertEqual(self.edit('b', self.repo / 'two.py')[0], 'deny')   # nor a Claude Code session
+        self.edit('b', self.side / 'one.py')
+        patch_text = '*** Begin Patch\n*** Update File: one.py\n*** Move to: ../app-side/new.py\n@@\n-1\n+2\n*** End Patch'
+        self.assertEqual(self.opencode('x', 'patch', {'patchText': patch_text})[0], 'deny')
+        for given, expected in (({'command': 'git add -A', 'workdir': '../app-side'}, 'deny'), ({'command': 'git add -A'}, 'allow'),
+                                ({'command': 'ls', 'workdir': str(self.side)}, 'allow')):
+            with self.subTest(given=given):
+                self.assertEqual(self.opencode('x', 'shell', given)[0], expected)
+
+    def test_an_idle_opencode_session_has_ended_and_its_changes_are_named(self):
+        self.opencode('x', 'edit', {'path': 'one.py'})
+        (self.repo / 'one.py').write_text('x\n')
+        self.assertEqual(self.opencode('y', 'edit', {'path': 'two.py'})[0], 'deny')
+        later = time.time() + self.settings['idle_minutes'] * 60 + 5
+        with patch.object(sg.time, 'time', lambda: later):
+            decision, text = self.opencode('y', 'edit', {'path': 'two.py'})
+            self.assertEqual(decision, 'allow')
+            self.assertIn('uncommitted changes of a session that ended: one.py', text)
+            self.assertEqual(self.opencode('x', 'edit', {'path': 'one.py'})[0], 'deny')
+
+    def test_a_patch_of_many_files_asks_git_once_per_folder(self):
+        self.edit('b', self.side / 'one.py')
+        names = ''.join(f'*** Add File: new{number}.py\n' for number in range(30)) + '*** Add File: ../app-side/new.py\n'
+        with patch.object(sg, 'git', wraps=sg.git) as asked:
+            self.assertEqual(self.opencode('x', 'patch', {'patchText': names})[0], 'deny')
+        self.assertLess(asked.call_count, 30)
+        self.assertEqual(self.opencode('y', 'patch', {'patchText': '*** Add File: ../app-side/reports/x \n'}), ('allow', None))
+
+    def test_a_space_at_the_end_of_a_file_name_counts(self):
+        (self.repo / '.gitignore').write_text('cache\n')
+        self.edit('a', self.repo / 'one.py')
+        self.assertEqual(self.edit('b', self.repo / 'cache')[0], 'allow')
+        self.assertEqual(self.edit('b', self.repo / 'cache ')[0], 'deny')
+
+    def test_a_file_left_out_of_a_long_warning_is_named_by_its_next_edit(self):
+        for number in range(12):
+            (self.side / f'n{number:02}.py').write_text('1\n')
+        names = ''.join(f'*** Add File: n{number:02}.py\n' for number in range(12))
+        text = self.opencode('x', 'patch', {'patchText': names})[1]
+        self.assertIn('n09.py', text)
+        self.assertNotIn('n10.py', text)
+        self.assertIn('and 2 more', text)
+        self.assertIn('n11.py', self.opencode('x', 'edit', {'path': 'n11.py'})[1])
+        self.assertEqual(self.opencode('x', 'edit', {'path': 'n01.py'}), ('allow', None))
+
+    def test_the_command_for_opencode_never_fails_the_tool(self):
+        for given in ('{}', '[]', 'x', '{"sessionID": "ses_1", "pid": "x"}'):
+            with self.subTest(given=given), patch('sys.stdin', io.StringIO(given)), patch.object(sg, 'deadline', None), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(sg.main(['--hook', '--client', 'opencode']), 0)
+            self.assertEqual(json.loads(out.getvalue()), {})
 
     def test_one_process_is_one_session_after_clear(self):
         self.edit('a', self.repo / 'one.py')
