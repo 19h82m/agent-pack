@@ -31,6 +31,19 @@ from redact import redact
 from sync_backups import atomic_bytes
 
 
+def made_again(home):
+    """The folder an OpenCode session began in, made again empty and private, since OpenCode continues a session only from
+    there; False when it cannot be made: it exists, or is no start folder of this script, so it is not this run's to use."""
+    path = Path(home)
+    if os.path.realpath(path.parent) != os.path.realpath(tempfile.gettempdir()) or not path.name.startswith(START_PREFIX):
+        return False
+    try:
+        path.mkdir(mode=0o700)
+    except OSError:
+        return False
+    return path
+
+
 class Runner:
     """Runs the agents of one cross-check run: their processes, waits for a usage limit and the status updates."""
 
@@ -129,14 +142,7 @@ class Runner:
         known, home = self.homes.get(agent, (None, None))
         if not session or agent != 'opencode' or known != session or not home:
             return None
-        path = Path(home)
-        if os.path.realpath(path.parent) != os.path.realpath(tempfile.gettempdir()) or not path.name.startswith(START_PREFIX):
-            return False
-        try:
-            path.mkdir(mode=0o700)
-        except OSError:
-            return False
-        return path
+        return made_again(home)
 
     def free_model(self, round_no, result):
         """Record which free model an OpenCode run with auto-free answered with (None when none did) and the ones it

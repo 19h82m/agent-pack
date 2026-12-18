@@ -2237,6 +2237,83 @@ class ReviewTests(CrossCheckTestCase):
         self.assertEqual((self.run_records()[-1]['step'], self.run_records()[-1]['level']), ('parallel.review-low', '5'))
         self.assertIn('fixup reviews: at most 2 per change, then the user decides', out)
 
+    def first_review(self, *args):
+        """A level 2 review that keeps its session, then another output for its fixup's review; the first output."""
+        self.agents()
+        (self.repo / 'config/check-levels.json').write_text('{"fixup": {"same_reviewer": true}}')
+        code, out = self.main('--level', '2', *args)
+        self.assertEqual(code, 0, out)
+        first, self.output = self.output, self.output.with_name('T-1-fixup.md')
+        self.assertIn(f'session kept: review a fixup in it with --fixup --since {self.sha} --continue {first}', out)
+        return first
+
+    def fixup(self, first):
+        return self.main('--fixup', '--since', 'HEAD', '--continue', str(first), brief='The fixup of T-1')
+
+    def test_the_same_reviewer_continues_its_session_for_the_fixup(self):
+        first = self.first_review()
+        code, out = self.fixup(first)
+        self.assertEqual(code, 0, out)
+        self.assertIn('it continued its earlier session', out)
+        one, two = self.calls('codex')
+        self.assertNotIn('--ephemeral', one['argv'])
+        self.assertEqual(two['argv'][-3:], ['resume', 'codex-1', '-'])
+        self.assertEqual(two['argv'][two['argv'].index('-s') + 1], 'read-only')
+        # The first review's model goes on, not the lighter step's, in a worktree the prompt names as new.
+        self.assertEqual(two['argv'][two['argv'].index('-m') + 1], 'gpt-6.2-sol')
+        self.assertIn('<brief>\nThe fixup of T-1\n</brief>', two['stdin'])
+        self.assertIn(f'after the commit you reviewed, {self.sha}', two['stdin'])
+        self.assertNotIn('{{', two['stdin'])
+        # Codex reports the session's totals: the fixup counts only its own, and the ledger finds the session's id.
+        rows = self.usage_rows()
+        self.assertEqual([(r['session'], r['ephemeral'], r['input'], r['output']) for r in rows],
+                         [('codex-1', False, 100, 34)] * 2)
+        self.assertEqual([r.get('resumed') for r in self.run_records()], [None, True])
+        # The fixup's review can be continued too, from its own totals.
+        second, self.output = self.output, self.output.with_name('T-1-fixup-2.md')
+        self.assertEqual(self.fixup(second)[0], 0)
+        self.assertEqual(self.usage_rows()[-1]['input'], 100)
+
+    def test_a_session_that_cannot_go_on_gives_way_to_a_new_one_on_the_lighter_step(self):
+        first = self.first_review()
+        (self.bin / 'lost-codex').write_text('')
+        code, out = self.fixup(first)
+        self.assertEqual(code, 0, out)
+        self.assertIn('skipped codex:', out)
+        self.assertNotIn('it continued its earlier session', out)
+        last = self.calls('codex')[-1]
+        self.assertNotIn('resume', last['argv'])
+        self.assertEqual(last['argv'][last['argv'].index('-m') + 1], 'gpt-6.1-terra')
+        self.assertIn('You are Codex, the reviewer of one change', last['stdin'])
+
+    def test_opencode_continues_from_the_folder_its_session_began_in(self):
+        self.agents()
+        first = self.first_review('--second', 'opencode', '--fallback', 'none')
+        code, out = self.fixup(first)
+        self.assertEqual(code, 0, out)
+        one, two = self.calls('opencode')
+        self.assertEqual((one['cwd'], two['argv'][two['argv'].index('--session') + 1]), (two['cwd'], 'opencode-1'))
+        self.assertFalse(Path(two['cwd']).exists())
+        (self.bin / 'lost-opencode').write_text('')
+        second, self.output = self.output, self.output.with_name('T-1-fixup-2.md')
+        code, out = self.fixup(second)
+        self.assertIn('opencode: its earlier session cannot be continued', out)
+        self.assertIn('review: codex (Codex) answered', out)
+
+    def test_without_same_reviewer_no_session_is_kept_or_continued(self):
+        self.agents()
+        code, out = self.main('--level', '2')
+        self.assertNotIn('session kept', out)
+        self.assertIn('--ephemeral', self.calls('codex')[0]['argv'])
+        code, out = self.main('--fixup', '--since', 'HEAD', '--continue', str(self.output))
+        self.assertEqual(code, 0, out)
+        self.assertIn('no session to continue: fixup.same_reviewer is false', out)
+        self.assertIn('--continue goes with --fixup', self.refused('--level', '2', '--continue', 'x'))
+        self.assertIn('--continue goes with --fixup', self.refused('--fixup', '--since', 'HEAD', '--continue', 'x',
+                                                                 '--second', 'codex'))
+        (self.repo / 'config/check-levels.json').write_text('{"fixup": {"same_reviewer": true}}')
+        self.assertIn('x saved none', self.main('--fixup', '--since', 'HEAD', '--continue', 'x')[1])
+
     def test_a_missing_step_falls_back_and_the_subagent_s_model_is_named(self):
         # Without config/agents.json there is no parallel.review-low, and the default step is the subagent.
         code, out = self.main('--level', '1')

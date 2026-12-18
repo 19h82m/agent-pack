@@ -143,6 +143,7 @@ from cross_check_prompts import (  # noqa: F401 - re-exported for `import cross_
 from cross_check_runner import (  # noqa: F401 - re-exported for `import cross_check as cc`
     Runner,
     header,
+    made_again,
     rounds,
 )
 from cross_check_status import (  # noqa: F401 - re-exported for `import cross_check as cc`
@@ -402,11 +403,14 @@ def step_or(repo, step, default):
 def level_plan(repo, args):
     """What --level, and --fixup of review, choose: {'step', 'rounds', 'model', 'next', 'left'}, or {} without them. step:
     the --step given, else the level's first (a fixup's own), else the default one when the project lacks it; model: the
-    fallback subagent's; next: the steps of the level's further reviews; left: how many fixup reviews a change gets.
+    fallback subagent's; next: the steps of the level's further reviews; left: how many fixup reviews a change gets;
+    keep: save the reviewer's session for its fixup (fixup.same_reviewer).
     Refuses a level whose check is another command's and one that needs a reason and has none."""
     fixup = getattr(args, 'fixup', False)
     if fixup and not args.since:
         raise RunError('--fixup reviews what came after a reviewed head: name it with --since')
+    if getattr(args, 'continues', None) and (not fixup or args.second):
+        raise RunError('--continue goes with --fixup, and not with --second, which names another agent')
     if not fixup and args.level is None:
         return {}
     try:
@@ -416,7 +420,7 @@ def level_plan(repo, args):
     if fixup:
         found = levels['fixup']
         return {'step': args.step or step_or(repo, found['step'], REVIEW_STEP), 'model': found['subagent_model'],
-                'next': [], 'left': found['max_rounds']}
+                'next': [], 'left': found['max_rounds'], 'keep': found['same_reviewer']}
     level, wanted = levels['levels'][args.level], 'cross-check' if args.command == 'start' else 'review'
     if level['check'] != wanted:
         raise RunError(f'level {args.level} is ' + {
@@ -426,7 +430,8 @@ def level_plan(repo, args):
         raise RunError(f'level {args.level} needs --reason: why a lighter level is not enough')
     default = DEFAULT_STEP if wanted == 'cross-check' else REVIEW_STEP
     return {'step': args.step or step_or(repo, level['steps'][0], default), 'rounds': level['rounds'],
-            'model': level['subagent_model'], 'next': [] if args.step else level['steps'][1:]}
+            'model': level['subagent_model'], 'next': [] if args.step else level['steps'][1:],
+            'keep': levels['fixup']['same_reviewer']}
 
 
 def comment_line(found, start=None, author=None, with_changes=False):
@@ -457,10 +462,11 @@ def review_usage_path(repo):
     return Path(repo) / REVIEW_USAGE_FALLBACK
 
 
-def record_review_usage(repo, client, model, sha, step, used, now=None, status='answered'):
+def record_review_usage(repo, client, model, sha, step, used, now=None, status='answered', session=None):
     """Append one JSONL usage record for a one-shot external review run, answered or not, so usage_ledger.py can count
     ephemeral Codex, OpenCode and Antigravity reviews without double-counting transcripts. status: answered, cut_off,
-    empty, changed_worktree or the run's error (limit, timeout, ...)."""
+    empty, changed_worktree or the run's error (limit, timeout, ...). session: the id of a session the client saved,
+    whose own file usage_ledger.py then leaves out."""
     if not isinstance(used, dict):
         return
     stamp = (now() if callable(now) else datetime.now(UTC)).astimezone(UTC).isoformat(timespec='seconds')
@@ -479,7 +485,8 @@ def record_review_usage(repo, client, model, sha, step, used, now=None, status='
         'write': int(used.get('cache_write_tokens') or 0),
         'output': int(used.get('output_tokens') or 0),
         'cost_usd': used.get('cost_usd'),
-        'ephemeral': client == 'codex',
+        'ephemeral': client == 'codex' and session is None,
+        **({'session': session} if session else {}),
     }
     path = review_usage_path(repo)
     try:
@@ -495,8 +502,41 @@ def record_review_usage(repo, client, model, sha, step, used, now=None, status='
         return
 
 
+SESSION_FILE = 'session.json'
+
+
+def logs_of(output):
+    """The folder of a review's logs, next to its output."""
+    return output.parent / f'{output.stem}-logs'
+
+
+def saved_review(output):
+    """The session an earlier review saved next to its logs (review with keep): {'agent', 'session', 'section', 'totals',
+    'home', 'sha'}, or None when there is none that can be continued."""
+    try:
+        found = json.loads((logs_of(Path(output).resolve()) / SESSION_FILE).read_text())
+    except (OSError, ValueError):
+        return None
+    good = (isinstance(found, dict) and found.get('agent') in SECONDS and isinstance(found.get('session'), str)
+            and isinstance(found.get('section'), dict) and isinstance(found.get('sha'), str))
+    return found if good else None
+
+
+def session_start(config, earlier, worktree):
+    """Whether the session of an earlier review can go on, and the folder its run starts in (None: launch makes one).
+    OpenCode makes a new empty session under an id it does not know, so it is asked first."""
+    if earlier['agent'] != 'opencode':
+        return True, None
+    home = ar.opencode_session(earlier['session'], worktree, config['env_allowlist'])
+    if home == ar.MISSING:
+        return False, None
+    home = home or earlier.get('home')
+    start = made_again(home) if home else None
+    return start is not False, start or None
+
+
 def review(repo, config, brief, output, ref=None, with_changes=False, now=None, author=None, start=None,
-           check=None):  # noqa: F811 - the param shadows check()
+           check=None, keep=False, earlier=None):  # noqa: F811 - the param shadows check()
     """One read-only answer to brief from the first agent of the step's chain (config['chain']) whose client is ready,
     in a temporary worktree of ref (HEAD, with the uncommitted changes of tracked files when with_changes), written to
     output; logs go to the folder <output stem>-logs next to it. An agent whose run ends on a trigger of fallback_on
@@ -504,7 +544,9 @@ def review(repo, config, brief, output, ref=None, with_changes=False, now=None, 
     False when the chain reached a `subagent:NAME` entry (agent), which the session then runs. With author, the agent
     that wrote the work, an answer by that same agent is marked not independent in output's header. Paths into the
     temporary worktree in the answer become relative to the project root, since the worktree is removed. start: the commit
-    the reviewed range begins at, and check (check_fields): both only for the usage record, whose id is 'record'."""
+    the reviewed range begins at, and check (check_fields): both only for the usage record, whose id is 'record'. keep: save
+    the session next to the logs, for a fixup's review. earlier (saved_review): this is that fixup's review, which first
+    continues that session with its model; when it gives no answer, the chain reviews in a new session."""
     if not brief.strip():
         raise RunError('the brief is empty')
     if with_changes and ref:
@@ -512,7 +554,8 @@ def review(repo, config, brief, output, ref=None, with_changes=False, now=None, 
     triggers, tried = triggers_of(config), []
     sha = git(repo, 'rev-parse', '--verify', f'{ref or "HEAD"}^{{commit}}')
     output = Path(output).resolve()
-    logs = output.parent / f'{output.stem}-logs'
+    logs = logs_of(output)
+    (logs / SESSION_FILE).unlink(missing_ok=True)   # of an older review with this output
     base, worktree = worktrees_dir(repo, config), None
     name = review_name(now)
     scratch = Path(tempfile.mkdtemp(prefix='cross-check-review-'))
@@ -524,7 +567,7 @@ def review(repo, config, brief, output, ref=None, with_changes=False, now=None, 
         patch = scratch / 'changes.patch'
         patch.write_bytes(found.stdout)
     try:
-        for entry in config['chain']:
+        for entry, went in [*([(earlier['agent'], earlier)] if earlier else []), *((name, None) for name in config['chain'])]:
             if SUBAGENT.fullmatch(entry):
                 return {'agent': entry.partition(':')[2], 'answered': False, 'tried': tried, 'usage': None}
             problems = client_problems(repo, entry)
@@ -535,30 +578,43 @@ def review(repo, config, brief, output, ref=None, with_changes=False, now=None, 
                     problems = [str(error)]
             if problems:
                 tried.append(f"{entry}: not ready: {'; '.join(problems)}")
-                if 'not_ready' not in triggers:
+                if 'not_ready' not in triggers and not went:
                     raise RunError('; '.join(tried))
                 continue
             if worktree is None:
                 worktree = add_worktree(repo, base, name, sha, patch)
+            going, home = session_start(config, went, worktree) if went else (False, None)
+            if went and not going:
+                tried.append(f'{entry}: its earlier session cannot be continued')
+                continue
+            settings = {**config, entry: went['section']} if went else config
             values = {'AGENT': NAMES[entry], 'SHA': sha, 'LANGUAGE': config.get('language') or 'English',
                       'FOLDER': f'The folder {worktree}' if entry in APART else 'Your working folder',
                       'ACCESS': access(worktree, entry) if entry in APART else '', 'TASK': brief.rstrip(),
                       'CHANGES': 'with the uncommitted changes of tracked files applied' if with_changes else 'as committed'}
-            log = logs / f'{entry}.log'
-            result, answer, used, changed = launch(repo, config, entry, worktree, fill(
-                (TEMPLATES / 'review.md').read_text(), values), log)
+            if went:
+                values['SINCE'] = went['sha']
+            log = logs / f"{entry}{'-continued' if went else ''}.log"
+            result, answer, used, changed = launch(repo, settings, entry, worktree, fill(
+                (TEMPLATES / ('review-fixup.md' if went else 'review.md')).read_text(), values), log,
+                session=went['session'] if went else None, keep=keep, start=home)
+            # A continued session reports some counts as its totals so far.
+            used, totals = Runner.own_usage(entry, used, went.get('totals') if went else None,
+                                            not result.error and not changed)
+            session = ar.session_id(result.argv[0], result.stdout) if keep else None
             log = Path(result.log or log)
-            section = config[entry]
+            section = settings[entry]
             reported = (used or {}).get('model')
             body = None if result.error else ended(answer)
             # Every run is recorded before its outcome is handled: a failed one used tokens too.
             status = ('changed_worktree' if changed else result.error or ('answered' if (body or '').strip() else
                       'cut_off' if body is None and answer.strip() else 'empty'))
             record_review_usage(repo, entry, reported or section.get('model') or '?', sha,
-                                config.get('step') or '', used, now=now, status=status)
-            record = record_runs(repo, config, entry, result, used, status, role='review', step=config.get('step'),
+                                config.get('step') or '', used, now=now, status=status, session=session)
+            record = record_runs(repo, settings, entry, result, used, status, role='review', step=config.get('step'),
                                  sha=sha, start=None if with_changes else start, author=author,
-                                 findings=findings_counts(body or ''), **(check or {}))
+                                 findings=findings_counts(body or ''), **({'resumed': True} if went else {}),
+                                 **(check or {}))
             if changed:
                 raise RunError(f'{entry}: the worktree changed during its run ({changed_text(changed)}); its answer is '
                                f'not used (log {log})')
@@ -573,7 +629,7 @@ def review(repo, config, brief, output, ref=None, with_changes=False, now=None, 
                 answer = body
             if result.error:
                 tried.append(f'{entry}: {result.summary()} (log {log})')
-                if TRIGGER_OF.get(result.error) in triggers:
+                if went or TRIGGER_OF.get(result.error) in triggers:
                     continue
                 raise RunError('; '.join(tried))
             model = f"{section['model']}, reported {ar.reported_text(used)}"
@@ -582,7 +638,11 @@ def review(repo, config, brief, output, ref=None, with_changes=False, now=None, 
                                   f"{', with uncommitted changes' if with_changes else ''}"
                                   f"{f', not independent: the author is also {entry}' if entry == author else ''} -->\n\n"
                                   + redact(relative_paths(answer.strip(), worktree)) + '\n').encode(), 0o644)
-            return {'agent': entry, 'answered': True, 'tried': tried, 'usage': used, 'sha': sha, 'record': record,
+            if session:
+                atomic_bytes(logs / SESSION_FILE, (json.dumps({
+                    'agent': entry, 'session': session, 'section': section, 'totals': totals,
+                    'home': getattr(result, 'home', None), 'sha': sha}, indent=2) + '\n').encode(), 0o600)
+            return {'agent': entry, 'answered': True, 'kept': bool(session), 'continued': bool(went), 'tried': tried, 'usage': used, 'sha': sha, 'record': record,
                     'counts': findings_counts(answer), 'warning': ar.model_mismatch(section['model'], reported)}
         raise RunError(f"no agent of step {config.get('step')} answered: " + ('; '.join(tried) or 'none is named'))
     finally:
@@ -656,6 +716,8 @@ def main(argv=None):
                           'independent')
     one.add_argument('--fixup', action='store_true',
                      help='review a fixup (needs --since) on the lighter step of config/check-levels.json')
+    one.add_argument('--continue', dest='continues', metavar='FILE',
+                     help='with --fixup and fixup.same_reviewer: the --output of the earlier review, whose session goes on')
     for command in (begin, one):  # noqa: F402 - shadows command() only here
         command.add_argument('--task', help='the task this checks, for the usage record (scripts/run_usage.py)')
         command.add_argument('--level', choices=LEVELS,
@@ -683,9 +745,14 @@ def main(argv=None):
             brief = Path(args.task_file).read_text() if args.task_file else sys.stdin.read()
             head = git(repo, 'rev-parse', '--verify', f'{args.ref or "HEAD"}^{{commit}}')   # one head for both
             review_from = review_start(repo, head, args.base, args.since)
+            earlier = saved_review(args.continues) if args.continues and plan['keep'] else None
+            if args.continues and not earlier:
+                print('note: no session to continue: ' + (f'{args.continues} saved none' if plan['keep'] else
+                                                          'fixup.same_reviewer is false') + '; a new one starts')
             try:
                 found = review(repo, config, brief, args.output, head if args.ref else None, args.with_changes,
-                               author=args.author, start=(review_from or '').rpartition(' ')[2], check=check_fields(args))
+                               author=args.author, start=(review_from or '').rpartition(' ')[2], check=check_fields(args),
+                               keep=plan.get('keep', False), earlier=earlier)
             except RunError as error:
                 if not plan:
                     raise
@@ -704,6 +771,11 @@ def main(argv=None):
                 return USE_SUBAGENT
             print(f"review: {found['agent']} ({NAMES[found['agent']]}) answered in {Path(args.output).resolve()}; "
                   f"{describe(found['usage'])}")
+            if found['continued']:
+                print('review: it continued its earlier session')
+            if found['kept']:
+                print(f"session kept: review a fixup in it with --fixup --since {found['sha']} --continue "
+                      f'{Path(args.output).resolve()}')
             if found.get('warning'):
                 print(f"warning: {found['agent']} {found['warning']}")
             if found['agent'] == args.author:

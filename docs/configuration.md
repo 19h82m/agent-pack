@@ -206,7 +206,8 @@ it changes; a level whose `check` it changes takes no other run settings (`steps
 | `needs_reason` | `4` true, else false | the command refuses the level without `--reason` |
 | `decides` | `5` `user`, else `agent` | who chooses the level |
 | `merge` | `5` `user`, else `project` | `user`: the merge always waits for the user; `project`: the project's rules |
-| `fixup` | `step` `parallel.review-low`, `subagent_model` `sonnet`, `max_rounds` 2 | the review of a fixup's own diff (`review --fixup --since <reviewed head>`) at every level; after `max_rounds` of them per change the user decides |
+| `fixup` | `step` `parallel.review-low`, `subagent_model` `sonnet`, `max_rounds` 2, `same_reviewer` false | the review of a fixup's own diff (`review --fixup --since <reviewed head>`) at every level; after `max_rounds` of them per change the user decides |
+| `same_reviewer` | false | true: reviews with `--level` or `--fixup` save the reviewer's session, and `--continue <the earlier --output>` reviews the fixup in it, with that review's model; it knows the change already, but each step carries its whole earlier context. A session that cannot go on gives way to a new one on the fixup's step |
 
 ## Environment variables
 

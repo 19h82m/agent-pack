@@ -8,5 +8,5 @@
     "4": {"check": "cross-check", "for": "an error tests would hardly show, a contract between several parts, level 3 reviews that disagree", "steps": ["cross-check.second"], "rounds": 0, "needs_reason": true, "decides": "agent", "merge": "project"},
     "5": {"check": "cross-check", "for": "a hard-to-reverse migration, a disputed design", "steps": ["cross-check.second"], "rounds": 2, "decides": "user", "merge": "user"}
   },
-  "fixup": {"step": "parallel.review-low", "subagent_model": "sonnet", "max_rounds": 2}
+  "fixup": {"step": "parallel.review-low", "subagent_model": "sonnet", "max_rounds": 2, "same_reviewer": false}
 }

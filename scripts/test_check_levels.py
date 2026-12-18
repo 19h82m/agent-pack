@@ -36,6 +36,7 @@ class CheckLevelsTests(unittest.TestCase):
         self.assertEqual([n for n in cl.LEVELS if levels[n]['needs_reason']], ['4'])
         self.assertEqual([n for n in cl.LEVELS if 'user' in (levels[n]['decides'], levels[n]['merge'])], ['5'])
         self.assertEqual((found['wait_minutes'], found['fixup']['max_rounds']), (30, 2))
+        self.assertIs(found['fixup']['same_reviewer'], False)
 
     def test_a_project_changes_single_keys(self):
         found = self.load(wait_minutes=5, levels={'2': {'subagent_model': 'haiku'}}, fixup={'max_rounds': 1})
@@ -66,7 +67,8 @@ class CheckLevelsTests(unittest.TestCase):
                 ({'levels': {'1': {'subagent_model': ''}}}, r'levels\.1: subagent_model'),
                 ({'fixup': {'step': None}}, r'fixup\.step'), ({'fixup': {'rounds': 1}}, 'unknown key rounds in fixup'),
                 ({'fixup': {'subagent_model': 1}}, r'fixup\.subagent_model'),
-                ({'fixup': {'max_rounds': 1.5}}, r'fixup\.max_rounds')):
+                ({'fixup': {'max_rounds': 1.5}}, r'fixup\.max_rounds'),
+                ({'fixup': {'same_reviewer': 'yes'}}, r'fixup\.same_reviewer')):
             with self.subTest(values=values), self.assertRaisesRegex(ValueError, message):
                 self.load(**values)
         (self.root / cl.CONFIG).write_text('{')

@@ -16,7 +16,7 @@ CHECKS = ('none', 'review', 'cross-check')
 # The keys of a level the template leaves out where they say nothing.
 OPTIONAL: dict[str, Any] = {'steps': [], 'subagent_model': None, 'rounds': 0, 'needs_reason': False}
 LEVEL_KEYS = ('check', 'for', 'decides', 'merge', *OPTIONAL)
-FIXUP_KEYS = ('step', 'subagent_model', 'max_rounds')
+FIXUP_KEYS = ('step', 'subagent_model', 'max_rounds', 'same_reviewer')
 
 
 def whole(value: object) -> bool:
@@ -89,6 +89,8 @@ def load_levels(root: Path = ROOT) -> dict[str, Any]:
         errors.append("fixup.subagent_model must be a model name, or null for the subagent's own")
     if not whole(fixup['max_rounds']):
         errors.append('fixup.max_rounds must be a whole number from 0')
+    if not isinstance(fixup['same_reviewer'], bool):
+        errors.append('fixup.same_reviewer must be true or false')
     if errors:
         raise ValueError(f"{CONFIG}: {'; '.join(errors)}")
     return found
@@ -115,7 +117,8 @@ def table(found: dict[str, Any]) -> str:
         merge = 'waits for the user' if level['merge'] == 'user' else 'project rules'
         rows.append(f"| {name} | {check_text(level)} | {level['for']} | {decides} | {merge} |")
     fixup = found['fixup']
-    return '\n'.join([*rows, '', f"Fixup: review of its own diff on {fixup['step']} (subagent "
+    same = 'in the first review\'s session, else ' if fixup['same_reviewer'] else ''
+    return '\n'.join([*rows, '', f"Fixup: review of its own diff {same}on {fixup['step']} (subagent "
                       f"{on_model(fixup['subagent_model'])}), at most {fixup['max_rounds']} per change, then the user decides.",
                       f"A level the user decides waits {found['wait_minutes']} minutes for the answer."])
 
