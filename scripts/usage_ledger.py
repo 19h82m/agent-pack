@@ -533,7 +533,7 @@ only adds the days since the last one.
 | `daily.csv` | day (this machine's time zone): Claude Code list-price dollars of the main sessions (read / write / output) and of subagents, main requests, context sums and requests over 160k / 200k / 250k / 400k, tokens, rewrite after a pause over 1 h, dollars per model |
 | `segments.csv` | Claude Code main session part between two context drops (`/clear`, compaction): start and peak context, requests; dated by its last request |
 | `subagents.csv` | day and Claude Code agent kind (`type/model`): dollars, runs started that day |
-| `clients.csv` | day, client (`codex`, `opencode`, `antigravity` reviews) and model: requests, input (without cache), cached, cache write and output tokens (reasoning included); a day without their use has one `none` row |
+| `clients.csv` | day, client (`codex`, `opencode`, `antigravity` external runs) and model: requests, input (without cache), cached, cache write and output tokens (reasoning included); a day without their use has one `none` row |
 | `runs.csv` | finished `/ap-parallel` run quality summary: done tasks, first-pass without fixup, fixups, reviews, reviews with findings, findings, human stops |
 | `YYYY-MM-DD-usage-report.md` | one analysis: periods, trends, findings, what to measure next |
 
@@ -552,7 +552,7 @@ the days as done: `update` reads every source first, then rewrites each file who
 with a zero row on a day without use; `report` reads rows up to its last day and divides by the calendar days the
 ledger covers. Dollars are list-price equivalents (`prices` of `config/usage.json`, per 1M tokens; cache write 5 min
 1.25x, 1 h 2x input; a changed price applies to the days added after it); a subscription does not bill in dollars,
-they show proportions. Codex, OpenCode and one-shot Antigravity reviews are counted in tokens only (one-shot
+they show proportions. Codex, OpenCode and external Antigravity runs are counted in tokens only (one-shot
 external reviews from `cross_check.py review` are recorded in `<git-common-dir>/agent-pack-review-usage.jsonl`,
 covering Codex `--ephemeral`, OpenCode and Antigravity reviews without double-counting Claude transcripts).
 External cross-check attempts with session provenance in the run-usage records supply tokens when native usage within the attempt’s time window

@@ -238,7 +238,7 @@ Defined in `config/commands/*.md` and invoked as `/NAME` in Claude Code, OpenCod
 ### `/ap-usage` — Token Usage Ledger & Rework Efficiency Reports
 - **Use it to:** Maintain an append-only daily token/cost ledger in `reports/usage/` (`scripts/usage_ledger.py`) and generate comparative period reports with concrete cost levers.
 - **Key features:**
-  - `update` — Appends complete local days (Claude Code list-price dollars in `daily.csv`, `segments.csv`, `subagents.csv`, deduplicated across forked transcripts; finished `/ap-parallel` run outcomes in `runs.csv`; Codex, OpenCode and one-shot external review tokens in `clients.csv`) before Claude Code's 30-day transcript cleanup deletes them.
+  - `update` — Appends complete local days (Claude Code list-price dollars in `daily.csv`, `segments.csv`, `subagents.csv`, deduplicated across forked transcripts; finished `/ap-parallel` run outcomes in `runs.csv`; Codex, OpenCode and external review and cross-check tokens in `clients.csv`) before Claude Code's 30-day transcript cleanup deletes them.
   - `report NAME:FIRST:AFTER_LAST ...` — Compares $/day, requests/day, context sizes, model shares and Codex/OpenCode tokens across periods.
   - `detail FROM [TO]` — Read-only breakdown of live transcripts into sections `(a)`–`(k)`: cost by command/skill, trigger, context bucket, subagent type/model, Bash call streaks/repeats, **`(j) work vs. rework & reviews`** (implement vs. fixup vs. review/cross-check share) and **`(k) /ap-parallel runs`** (done tasks, first-pass rate without fixup, fixup tasks, human stops, review counts and average findings).
 
