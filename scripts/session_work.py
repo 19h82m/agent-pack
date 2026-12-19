@@ -42,6 +42,7 @@ import sqlite3
 import subprocess
 import sys
 from collections.abc import Callable, Mapping
+from datetime import datetime
 from pathlib import Path
 
 PROC = Path("/proc")
@@ -188,9 +189,21 @@ def claude_work(env: Mapping[str, str], mine: set[int]) -> list[str] | None:
     return found
 
 
-def notified(transcript: Path) -> set[str]:
-    """Task ids whose last task notification in the transcript has a final status, or that handed back their report."""
-    last: dict[str, str] = {}
+def notification_time(record: dict) -> datetime | None:
+    stamp = record.get("timestamp")
+    if isinstance(stamp, str):
+        try:
+            parsed = datetime.fromisoformat(stamp)
+            if parsed.tzinfo is not None:
+                return parsed
+        except ValueError:
+            pass
+    return None
+
+
+def notification_states(transcript: Path) -> dict[str, tuple[str, datetime | None]]:
+    """Last notification or hand-back for each task in one ordered transcript."""
+    last: dict[str, tuple[str, datetime | None]] = {}
     with transcript.open(encoding="utf-8", errors="replace") as lines:
         for line in lines:
             if "task-notification" not in line and "handbackToolUseId" not in line:
@@ -213,13 +226,34 @@ def notified(transcript: Path) -> set[str]:
             if not isinstance(origin, dict):
                 continue
             if origin.get("kind") == "task-notification" and isinstance(text, str) and (match := NOTIFIED.match(text)):
-                last[match.group(1)] = match.group(2)
+                last[match.group(1)] = (match.group(2), notification_time(record))
             # a subagent's SubagentHandback ends it; its report comes as a peer message, not a task notification.
             # The last record per task counts: a later running notification means the agent was resumed.
             elif queued and origin.get("kind") == "peer" and isinstance(origin.get("handbackToolUseId"), str) \
                     and isinstance(sender := origin.get("senderTaskId"), str) and sender:
-                last[sender] = "completed"
-    return {task for task, status in last.items() if status in FINISHED}
+                last[sender] = ("completed", notification_time(record))
+    return last
+
+
+
+def notified(transcript: Path) -> set[str]:
+    """Finished tasks from the session and its subagents; the latest notification wins across transcripts."""
+    last = notification_states(transcript)
+    for child in sorted((transcript.with_suffix("") / "subagents").glob("agent-*.jsonl")):
+        for task, current in notification_states(child).items():
+            previous = last.get(task)
+            if previous is None:
+                last[task] = current
+                continue
+            old_status, old_time = previous
+            status, stamp = current
+            if old_time is not None and stamp is not None and old_time != stamp:
+                if stamp > old_time:
+                    last[task] = current
+            elif old_status in FINISHED and status not in FINISHED:
+                # With no reliable order across files, keep a potentially resumed task active.
+                last[task] = current
+    return {task for task, (status, _) in last.items() if status in FINISHED}
 
 
 def codex_events(path: Path) -> list[dict]:

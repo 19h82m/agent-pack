@@ -23,6 +23,8 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ### Fixed
 
+- Session continuation (#211) finds nested background agent notifications in parent subagent transcripts, taking later notifications into account and keeping ambiguous active tasks open.
+- Run cleanup (#222) uses the recorded owner checkout’s retention for each run; explicit `clean` options override the corresponding settings and legacy runs use pack defaults.
 - `scripts/queue_state.py`: reject malformed task inputs and negative or non-integer review counts before writing queue state; valid task defaults and existing queues are unchanged.
 - `scripts/run_progress.py`: `clean` and `finish` without options read `keep_days_done` and `keep_days_stale` of `config/parallel.json`; they always used 7 and 30 days.
 - Session guard (#228): bootstrap and doctor check that the Claude PreToolUse hook covers all editing tools and Bash; automatic synchronization defers writes to another live session's checkout and temporarily reserves its own destination.

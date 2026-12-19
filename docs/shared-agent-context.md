@@ -242,7 +242,7 @@ the task is finished (after the second level: the step in progress) and nothing 
 --handoff <file> (step 10 of /ap-handoff); at propose, to ask the person first and add --confirmed after their yes; at
 manual (the default) the script refuses. The script refuses
 a handoff whose Work in flight is not None., and work that scripts/session_work.py still finds running: the client's
-background agents and shells (Claude Code: tasks/<id>.output whose last <task-notification> status or SubagentHandback report does not say it ended, or held open by a
+background agents and shells (Claude Code: tasks/<id>.output whose last <task-notification> status or SubagentHandback report in the main or parent subagent transcript does not say it ended, or held open by a
 shell; Codex: a SubAgentActivity child whose last turn has not ended; OpenCode: a busy child session in opencode.db)
 and known agent commands (claude -p, codex exec, opencode run, agy --print, cross_check.py) under this tmux session's
 panes. It runs the command in the current folder with the handoff's Resume text as
@@ -704,7 +704,7 @@ so `test_lock` may be null for those tests; a line whose setup failed falls back
 review and precheck reports, end page) lives in the run folder `~/.claude-fleet/runs/<run>/` (`FLEET_HOME` moves it;
 `run_progress.py path` creates it), not in a scratchpad or `/tmp`, so a reboot loses nothing; each queue run first calls
 `run_progress.py clean`, which removes the folders of runs finished more than `keep_days_done` (7) days ago and of
-unfinished runs idle more than `keep_days_stale` (30) days, never a run being written or changed in the last day, and
+unfinished runs idle more than `keep_days_stale` (30) days, using each run’s project settings (legacy runs use defaults), never a run being written or changed in the last day, and
 `finish` prints the folder and when it will be removed. The run ends with one page (`end.md` in the run folder): commits
 per line, review and precheck results, test resources per line, what started automatically, compare or pull request
 links, held branches with their cross-check lines, waiting tasks and every question. Settings are in

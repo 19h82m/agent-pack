@@ -142,7 +142,7 @@ Each key is described in `config/commands/ap-parallel/queue.md`, section 7.1.
 | `max_groups_per_wave` | 3 | groups at once in the default mode (without `--queue`) |
 | `tier_models` (`low`, `normal`, `high`, `fixup`) | `sonnet`, `sonnet`, `opus`, `sonnet` | the model of the agent that implements a task or group of that tier, and of a fixup with concrete findings; a tier left out takes its default |
 | `stale_hours` | 2 | `queue_state.py summary` marks a running or reviewing task unchanged this long as `[stale]`; 0: off |
-| `keep_days_done`, `keep_days_stale` | 7, 30 | when old run folders are removed |
+| `keep_days_done`, `keep_days_stale` | 7, 30 | retention of this project’s old run folders; explicit cleanup options override it |
 
 ### Example: a project with Postgres and pytest
 

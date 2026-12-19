@@ -121,6 +121,30 @@ class RecordTests(unittest.TestCase):
             self.assertEqual(work.claude_work(env, set())[0], "Claude Code background agent aagain")
         held.assert_not_called()
 
+    def test_nested_background_agent_notifications_and_resumption(self):
+        env = self.claude_env()
+        projects = self.root / "config/projects/-w"
+        children = projects / SESSION / "subagents"
+        children.mkdir(parents=True)
+        tasks = self.root / f"tmp/claude-{os.getuid()}/-w/{SESSION}/tasks"
+        tasks.mkdir(parents=True)
+        def note(task, status, timestamp=None):
+            return json.dumps({"type": "user", "origin": {"kind": "task-notification"}, "timestamp": timestamp,
+                               "message": {"content": f"<task-notification><task-id>{task}</task-id><status>{status}</status>"}})
+        (projects / f"{SESSION}.jsonl").write_text("\n".join([
+            note("resumed", "running", "2026-12-19T13:00:00Z"),
+            note("finished-later", "running", "2026-12-19T11:00:00Z"),
+            note("ambiguous", "running")]))
+        (children / "agent-parent.jsonl").write_text("\n".join([
+            note("nested-done", "completed"), note("resumed", "completed", "2026-12-19T12:00:00Z"),
+            note("finished-later", "completed", "2026-12-19T12:00:00Z"), note("ambiguous", "completed")]))
+        for task in ("nested-done", "nested-active", "resumed", "finished-later", "ambiguous"):
+            target = children / f"agent-{task}.jsonl"
+            target.touch()
+            (tasks / f"{task}.output").symlink_to(target)
+        self.assertEqual(work.claude_work(env, set()), ["Claude Code background agent ambiguous",
+                         "Claude Code background agent nested-active", "Claude Code background agent resumed"])
+
     def codex_rollout(self, thread, *payloads):
         folder = self.root / "codex/sessions/2026/12/11"
         folder.mkdir(parents=True, exist_ok=True)
