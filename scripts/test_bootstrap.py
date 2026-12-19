@@ -686,6 +686,42 @@ class ExistingProjectTests(unittest.TestCase):
         self.assertFalse((self.project / rel).is_symlink())
         self.assertEqual((self.project / rel).read_text(), sa.desired(self.project)[rel])
 
+    def test_preview_accepts_equivalent_unlisted_text_and_symlink(self):
+        self.run_bootstrap()
+        rel = '.claude/agents/ap-explorer.md'
+        path = self.project / rel
+        text = path.read_text()
+        state = self.project / sa.STATE
+        known = json.loads(state.read_text())
+        del known[rel]
+        state.write_text(json.dumps(known))
+        path.write_bytes(text.replace('\n', '\r\n').encode())
+        self.assertNotIn(('conflict', rel), bootstrap.unmanaged_outputs(self.source, self.project))
+        self.assertEqual(self.run_upgrade(preview=True)[0], 0)
+        self.run_upgrade()
+        state.write_text(json.dumps(known))
+        path.unlink()
+        target = self.project / 'equivalent.md'
+        target.write_text(text)
+        path.symlink_to(target)
+        self.assertEqual(self.run_upgrade(preview=True)[0], 0)
+        self.run_upgrade()
+        self.assertEqual(path.read_text(), text)
+        self.assertEqual(target.read_text(), text)
+
+    def test_preview_refuses_edited_listed_output_still_generated(self):
+        self.run_bootstrap()
+        rel = '.claude/agents/ap-explorer.md'
+        path = self.project / rel
+        path.write_text(path.read_text() + 'Local edit.\n')
+        before = snapshot(self.project)
+        code, output = self.run_upgrade(preview=True)
+        self.assertEqual(code, 1)
+        self.assertIn(rel, output)
+        with self.assertRaisesRegex(ValueError, 'Resolve conflicts first'):
+            self.run_upgrade()
+        self.assertEqual(snapshot(self.project), before)
+
     def test_an_edited_adapter_of_a_removed_agent_is_a_conflict_in_preview(self):
         self.run_bootstrap()
         rel, config = '.claude/agents/ap-explorer.md', 'config/agent-pack.json'

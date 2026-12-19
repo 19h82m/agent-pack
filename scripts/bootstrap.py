@@ -192,8 +192,8 @@ def shadowed(source, target):
 
 def unmanaged_outputs(source, target, kept=()):
     """Conflicts: existing files at the paths of generated MCP and agent files that the project's state does not list;
-    their content must be migrated into config/agent-pack.json first, and listed outputs that sync would delete but
-    the project edited. A legacy .codex/hooks.json, also through a symlink as sync reads it, is listed as legacy-hook
+    their content must be migrated into config/agent-pack.json first, and listed outputs that the project edited.
+    Compare their decoded text with sync's desired output and recorded hashes. A legacy .codex/hooks.json, also through a symlink as sync reads it, is listed as legacy-hook
     instead. kept names shipped prompt files that an upgrade leaves as they are."""
     state = node(target, STATE)
     known = json.loads(state[1]) if state and state[0] == 'file' else {}
@@ -211,13 +211,26 @@ def unmanaged_outputs(source, target, kept=()):
     # A legacy Claude hook in .codex/hooks.json (Codex's import from Claude) is no conflict: sync --migrate archives it
     # and writes the pack's Codex hook in its place, which the preview lists.
     plan = []
-    for rel in outputs:
+    generated = (path for path in known if path in (wanted or {}) and path != 'AGENTS.md')
+    for rel in dict.fromkeys([*outputs, *generated]):
         found = node(target, rel)
-        if found is None or (rel in (wanted or {}) and found[0] == 'file' and found[1] == wanted[rel].encode()):
+        if found is None:
             continue
-        if rel == '.codex/hooks.json' and legacy_hook(target / rel):
+        path = target / rel
+        if rel == '.codex/hooks.json' and legacy_hook(path):
             plan.append(('legacy-hook', rel))
-        elif rel not in known:
+            continue
+        if wanted is None or rel not in wanted:
+            if rel not in known:
+                plan.append(('conflict', rel))
+            continue
+        try:
+            # read_text normalizes CRLF and follows a non-dangling symlink, just as sync does.
+            current = path.read_text()
+        except (OSError, UnicodeDecodeError):
+            plan.append(('conflict', rel))
+            continue
+        if current != wanted[rel] and (rel not in known or digest(current) != known[rel]):
             plan.append(('conflict', rel))
     # Sync deletes listed outputs it no longer generates (an agent removed from config/agent-pack.json, a command the
     # project deleted), and stops when one was edited.

@@ -23,6 +23,7 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ### Fixed
 
+- Bootstrap preview (#210) uses sync’s decoded-text comparison, accepts equivalent CRLF and symlinked outputs, and reports local edits to still-generated managed files as conflicts.
 - Session continuation (#211) finds nested background agent notifications in parent subagent transcripts, taking later notifications into account and keeping ambiguous active tasks open.
 - Run cleanup (#222) uses the recorded owner checkout’s retention for each run; explicit `clean` options override the corresponding settings and legacy runs use pack defaults.
 - `scripts/queue_state.py`: reject malformed task inputs and negative or non-integer review counts before writing queue state; valid task defaults and existing queues are unchanged.
