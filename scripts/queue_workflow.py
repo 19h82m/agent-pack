@@ -18,6 +18,7 @@ from queue_state import (
     next_actions,
     read_queue,
     resolved_commit,
+    set_status,
     verify_branch,
     write_queue,
 )
@@ -91,20 +92,34 @@ def task_verification(repo: Path, base: str, branch: str, writes: list[str], wor
             'prechecks': matching_prechecks(config, changed, text)}
 
 
-def record_verification(path: Path, task_id: str, data: dict, expected: dict) -> None:
+def record_verification(path: Path, task_id: str, data: dict, expected: dict, replace: str | None = None) -> None:
     """Persist a successful verification on the same task while it is still running."""
     if not data['ok'] or not data['one_commit'] or not data['worktree']:
         raise ValueError('recording verification requires a successful one-commit worktree check')
     with locked_queue(path):
         queue = read_queue(path)
         task = _find(queue, task_id)
-        if task != expected or task['status'] != 'running':
-            raise ValueError(f'task {task_id} changed during verification or is not running')
+        allowed = ('done', 'held', 'reviewing') if replace else ('running',)
+        if task != expected or task['status'] not in allowed:
+            raise ValueError(f'task {task_id} changed during verification or is not in an allowed status')
         if (resolved_commit(Path(data['worktree']), 'HEAD') != data['head']
                 or _git(Path(data['worktree']), 'status', '--porcelain', '--untracked-files=all').stdout):
             raise ValueError('worktree moved or changed during verification')
         task.setdefault('verifications', [])
-        previous = next((entry for entry in task['verifications'] if entry['head'] == data['head']), None)
+        if any(entry['head'] == data['head'] and not entry.get('superseded_by')
+               for other in queue['tasks'] if other['id'] != task_id for entry in other.get('verifications', [])):
+            raise ValueError('commit already verifies another task')
+        if replace:
+            old = next((entry for entry in task['verifications'] if entry['head'] == replace
+                        and not entry.get('superseded_by')), None)
+            if old is None or review_coverage.ancestor(Path(data['worktree']), replace, data['head']):
+                raise ValueError('replacement must identify a recorded commit rewritten out of the verified history')
+            old['superseded_by'] = data['head']
+            data['replaces'] = replace
+            if (queue.get('policy') or {}).get('review_each_task', True):
+                set_status(task, 'reviewing')
+        previous = next((entry for entry in task['verifications'] if entry['head'] == data['head']
+                         and not entry.get('superseded_by')), None)
         if previous is None:
             task['verifications'].append(data)
         else:
@@ -124,9 +139,10 @@ def update_check_evidence(path: Path, task_id: str, head: str, reference: str,
     with locked_queue(path):
         data = read_queue(path)
         task = _find(data, task_id)
-        evidence = next((entry for entry in task.get('verifications', []) if entry['head'] == head), None)
+        evidence = next((entry for entry in task.get('verifications', []) if entry['head'] == head
+                         and not entry.get('superseded_by')), None)
         if evidence is None:
-            raise ValueError(f'no verification for task {task_id} at {head}')
+            raise ValueError(f'no current verification for task {task_id} at {head}')
         if precheck is None:
             evidence['worker_check_reference'] = reference
         else:
@@ -175,13 +191,13 @@ def queue_report(data: dict, progress: dict | None = None) -> dict:
     for task in data.get('tasks', []):
         status = task['status']
         counts[status] = counts.get(status, 0) + 1
-        unresolved = [check['index'] for entry in task.get('verifications', [])
+        unresolved = [check['index'] for entry in task.get('verifications', []) if not entry.get('superseded_by')
                       for check in entry.get('prechecks', [])
                       if entry.get('precheck_results', {}).get(str(check['index']), {}).get('result') != 'GO']
         row = {'id': task['id'], 'line': task.get('line', ''), 'status': status, 'title': task.get('title', ''),
                'note': task.get('note', ''), 'starts': task.get('starts', 0), 'fixup_rounds': task.get('fixup_rounds', 0),
                'held': bool(task.get('held')), 'waits_for': task.get('waits_for'),
-               'commits': [entry['head'] for entry in task.get('verifications', [])],
+               'commits': [entry['head'] for entry in task.get('verifications', []) if not entry.get('superseded_by')],
                'unresolved_prechecks': unresolved, 'open_questions': open_questions(task),
                'reviewers': (task.get('reviews') or [{}])[-1].get('reviewers', [])}
         grouped.setdefault(row['line'], []).append(row)
@@ -215,6 +231,17 @@ def queue_report(data: dict, progress: dict | None = None) -> dict:
             'legacy_questions': data.get('questions', []), 'reviews': reviews, 'next_actions': next_actions(data),
             'progress': {key: progress.get(key) for key in ('run', 'status', 'lines', 'reviews', 'finished')}
             if progress is not None else None}
+
+
+def pure_base_merge(repo: Path, head: str, base: str) -> bool:
+    """A clean automatic merge of the target base adds no task change requiring a separate task verification."""
+    parents = _git(repo, 'show', '-s', '--format=%P', head).stdout.split()
+    if len(parents) != 2 or not review_coverage.ancestor(repo, parents[1], base):
+        return False
+    merged = _git(repo, 'merge-tree', '--write-tree', parents[0], parents[1], ok=(0, 1))
+    lines = merged.stdout.splitlines()
+    return (merged.returncode == 0 and bool(lines) and
+            lines[0] == _git(repo, 'rev-parse', f'{head}^{{tree}}').stdout.strip())
 
 
 def publication(data: dict, repo: Path, line: str, branch: str, base: str, worktree: Path,
@@ -254,7 +281,7 @@ def publication(data: dict, repo: Path, line: str, branch: str, base: str, workt
     for task in tasks:
         if mode == 'backup' and task['status'] != 'done':
             continue  # only already completed commits may be backed up
-        entries = task.get('verifications', [])
+        entries = [entry for entry in task.get('verifications', []) if not entry.get('superseded_by')]
         if not entries:
             reasons.append(f"{task['id']}: no recorded task verification")
         if config.get('review_each_task', True):
@@ -277,7 +304,8 @@ def publication(data: dict, repo: Path, line: str, branch: str, base: str, workt
             for check in entry.get('prechecks', []):
                 if outcomes.get(str(check['index']), {}).get('result') != 'GO':
                     reasons.append(f"{task['id']}: precheck {check['index']} is not GO")
-    if not current['commits'] or not set(current['commits']) <= verified:
+    unverified = set(current['commits']) - verified
+    if not (set(current['commits']) & verified) or any(not pure_base_merge(repo, head, current['base']) for head in unverified):
         reasons.append('branch contains no verified task commits or contains unverified commits')
     if preflight.load_config(worktree)['checks']:
         code, message = preflight.preflight_status(worktree, require_full=True)

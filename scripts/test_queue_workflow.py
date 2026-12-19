@@ -66,6 +66,44 @@ class QueueWorkflowTests(GitRepoCase):
         self.commit('unverified')
         self.assertFalse(self.gate()['eligible'])
 
+    def test_rewritten_task_reopens_review_and_discards_stale_verification(self):
+        old = self.head
+        qw.update_check_evidence(self.queue, 'T1', old, 'old worker log')
+        qw.update_check_evidence(self.queue, 'T1', old, 'old precheck', 0, 'GO')
+        rc.record(self.repo, self.evidence, rc.scope(self.repo, 'main', 'work'), 'review', 'old.md', 'codex', True)
+        self.git('commit', '--amend', '-q', '-m', 'rewritten task')
+        new = self.git('rev-parse', 'HEAD')
+        self.assertNotEqual(old, new)
+        self.assertFalse(self.gate()['eligible'])
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            code = qs.main(['verify', '--repo', str(self.repo), '--base', self.base, '--branch', new,
+                            '--file', str(self.queue), '--task', 'T1', '--one-commit', '--worktree', str(self.repo),
+                            '--record', '--replace', old])
+        self.assertEqual(code, 0, output.getvalue())
+        task = qs.read_queue(self.queue)['tasks'][0]
+        self.assertEqual(task['status'], 'reviewing')
+        self.assertEqual(task['verifications'][0]['superseded_by'], new)
+        self.assertFalse(self.gate()['eligible'])
+        qw.update_check_evidence(self.queue, 'T1', new, 'new checks')
+        qw.update_check_evidence(self.queue, 'T1', new, 'new precheck', 0, 'GO')
+        qs.record_review(self.queue, 'T1', reviewers=['codex'])
+        rc.record(self.repo, self.evidence, rc.scope(self.repo, 'main', 'work'), 'review', 'new.md', 'codex', True)
+        self.assertTrue(self.gate()['eligible'], self.gate())
+
+    def test_pure_base_merge_requires_coverage_but_no_extra_task_verification(self):
+        qw.update_check_evidence(self.queue, 'T1', self.head, 'worker log')
+        qw.update_check_evidence(self.queue, 'T1', self.head, 'precheck log', 0, 'GO')
+        rc.record(self.repo, self.evidence, rc.scope(self.repo, 'main', 'work'), 'review', 'task.md', 'codex', True)
+        self.git('switch', '-q', 'main')
+        (self.repo / 'new-base.py').write_text('upstream')
+        self.commit('base change')
+        self.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+        self.git('switch', '-q', 'work')
+        self.git('merge', '--no-edit', 'main')
+        self.assertEqual(self.gate()['reasons'], ['review coverage incomplete'])
+        rc.record(self.repo, self.evidence, rc.scope(self.repo, 'main', 'work'), 'review', 'merge.md', 'codex', True, start=self.head)
+        self.assertTrue(self.gate()['eligible'], self.gate())
+
     def test_actual_risky_paths_hold_even_a_clear_line(self):
         data = qs.read_queue(self.queue)
         data['policy']['risky'] = {'paths': ['a.py'], 'keywords': []}

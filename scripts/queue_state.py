@@ -801,6 +801,7 @@ def main(argv: list[str] | None = None) -> int:
     p_ver.add_argument('--worktree', type=Path, help="the worker's worktree, which must have no uncommitted changes")
     p_ver.add_argument('--json', action='store_true', help='structured verification with immutable commit IDs')
     p_ver.add_argument('--record', action='store_true', help='record successful verification for --task in --file')
+    p_ver.add_argument('--replace', help='formerly verified task SHA replaced by a rebase; requires --record')
     p_ver.add_argument('--task-text', default='', help='task plan text for matching precheck keywords')
 
     p_merge = sub.add_parser('merge-check', help='dry-run git merge-tree of branch(es) into a target and with each other')
@@ -882,13 +883,15 @@ def main(argv: list[str] | None = None) -> int:
                 writes += task.get('writes', [])
             if not writes:
                 raise ValueError('no write set: give --write or --file with --task')
+            if args.replace and not args.record:
+                raise ValueError('--replace requires --record')
             if args.record and (task is None or args.writes):
                 raise ValueError('--record needs --file and --task without an extra write set')
             if args.json or args.record:
                 result = task_verification(args.repo, args.base, args.branch, writes, args.worktree,
                                            args.one_commit, task, args.task_text, policy)
                 if args.record and result['ok'] and task is not None:
-                    record_verification(args.file, args.task, result, task)
+                    record_verification(args.file, args.task, result, task, args.replace)
                 print(json.dumps(result, indent=2))
                 return 0 if result['ok'] else 1
             problems, ok_line = verify_branch(args.repo, args.base, args.branch, writes, args.one_commit,
