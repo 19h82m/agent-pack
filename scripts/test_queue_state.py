@@ -9,7 +9,9 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
+import preflight
 import queue_state
+import queue_workflow
 
 
 class QueueStateTests(unittest.TestCase):
@@ -22,6 +24,44 @@ class QueueStateTests(unittest.TestCase):
         self.assertIn("'autostart'", joined)
         self.assertIn("'fill_slots'", joined)
         self.assertIn("risky.path", joined)
+
+    def test_next_actions_is_read_only_and_marks_retry_budget_and_reviews(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'queue.json'
+            data = queue_state.init_queue(path, [{'id': 'exhausted', 'line': 'A'}, {'id': 'ready', 'line': 'A'},
+                                                 {'id': 'review', 'line': 'B', 'status': 'reviewing'},
+                                                 {'id': 'fix', 'line': 'C', 'status': 'fixup'},
+                                                 {'id': 'held', 'line': 'D', 'status': 'held', 'held': True}],
+                                          max_lines=2, max_task_starts=1,
+                                          policy={'autostart': 'clear-and-held', 'fill_slots': True})
+            data['tasks'][0]['starts'] = 1
+            queue_state.write_queue(path, data)
+            before = path.read_bytes()
+            report = queue_state.next_actions(queue_state.read_queue(path))
+            by_id = {row['id']: row for row in report['tasks']}
+            self.assertEqual(by_id['exhausted']['action'], 'decision')
+            self.assertEqual(by_id['exhausted']['starts_remaining'], 0)
+            self.assertEqual(by_id['fix']['action'], 'claim-fixup')
+            self.assertEqual(by_id['ready']['action'], 'claim')
+            self.assertEqual(by_id['review']['action'], 'review')
+            self.assertEqual(by_id['held']['action'], 'held-review')
+            self.assertEqual(queue_state.next_actions(queue_state.read_queue(path)), report)
+            self.assertEqual(path.read_bytes(), before)
+
+    def test_wait_resolution_and_review_evidence_are_enforced_before_done(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'queue.json'
+            queue_state.init_queue(path, [{'id': 'T1', 'line': 'A', 'tier': 'high',
+                                          'waits_for': {'branch': 'feature', 'event': 'merged'}}],
+                                   policy={'review_each_task': True})
+            self.assertEqual(queue_state.next_actions(queue_state.read_queue(path))['tasks'][0]['action'], 'wait')
+            queue_state.resolve_wait(path, 'T1', 'merged', 'verified upstream ancestry')
+            self.assertEqual(queue_state.next_actions(queue_state.read_queue(path))['tasks'][0]['action'], 'claim')
+            queue_state.claim_task(path, 'T1')
+            with self.assertRaisesRegex(ValueError, 'required task review evidence'):
+                queue_state.record_review(path, 'T1', reviewers=['codex'])
+            self.assertEqual(queue_state.read_queue(path)['tasks'][0]['status'], 'running')
+            self.assertEqual(queue_state.record_review(path, 'T1', reviewers=['codex', 'opencode'])['status'], 'done')
 
     def test_queue_lifecycle_init_next_claim_review_release_summary(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -591,6 +631,37 @@ class VerifyTests(GitRepoCase):
         code, out = self.verify('--write', 'a.py', '--write', 'docs/*.md', '--one-commit', '--worktree', str(self.repo))
         self.assertEqual((code, out), (0, f'OK: work has 1 commit(s) on {self.base[:12]}, 2 file(s) in the write set\n'))
         self.assertEqual(self.verify('--write', 'docs', '--write', 'a.py')[0], 0)   # a folder holds its files
+
+    def test_applicable_preflight_evidence_accepts_only_matching_fresh_checks(self):
+        self.git('switch', '-q', 'main')
+        (self.repo / 'config').mkdir()
+        (self.repo / 'config/ci-checks.json').write_text(json.dumps({'checks': [
+            {'name': 'code', 'paths': ['a.py'], 'command': 'true'},
+            {'name': 'docs', 'paths': ['docs/**'], 'command': 'true'}]}))
+        self.commit('checks')
+        base = self.git('rev-parse', 'HEAD')
+        self.git('switch', '-q', 'work')
+        self.git('reset', '--hard', 'main')
+        (self.repo / 'a.py').write_text('new content')
+        self.commit('task')
+        with contextlib.redirect_stdout(io.StringIO()):
+            preflight.run_preflight(self.repo, ['a.py'])
+        report = queue_workflow.task_verification(self.repo, base, 'HEAD', ['a.py'], self.repo, True)
+        self.assertTrue(report['checks']['passed'])
+        self.assertEqual(report['checks']['declared'], ['code'])
+        with contextlib.redirect_stdout(io.StringIO()):
+            preflight.run_preflight(self.repo, ['docs/x.md'])
+        report = queue_workflow.task_verification(self.repo, base, 'HEAD', ['a.py'], self.repo, True)
+        self.assertFalse(report['checks']['passed'])
+        self.assertIn('does not cover', report['checks']['status'])
+
+    def test_verify_rejects_a_clean_worktree_checked_out_at_the_wrong_head(self):
+        (self.repo / 'a.py').write_text('a2\n')
+        self.commit('change')
+        self.git('switch', '-q', 'main')
+        code, out = self.verify('--write', 'a.py', '--one-commit', '--worktree', str(self.repo))
+        self.assertEqual(code, 1)
+        self.assertIn('worktree HEAD does not match', out)
 
     def test_each_failed_check_is_named(self):
         (self.repo / 'a.py').write_text('a2\n')

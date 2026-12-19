@@ -645,6 +645,8 @@ configuration, product docs or secrets. Ordinary wiki queries do not write files
 
 ## Parallel work
 
+Queue mode records the approved project policy at initialization (`--policy-root`, `--pr-base`), then uses `next-actions` for read-only claim advice, `verify --record` for immutable task Git facts and applicable checks, `record-check` and `question` for evidence, `report` for the end-page facts, and `publication` for conservative local eligibility. The coordinator still dispatches native agents, checks shared resources, evaluates semantic findings and obtains required decisions. Review coverage is tracked by `review_coverage.py record/report`, which verifies base and commit ancestry; `suggest` proposes a minimum check level from changed paths and configured risky patterns. These scripts never publish or merge.
+
 The shared ap-parallel command (/ap-parallel; Codex: $ap-parallel) takes a numbered plan and keeps its IDs. For each
 item it writes down the files the item will change (its write set), the items it needs, and the resources it shares with
 others: contracts, schemas and migrations, ports, and the changelog, version and generated sync files. Groups that share

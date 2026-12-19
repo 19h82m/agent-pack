@@ -199,6 +199,8 @@ see [shared context](shared-agent-context.md). Doctor warns about an invalid fil
 
 ## config/check-levels.json
 
+`review_coverage.py suggest` offers a numeric risk floor from changed paths and `config/parallel.json` risky paths and keywords, using this project’s configured check definition. The coordinator selects or elevates the level for semantic risk.
+
 One level is chosen per change and levels do not add up; [cross-check](cross-check.md#check-levels) says how.
 `python3 -B scripts/check_levels.py` prints them as they apply here. A project's file may name only the levels and keys
 it changes; a level whose `check` it changes takes no other run settings (`steps`, `subagent_model`, `rounds`,
