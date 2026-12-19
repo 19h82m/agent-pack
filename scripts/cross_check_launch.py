@@ -3,6 +3,7 @@ free models OpenCode's auto-free tries, the worktree's state before and after, t
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from datetime import UTC, datetime
@@ -142,7 +143,12 @@ def launch(repo, config, agent, worktree, text, log, on_start=None, session=None
         if scratch:
             shutil.rmtree(scratch, ignore_errors=True)
         if home:
-            shutil.rmtree(home, ignore_errors=True)
+            try:
+                shutil.rmtree(home)
+            except FileNotFoundError:
+                pass
+            except OSError as error:
+                print(f'warning: could not remove cross-check start folder {home}: {error}', file=sys.stderr)
     after = tree_state(worktree) if before is not None else None
     changed = sorted(name for name in {*before, *after} if before.get(name) != after.get(name)) if after != before else []
     if before is not None and head_of(worktree) != head:

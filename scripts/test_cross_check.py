@@ -794,8 +794,7 @@ class SessionTests(CrossCheckTestCase):
         self.assertIn('without a valid cross-check-status block', again['stdin'])
 
     def fail_around_the_made_again_folder(self, after_the_run):
-        """Make the continued OpenCode run's tree_state raise before the run (the folder still exists) or in the final
-        check after it (launch has removed it); return the folders made again and how often each was removed."""
+        """Fail before or after the second actual OpenCode call, and count removal of its recreated folder."""
         self.config.update(second='opencode', fallbacks=[], opencode={'model': 'opencode/free', 'effort': None})
         made, removed, failed = [], [], []
         real_home, real_state, real_rmtree = ccr.Runner.home_of, ccl.tree_state, shutil.rmtree
@@ -806,7 +805,7 @@ class SessionTests(CrossCheckTestCase):
             return found
 
         def tree_state(worktree):
-            if made and not failed and made[-1].exists() != after_the_run:
+            if made and not failed and (len(self.calls('opencode')) > 1) == after_the_run:
                 failed.append(True)
                 raise OSError('no worktree state')
             return real_state(worktree)
@@ -817,6 +816,7 @@ class SessionTests(CrossCheckTestCase):
         with patch.object(ccr.Runner, 'home_of', home_of), patch.object(ccl, 'tree_state', tree_state), \
                 patch.object(shutil, 'rmtree', rmtree), self.assertRaisesRegex(OSError, 'no worktree state'):
             self.start(max_rounds=1)
+        self.assertEqual(len(self.calls('opencode')), 2 if after_the_run else 1)
         return made, removed
 
     def test_a_failure_before_the_run_removes_the_folder_made_again_once(self):
@@ -828,6 +828,23 @@ class SessionTests(CrossCheckTestCase):
         made, removed = self.fail_around_the_made_again_folder(after_the_run=True)
         self.assertTrue(made and not made[0].exists())
         self.assertEqual(removed, made)
+
+    def test_failed_start_folder_removal_reports_a_warning(self):
+        self.config.update(second='opencode', fallbacks=[], opencode={'model': 'opencode/free', 'effort': None})
+        real = shutil.rmtree
+        leftover = []
+        def remove(path, *args, **kwargs):
+            if Path(path).name.startswith(ccl.START_PREFIX):
+                leftover.append(Path(path))
+                raise PermissionError('cleanup denied')
+            return real(path, *args, **kwargs)
+        with patch.object(shutil, 'rmtree', remove), contextlib.redirect_stderr(io.StringIO()) as errors:
+            self.assertEqual(self.start(max_rounds=0)['status'], 'done')
+        for path in leftover:
+            self.addCleanup(real, path, ignore_errors=True)
+        self.assertTrue(leftover)
+        self.assertIn('could not remove cross-check start folder', errors.getvalue())
+        self.assertIn('cleanup denied', errors.getvalue())
 
     def test_an_opencode_session_folder_that_exists_is_not_used(self):
         self.config.update(second='opencode', fallbacks=[], opencode={'model': 'opencode/free', 'effort': None})
@@ -1430,6 +1447,15 @@ class LevelStartTests(CrossCheckTestCase):
                 self.assertIn(f'step: {step} of', out)
         self.assertIn('level 2 is a review', self.main('--level', '2', command='check')[1])
         self.assertIn('step parallel.review-low:', self.main('--review', '--level', '1', command='check')[1])
+
+    def test_negative_round_count_leaves_no_run_folder(self):
+        reports = cc.reports_dir(self.repo, self.config)
+        before = list(reports.glob('*'))
+        code, out = self.main('--rounds', '-1')
+        self.assertEqual(code, 1, out)
+        self.assertIn('--rounds is a whole number from 0', out)
+        self.assertEqual(list(reports.glob('*')), before)
+        self.assertEqual(self.calls(), [])
 
     def test_the_level_sets_the_rounds_and_an_option_wins(self):
         for args, rounds in ((('--level', '4', '--reason', 'a shared contract'), 0), (('--level', '5'), 2),
@@ -2264,6 +2290,32 @@ class ReviewTests(CrossCheckTestCase):
 
     def fixup(self, first):
         return self.main('--fixup', '--since', 'HEAD', '--continue', str(first), brief='The fixup of T-1')
+
+    def test_two_readers_can_claim_a_saved_review_only_once(self):
+        first = self.first_review()
+        one, two = cc.saved_review(first), cc.saved_review(first)
+        barrier = threading.Barrier(2)
+        claimed = []
+        def competing(saved):
+            barrier.wait(timeout=5)
+            claimed.append(cc.claim_saved_review(saved))
+        threads = [threading.Thread(target=competing, args=(saved,)) for saved in (one, two)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=5)
+        self.assertCountEqual(claimed, [True, False])
+        self.assertFalse(one['file'].exists())
+
+    def test_a_replaced_saved_review_cannot_be_consumed_by_a_stale_reader(self):
+        first = self.first_review()
+        earlier = cc.saved_review(first)
+        path = earlier['file']
+        replacement = json.loads(path.read_text())
+        replacement['session'] = 'another-session'
+        cc.atomic_bytes(path, json.dumps(replacement).encode(), 0o600)
+        self.assertFalse(cc.claim_saved_review(earlier))
+        self.assertEqual(cc.saved_review(first)['session'], 'another-session')
 
     def test_the_same_reviewer_continues_its_session_for_the_fixup(self):
         first = self.first_review()

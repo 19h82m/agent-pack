@@ -302,7 +302,7 @@ class Runner:
             if block is None:
                 raise RunError(f'{agent}, round {round_no}: {why} twice (log {log})')
             if session:
-                # The answer came from a continued session (not from a new one after a lost session).
+                # The answer came from a continued session (not from a new one after a lost session or an unavailable start folder).
                 used[agent] = {**used[agent], 'resumed': 1}
             # The session and its totals are saved with the round's usage (rounds), so an interrupted round leaves
             # both as they were and resume counts the round again from the same baseline; only a session found lost
