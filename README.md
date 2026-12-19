@@ -213,7 +213,7 @@ Defined in `config/commands/*.md` and invoked as `/NAME` in Claude Code, OpenCod
 - **Use it to:** Execute a multi-step plan in parallel Git worktrees without file collisions, or process a long backlog unattended with `--queue <source>`.
 - **Key features:**
   - **Wave mode:** Groups independent tasks into waves, runs one background worker and worktree per group, checks write sets and shared resources, and reviews each group by risk tier (`low`, `normal`, `high`).
-  - **Queue mode (`--queue`):** Runs line branches with deterministic state and verification (`scripts/queue_state.py verify`, `wave-check`, `merge-check`, `[stale]` detection), retry caps (`max_task_starts`, `max_fixup_rounds`), per-commit external reviews, automatic Sonnet fixup routing for concrete findings, `PARTIAL` context-full continuations, and end-of-run decision summaries.
+  - **Queue mode (`--queue`):** Runs line branches with deterministic state and verification (`scripts/queue_state.py verify`, `wave-check`, `merge-check`, `[stale]` detection), strict task and review-count validation, retry caps (`max_task_starts`, `max_fixup_rounds`), per-commit external reviews, automatic Sonnet fixup routing for concrete findings, `PARTIAL` context-full continuations, and end-of-run decision summaries.
   - **Settings:** `config/parallel.json`. Details: [docs/shared-agent-context.md](docs/shared-agent-context.md#parallel-work).
 
 ### `/ap-preflight` — Local CI Checks, Test Freshness & PR Guards

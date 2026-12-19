@@ -181,21 +181,46 @@ def check_dependency_graph(tasks: list[dict]) -> None:
 
 def init_queue(path: Path, tasks: list[dict], max_lines: int = 6, max_task_starts: int = MAX_TASK_STARTS,
                max_fixup_rounds: int = MAX_FIXUP_ROUNDS) -> dict:
+    if not isinstance(tasks, list):
+        raise ValueError('tasks must be a list of objects')
     normalized = []
-    for raw in tasks:
+    for index, raw in enumerate(tasks, 1):
+        if not isinstance(raw, dict):
+            raise ValueError(f'task {index} must be an object')
+        task_id = raw.get('id')
+        if not isinstance(task_id, str) or not task_id.strip():
+            raise ValueError(f'task {index}: id must be a non-empty string')
+        for field in ('line', 'title', 'note', 'done_when'):
+            if not isinstance(raw.get(field, ''), str):
+                raise ValueError(f'task {task_id}: {field} must be a string')
+        status = raw.get('status', 'queued')
+        if not isinstance(status, str) or status not in TRANSITIONS:
+            raise ValueError(f'task {task_id}: unknown status {status!r}')
+        held = raw.get('held', False)
+        if not isinstance(held, bool):
+            raise ValueError(f'task {task_id}: held must be a boolean')
+        for field in ('needs', 'writes'):
+            values = raw.get(field, [])
+            if not isinstance(values, list) or any(not isinstance(value, str) or not value.strip() for value in values):
+                raise ValueError(f'task {task_id}: {field} must be a list of non-empty strings')
+        wait = raw.get('waits_for')
+        if wait is not None and (not isinstance(wait, dict) or wait.get('event') != 'merged'
+                                 or not isinstance(wait.get('branch'), str) or not wait['branch'].strip()
+                                 or ('pr' in wait and (type(wait['pr']) is not int or wait['pr'] <= 0))):
+            raise ValueError(f'task {task_id}: waits_for must name a branch and merged event (optional positive PR number)')
         normalized.append({
-            'id': str(raw['id']),
-            'line': str(raw.get('line', '')),
-            'title': str(raw.get('title', '')),
-            'status': str(raw.get('status', 'queued')),
-            'held': bool(raw.get('held', False)),
-            'needs': [str(d) for d in raw.get('needs', [])],
-            'writes': [str(w) for w in raw.get('writes', [])],
-            'waits_for': raw.get('waits_for'),
+            'id': task_id,
+            'line': raw.get('line', ''),
+            'title': raw.get('title', ''),
+            'status': status,
+            'held': held,
+            'needs': raw.get('needs', []),
+            'writes': raw.get('writes', []),
+            'waits_for': wait,
             'reviews': [],
-            'note': str(raw.get('note', '')),
+            'note': raw.get('note', ''),
             # The acceptance criteria settled before the approval, for the brief and for a later session.
-            'done_when': str(raw.get('done_when', '')),
+            'done_when': raw.get('done_when', ''),
         })
     check_dependency_graph(normalized)
     # A line is one branch: a task after a held one carries its unpushed commit, so it cannot be done on its own.
@@ -388,6 +413,9 @@ def add_fixup(path: Path, task_id: str, fixes: list[str], title: str = '', write
 
 
 def record_review(path: Path, task_id: str, blocking: int = 0, fix_before_deploy: int = 0, low: int = 0, note: str = '') -> dict:
+    for field, count in (('blocking', blocking), ('fix_before_deploy', fix_before_deploy), ('low', low)):
+        if type(count) is not int or count < 0:
+            raise ValueError(f'{field} must be a non-negative integer')
     with locked_queue(path):
         data = read_queue(path)
         task = _find(data, task_id)

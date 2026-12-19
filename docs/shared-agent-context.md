@@ -687,7 +687,8 @@ free slot (up to `max_lines`, default 6) gets a new line for a task whose needs 
 resources overlap no running line; each start is one line of output. Never started automatically: BLOCKED and EXTERNAL
 tasks, anything that needs a push, merge or pull request (except the clear line's pushes that `push` allows and, with
 `push: pr`, its pull request), a write on a shared environment such as staging, anything on production, a task
-overlapping a running line. With `review_routing` the reviewer's blocking and fix-before-deploy
+overlapping a running line. Queue initialization rejects malformed task fields, and review recording requires non-negative integer counts.
+With `review_routing` the reviewer's blocking and fix-before-deploy
 findings become the next fixup task of the line, its low findings one fixup at the end of the line (reviewed at the highest tier of the tasks they came from), and findings that
 need a decision end-of-run questions. `prechecks` are read-only checks of a few seconds (an agent or a command,
 `timeout_seconds` default 60) that run right after a task's commit when the commit's files match their `paths` or the

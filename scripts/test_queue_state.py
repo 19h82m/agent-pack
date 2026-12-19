@@ -87,6 +87,46 @@ class QueueStateTests(unittest.TestCase):
             self.make_queue(tmp, [{'id': 'A'}, {'id': 'B', 'needs': ['A']}, {'id': 'C', 'needs': ['A']},
                                   {'id': 'D', 'needs': ['B', 'C']}])
 
+    def test_init_rejects_malformed_ai_task_input_without_replacing_queue(self):
+        cases = [
+            ({'id': 'T-1'}, 'tasks must be a list'),
+            ([None], 'task 1 must be an object'),
+            ([{}], 'id must be a non-empty string'),
+            ([{'id': 42}], 'id must be a non-empty string'),
+            ([{'id': 'T-1', 'status': 'invented'}], 'unknown status'),
+            ([{'id': 'T-1', 'held': 'false'}], 'held must be a boolean'),
+            ([{'id': 'T-1', 'writes': 'foo.py'}], 'writes must be a list'),
+            ([{'id': 'T-1', 'needs': [None]}], 'needs must be a list'),
+            ([{'id': 'T-1', 'line': 1}], 'line must be a string'),
+            ([{'id': 'T-1', 'waits_for': {}}], 'waits_for must name a branch'),
+            ([{'id': 'T-1', 'waits_for': {'branch': 'feature', 'event': 'merged', 'pr': True}}],
+             'waits_for must name a branch'),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            q = self.make_queue(tmp, [{'id': 'valid'}])
+            before = q.read_bytes()
+            for tasks, message in cases:
+                with self.subTest(tasks=tasks), self.assertRaisesRegex(ValueError, message):
+                    queue_state.init_queue(q, tasks)
+                self.assertEqual(q.read_bytes(), before)
+            queue_state.init_queue(q, [{'id': 'T-1', 'held': False, 'writes': ['foo.py'],
+                                        'waits_for': {'branch': 'feature', 'event': 'merged', 'pr': 12}}])
+            self.assertEqual(queue_state.next_runnable(queue_state.read_queue(q)), [])
+
+    def test_invalid_review_counts_do_not_complete_or_mutate_a_task(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            q = self.make_queue(tmp, [{'id': 'T-1'}])
+            queue_state.claim_task(q, 'T-1')
+            before = q.read_bytes()
+            for field in ('blocking', 'fix_before_deploy', 'low'):
+                for count in (-1, True, 1.5, '0'):
+                    with self.subTest(field=field, count=count), self.assertRaisesRegex(ValueError, field):
+                        queue_state.record_review(q, 'T-1', **{field: count})
+                    self.assertEqual(q.read_bytes(), before)
+            self.assertEqual(queue_state.main(['record-review', '--file', str(q), 'T-1', '--blocking', '-1']), 1)
+            self.assertEqual(q.read_bytes(), before)
+            self.assertEqual(queue_state.record_review(q, 'T-1')['status'], 'done')
+
     def make_queue(self, tmp, tasks, max_lines=6):
         q = Path(tmp) / 'queue.json'
         queue_state.init_queue(q, tasks, max_lines)
