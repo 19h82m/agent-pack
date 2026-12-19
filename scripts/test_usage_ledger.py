@@ -216,6 +216,14 @@ class Clients(unittest.TestCase):
         usage_ledger.codex_usage(self.keep, self.since, [self.proj], rows, seen)
         fallback = usage_ledger.cross_check_runner_usage(self.keep, rows, seen)
         self.assertEqual(dict(fallback), {(date(2026, 12, 10), 'codex', 'gpt-x'): [1, 7, 0, 0, 1]})
+        # The day before the ledger window has already been persisted: native tokens there still suppress the
+        # runner's end-of-attempt row on the new day, without appending the older native tokens again.
+        after_midnight = lambda day: day == date(2026, 12, 11)
+        seen = set()
+        native = usage_ledger.codex_usage(after_midnight, datetime(2026, 12, 11, tzinfo=ZoneInfo('UTC')),
+                                          [self.proj], rows, seen)
+        self.assertEqual(dict(native), {})
+        self.assertEqual(dict(usage_ledger.cross_check_runner_usage(after_midnight, rows, seen)), {})
 
     def test_opencode_uses_prior_session_ids_and_excludes_kept_reviews(self):
         self.record_attempts([
