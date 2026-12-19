@@ -241,7 +241,10 @@ def line_of(data: dict, name: str) -> dict:
 
 
 def start(args: argparse.Namespace) -> str:
-    project = clean(args.project) or Path.cwd().name
+    project_root = Path.cwd().resolve()
+    project = clean(args.project) or project_root.name
+    retention = {key: parallel_setting(key, default, project_root) for key, default in
+                 (('keep_days_done', KEEP_DAYS_DONE), ('keep_days_stale', KEEP_DAYS_STALE))}
     base = run_id(args.run or f"{project}-{args.kind}-{datetime.now().strftime('%Y%m%d-%H%M%S')}")
     used_archived = archived_ids(fleet_runs())
     number = 1
@@ -253,7 +256,7 @@ def start(args: argparse.Namespace) -> str:
             if not path.exists() and run not in used_archived:
                 stamp = now()
                 write(path, {'kind': args.kind, 'run': run, 'project': project,
-                             'project_root': str(Path.cwd().resolve()), 'repo_common_dir': repo_common_dir(),
+                             'project_root': str(project_root), 'repo_common_dir': repo_common_dir(), 'retention': retention,
                              'session': clean(args.session),
                              'title': clean(args.title), 'status': 'running', 'total': max(0, args.total),
                              'current': None, 'created': stamp, 'finished': None, 'tasks': [], 'lines': [],
@@ -388,10 +391,19 @@ def try_lock(run: str) -> Iterator[bool]:
 
 
 def run_retention(data: object, key: str, default: int) -> int:
-    """Use the owning checkout's settings; legacy records without a project path use the pack defaults."""
-    root = data.get('project_root') if isinstance(data, dict) else None
-    if isinstance(root, str) and Path(root).is_absolute():
+    """Use the owning checkout's settings, retaining its starting policy if that checkout is removed."""
+    if not isinstance(data, dict):
+        return default
+    root = data.get('project_root')
+    if isinstance(root, str) and Path(root).is_absolute() and Path(root).is_dir():
         return parallel_setting(key, default, Path(root))
+    retained = data.get('retention')
+    value = retained.get(key) if isinstance(retained, dict) else None
+    if type(value) is int and value >= 0:
+        return value  # the run's worktree may have been removed since it started
+    common = data.get('repo_common_dir')
+    if isinstance(common, str) and Path(common).is_absolute() and Path(common).name == '.git' and Path(common).is_dir():
+        return parallel_setting(key, default, Path(common).parent)
     return default
 
 

@@ -205,6 +205,22 @@ class RunProgressTests(unittest.TestCase):
         self.assertFalse((self.home / 'runs/long-done').exists())
         self.assertTrue((self.home / 'runs/long-idle').exists())
 
+    def test_removed_worktree_keeps_its_recorded_retention(self):
+        root = self.home / 'worktree'
+        (root / 'config').mkdir(parents=True)
+        (root / 'config/parallel.json').write_text(json.dumps({'keep_days_done': 20, 'keep_days_stale': 50}))
+        with patch.object(run_progress.Path, 'cwd', return_value=root):
+            finished, idle = self.start(run='gone-done'), self.start(run='gone-idle')
+            for run in (finished, idle):
+                self.call('path', '--run', run)
+            self.call('finish', '--run', finished)
+        self.age(finished, days=10, finished_days=10)
+        self.age(idle, days=40)
+        shutil.rmtree(root)
+        self.call('clean')
+        self.assertTrue((self.home / 'runs/gone-done').exists())
+        self.assertTrue((self.home / 'runs/gone-idle').exists())
+
     def test_an_absurd_number_of_kept_days_never_stops_the_caller(self):
         run = self.start(run='far')
         code, _, err = self.call('finish', '--run', run, '--keep-days', '99999999')

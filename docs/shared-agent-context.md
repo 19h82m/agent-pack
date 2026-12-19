@@ -704,7 +704,7 @@ so `test_lock` may be null for those tests; a line whose setup failed falls back
 review and precheck reports, end page) lives in the run folder `~/.claude-fleet/runs/<run>/` (`FLEET_HOME` moves it;
 `run_progress.py path` creates it), not in a scratchpad or `/tmp`, so a reboot loses nothing; each queue run first calls
 `run_progress.py clean`, which removes the folders of runs finished more than `keep_days_done` (7) days ago and of
-unfinished runs idle more than `keep_days_stale` (30) days, using each run’s project settings (legacy runs use defaults), never a run being written or changed in the last day, and
+unfinished runs idle more than `keep_days_stale` (30) days, using each run’s project settings (the saved starting policy when its worktree was removed, and pack defaults for legacy runs without a known project), never a run being written or changed in the last day, and
 `finish` prints the folder and when it will be removed. The run ends with one page (`end.md` in the run folder): commits
 per line, review and precheck results, test resources per line, what started automatically, compare or pull request
 links, held branches with their cross-check lines, waiting tasks and every question. Settings are in

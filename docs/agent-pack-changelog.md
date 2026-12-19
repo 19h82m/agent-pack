@@ -27,7 +27,7 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 - Cross-check (#226, #208) refuses negative rounds before creating a run, claims a saved review session only once and reports failed start-folder cleanup.
 - Bootstrap preview (#210) uses sync’s decoded-text comparison, accepts equivalent CRLF and symlinked outputs, and reports local edits to still-generated managed files as conflicts.
 - Session continuation (#211) finds nested background agent notifications in parent subagent transcripts, taking later notifications into account and keeping ambiguous active tasks open.
-- Run cleanup (#222) uses the recorded owner checkout’s retention for each run; explicit `clean` options override the corresponding settings and legacy runs use pack defaults.
+- Run cleanup (#222) uses the recorded owner checkout’s retention for each run; explicit `clean` options override the corresponding settings, a removed worktree uses the saved starting policy, and unidentified legacy runs use pack defaults.
 - `scripts/queue_state.py`: reject malformed task inputs and negative or non-integer review counts before writing queue state; valid task defaults and existing queues are unchanged.
 - `scripts/run_progress.py`: `clean` and `finish` without options read `keep_days_done` and `keep_days_stale` of `config/parallel.json`; they always used 7 and 30 days.
 - Session guard (#228): bootstrap and doctor check that the Claude PreToolUse hook covers all editing tools and Bash; automatic synchronization defers writes to another live session's checkout and temporarily reserves its own destination.
