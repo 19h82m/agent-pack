@@ -693,6 +693,25 @@ def format_summary(data: dict, stale_hours: float = STALE_HOURS) -> str:
     return '\n'.join(lines)
 
 
+def brief_facts(data: dict, task_id: str, repo: Path) -> dict:
+    """Read-only factual brief fields, with candidate scoped rules for existing or named write paths."""
+    from review_package import check_plain, rule_regex
+    from sync_agents import RULES, load_rules
+
+    task = _find(data, task_id)
+    writes = task.get('writes', [])
+    existing = _git(repo, 'ls-files', '-z').stdout.split('\0')
+    paths = {path for path in existing if path and _in_write_set(path, writes)}
+    paths.update(path for path in writes if not any(char in path for char in '*?['))
+    check_plain(repo, RULES)
+    rules = [rel for rel, kind, globs, _, _ in load_rules(repo) if kind == 'scoped'
+             and any(rule_regex(glob).fullmatch(path) for glob in globs for path in paths)]
+    return {'task': {key: task.get(key) for key in ('id', 'title', 'done_when', 'note', 'line', 'held', 'tier',
+                                                    'needs', 'writes')},
+            'worktree': str(repo.resolve()), 'branch': _git(repo, 'rev-parse', '--abbrev-ref', 'HEAD').stdout.strip(),
+            'head': resolved_commit(repo, 'HEAD'), 'candidate_scoped_rules': rules}
+
+
 def main(argv: list[str] | None = None) -> int:
     import review_coverage
     from queue_workflow import (
@@ -724,6 +743,11 @@ def main(argv: list[str] | None = None) -> int:
     p_actions = sub.add_parser('next-actions', help='JSON dispatch advice and blockers, without changing the queue')
     p_actions.add_argument('--file', type=Path, required=True)
     p_actions.add_argument('--max-lines', type=int)
+
+    p_brief = sub.add_parser('brief-facts', help='read-only task brief facts and candidate scoped rules')
+    p_brief.add_argument('--file', type=Path, required=True)
+    p_brief.add_argument('--repo', type=Path, default=Path.cwd())
+    p_brief.add_argument('task')
 
     p_claim = sub.add_parser('claim', help='claim a queued/fixup task as running')
     p_claim.add_argument('--file', type=Path, required=True)
@@ -835,6 +859,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(task['id'])
         elif args.command == 'next-actions':
             print(json.dumps(next_actions(read_queue(args.file), args.max_lines), indent=2))
+        elif args.command == 'brief-facts':
+            print(json.dumps(brief_facts(read_queue(args.file), args.task, args.repo), indent=2))
         elif args.command == 'claim':
             task = claim_task(args.file, args.task, args.line)
             print(f"claimed {task['id']} ({task['status']})")

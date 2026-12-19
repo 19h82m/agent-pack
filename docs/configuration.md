@@ -197,6 +197,17 @@ see [shared context](shared-agent-context.md). Doctor warns about an invalid fil
 | `prices` | `opus` 4 / 20 / 0.2, `sonnet` 2 / 10 / 0.1, `haiku` 1 / 5 / 0.1 | list prices in dollars per 1M tokens (`input`, `output`, `cache_read`) that `scripts/usage_ledger.py` counts with; a family left out keeps its default, another family is refused (the ledger counts an unknown model as `opus`). A change applies to the days added after it |
 | `input_sources` | `diff`, `rules`, `tests`, `search`, `code` | source name to regular expressions; a tool call (its shell command, or `read PATH`) belongs to the first source with a match, in the file's order, else to `other`; a command that does several things counts whole under that one; naming this key replaces the whole list. The names `diff`, `search` and `tests` are special: their calls are never counted as repeated reads |
 
+For an observational baseline, run `python3 -B scripts/run_usage.py baseline --days 30`. It groups recorded runs by role,
+client, model and check level, reports known counts and subtotals (null for wholly missing measurements), and lists
+comparisons only when the exact start, head and check level are recorded. These totals overlap the daily usage ledger.
+Record adjudicated findings with `run_usage.py findings RUN --file FILE`, where FILE is a JSON list of objects with
+`id`, `status` (`fixed`, `accepted`, `rejected`, `duplicate`, `open`, or `escaped`) and `reference` to a fix or decision.
+The file replaces the run’s earlier finding list. Use stable finding IDs within a review or cross-check and explicitly
+adjudicate duplicates. The report counts adjudicated statuses and reports known fixup and round data, including newly
+confirmed IDs among the adjudicated cross-check attempts in each round; historical missing data remains unknown. Review records also capture
+package length and exact range, and launch attempts indicate retries. Compare matched ranges with identical instructions
+and settings before changing models or review levels; escaped defects need independently verified follow-up evidence.
+
 ## config/check-levels.json
 
 `review_coverage.py suggest` offers a numeric risk floor from changed paths and `config/parallel.json` risky paths and keywords, using this project’s configured check definition. The coordinator selects or elevates the level for semantic risk.

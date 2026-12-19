@@ -233,6 +233,42 @@ class RunUsageTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             ru.outcome(self.root, 'missing', 0, 0, None)
 
+    def test_baseline_preserves_missing_fields_and_compares_exact_ranges(self):
+        rows = [dict(run='a', role='review', client='codex', model='one', level='2', start='base', sha='head',
+                     fresh=100, confirmed=0),
+                dict(run='b', role='review', client='claude', model='two', level='2', start='base', sha='head',
+                     fresh=200),
+                dict(run='c', role='review', model='other', level='2', sha='head')]
+        result = ru.baseline(rows)
+        self.assertEqual(result['total']['metrics']['fresh'], {'known': 2, 'sum': 300})
+        self.assertEqual(result['total']['metrics']['confirmed'], {'known': 1, 'sum': 0})
+        self.assertEqual(result['total']['metrics']['seconds'], {'known': 0, 'sum': None})
+        self.assertEqual(len(result['same_range_comparisons']), 1)
+        self.assertEqual(len(result['same_range_comparisons'][0]['runs']), 2)
+        rows[0]['package_chars'] = 0
+        rows[1].update(client='codex', model='one', package_chars=1000)
+        self.assertEqual(len(ru.baseline(rows)['same_range_comparisons']), 1)
+
+    def test_finding_outcome_requires_evidence_and_updates_a_run(self):
+        ru.append(self.root, {'run': 'review-a'})
+        finding = {'id': 'F1', 'status': 'fixed', 'reference': 'commit abc'}
+        ru.finding_outcome(self.root, 'review-a', [finding])
+        self.assertEqual(ru.read_records(self.root)[0]['finding_outcomes'], [finding])
+        with self.assertRaises(ValueError):
+            ru.finding_outcome(self.root, 'review-a', [finding, finding])
+        with self.assertRaises(ValueError):
+            ru.finding_outcome(self.root, 'review-a', [{**finding, 'reference': ''}])
+        self.assertEqual(ru.baseline(ru.read_records(self.root))['total']['finding_outcomes'], {'fixed': 1})
+
+    def test_marginal_round_outcomes_count_stable_ids_once(self):
+        rows = [dict(cross_check='run', round=1, finding_outcomes=[{'id': 'F1', 'status': 'fixed'}]),
+                dict(cross_check='run', round=2, finding_outcomes=[{'id': 'F1', 'status': 'accepted'},
+                                                                  {'id': 'F2', 'status': 'fixed'}]),
+                dict(cross_check='run', round=3)]
+        result = ru.round_outcomes(rows)
+        self.assertEqual([row['new_confirmed_ids'] for row in result], [1, 1, None])
+        self.assertEqual([row['previously_confirmed_ids'] for row in result], [0, 1, None])
+
     def test_old_runs_leave_the_report(self):
         ru.append(self.root, {'run': 'old', 'at': (datetime.now(UTC) - timedelta(days=9)).isoformat()})
         self.assertIn('no recorded runs', ru.report(self.root, 7))

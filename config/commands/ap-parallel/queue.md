@@ -102,7 +102,9 @@ Progress (bookkeeping): write the run id into the queue file; then `P line --run
 
 ### 7.6 Task brief
 
-Fill one of the two briefs for each task, save it as `briefs/<ID>.md` in the run folder; leave out a line whose setting is empty. `Test env` is the line's `line_env` with its placeholders filled in, and only while the line's `line_setup` succeeded (or there is none); `Test lock` is left out for the tests that env isolates, and applies only to tests that use the shared resource. Write each brief with the file tools, not a shell heredoc: with fleet-board installed, its guard denies a shell command whose text names the fleet control folders after a writing word, even when the file goes elsewhere. When a task edits text that names them (a changelog, the fleet-board docs), add the constraint "edit files with the file tools, not the shell".
+Use `python3 -B scripts/queue_state.py brief-facts --file <queue file> --repo <line worktree> <ID>` for the
+recorded task fields, exact head, branch and candidate scoped rule references. Check new paths against the rule index and
+add the actual decisions, semantic acceptance criteria and constraints yourself. Fill one of the two briefs for each task, save it as `briefs/<ID>.md` in the run folder; leave out a line whose setting is empty. `Test env` is the line's `line_env` with its placeholders filled in, and only while the line's `line_setup` succeeded (or there is none); `Test lock` is left out for the tests that env isolates, and applies only to tests that use the shared resource. Write each brief with the file tools, not a shell heredoc: with fleet-board installed, its guard denies a shell command whose text names the fleet control folders after a writing word, even when the file goes elsewhere. When a task edits text that names them (a changelog, the fleet-board docs), add the constraint "edit files with the file tools, not the shell".
 
 **With the `ap-task-implementer` subagent** (the pack ships it in config/agent-pack.json; a project with its own copy of that file has it once it merged the agent in). The agent carries the rules of the full brief, so the brief names only the task and its frame:
 

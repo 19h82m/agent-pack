@@ -616,6 +616,19 @@ class GitRepoCase(unittest.TestCase):
         self.git('commit', '-q', '-m', message)
 
 
+class BriefTests(GitRepoCase):
+    def test_brief_uses_task_and_git_facts(self):
+        rules = self.repo / '.agents/rules'
+        rules.mkdir(parents=True)
+        (rules / 'code.md').write_text('---\npaths:\n  - "*.py"\n---\nCode rule.\n')
+        data = {'tasks': [{'id': 'T1', 'title': 'Fix a', 'done_when': 'passes', 'writes': ['a.py']}]}
+        facts = queue_state.brief_facts(data, 'T1', self.repo)
+        self.assertEqual(facts['head'], self.base)
+        self.assertEqual(facts['branch'], 'work')
+        self.assertEqual(facts['task']['done_when'], 'passes')
+        self.assertEqual(facts['candidate_scoped_rules'], ['.agents/rules/code.md'])
+
+
 class VerifyTests(GitRepoCase):
     """verify checks a worker's branch instead of trusting its report: base, commits, write set, clean tree."""
     def verify(self, *extra):

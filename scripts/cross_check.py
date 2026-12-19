@@ -688,7 +688,8 @@ def review(repo, config, brief, output, ref=None, with_changes=False, now=None, 
                                     status=status if attempt is result else attempt.error or 'answered', session=ledger_session)
             record = record_runs(repo, settings, entry, result, used, status, role='review', step=config.get('step'),
                                  sha=sha, start=None if with_changes else start, author=author,
-                                 findings=findings_counts(body or ''), **({'resumed': True} if went else {}),
+                                 findings=findings_counts(body or ''), package_chars=len(package),
+                                 **({'resumed': True} if went else {}),
                                  **(check or {}))
             if changed:
                 raise RunError(f'{entry}: the worktree changed during its run ({changed_text(changed)}); its answer is '

@@ -162,13 +162,13 @@ def record_runs(repo, config, agent, result, spent, status, **fields):
     (a free model that gave way) with its own error. spent: what a single attempt used by itself, the totals of a
     continued session taken off. result may be the RunError of a stopped launch, whose attempts count as they ended. Returns the record id of the attempt that gave result, or None."""
     found, attempts = None, getattr(result, 'attempts', None) or []
-    for attempt, used in attempts:
+    for index, (attempt, used) in enumerate(attempts):
         used = spent if len(attempts) == 1 and attempt is result else used
         session_id = getattr(attempt, 'session_id', None) or ar.session_id(attempt.argv[0], attempt.stdout)
         run = record_external(repo, agent, attempt.stdout, used,
                               status=status if attempt is result else attempt.error or 'answered', since=attempt.began,
                               model=attempt.model or ar.reported_model(attempt) or config[agent].get('model'),
-                              effort=config[agent].get('effort'), session=session_id, **fields)
+                              effort=config[agent].get('effort'), session=session_id, retry_attempt=int(index > 0), **fields)
         found = run if attempt is result else found
     return found
 

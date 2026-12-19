@@ -4,6 +4,8 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+- Usage baselines report known coverage, exact-range comparisons and adjudicated finding references; reviews record package size and retry evidence. Queue briefs expose Git and task facts with scoped rule hints; review packages name candidate Python tests and direct dependencies.
+
 ### Upgrade
 
 - `.claude/settings.json` is project-owned: add the PreToolUse and SessionStart hooks of `scripts/session_guard.py` by hand too.
