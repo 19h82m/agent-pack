@@ -595,6 +595,9 @@ class SessionTests(CrossCheckTestCase):
         self.assertNotIn('sessions', status)
         self.assertFalse(any('--resume' in c['argv'] for c in self.calls('claude')))
         self.assertTrue(all('--ephemeral' in c['argv'] and 'resume' not in c['argv'] for c in self.calls('codex')))
+        records = [row for row in run_usage.read_records(self.repo) if row['client'] == 'codex']
+        self.assertEqual(len(records), len(self.calls('codex')))
+        self.assertTrue(all('session' in row and row.get('role') == 'cross-check' for row in records))
         self.assertIn('<your-previous-answer>', self.calls('claude')[1]['stdin'])
         self.assertIn('Провери импортите', self.calls('codex')[2]['stdin'])
         self.assertNotIn('resumed', status['usage']['1']['claude'])
@@ -2508,6 +2511,16 @@ class ReviewTests(CrossCheckTestCase):
         self.assertIn('# agy answer', text)
         self.assertNotIn('End of review.', text)
         self.assertIn('then the line `End of review.` alone', self.calls('codex')[0]['stdin'])
+
+    def test_opencode_review_records_each_free_attempt_with_its_session(self):
+        self.agents()
+        self.behave(opencode=['limit', 'ok'])
+        code, out = self.main('--second', 'opencode', '--fallback', 'none')
+        self.assertEqual(code, 0, out)
+        rows = [row for row in self.usage_rows() if row['client'] == 'opencode']
+        self.assertEqual([(row['model'], row['status']) for row in rows],
+                         [('opencode/a-free', 'limit'), ('opencode/b-free', 'answered')])
+        self.assertTrue(rows[-1]['session'])
 
     def test_it_falls_back_along_the_chain_and_ends_in_the_subagent(self):
         self.agents()

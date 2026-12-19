@@ -1,6 +1,7 @@
 """The usage ledger: session discovery, the Codex and OpenCode readers and the detail breakdown's helpers. Client
 homes are temporary folders; no real transcripts are read."""
 
+import contextlib
 import io
 import json
 import os
@@ -174,6 +175,76 @@ class Clients(unittest.TestCase):
                        + json.dumps({"at": "2026-12-10T10:00:00Z", "client": "codex"}) + "\n")
         got = usage_ledger.codex_usage(self.keep, self.since, [self.proj])
         self.assertEqual(got[(date(2026, 12, 10), "gpt-x")], [1, 60, 40, 0, 5])
+
+    def record_attempts(self, rows):
+        path = usage_ledger.records_path(self.proj)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(''.join(json.dumps({'run': str(index), 'role': 'cross-check',
+                                           'at': '2026-12-10T12:00:00Z', 'model': 'gpt-x', **row}) + '\n'
+                                for index, row in enumerate(rows)))
+
+    def test_cross_check_codex_runner_fills_only_missing_native_session_days(self):
+        self.record_attempts([
+            {'client': 'codex', 'session': 'old-native', 'fresh': 60, 'cached': 40, 'output': 5},
+            {'client': 'codex', 'session': 'ephemeral', 'fresh': 20, 'cached': 10, 'write': 3, 'output': 4},
+            {'client': 'codex', 'session': None, 'fresh': 7, 'output': 1},
+            {'client': 'codex', 'session': 'old-native', 'fresh': 8, 'output': 2,
+             'at': '2026-12-11T12:00:00Z'},
+            {'client': 'codex', 'fresh': 999},  # legacy record without provenance is ambiguous
+            {'client': 'codex', 'session': 'review', 'role': 'review', 'fresh': 999},
+        ])
+        self.rollout('native', 'old-native', '/tmp/removed-worktree', [self.token('2026-12-10T11:00:00Z', 100, 100, 40, 5)])
+        rows = usage_ledger.cross_check_runner_rows([self.proj, self.proj])
+        self.assertEqual(len(rows), 4)
+        seen = set()
+        native = usage_ledger.codex_usage(self.keep, self.since, [self.proj], rows, seen)
+        fallback = usage_ledger.cross_check_runner_usage(self.keep, rows, seen)
+        self.assertEqual(native[(date(2026, 12, 10), 'gpt-x')], [1, 60, 40, 0, 5])
+        self.assertEqual(fallback[(date(2026, 12, 10), 'codex', 'gpt-x')], [2, 27, 10, 3, 5])
+        self.assertEqual(fallback[(date(2026, 12, 11), 'codex', 'gpt-x')], [1, 8, 0, 0, 2])
+
+    def test_native_attempt_interval_avoids_midnight_duplicates_and_keeps_other_attempts(self):
+        self.record_attempts([
+            {'client': 'codex', 'session': 'same', 'fresh': 60, 'cached': 40, 'output': 5,
+             'started_at': '2026-12-10T23:59:00Z', 'at': '2026-12-11T00:01:00Z'},
+            {'client': 'codex', 'session': 'same', 'fresh': 7, 'output': 1,
+             'started_at': '2026-12-10T20:00:00Z', 'at': '2026-12-10T20:01:00Z'},
+        ])
+        self.rollout('native', 'same', '/tmp/removed-worktree', [self.token('2026-12-10T23:59:30Z', 100, 100, 40, 5)])
+        rows = usage_ledger.cross_check_runner_rows([self.proj])
+        seen = set()
+        usage_ledger.codex_usage(self.keep, self.since, [self.proj], rows, seen)
+        fallback = usage_ledger.cross_check_runner_usage(self.keep, rows, seen)
+        self.assertEqual(dict(fallback), {(date(2026, 12, 10), 'codex', 'gpt-x'): [1, 7, 0, 0, 1]})
+
+    def test_opencode_uses_prior_session_ids_and_excludes_kept_reviews(self):
+        self.record_attempts([
+            {'client': 'opencode', 'session': 'ses_previous', 'model': 'm1', 'fresh': 10, 'output': 5},
+            {'client': 'opencode', 'session': 'ses_missing', 'model': 'm1', 'fresh': 7, 'output': 2},
+        ])
+        log = self.proj / 'reports/cross-check/review-usage.jsonl'
+        log.write_text(json.dumps({'client': 'opencode', 'session': 'ses_review', 'at': '2026-12-10T12:00:00Z',
+                                   'model': 'm1', 'input': 10, 'output': 5}) + '\n')
+        db = self.home / 'data/opencode/opencode.db'
+        db.parent.mkdir(parents=True)
+        with contextlib.closing(sqlite3.connect(db)) as con:
+            con.execute('create table session_v2 (id text, parent_id text, directory text)')
+            con.execute('create table session_message (session_id text, type text, data text, time_created int)')
+            con.executemany('insert into session_v2 values (?, ?, ?)', [
+                ('ses_previous', None, '/tmp/old-opencode-start'), ('ses_review', None, str(self.proj))])
+            msg = json.dumps({'model': {'id': 'm1'}, 'tokens': {'input': 10, 'output': 5}})
+            ms = int(datetime(2026, 12, 10, 12, tzinfo=ZoneInfo('UTC')).timestamp() * 1000)
+            con.executemany('insert into session_message values (?, ?, ?, ?)', [
+                (sid, 'assistant', msg, ms) for sid in ('ses_previous', 'ses_review')])
+            con.commit()
+        rows = usage_ledger.cross_check_runner_rows([self.proj])
+        seen = set()
+        native = usage_ledger.opencode_usage(self.keep, self.since, [self.proj], rows, seen)
+        fallback = usage_ledger.cross_check_runner_usage(self.keep, rows, seen)
+        self.assertEqual(native[(date(2026, 12, 10), 'm1')], [1, 10, 0, 0, 5])
+        self.assertEqual(fallback[(date(2026, 12, 10), 'opencode', 'm1')], [1, 7, 0, 0, 2])
+        self.assertEqual(usage_ledger.review_usage(self.keep, [self.proj], root=self.proj)[
+            (date(2026, 12, 10), 'opencode', 'm1')], [1, 10, 0, 0, 5])
 
     def test_codex_input_leaves_out_the_cache_write_part(self):
         ev = self.token("2026-12-10T10:00:00Z", 110, 100, 40, 10)

@@ -107,6 +107,7 @@ def launch(repo, config, agent, worktree, text, log, on_start=None, session=None
                             stdin_text=stdin, on_start=on_start, env_extra=extra)
             own = run_usage(result, time.monotonic() - begun)
             result.began = began
+            result.session_id = ar.session_id(result.argv[0], result.stdout) or session
             attempts.append((result, own))
             used = combine(used, own)
             if not free or TRIGGER_OF.get(result.error) not in ('limit', 'model'):
@@ -163,10 +164,11 @@ def record_runs(repo, config, agent, result, spent, status, **fields):
     found, attempts = None, getattr(result, 'attempts', None) or []
     for attempt, used in attempts:
         used = spent if len(attempts) == 1 and attempt is result else used
+        session_id = getattr(attempt, 'session_id', None) or ar.session_id(attempt.argv[0], attempt.stdout)
         run = record_external(repo, agent, attempt.stdout, used,
                               status=status if attempt is result else attempt.error or 'answered', since=attempt.began,
                               model=attempt.model or ar.reported_model(attempt) or config[agent].get('model'),
-                              effort=config[agent].get('effort'), **fields)
+                              effort=config[agent].get('effort'), session=session_id, **fields)
         found = run if attempt is result else found
     return found
 

@@ -184,6 +184,8 @@ Merge these keys into the project's `config/parallel.json`; `python3 -B scripts/
 
 ## config/usage.json
 
+External cross-check attempt records retain client session provenance. The daily ledger uses native token totals within the attempt’s time window when available and runner totals otherwise. One-shot reviews retain their dedicated ledger records. Earlier runner records without provenance are excluded from this fallback to avoid duplicate counts.
+
 One record per agent run (external review, cross-check round, Claude Code subagent), written by `scripts/run_usage.py`;
 see [shared context](shared-agent-context.md). Doctor warns about an invalid file.
 

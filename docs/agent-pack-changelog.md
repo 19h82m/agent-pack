@@ -23,6 +23,7 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ### Fixed
 
+- Usage ledger (#213) attributes external cross-check attempts using their recorded session IDs (including ephemeral and replaced sessions), prefers native usage within the attempt’s time window when available, and excludes OpenCode one-shot review sessions from native totals.
 - Cross-check (#226, #208) refuses negative rounds before creating a run, claims a saved review session only once and reports failed start-folder cleanup.
 - Bootstrap preview (#210) uses sync’s decoded-text comparison, accepts equivalent CRLF and symlinked outputs, and reports local edits to still-generated managed files as conflicts.
 - Session continuation (#211) finds nested background agent notifications in parent subagent transcripts, taking later notifications into account and keeping ambiguous active tasks open.

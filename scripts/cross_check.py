@@ -673,8 +673,19 @@ def review(repo, config, brief, output, ref=None, with_changes=False, now=None, 
             # Every run is recorded before its outcome is handled: a failed one used tokens too.
             status = ('changed_worktree' if changed else result.error or ('answered' if (body or '').strip() else
                       'cut_off' if body is None and answer.strip() else 'empty'))
-            record_review_usage(repo, entry, reported or section.get('model') or '?', sha,
-                                config.get('step') or '', used, now=now, status=status, session=session)
+            attempts = getattr(result, 'attempts', None) or [(result, used)]
+            for attempt, attempt_used in attempts:
+                if len(attempts) == 1:
+                    attempt_used = used  # the cumulative session baseline has already been subtracted
+                ledger_session = None
+                if keep or entry == 'opencode':
+                    ledger_session = (getattr(attempt, 'session_id', None)
+                                      or ar.session_id(attempt.argv[0], attempt.stdout)
+                                      or (went['session'] if went else None))
+                model = (getattr(attempt, 'model', None) or ar.reported_model(attempt)
+                         or (reported if attempt is result else None) or section.get('model') or '?')
+                record_review_usage(repo, entry, model, sha, config.get('step') or '', attempt_used, now=now,
+                                    status=status if attempt is result else attempt.error or 'answered', session=ledger_session)
             record = record_runs(repo, settings, entry, result, used, status, role='review', step=config.get('step'),
                                  sha=sha, start=None if with_changes else start, author=author,
                                  findings=findings_counts(body or ''), **({'resumed': True} if went else {}),

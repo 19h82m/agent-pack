@@ -392,6 +392,8 @@ def record_external(repo: Path, client: str, stdout: str, used: dict[str, Any] |
         used = used or {}
         run = uuid.uuid4().hex[:12]
         fields['diff'] = diff_size(Path(repo), start, str(fields.get('sha')))
+        if since is not None:
+            fields['started_at'] = since.isoformat()
         append(repo, {'run': run, 'at': stamp(), 'client': client, 'status': status, **fields,
                       **{name: used.get(key) for name, key in TOKENS.items()}, 'seconds': used.get('seconds'),
                       **run_details(client, stdout, config, since, Path(repo), used.get('steps'))})
