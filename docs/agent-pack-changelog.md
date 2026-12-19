@@ -25,6 +25,7 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 - `scripts/queue_state.py`: reject malformed task inputs and negative or non-integer review counts before writing queue state; valid task defaults and existing queues are unchanged.
 - `scripts/run_progress.py`: `clean` and `finish` without options read `keep_days_done` and `keep_days_stale` of `config/parallel.json`; they always used 7 and 30 days.
+- Session guard (#228): bootstrap and doctor check that the Claude PreToolUse hook covers all editing tools and Bash; automatic synchronization defers writes to another live session's checkout and temporarily reserves its own destination.
 
 ## [2.9.0] - 2026-12-18
 

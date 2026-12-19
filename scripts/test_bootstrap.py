@@ -126,6 +126,26 @@ class ExistingProjectTests(unittest.TestCase):
             self.assertIn(script, wanted)
             self.assertIn(wanted, bootstrap.commands(settings[event]))
 
+    def test_session_guard_requires_all_editing_tool_matchers(self):
+        path = self.project / '.claude/settings.json'
+        settings = json.loads((self.source / '.claude/settings.json').read_text())
+        groups = settings['hooks']['PreToolUse']
+        guard = next(group for group in groups if 'scripts/session_guard.py' in str(group))
+        guard['matcher'] = 'Read'
+        path.write_text(json.dumps(settings))
+        self.assertTrue(any('session_guard.py' in gap and 'matcher Edit|Write|MultiEdit|NotebookEdit|Bash' in gap
+                            for gap in bootstrap.integration_gaps(self.source, self.project)))
+        guard['matcher'] = 'Edit|Write|MultiEdit|NotebookEdit'
+        path.write_text(json.dumps(settings))
+        self.assertTrue(any('session_guard.py' in gap for gap in bootstrap.integration_gaps(self.source, self.project)))
+        groups.append({**guard, 'matcher': 'Bash'})
+        path.write_text(json.dumps(settings))
+        self.assertFalse(any('session_guard.py' in gap for gap in bootstrap.integration_gaps(self.source, self.project)))
+        groups.pop()
+        guard['matcher'] = '*'
+        path.write_text(json.dumps(settings))
+        self.assertFalse(any('session_guard.py' in gap for gap in bootstrap.integration_gaps(self.source, self.project)))
+
     def test_manual_merge_asks_for_the_staged_scan_in_the_memory_hook(self):
         precommit = self.project / '.pre-commit-config.yaml'
         gaps = lambda: [g for g in bootstrap.integration_gaps(self.source, self.project) if g.startswith('.pre-commit')]
@@ -146,7 +166,7 @@ class ExistingProjectTests(unittest.TestCase):
                     '.claude/settings.json: add a PostToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/sync_agents.py" --hook claude',
                     '.claude/settings.json: add a SessionStart hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/bootstrap_claude_memory.py" --hook',
                     '.claude/settings.json: add a PreToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/note_context.py" --hook',
-                    '.claude/settings.json: add a PreToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/session_guard.py" --hook',
+                    '.claude/settings.json: add a PreToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/session_guard.py" --hook and matcher Edit|Write|MultiEdit|NotebookEdit|Bash',
                     '.claude/settings.json: add a SessionStart hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/session_guard.py" --hook',
                     '.claude/settings.json: add a PreToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/agent_model_guard.py" --hook',
                     '.claude/settings.json: add a SubagentStop hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/run_usage.py" --hook and "async": true',

@@ -11,6 +11,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import session_guard as sg
 import sync_agents as sa
 
 
@@ -610,6 +611,32 @@ class PackTests(unittest.TestCase):
             stdout, stderr = process.communicate(timeout=15)
             self.assertEqual(process.returncode, 0, (stdout, stderr))
         self.assertEqual(sa.sync_pack(self.root, check=True), [])
+
+    def test_hook_defers_writes_in_the_actual_checkout_of_another_session(self):
+        import os
+        import sys
+        subprocess.run(['git', 'init', '-q', str(self.root)], check=True)
+        sa.sync_pack(self.root)
+        _, common = sg.repository(self.root)
+        owner = {'session': 'owner', 'pid': os.getpid(), 'start': sg.started(os.getpid()),
+                 'at': sg.time.time(), 'branch': 'main'}
+        with sg.state(common) as data:
+            data['folders'][str(self.root.resolve())] = owner
+        self.rule.write_text(self.rule.read_text() + 'New rule.\n')
+        before = (self.root / 'AGENTS.md').read_bytes()
+        other = {'session': 'other', 'pid': os.getppid(), 'start': sg.started(os.getppid())}
+        event = json.dumps({'session_id': 'other', 'cwd': str(self.root / 'other-worktree')})
+        with (patch.object(sa, 'ROOT', self.root), patch.object(sg, 'me', return_value=other),
+              patch.object(sys, 'argv', ['sync', '--hook', 'claude']), patch.object(sys, 'stdin', io.StringIO(event)),
+              contextlib.redirect_stdout(io.StringIO()) as output, contextlib.redirect_stderr(io.StringIO())):
+            self.assertEqual(sa.main(), 0)
+        self.assertIn('another live session', output.getvalue())
+        self.assertEqual((self.root / 'AGENTS.md').read_bytes(), before)
+        self.assertEqual(sg.read_state(common)[1]['folders'][str(self.root.resolve())], owner)
+        with patch.object(sg, 'me', return_value=owner):
+            self.assertTrue(sa.sync_pack(self.root, hook_event={'session_id': 'owner'}))
+        self.assertIn('New rule.', (self.root / 'AGENTS.md').read_text())
+        self.assertEqual(sg.read_state(common)[1]['folders'][str(self.root.resolve())], owner)
 
     def test_sync_error_is_visible_in_hook_stderr(self):
         import subprocess

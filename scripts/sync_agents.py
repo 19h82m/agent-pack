@@ -20,7 +20,7 @@ sys.dont_write_bytecode = True
 # Imported after dont_write_bytecode so that they leave no __pycache__.
 from check_memory import scoped_notes  # noqa: E402
 from context_watch import context_settings  # noqa: E402
-from session_guard import guard_settings  # noqa: E402
+from session_guard import guard_automatic_sync, guard_settings  # noqa: E402
 from sync_backups import BACKUPS, apply_with_backup, check_parents, prune, rollback as restore_backup  # noqa: E402
 
 START = "<!-- BEGIN SHARED AGENT RULES -->"
@@ -608,7 +608,7 @@ def refuse_legacy_layout(root):
     raise ValueError(upgrade_first(root, "Cursor-era layout (" + ", ".join(legacy) + ")"))
 
 
-def sync_pack(root, *, check=False, migrate=False, preview=False, rollback=None, backups=None):
+def sync_pack(root, *, check=False, migrate=False, preview=False, rollback=None, backups=None, hook_event=None):
     """Synchronize, check, preview or roll back. A changing run passes its backup ID to backups.append once the archive
     is saved, before its first write; bootstrap's append also records it in the upgrade journal."""
     root = Path(root).resolve()
@@ -619,10 +619,10 @@ def sync_pack(root, *, check=False, migrate=False, preview=False, rollback=None,
             if check or migrate or preview:
                 raise ValueError("Rollback cannot be combined with synchronization options")
             return restore_backup(root, rollback)
-        return _sync_pack(root, check=check, migrate=migrate, preview=preview, backups=backups)
+        return _sync_pack(root, check=check, migrate=migrate, preview=preview, backups=backups, hook_event=hook_event)
 
 
-def _sync_pack(root, *, check, migrate, preview=False, backups=None):
+def _sync_pack(root, *, check, migrate, preview=False, backups=None, hook_event=None):
     refuse_legacy_layout(root)
     files = desired(root)
     links = rule_links(root)
@@ -710,15 +710,16 @@ def _sync_pack(root, *, check, migrate, preview=False, backups=None):
             parent = parent.parent
         if os.statvfs(parent).f_flag & os.ST_RDONLY:
             raise OSError(f"Read-only destination {rel}; run bootstrap outside the restricted agent sandbox")
-    backup_id = apply_with_backup(root, targets, None if backups is None else backups.append)
-    if backup_id:
-        print(f'Sync backup: {BACKUPS}/{backup_id}', file=sys.stderr)
-    for rel in [*stale, *stale_links]:
-        # Do not leave an empty generated skill or rule directory behind.
-        for parent in (root / rel).parents:
-            if parent in (root / ".agents/skills", root / ".claude/rules", root) or not parent.is_dir() or any(parent.iterdir()):
-                break
-            parent.rmdir()
+    with guard_automatic_sync(root, hook_event) if hook_event is not None else contextlib.nullcontext():
+        backup_id = apply_with_backup(root, targets, None if backups is None else backups.append)
+        if backup_id:
+            print(f'Sync backup: {BACKUPS}/{backup_id}', file=sys.stderr)
+        for rel in [*stale, *stale_links]:
+            # Do not leave an empty generated skill or rule directory behind.
+            for parent in (root / rel).parents:
+                if parent in (root / ".agents/skills", root / ".claude/rules", root) or not parent.is_dir() or any(parent.iterdir()):
+                    break
+                parent.rmdir()
 
     return changes
 
@@ -808,9 +809,13 @@ def main():
         parser.error("--rollback cannot be combined with synchronization options")
     hook_error = None
     try:
+        hook_event = None
         if args.hook:
-            sys.stdin.read()
-        changes = sync_pack(ROOT, check=args.check, migrate=args.migrate, preview=args.preview, rollback=args.rollback)
+            raw = sys.stdin.read()
+            event = json.loads(raw) if raw.strip() else {}
+            hook_event = event if isinstance(event, dict) else {}
+        changes = sync_pack(ROOT, check=args.check, migrate=args.migrate, preview=args.preview, rollback=args.rollback,
+                            hook_event=hook_event)
         if args.preview:
             print_preview(changes)
             return 0

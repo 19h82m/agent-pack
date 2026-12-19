@@ -136,7 +136,7 @@ class DoctorTests(DoctorTestCase):
             '.claude/settings.json: add a PostToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/sync_agents.py" --hook claude',
             '.claude/settings.json: add a SessionStart hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/bootstrap_claude_memory.py" --hook',
             '.claude/settings.json: add a PreToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/note_context.py" --hook',
-            '.claude/settings.json: add a PreToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/session_guard.py" --hook',
+            '.claude/settings.json: add a PreToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/session_guard.py" --hook and matcher Edit|Write|MultiEdit|NotebookEdit|Bash',
             '.claude/settings.json: add a SessionStart hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/session_guard.py" --hook',
             '.claude/settings.json: add a PreToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/agent_model_guard.py" --hook',
             '.claude/settings.json: add a SubagentStop hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/run_usage.py" --hook and "async": true',
@@ -145,6 +145,15 @@ class DoctorTests(DoctorTestCase):
             '.claude/settings.json: add a Stop hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/notify.py" --hook',
             '.claude/settings.json: add a PostToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/context_watch.py" --hook',
             '.claude/settings.json: add a UserPromptSubmit hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/context_watch.py" --hook'])
+
+    def test_incomplete_session_guard_matcher_warns(self):
+        path = self.root / '.claude/settings.json'
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(json.dumps({'hooks': {'PreToolUse': [{'matcher': 'Read', 'hooks': [{
+            'type': 'command', 'command': 'python3 scripts/session_guard.py --hook'}]}]}}))
+        gaps = [detail for level, detail in self.levels('integration') if level == 'WARN']
+        self.assertTrue(any('session_guard.py' in gap and 'matcher Edit|Write|MultiEdit|NotebookEdit|Bash' in gap
+                            for gap in gaps))
 
     def test_a_left_task_workflow_config_warns(self):
         self.assertEqual(self.levels('task workflow'), [])

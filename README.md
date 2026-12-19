@@ -312,6 +312,8 @@ Details: [docs/shared-agent-context.md](docs/shared-agent-context.md#synchroniza
 
 ---
 
+Automatic sync defers writes when another live session holds the destination checkout. Bootstrap and doctor verify the Claude session guard covers every editing tool and Bash.
+
 ## Where to Edit
 
 | Source | Consumers |

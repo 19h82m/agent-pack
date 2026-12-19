@@ -172,7 +172,7 @@ transaction and does not lock editors; an I/O failure can leave partial outputs,
 unmodified outputs.
 
 Claude PostToolUse runs the synchronizer, also after shell commands, so rule edits made through the shell are
-synchronized at once. The hook never blocks: a failed run exits 0, and Claude Code receives the error as added context,
+synchronized at once. When the destination checkout is held by another live session, the hook defers writes and reports the reason. A changing automatic sync temporarily reserves its destination so folder blocking applies during synchronization. The hook never blocks: a failed run exits 0, and Claude Code receives the error as added context,
 so the agent sees it before commit or CI. Claude PreToolUse runs scripts/note_context.py for Read, Edit, Write,
 MultiEdit and NotebookEdit: when the file matches the Paths of a candidate or approved note in docs/agent-memory/, the
 agent receives the note's path, status and title as added context, once per note and session (the session's list is a
@@ -306,7 +306,7 @@ preview and apply list what such a kept file still lacks or still refers to (MAN
 and .env.* (git check-ignore on .env and a made-up .env.* name inside Git, so tracked templates such as !.env.local are
 fine; exact lines outside), a Claude PostToolUse command with scripts/sync_agents.py --hook, a SessionStart command with
 scripts/bootstrap_claude_memory.py --hook, PreToolUse commands with scripts/note_context.py --hook and
-scripts/agent_model_guard.py --hook, PreToolUse and SessionStart commands with scripts/session_guard.py --hook, a SubagentStop command with scripts/run_usage.py --hook, PreToolUse,
+scripts/agent_model_guard.py --hook, PreToolUse (covering Edit, Write, MultiEdit, NotebookEdit and Bash) and SessionStart commands with scripts/session_guard.py --hook, a SubagentStop command with scripts/run_usage.py --hook, PreToolUse,
 Notification and Stop commands with scripts/notify.py --hook, PostToolUse and UserPromptSubmit commands with
 scripts/context_watch.py --hook, Claude hooks that still run .cursor/hooks scripts, a pack rule duplicated by a project
 rule of the same name, pack Python files that no exclude pattern of the pre-commit config matches while it runs ruff,

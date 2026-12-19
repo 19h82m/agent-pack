@@ -370,6 +370,45 @@ def take(common: Path, branches: dict[Path, str], seen: dict[Path, Any], mine: d
     return written
 
 
+@contextlib.contextmanager
+def guard_automatic_sync(root: Path, event: dict[str, Any]) -> Iterator[None]:
+    """Reserve the actual sync destination briefly; never take a live foreign holder for an automatic write."""
+    if os.environ.get('AGENT_PACK_SESSION_GUARD') == '0' or settings(root)['same_folder'] == 'off':
+        yield
+        return
+    where = repository(root)
+    if where is None:
+        if gave_up or (root / '.git').exists():
+            raise ValueError(f'Cannot establish session ownership of {root}; automatic sync deferred')
+        yield  # synchronization also supports projects outside Git
+        return
+    top, common = where
+    try:
+        mine = me(event)
+    except subprocess.TimeoutExpired as error:
+        raise ValueError(f'Cannot establish session identity for {root}; automatic sync deferred') from error
+    if not mine.get('start'):
+        raise ValueError(f'Cannot establish session identity for {root}; automatic sync deferred')
+    branch = (git(top, 'branch', '--show-current') or '').strip()
+    key = str(top)
+    with state(common) as data:
+        previous = data['folders'].get(key)
+        if previous and not same(previous, mine) and alive(previous):
+            raise ValueError(f'{top} is held by another live session ({named(previous)}); automatic sync deferred')
+        reservation = {**mine, 'at': time.time(), 'branch': branch}
+        data['folders'][key] = reservation
+    try:
+        yield
+    finally:
+        with state(common) as data:
+            # A concurrent edit can refresh the holder; only undo our own reservation.
+            if data['folders'].get(key) == reservation:
+                if previous is None:
+                    del data['folders'][key]
+                else:
+                    data['folders'][key] = previous
+
+
 # The same file in another worktree
 
 def changed_in(folder: Path, base: str, rels: list[str], since: float) -> list[str]:
