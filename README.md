@@ -24,8 +24,8 @@ When you work across multiple AI coding agents — **Claude Code**, **Codex**, *
 
 - **One Source, Four Clients** — Edit rules, skills, commands, subagents and MCP config once; `scripts/sync_agents.py` synchronizes Claude Code, Codex, OpenCode and Antigravity with previews, backups, conflict protection and rollback.
 - **Multi-Agent Orchestration & Independent Cross-Check** — Run two different agents in adversarial rounds (`/ap-cross-check`), split plans into parallel Git worktrees (`/ap-parallel` and `--queue`), and require an independent external review before pushing or merging.
-- **Lean Engineering & Deterministic Gates** — Enforce Karpathy behavioral rules, Decision Ladder, `shortcut:` debt markers, diff-only lean reviews, `Already decided` repeat-review tracking, Git-tree test freshness (`preflight.py --status`) and local CI mirroring (`local_ci.py`).
-- **Shared Memory & Cost Observability** — Carry decisions and handoffs in Git across clients and models (`/ap-handoff`, `/ap-whats-left`, `/ap-one-by-one`), monitor live sessions in Fleet Board (`plugins/fleet-board/`), and track real spend, rework share and `/ap-parallel` first-pass rates (`/ap-usage`).
+- **Lean Engineering & Deterministic Gates** — Enforce Karpathy behavioral rules, Decision Ladder, `shortcut:` debt markers, diff-only lean reviews, `Already decided` repeat-review tracking, Git-tree test freshness (`preflight.py --status`), recorded review coverage and local CI mirroring (`local_ci.py`). Deterministic Python helpers calculate task readiness and publication eligibility; the coordinating agent makes semantic decisions.
+- **Shared Memory & Cost Observability** — Carry decisions and handoffs in Git across clients and models (`/ap-handoff`, `/ap-whats-left`, `/ap-one-by-one`), monitor live sessions in Fleet Board (`plugins/fleet-board/`), and track real spend, rework share and `/ap-parallel` first-pass rates (`/ap-usage`). Compare token usage, tool reads and adjudicated findings across matching review ranges before changing model or context policies.
 
 ## Table of Contents
 
@@ -48,7 +48,7 @@ When you work across multiple AI coding agents — **Claude Code**, **Codex**, *
 
 ## Requirements
 
-- **OS:** Linux; macOS runs the core scripts and tests in the pack's CI (`macos-latest`, after each merge to `main`), but `notify.py` and the `/proc`-based process checks are Linux-only ([compatibility](docs/compatibility.md)); Windows is not supported because scripts use `fcntl` locks and symlinks.
+- **OS:** Linux; macOS runs the core scripts and tests in the pack's CI (`macos-latest`, on the manually dispatched release checks), but `notify.py` and the `/proc`-based process checks are Linux-only ([compatibility](docs/compatibility.md)); Windows is not supported because scripts use `fcntl` locks and symlinks.
 - **Runtime:** Python 3.11+ with **zero external Python dependencies** (standard library only).
 - **Tools:** `git`; `uv` for `uvx` and `scripts/local_ci.py`; `gh` for pull request and GitHub issue features (`glab` for GitLab issues).
 - **Supported clients:** Claude Code, Codex, OpenCode (`2.3.2+`), Google Antigravity CLI `agy` (`1.5.17+`). Cursor is not supported; a Cursor-era project upgrades with pack `0.99` first.
@@ -206,14 +206,14 @@ Defined in `config/commands/*.md` and invoked as `/NAME` in Claude Code, OpenCod
 
 ### `/ap-cross-check` — Multi-Agent Independent Analysis & Debate
 - **Use it to:** Have two independent agents (default for new projects: Antigravity vs. Codex; configurable in `config/agents.json` with ordered fallbacks per side) analyze a task, plan or architecture decision in isolated temporary worktrees across multiple rounds, then verify every point in the coordinating session before writing `reports/cross-check/<run>/final-result.md`.
-- **Key features:** Read-only worktree isolation, per-step fallback chains when a client hits a usage limit or error, Claude Code budget cap (`max_budget_usd`, default `$10`), `--pending` / `--status` / `--resume RUN` to continue interrupted runs, and single-round external reviews via `scripts/cross_check.py review`, optionally with the changed files, rules, callers and diff [prepared in the prompt](docs/cross-check.md#review-package) (off by default).
+- **Key features:** Read-only worktree isolation, per-step fallback chains when a client hits a usage limit or error, Claude Code budget cap (`max_budget_usd`, default `$10`), `--pending` / `--status` / `--resume RUN` to continue interrupted runs, and single-round external reviews via `scripts/cross_check.py review`, optionally with the changed files, rules, callers, related test/dependency hints and diff [prepared in the prompt](docs/cross-check.md#review-package) (off by default).
 - **Details:** [docs/cross-check.md](docs/cross-check.md).
 
 ### `/ap-parallel` — Wave & Unattended Queue Execution in Worktrees
 - **Use it to:** Execute a multi-step plan in parallel Git worktrees without file collisions, or process a long backlog unattended with `--queue <source>`.
 - **Key features:**
   - **Wave mode:** Groups independent tasks into waves, runs one background worker and worktree per group, checks write sets and shared resources, and reviews each group by risk tier (`low`, `normal`, `high`).
-  - **Queue mode (`--queue`):** Runs line branches with deterministic state and verification (`scripts/queue_state.py verify`, `wave-check`, `merge-check`, `[stale]` detection), strict task and review-count validation, JSON dispatch advice, recorded Git/check evidence, local publication eligibility, structured end reports, retry caps (`max_task_starts`, `max_fixup_rounds`), per-commit external reviews, automatic Sonnet fixup routing for concrete findings, `PARTIAL` context-full continuations, and end-of-run decision summaries.
+  - **Queue mode (`--queue`):** Runs line branches with deterministic state and verification (`scripts/queue_state.py verify`, `wave-check`, `merge-check`, `[stale]` detection), strict task and review-count validation, JSON dispatch advice (`next-actions`), factual task brief fields (`brief-facts`), recorded Git/check evidence, local publication eligibility, structured end reports, retry caps (`max_task_starts`, `max_fixup_rounds`), per-commit external reviews, automatic Sonnet fixup routing for concrete findings, `PARTIAL` context-full continuations, and end-of-run decision summaries.
   - **Settings:** `config/parallel.json`. Details: [docs/shared-agent-context.md](docs/shared-agent-context.md#parallel-work).
 
 ### `/ap-preflight` — Local CI Checks, Test Freshness & PR Guards
@@ -242,6 +242,8 @@ Defined in `config/commands/*.md` and invoked as `/NAME` in Claude Code, OpenCod
   - `report NAME:FIRST:AFTER_LAST ...` — Compares $/day, requests/day, context sizes, model shares and Codex/OpenCode tokens across periods.
   - `detail FROM [TO]` — Read-only breakdown of live transcripts into sections `(a)`–`(k)`: cost by command/skill, trigger, context bucket, subagent type/model, Bash call streaks/repeats, **`(j) work vs. rework & reviews`** (implement vs. fixup vs. review/cross-check share) and **`(k) /ap-parallel runs`** (done tasks, first-pass rate without fixup, fixup tasks, human stops, review counts and average findings).
 
+**Per-run review telemetry:** `python3 -B scripts/run_usage.py report` lists recorded attempts; `baseline --days 30` reports measurement coverage, exact-range comparisons and answered variants. The `findings` command attaches adjudicated finding IDs and evidence references. Unknown measurements stay null, and failed attempts remain visible. The private run records overlap the daily ledger, so their totals must not be added together. See [usage configuration](docs/configuration.md#configusagejson).
+
 ### `/ap-tasks-from-notes` — Requirements & Tasks from Raw Notes
 - **Use it to:** Turn meeting notes, transcripts, chat exports, emails or PR comments into a source-cited draft of tasks, requirements, decisions and open questions — creating issues, queue files or docs only after you confirm what to keep and where to put it.
 
@@ -249,7 +251,7 @@ Defined in `config/commands/*.md` and invoked as `/NAME` in Claude Code, OpenCod
 
 ## Quality Gates & Pre-Push Workflow
 
-`review_coverage.py` records adjudicated review evidence and calculates uncovered commits on a fetched PR base. Its risk suggestion uses project-configured risky paths and keywords as a floor for semantic classification.
+`review_coverage.py` records adjudicated review evidence and calculates uncovered commits on a fetched PR base. Its risk suggestion uses project-configured risky paths and keywords as a floor for semantic classification. Required reviews cannot be satisfied by no-review decisions, and rewriting a verified task invalidates its prior review evidence.
 
 Before every push or pull request, the pack's gate skill ([ap-docs-sync-before-push](.agents/skills/ap-docs-sync-before-push/SKILL.md)) enforces:
 

@@ -307,10 +307,14 @@ class RunUsageTests(unittest.TestCase):
         self.assertEqual(ru.diff_size(self.root, start, 'HEAD'), {'files': 1, 'added': 2, 'removed': 1})
         self.assertIsNone(ru.diff_size(self.root, None, 'HEAD'))
         git('config', 'core.quotepath', 'false')
-        (self.root / os.fsdecode(b'\xff.txt')).write_text('1\n')
-        git('add', '-A')
-        git('commit', '-qm', 'a name that is not UTF-8')
-        self.assertGreaterEqual(ru.diff_size(self.root, start, 'HEAD')['files'], 2)
+        # Construct the invalid UTF-8 name in Git directly: some filesystems (including macOS) reject it.
+        command = ['git', '-C', str(self.root)]
+        tree = subprocess.check_output([*command, 'ls-tree', '-z', 'HEAD'])
+        blob = subprocess.check_output([*command, 'hash-object', '-w', '--stdin'], input=b'1\n').strip()
+        tree += b'100644 blob ' + blob + b'\t\xff.txt\0'
+        changed_tree = subprocess.check_output([*command, 'mktree', '-z'], input=tree).decode().strip()
+        head = git('commit-tree', changed_tree, '-p', 'HEAD', '-m', 'a name that is not UTF-8')
+        self.assertEqual(ru.diff_size(self.root, start, head), {'files': 2, 'added': 3, 'removed': 1})
         self.assertIsNone(ru.diff_size(self.root, 'nope', 'HEAD'))
 
 

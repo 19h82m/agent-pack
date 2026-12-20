@@ -28,6 +28,8 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ### Fixed
 
+- Release tests handle macOS temporary-directory aliases and construct non-UTF-8 Git paths directly in the object database, preserving coverage on filesystems that refuse those names.
+
 - Required review coverage rejects level-zero evidence; rewritten task verification invalidates earlier task reviews so publication cannot use stale evidence.
 
 - Usage baselines keep earlier adjudicated cross-check rounds when computing marginal findings across a reporting boundary, and report answered-run and distinct answered-variant coverage separately from failed attempts.
