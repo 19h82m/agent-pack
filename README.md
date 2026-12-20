@@ -25,19 +25,43 @@ When you work across multiple AI coding agents — **Claude Code**, **Codex**, *
 - **One Source, Four Clients** — Edit rules, skills, commands, subagents and MCP config once; `scripts/sync_agents.py` synchronizes Claude Code, Codex, OpenCode and Antigravity with previews, backups, conflict protection and rollback.
 - **Multi-Agent Orchestration & Independent Cross-Check** — Run two different agents in adversarial rounds (`/ap-cross-check`), split plans into parallel Git worktrees (`/ap-parallel` and `--queue`), and require an independent external review before pushing or merging.
 - **Lean Engineering & Deterministic Gates** — Enforce Karpathy behavioral rules, Decision Ladder, `shortcut:` debt markers, diff-only lean reviews, `Already decided` repeat-review tracking, Git-tree test freshness (`preflight.py --status`), recorded review coverage and local CI mirroring (`local_ci.py`). Deterministic Python helpers calculate task readiness and publication eligibility; the coordinating agent makes semantic decisions.
-- **Shared Memory & Cost Observability** — Carry decisions and handoffs in Git across clients and models (`/ap-handoff`, `/ap-whats-left`, `/ap-one-by-one`), monitor live sessions in Fleet Board (`plugins/fleet-board/`), and track real spend, rework share and `/ap-parallel` first-pass rates (`/ap-usage`). Compare token usage, tool reads and adjudicated findings across matching review ranges before changing model or context policies.
+- **Shared Memory & Cost Observability** — Carry decisions and handoffs in Git across clients and models (`/ap-handoff`, `/ap-whats-left`, `/ap-one-by-one`), monitor live sessions in Fleet Board (`plugins/fleet-board/`), and track estimated list-price spend, token counts, rework share and `/ap-parallel` first-pass rates (`/ap-usage`). Compare token usage, tool reads and adjudicated findings across matching review ranges before changing model or context policies.
+
+### What you can do with Agent Pack
+
+| Situation | Workflow | Result |
+|---|---|---|
+| Different coding agents work on the same repository | One shared configuration and memory | Consistent project instructions, agent roles and engineering decisions across clients. |
+| A development plan has multiple independent tasks | `/ap-parallel` | Separate worktrees, parallel implementation, task-level reviews and a consolidated status report. |
+| A long backlog needs autonomous progress | `/ap-parallel --queue <source>` | Dependency-aware execution, bounded retries, decisions and held branches for risky changes. |
+| An architecture proposal or difficult diagnosis needs a second opinion | `/ap-cross-check` | Evidence-backed agreement and disagreement from two independently configured agent sides. |
+| A change is ready for publication | `/ap-preflight`, review and GitHub CI | Fresh test evidence, conflict checks, review coverage and a verified PR base. |
+| A long chat is approaching an expensive context size | Context watcher and `/ap-handoff` | Continue from a compact, saved summary after resetting the conversation. |
+| Several sessions are editing simultaneously | Git worktrees and session guard | Checkout ownership, overlapping-file warnings and issue claims. |
+| Several tasks are waiting for approval | Fleet Board | See the sessions, their status, active runs and pending decisions in one Claude Code panel. |
+| AI costs or repeated review rounds are increasing | `/ap-usage`, run telemetry and review policies | Compare model and workflow usage, cache behavior, finding coverage and rework. |
+| Requirements are scattered across notes and meetings | `/ap-tasks-from-notes` | Source-cited draft tasks, decisions and unresolved questions for confirmation. |
+
+### How responsibility is divided
+
+The main coding session coordinates work, interprets requirements, chooses risk levels and evaluates review findings. Native subagents perform focused tasks such as exploration, implementation, review and testing. External clients provide additional analysis through the cross-check runner. Python scripts and Git handle repeatable operations such as configuration generation, validation, dependency readiness, evidence accounting, conflict checks, review coverage and context thresholds. The use of local scripts keeps these operations reproducible and avoids spending model requests on reconstructing the same facts.
+
+The pack runs locally within a repository and uses the installed coding clients. Model selection, account access, permissions and provider quotas are controlled by those clients and the project configuration. A single client is enough for the basic configuration, memory and local checks. Multiple installed and authenticated clients make the external review and cross-check workflows available.
 
 ## Table of Contents
 
 - [Requirements](#requirements)
 - [5-Minute Quick Start](#5-minute-quick-start)
 - [How It Works](#how-it-works)
+- [Client capabilities](#client-capabilities)
 - [Shared Rules & Lean Engineering](#shared-rules--lean-engineering)
 - [Shared Subagents](#shared-subagents)
 - [Shared Commands (Full Reference)](#shared-commands-full-reference)
 - [Quality Gates & Pre-Push Workflow](#quality-gates--pre-push-workflow)
+- [Parallel session isolation](#parallel-session-isolation)
 - [Memory, Handoffs, Sessions & Usage Telemetry](#memory-handoffs-sessions--usage-telemetry)
 - [Context & Cost Tuning](#context--cost-tuning)
+- [Configuration at a glance](#configuration-at-a-glance)
 - [Fleet Panel & Client Hooks](#fleet-panel--client-hooks)
 - [Where to Edit](#where-to-edit)
 - [Languages](#languages)
@@ -59,9 +83,9 @@ When you work across multiple AI coding agents — **Claude Code**, **Codex**, *
 Run directly with `uvx` (no clone required), pinned to a release tag (use the newest one):
 
 ```bash
-uvx --from git+https://github.com/19h82m/agent-pack@v2.10.0 agent-pack init /absolute/path/to/new-project
-uvx --from git+https://github.com/19h82m/agent-pack@v2.10.0 agent-pack upgrade /absolute/path/to/project --preview
-uvx --from git+https://github.com/19h82m/agent-pack@v2.10.0 agent-pack doctor --root /absolute/path/to/project
+uvx --from git+https://github.com/19h82m/agent-pack@v2.11.0 agent-pack init /absolute/path/to/new-project
+uvx --from git+https://github.com/19h82m/agent-pack@v2.11.0 agent-pack upgrade /absolute/path/to/project --preview
+uvx --from git+https://github.com/19h82m/agent-pack@v2.11.0 agent-pack doctor --root /absolute/path/to/project
 ```
 
 ### CLI Subcommands (`agent-pack <command>`)
@@ -153,7 +177,29 @@ flowchart LR
 
 Generated outputs are strictly one-way: edit the canonical source and run `sync_agents.py` — sync refuses to overwrite hand-edited generated files, supports `--preview`, saves a backup ID on every changing run, and supports `--rollback ID`.
 
+### Installation, upgrades and customization
+
+The installation lock tracks the source of the installed pack. Each upgrade compares the installed baseline with the new pack and the local project. Pack-owned files that have no local conflict can update automatically. Project-owned configuration and explicit native settings retain project customization and may require review. The sync preview shows planned adapter changes before applying them, while the upgrade preview also identifies files requiring acceptance or manual merge.
+
+MCP entries are configured once in `config/agent-pack.json`; sync generates the client-specific representation. Antigravity receives explicitly opted-in MCP servers. The pack does not provision credentials or manage a shared account. Configure and authenticate each client separately, then use doctor to check its readiness.
+
 ---
+
+## Client capabilities
+
+| Capability | Claude Code | Codex | OpenCode | Antigravity |
+|---|---|---|---|---|
+| Shared instructions, skills and memory | Yes | Yes | Yes | Yes |
+| Native shared subagent definitions | Yes | Yes | Yes | Yes |
+| External cross-check / review participant | Yes | Yes | Yes | Yes |
+| Main-context checkpoints and prepared handoff loading | Clear hooks | CLI prompt hook | V2 plugin (2.4.4+) | CLI invocation hook |
+| Subagent context warning | Hook | Approved project hook | V2 plugin (2.4.4+) | Invocation hook |
+| Automatic checkout ownership and duplicate-edit warnings | Hooks | Approved project hook | V2 plugin | — |
+| Issue claim command | Yes | Yes | Yes | Yes |
+| Native session history search | Messages | Messages | Messages | User prompts |
+| Local usage ledger | Native and attributed runner data | Native and runner data | Native and runner data | External runner data when reported |
+
+Read-only subagent enforcement varies by client. The shared configuration translates only supported native options. See [compatibility](docs/compatibility.md), [adapter behavior](docs/shared-agent-context.md#sources-and-adapters), and [security](SECURITY.md) for boundaries. The full unattended parallel worker workflow uses Claude Code as the coordinator; other clients can use the shared command instructions and deterministic queue helpers within their supported capabilities.
 
 ## Shared Rules & Lean Engineering
 
@@ -190,6 +236,23 @@ Defined once in `config/agent-pack.json` with pack-owned prompts in `config/suba
 
 ---
 
+### Shared skills
+
+All clients can use the pack's shared guidance in addition to the commands listed below.
+
+| Skill | Purpose |
+|---|---|
+| `ap-karpathy-guidelines` | Practical engineering examples covering problem definition, reuse, minimal changes and testable acceptance criteria. |
+| `ap-linux-cli-modern` | Common command-line tools and output-size guidance for efficient searches and deterministic shell operations. |
+| `ap-docs-sync-before-push` | Step-by-step documentation, synchronization, testing, conflict and review requirements before publication. |
+| `ap-karpathy-llm-wiki` | Source-backed knowledge curation, retrieval and evidence validation. |
+
+Skills organize reusable instructions. Permanent project rules live under `.agents/rules/`. The shared command sources live under `config/commands/` and are generated as the appropriate native invocation format.
+
+### Create a project-specific subagent
+
+Add a new entry under `agents` in `config/agent-pack.json` with a description, a prompt or `prompt_file`, optional `readonly`, and the appropriate client model settings. Keep project-specific prompt files outside the pack-owned `config/subagents/` directory. Run sync to generate each client's adapter. For example, a project can define a database-schema reviewer, a UI accessibility reviewer or an API contract specialist. See [subagent configuration](docs/configuration.md#configagent-packjson).
+
 ## Shared Commands (Full Reference)
 
 Defined in `config/commands/*.md` and invoked as `/NAME` in Claude Code, OpenCode and Antigravity, or `$NAME` in Codex (explicit-only by default unless listed in `invocation.auto_commands`).
@@ -208,6 +271,17 @@ Defined in `config/commands/*.md` and invoked as `/NAME` in Claude Code, OpenCod
 ### `/ap-cross-check` — Multi-Agent Independent Analysis & Debate
 - **Use it to:** Have two independent agents (default for new projects: Antigravity vs. Codex; configurable in `config/agents.json` with ordered fallbacks per side) analyze a task, plan or architecture decision in isolated temporary worktrees across multiple rounds, then verify every point in the coordinating session before writing `reports/cross-check/<run>/final-result.md`.
 - **Key features:** Read-only worktree isolation, per-step fallback chains when a client hits a usage limit or error, Claude Code budget cap (`max_budget_usd`, default `$10`), `--pending` / `--status` / `--resume RUN` to continue interrupted runs, and single-round external reviews via `scripts/cross_check.py review`, optionally with the changed files, rules, callers, related test/dependency hints and diff [prepared in the prompt](docs/cross-check.md#review-package) (off by default).
+- **How a run works:** Both sides receive the same task and inspect a fixed Git reference. In subsequent rounds they can read each other's prior answer, reconsider findings and cite evidence. With `reuse_sessions: true`, the runner continues each client's own session when possible, saving repeated source reads. If a conversation is lost or a fallback takes over, the runner starts a fresh session with the necessary prompt. The coordinator verifies the findings and writes the final result.
+- **Cost and resilience:** The runner records attempts, limits and failure reasons, uses configured fallbacks, and distinguishes requested models from reported models where available. OpenCode can use the configured `auto-free` selection. Model availability and quotas can change.
+- **Examples:**
+
+  ```text
+  /ap-cross-check Assess whether the proposed database migration preserves existing records.
+  /ap-cross-check --pending
+  /ap-cross-check --resume RUN_ID
+  ```
+
+  Check the configured clients without requesting a review with `python3 -B scripts/cross_check.py check`. A one-shot review is useful for a commit or PR when a full debate is unnecessary.
 - **Details:** [docs/cross-check.md](docs/cross-check.md).
 
 ### `/ap-parallel` — Wave & Unattended Queue Execution in Worktrees
@@ -216,6 +290,24 @@ Defined in `config/commands/*.md` and invoked as `/NAME` in Claude Code, OpenCod
   - **Wave mode:** Groups independent tasks into waves, runs one background worker and worktree per group, checks write sets and shared resources, and reviews each group by risk tier (`low`, `normal`, `high`).
   - **Queue mode (`--queue`):** Runs line branches with deterministic state and verification (`scripts/queue_state.py verify`, `wave-check`, `merge-check`, `[stale]` detection), strict task and review-count validation, JSON dispatch advice (`next-actions`), factual task brief fields (`brief-facts`), recorded Git/check evidence, local publication eligibility, structured end reports, retry caps (`max_task_starts`, `max_fixup_rounds`), per-commit external reviews, automatic Sonnet fixup routing for concrete findings, `PARTIAL` context-full continuations, and end-of-run decision summaries.
   - **Settings:** `config/parallel.json`. Details: [docs/shared-agent-context.md](docs/shared-agent-context.md#parallel-work).
+
+**Wave mode example**
+
+Ask the coordinator to implement an approved plan. Independent changes can run together, while a task that needs the result of another waits for a later wave. Each group has a defined write set, branch, acceptance criteria and review tier. The coordinator integrates completed changes and checks for cross-group conflicts.
+
+**Queue mode example**
+
+```text
+/ap-parallel --queue docs/implementation-plan.md
+```
+
+1. The coordinator converts the plan into tasks, dependencies, write sets, risk levels and questions, and asks for approval of the queue.
+2. The scheduler uses deterministic state and readiness checks to select eligible tasks and fill available line slots (six by default). Tasks that depend on unfinished work wait.
+3. An implementer receives a focused brief with Git facts, scoped rules and acceptance checks. Each task produces a single commit when successful. Missing decisions are surfaced as `NEEDS_DECISION`; context pressure may produce `PARTIAL` and a continuation.
+4. The coordinator reads the independent review and routes concrete blocking findings to a fixup, low findings to a batched end-of-line fixup, and ambiguous decisions to the user. Defaults limit task starts to three and fixup rounds to two.
+5. The queue retains progress, completed evidence, unanswered questions and held risky lines. Publication defaults to `hold`. Settings allow backup pushes or PR creation for eligible lines.
+
+Use `config/parallel.json` to configure the number of workers, risk matching, test commands, read-only prechecks, resource isolation, worktree setup and teardown, and model tiers. Shared databases and ports can be serialized with `test_lock` or isolated per line through setup and environment settings. The end report identifies the branches, review state and decisions still required. See the [queue reference](config/commands/ap-parallel/queue.md).
 
 ### `/ap-preflight` — Local CI Checks, Test Freshness & PR Guards
 - **Use it to:** Run the project's declared CI checks (`config/ci-checks.json`) from the current worktree and verify merge readiness before pushing or merging.
@@ -228,10 +320,12 @@ Defined in `config/commands/*.md` and invoked as `/NAME` in Claude Code, OpenCod
 
 ### `/ap-handoff` — Cross-Client Session Continuity
 - **Use it to:** Write a structured, dated handoff (`docs/agent-memory/sessions/YYYY-MM-DD-<topic>.md`) before `/clear`, switching clients (e.g., Claude Code → Codex or Antigravity), or ending a session.
+- **What it saves:** Full branch and commit, working-tree state, goal, active work, pending branches and PRs, actions for the user, completed changes, checks actually run, decisions, open and unverified items, and a compact Resume. During work on a shared database or other environment, the handoff identifies data changes and remaining verification separately.
 - **Key features:** Collects deterministic Git state via `scripts/sessions.py handoff-facts`, records decisions vs. open questions separately, proposes promoting long-lived open items to tracker issues (`-> #N`), and integrates with `scripts/new_session.py` for optional automatic next-session launch.
 
 ### `/ap-whats-left` — Open Items & Issue Reconciliation
 - **Use it to:** Audit what recent handoffs left open alongside open GitHub/GitLab issues (`config/tracker.json`), cross-referencing recent commits, handoffs and closed issues to surface what is already done vs. truly still open.
+- **How it works:** Items with an issue number follow the tracker's state. Other items can be matched against later evidence and marked likely closed for confirmation. Open issues that no handoff mentions appear as the remaining backlog. The command keeps unresolved work visible across separate sessions.
 
 ### `/ap-one-by-one` — Interactive Item-by-Item Walkthrough
 - **Use it to:** Work through a list of open items, review findings or decisions one item at a time with explicit user confirmation per item, tracked in Fleet Board's `Runs` block via `scripts/run_progress.py`.
@@ -247,12 +341,32 @@ Defined in `config/commands/*.md` and invoked as `/NAME` in Claude Code, OpenCod
 
 ### `/ap-tasks-from-notes` — Requirements & Tasks from Raw Notes
 - **Use it to:** Turn meeting notes, transcripts, chat exports, emails or PR comments into a source-cited draft of tasks, requirements, decisions and open questions — creating issues, queue files or docs only after you confirm what to keep and where to put it.
+- **Output:** A reviewable draft that preserves source references, separates actionable tasks and requirements from decisions and open questions, and makes the proposed destination explicit. The confirmed task list can serve as the input for a parallel queue.
 
 ---
 
 ## Quality Gates & Pre-Push Workflow
 
+### Select the appropriate review level
+
+| Level | Default check | Intended scope |
+|---|---|---|
+| 0 | No external review | Documentation and text changes, subject to the base branch policy. |
+| 1 | One cheaper external review | Small changes, layout, release ranges. |
+| 2 | One normal external review | Ordinary application logic. |
+| 3 | Two configured external review steps | Security-sensitive logic, permissions, financial formulas and optimizers. |
+| 4 | Cross-check with zero follow-up rounds by default | Difficult-to-test errors, multi-part contracts and conflicting reviews. |
+| 5 | Cross-check with two follow-up rounds by default | Hard-to-reverse changes and disputed designs, with user decisions. |
+
+Projects can adjust the check definitions in `config/check-levels.json`. The base branch's review policy determines when review is required. The coordinator verifies evidence and findings, including fallback independence. If no external reviewer is available, the documented fallback is recorded with its limitations.
+
+### Review scope and evidence
+
 `review_coverage.py` records adjudicated review evidence and calculates uncovered commits on a fetched PR base. Its risk suggestion uses project-configured risky paths and keywords as a floor for semantic classification. Required reviews cannot be satisfied by no-review decisions, and rewriting a verified task invalidates its prior review evidence.
+
+For one-shot reviews, an optional review package supplies the changed files, diff, applicable rules, related callers, dependencies and candidate tests in a bounded prompt. It is off by default. Fixup reviews can reuse a previous independent reviewer's session when configured, receiving just the changed range and the findings being addressed. Measurements of input, repeated reads, finding IDs and completed review outcomes help evaluate whether those shortcuts save tokens without sacrificing review coverage.
+
+### From code to a mergeable pull request
 
 Before every push or pull request, the pack's gate skill ([ap-docs-sync-before-push](.agents/skills/ap-docs-sync-before-push/SKILL.md)) enforces:
 
@@ -265,11 +379,34 @@ Before every push or pull request, the pack's gate skill ([ap-docs-sync-before-p
 
 ---
 
+## Parallel session isolation
+
+Separate Git worktrees let multiple sessions work without stashing or switching each other's changes.
+
+- **Checkout ownership:** Claude Code and Codex hooks and the OpenCode session-guard plugin record the first active writer to a checkout. A competing writer receives a refusal and a worktree suggestion. Read-only operations can still proceed.
+- **File overlap discovery:** The guard uses Git to detect files changed by another worktree since its merge base and warns before an edit or at a Git checkpoint. It can see changes made by any client through Git. Automatic enforcement is available in Claude Code, Codex and OpenCode. Codex requires trust of the generated PreToolUse hook.
+- **Issue claims:** `session_guard.py claim N` assigns an issue to a branch on the local machine. This provides a common convention across all clients. Use `status` to inspect holders and issue claims and `unclaim N` when the claim is no longer needed.
+- **Release:** An ended session or an idle clean checkout becomes available again according to the guard's rules. Uncommitted changes are surfaced. A human can explicitly release a held checkout.
+
+```bash
+python3 -B scripts/session_guard.py status
+python3 -B scripts/session_guard.py claim 42
+python3 -B scripts/session_guard.py unclaim 42
+python3 -B scripts/worktrees.py
+python3 -B scripts/tidy.py
+```
+
+The guard's runtime ownership files are machine-local under the Git common directory. See [parallel sessions](docs/shared-agent-context.md#parallel-sessions) for client and platform limitations.
+
 ## Memory, Handoffs, Sessions & Usage Telemetry
 
 ### Shared Memory (`docs/agent-memory/`)
 - Durable project decisions and working agreements live in Git as short Markdown notes with metadata (`Status: candidate | approved | deprecated`, `Source`, `Updated`, optional `Paths:` globs), indexed in [docs/agent-memory/README.md](docs/agent-memory/README.md) and validated by `scripts/check_memory.py` (including credential-pattern rejection).
 - When a note sets `Paths:`, Claude Code's `note_context.py` hook alerts the agent before reading or editing matching files, and `sync_agents.py` indexes the note in `AGENTS.md` for Codex, OpenCode and Antigravity.
+
+### Optional research wiki
+
+The `ap-karpathy-llm-wiki` skill maintains a source-backed knowledge base under `llm-wiki/`. It organizes raw research sources separately from compiled articles, connects related articles and provides an evidence checker. The wiki is created on first ingest and is suitable for technical research and accumulated domain knowledge. Keep repository rules, product documentation and secrets out of the wiki. See the [wiki skill](.agents/skills/ap-karpathy-llm-wiki/SKILL.md) and its evidence-checking scripts.
 
 ### Continue in Another Client
 1. Run `/ap-handoff` (Codex: `$ap-handoff`) to write `docs/agent-memory/sessions/YYYY-MM-DD-topic.md`.
@@ -297,14 +434,89 @@ python3 -B scripts/sessions.py stats [--since YYYY-MM-DD] [--until YYYY-MM-DD]  
 
 ## Context & Cost Tuning
 
-The default planning reference is **400,000 tokens**. At **40% (160k)** prepare a handoff and keep working. At **45% (180k)** finish the active step, wait for background work, and arm the handoff. In Claude Code run `/clear` and send `Continue`. In Codex CLI and Antigravity CLI run `/clear`, or in OpenCode run `/new`, then send the short `Continue AP-…` phrase the pack prints. The new conversation loads the selected Resume once.
+### Main conversations and context reset
 
-Adjust `context.window_tokens` and `context.handoff_at_percent` in `config/agent-pack.json`, or use `AGENT_PACK_CONTEXT_WINDOW` and `AGENT_PACK_HANDOFF_AT`. Set a smaller reference when the model has a smaller window. The watch uses the latest recorded request's context. Use `/ap-usage` to compare context bands and measure complete tasks, including handoff, cache rebuilds and rework. See [settings and upgrade instructions](docs/configuration.md#context-handoff-tuning).
+The default configuration uses a **400,000-token planning reference**, with two configurable checkpoints.
+
+| Checkpoint | Context at default reference | Expected action |
+|---|---:|---|
+| 40% | 160,000 tokens | Prepare or update the handoff while continuing the active task. |
+| 45% | 180,000 tokens | Finish the active step, settle outstanding work, then prepare the transition to a fresh conversation. |
+
+The planning reference controls reminders. Actual context capacity is set by the selected model and provider. Use a smaller reference when the model has a smaller window.
+
+```json
+{
+  "context": {
+    "window_tokens": 400000,
+    "handoff_at_percent": [40, 45],
+    "subagent_handoff_at_tokens": 200000,
+    "transition": "clear"
+  }
+}
+```
+
+Merge these fields into the project's existing `config/agent-pack.json`.
+
+| Client | Reset command | First message after reset | Resume loading |
+|---|---|---|---|
+| Claude Code | `/clear` | `Continue` | Synchronous SessionEnd and SessionStart hooks scope the handoff to the same process and worktree. |
+| Codex CLI | `/clear` | The printed `Continue AP-…` phrase | Trusted project prompt hook loads the selected handoff. |
+| Antigravity CLI | `/clear` | The printed `Continue AP-…` phrase | Invocation hook loads the handoff in the fresh conversation. |
+| OpenCode 2.4.4+ | `/new` | The printed `Continue AP-…` phrase | Prompt hook expands the phrase into the new conversation's persisted input. |
+
+The main session writes a compact handoff with the current goal, exact Git state, work in flight, completed checks, remaining work and a `Resume` section. The prepared marker is private, expires after 30 minutes and verifies the saved file. For Codex, OpenCode and Antigravity, the continuation phrase selects the exact handoff, even when multiple sessions share a worktree. The user sends the short phrase and avoids pasting the whole summary. Claude Code uses the natural `Continue` message.
+
+The handoff is armed only after the current step is settled. If the hook is unavailable or the prepared marker expires, use the named file's Resume via `python3 -B scripts/sessions.py resume <file>`. Large summaries can be supplied by file reference. Existing projects retain project-owned configuration, and Claude Code users must merge its two clear hooks on upgrade. Codex requires approval of the updated project hook. End-to-end interactive reset in Antigravity and Codex Desktop remains to be verified. Codex session-guard behavior under a shared app server remains to be verified in live use.
+
+### Subagents and external reviews
+
+Native subagents have an independent **200,000-token** default warning threshold, configurable with `context.subagent_handoff_at_tokens`. A worker that has unfinished work returns its partial results and lets the parent start a fresh worker. Reviewers and explorers return findings and uncovered scope. This threshold uses each worker's context.
+
+External review and cross-check attempts launched by the pack retain their own runner behavior. The new main reminders are suppressed for pack-launched Codex, OpenCode and Antigravity runs. Their token use is measured wherever the clients report it. Cross-check sessions can be reused between rounds to reduce repeated reads.
+
+### Tune context and costs with data
+
+- Override the reference using `AGENT_PACK_CONTEXT_WINDOW`, checkpoint percentages with `AGENT_PACK_HANDOFF_AT`, and worker threshold with `AGENT_PACK_SUBAGENT_HANDOFF_AT`. Set `AGENT_PACK_CONTEXT_WATCH=0` to disable the watcher.
+- `context.transition` can select `clear`, `new_session` (the existing launcher behavior), or `manual`. Automatic main threshold support for Codex, OpenCode and Antigravity applies to clear mode.
+- The watcher uses the latest recorded request's context. Claude Code includes fresh input, cache reads, cache writes and output. Codex uses the latest rollout usage, OpenCode reads the last assistant message's token fields, and Antigravity reads the available transcript counts. Unknown measurements stay unknown.
+- Compare active context, cumulative usage and provider quota separately. The ledger reports Claude Code list-price-equivalent dollars and records token counts for the other supported sources. These estimates are useful for comparison across periods and workloads, while actual subscription or provider billing can differ.
+- Measure full completed tasks, including handoff overhead, cache rebuilding, rework, review outcomes and elapsed time. Use context-band reports and matched review ranges before adjusting thresholds or model tiers. Review findings and their confirmed IDs help evaluate quality alongside cost.
+
+For example, compare two consecutive completed reporting periods:
+
+```bash
+python3 -B scripts/usage_ledger.py update
+python3 -B scripts/usage_ledger.py report first:2026-01-01:2026-01-08 second:2026-01-08:2026-01-15
+python3 -B scripts/usage_ledger.py detail 2026-01-08 2026-01-15
+python3 -B scripts/run_usage.py baseline --days 30
+```
+
+Dates use an exclusive end for report periods. Use dates relevant to your project. Interactive Antigravity coverage and per-request context in ephemeral Codex reviews are incomplete. See [settings and upgrade instructions](docs/configuration.md#context-handoff-tuning) and [usage configuration](docs/configuration.md#configusagejson).
+
+## Configuration at a glance
+
+| Configuration | Purpose |
+|---|---|
+| `config/agent-pack.json` | Shared agent roles, model IDs, native adapters, MCP servers, command invocation, session guard and context thresholds. |
+| `config/agents.json` | External client models, effort, review roles, fallback trigger types and per-step chains. |
+| `config/cross-check.json` | Rounds, timeouts, budget, session reuse, review package and local report settings. |
+| `config/parallel.json` | Queue and wave concurrency, task risk, checks, retries, model tiers, worktree setup and publication policy. |
+| `config/check-levels.json` | Risk-dependent check level, review requirements, decision owner and fixup policy. |
+| `config/ci-checks.json` | Preflight commands, PR base, CI workflow, timeout and review policy. |
+| `config/tracker.json` | GitHub/GitLab tracker selection and issue-creation behavior. |
+| `config/usage.json` | Usage prices and reporting settings. |
+
+See the complete [configuration reference](docs/configuration.md) for defaults, environment overrides and examples.
 
 ## Fleet Panel & Client Hooks
 
 ### Fleet Board (`plugins/fleet-board/`)
 A Claude Code side panel (installed per user from `plugins/`, not copied into target projects) showing every active local session, permission request, cross-check run, Git collision warning, and `/ap-parallel` / `/ap-one-by-one` progress (`Runs` block), with optional panel-mode approvals. English by default (`FLEET_LANG=bg` for Bulgarian). Details: [docs/fleet-board.md](docs/fleet-board.md).
+
+The panel can display background workers, open questions, pending permission requests, task states, review counts and Git branch or collision information. Panel mode supports answering permission requests and user questions, assigning a decision to a task, skipping or pausing a task, and checking the local record of decisions. Plan approval still happens in the session. Background Claude Code sessions can be attached, restarted, stopped or inspected from their cards. Cross-check and queue statuses are recorded in durable run folders so the coordinator and panel can inspect progress.
+
+After installing the Claude Code plugin as described in the [installation guide](docs/fleet-board.md#install), use `/fleet` for the panel view or `/fleet text` for a terminal summary.
 
 ### Hooks Across Clients
 
@@ -312,11 +524,12 @@ A Claude Code side panel (installed per user from `plugins/`, not copied into ta
 |---------------|---------|--------------|
 | `sync_agents.py` (after Edit, Write, Bash) | Claude Code | Synchronizes generated adapters and reports failures without blocking. |
 | `note_context.py` (before Read / edits) | Claude Code | Surfaces the memory note whose `Paths:` match the file, once per session. |
-| `session_guard.py` (before edits and Bash; session start in Claude Code only) | Claude Code, OpenCode (`.opencode/plugins/agent-pack-session-guard/index.ts`) | Keeps parallel sessions apart: a second live session gets a worktree of its own instead of editing in the first one's folder, a file changed in another worktree is named before the edit (in OpenCode right after it), and an issue belongs to one branch: every client takes it with `session_guard.py claim N`, Claude Code and OpenCode also from a branch name such as `fix/123-title` (`sessions` in `config/agent-pack.json`, `AGENT_PACK_SESSION_GUARD=0` disables). |
+| `session_guard.py` (before edits and Bash; session start in Claude Code only) | Claude Code, Codex, OpenCode (`.opencode/plugins/agent-pack-session-guard/index.ts`) | Keeps parallel sessions apart: a second live session gets a worktree of its own instead of editing in the first one's folder, a file changed in another worktree is named before the edit (in OpenCode right after it), and an issue belongs to one branch: every client takes it with `session_guard.py claim N`, Claude Code, Codex and OpenCode also from a branch name such as `fix/123-title` (`sessions` in `config/agent-pack.json`, `AGENT_PACK_SESSION_GUARD=0` disables). |
 | `context_watch.py`, `clear_handoff.py` (main session) | Claude Code, Codex CLI, Antigravity CLI, OpenCode 2.4.4+ | Prepares the handoff at 40% and asks for a clean conversation after work settles at 45%. Loads the selected Resume once after reset. |
 | `context_watch.py` (subagent watch) | Claude Code, Codex (`.codex/hooks.json`), Antigravity (`.agents/hooks.json`), OpenCode (`.opencode/plugins/agent-pack-context/index.ts`, 2.4.4+) | At `context.subagent_handoff_at_tokens` of `config/agent-pack.json` (default `200000`), tells a subagent whose commit is not yet made to save a partial patch and exit with `STATUS: PARTIAL`, so the parent continues with a fresh worker instead of letting context bloat. |
 | `agent_model_guard.py` (before Agent calls) | Claude Code | Blocks general-purpose subagents without an explicit `model` and typed subagents asked for a stronger model than configured (`AGENT_PACK_MODEL_GUARD=0` disables). |
 | `notify.py` (turn end, questions, prompts) | Claude Code (Linux) | Rings terminal bell and plays a sound; adds 🔔 to Ghostty-compatible tab titles (`AGENT_PACK_NOTIFY=0` / `AGENT_PACK_NOTIFY_SOUND=0`). |
+| `run_usage.py` (SubagentStop) | Claude Code | Records subagent usage, source sizes and context measurements when available for later comparison. |
 | `bootstrap_claude_memory.py` (session start) | Claude Code | Adds a private pointer from Claude's auto-memory to `docs/agent-memory/`. |
 
 Details: [docs/shared-agent-context.md](docs/shared-agent-context.md#synchronization-and-conflicts).
@@ -363,6 +576,8 @@ To keep a repository in another language, edit `.agents/rules/repository-languag
 ## Verify
 
 Before pushing, run `python3 -B scripts/local_ci.py`: it runs the CI checks from a clean checkout of `HEAD` on Python 3.11 (`--all` adds the newest Python, as GitHub Actions does; `--ref <commit>` checks another commit). Individual steps are listed in [CONTRIBUTING.md](CONTRIBUTING.md#development-checks).
+
+For a fresh install, run doctor and sync checks in the target project. When upgrading, inspect the preview to identify changes to project-owned configuration and native hooks. Current development features under `Unreleased` in the changelog may require a newer commit than the latest tagged release shown in the Quick Start.
 
 Full documentation:
 - [docs/install-and-upgrade.md](docs/install-and-upgrade.md) — bootstrap, preview statuses, upgrades and recovery
