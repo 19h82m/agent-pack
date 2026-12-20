@@ -207,7 +207,7 @@ main session's levels are unaffected. AGENT_PACK_CONTEXT_WINDOW, AGENT_PACK_HAND
 subagents get the same warning from the generated .codex/hooks.json (PostToolUse, `context_watch.py --hook --client
 codex`): a Codex subagent's hook input carries agent_id and its own rollout as transcript_path, whose last usage
 record gives the context (token_usage_record usage.total_tokens, written before the tool output, or token_count
-last_token_usage.total_tokens, written after the tool output); the main Codex session keeps the /ap-handoff rule. Codex runs
+last_token_usage.total_tokens, written after the tool output). The main Codex session uses the same reader and checks thresholds in PostToolUse and UserPromptSubmit. Codex runs
 project hooks only in a trusted project and only after the user trusted the hook in /hooks (again after each change of
 the file); the command finds the project root with git rev-parse --show-toplevel and prints {} outside a git
 repository or where its root has no scripts/context_watch.py (Codex also ran it from ~/.codex/memories, a git repository of its own, live test
@@ -227,14 +227,19 @@ warning comes on every request past the threshold, and the threshold is read in 
 lets it go without the warning, and does nothing on OpenCode versions before 2.4.4, which could report token counts above the context. Live test with OpenCode 2.5.1 on 2026-12-14: the
 subagent got the warning and ended with STATUS: PARTIAL. Antigravity subagents get it from the generated
 .agents/hooks.json: a PreInvocation hook (before every model call) runs `context_watch.py --hook --client antigravity`
-from .agents/ (agy runs a hook in the folder that holds hooks.json; elsewhere it prints {}), which acts only where
-conversationId differs from rootConversationId, reads the subagent's own transcript (input, cache read and output
+from .agents/ (agy runs a hook in the folder that holds hooks.json; elsewhere it prints {}). It identifies a subagent
+when conversationId differs from rootConversationId and reads its transcript (input, cache read and output
 tokens of its last model call) and returns the text once per subagent as an injectSteps systemMessage, which stays in
-the conversation. The main Antigravity session keeps the rule in /ap-handoff. Live test with agy 1.5.30 on
+the conversation. The main Antigravity session uses the same transcript reader in clear mode. Live test with agy 1.5.30 on
 2026-12-14: the hook ran inside the subagent and the injected text reached it; in a second run (threshold 11000, a
 12-step task) the subagent got it once and ended with STATUS: PARTIAL after step 2. agy runs workspace hooks without a trust prompt, so a change of
 scripts/context_watch.py runs at once, as with the Claude Code hooks; doctor warns about a .agents/hooks.json that
-differs from the generated one. Opt-in: with AGENT_PACK_NEW_SESSION set (a command, for example in the env of
+differs from the generated one. For Codex CLI, Antigravity CLI and OpenCode main sessions in clear mode, a private, expiring marker binds
+the exact saved handoff to the client and Git worktree. A fresh conversation before its first reply takes the marker
+once when the user sends its short continuation phrase. Codex uses UserPromptSubmit, Antigravity uses PreInvocation,
+and OpenCode expands the phrase into the admitted user message so the Resume remains available on later steps.
+OpenCode's per-request plugin also monitors the root session's tokens. The pack's external runners skip these main
+reminders for the three clients. For the Claude Code new-session launcher, with AGENT_PACK_NEW_SESSION set (a command, for example in the env of
 ~/.claude/settings.json) and invocation.new_session of config/agent-pack.json at auto, both texts tell the agent, once
 the task is finished (after the second level: the step in progress) and nothing is in flight, to start the next session itself with python3 -B scripts/new_session.py
 --handoff <file> (step 10 of /ap-handoff); at propose, to ask the person first and add --confirmed after their yes; at

@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Arm a saved handoff for one Claude Code /clear in the same process and worktree."""
+"""Load a saved handoff once after a main conversation changes."""
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
 import os
+import re
+import secrets
 import stat
 import subprocess
 import sys
@@ -24,6 +26,8 @@ from sync_backups import atomic_bytes  # noqa: E402
 
 TTL = 1800
 MAX_CONTEXT_CHARS = 8000
+NEW_CONVERSATION = {'codex': '/clear', 'antigravity': '/clear', 'opencode': '/new'}
+CONTINUATION = re.compile(r'(?i)continue ap-([a-f0-9]{12})')
 
 
 def location(cwd: Path) -> tuple[Path, Path, int]:
@@ -33,14 +37,17 @@ def location(cwd: Path) -> tuple[Path, Path, int]:
     if not found or not pid or not stamp:
         raise ValueError('run in a Git worktree from the Claude Code process')
     root = found[0].resolve()
+    key = hashlib.sha256(f'{root}\0{pid}\0{stamp}'.encode()).hexdigest()
+    return root, state_directory() / f'{key}.json', pid
+
+
+def state_directory() -> Path:
     directory = Path(tempfile.gettempdir()) / f'agent-pack-clear-{os.getuid()}'
     directory.mkdir(mode=0o700, exist_ok=True)
     mode = directory.lstat()
     if not stat.S_ISDIR(mode.st_mode) or mode.st_uid != os.getuid() or mode.st_mode & 0o077:
         raise ValueError('clear handoff state directory is not private')
-    key = hashlib.sha256(f'{root}\0{pid}\0{stamp}'.encode()).hexdigest()
-    return root, directory / f'{key}.json', pid
-
+    return directory
 
 def handoff(root: Path, name: str) -> Path:
     folder = root / MEMORY / 'sessions'
@@ -84,6 +91,74 @@ def arm(cwd: Path, name: str) -> str:
             'armed_at': time.time(), 'cleared': False}
     atomic_bytes(marker, json.dumps(data).encode(), 0o600)
     return f'Handoff armed for /clear: {data["path"]}. Run /clear, then send Continue.'
+
+
+def continuation_context(text: str, relative: Path) -> str:
+    prefix = f'Handoff from the preceding conversation in this worktree ({relative}).\n\n'
+    summary = redact(text)
+    return prefix + (summary if len(prefix) + len(summary) <= MAX_CONTEXT_CHARS
+                     else f'Read the Resume section of {relative} on demand.')
+
+
+def arm_continuation(cwd: Path, name: str, client: str, session: str) -> str:
+    found = repository(cwd)
+    if not found or not session.strip():
+        raise ValueError('run in the original worktree with its main conversation ID')
+    root = found[0].resolve()
+    if os.environ.get('AGENT_PACK_CONTEXT_WATCH') == '0' or transition(root) != 'clear':
+        raise ValueError('the clear transition is disabled')
+    path = handoff(root, name)
+    digest = fingerprint(path)
+    if in_flight(path) is not None:
+        raise ValueError('handoff has work in flight or an incomplete Work in flight section')
+    text, detail = resume_text(root, str(path))
+    if text is None:
+        raise ValueError(detail)
+    if fingerprint(path) != digest:
+        raise ValueError('the handoff changed while arming; retry')
+    relative = path.relative_to(root)
+    directory = state_directory()
+    now = time.time()
+    for expired in directory.glob('continue-*.json'):
+        try:
+            if now - expired.stat().st_mtime > TTL:
+                expired.unlink(missing_ok=True)
+        except OSError:
+            pass
+    code = secrets.token_hex(6)
+    data = {'root': str(root), 'session': session, 'client': client, 'path': str(relative),
+            'digest': digest, 'armed_at': now, 'context': continuation_context(text, relative)}
+    atomic_bytes(directory / f'continue-{code}.json', json.dumps(data).encode(), 0o600)
+    return f'Handoff armed for {relative}. Run {NEW_CONVERSATION[client]}, then send Continue AP-{code}.'
+
+
+def claim_continuation(cwd, client, session, prompt) -> str | None:
+    match = CONTINUATION.fullmatch(prompt.strip()) if isinstance(prompt, str) else None
+    if not match or not isinstance(cwd, str) or not cwd or not isinstance(session, str) or not session:
+        return None
+    if os.environ.get('AGENT_PACK_CONTEXT_WATCH') == '0':
+        return None
+    marker = state_directory() / f'continue-{match[1].lower()}.json'
+    if not marker.is_file():
+        return None
+    found = repository(Path(cwd))
+    if not found:
+        return None
+    root = found[0].resolve()
+    if transition(root) != 'clear':
+        return None
+    try:
+        data = json.loads(marker.read_text())
+        if (data['root'] != str(root) or data['client'] != client or data['session'] == session
+                or not 0 <= time.time() - data['armed_at'] <= TTL):
+            return None
+        path = handoff(root, data['path'])
+        if fingerprint(path) != data['digest']:
+            return None
+        marker.unlink()  # a concurrent claimant can read the marker but only one can remove it
+        return data['context']
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 def hook(event: object) -> dict:
@@ -137,12 +212,19 @@ def main() -> int:
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--arm', metavar='HANDOFF')
     mode.add_argument('--hook', action='store_true')
+    parser.add_argument('--client', choices=NEW_CONVERSATION)
+    parser.add_argument('--session', help='main conversation ID shown by the context reminder')
     args = parser.parse_args()
+    if args.client and (not args.arm or not args.session):
+        parser.error('--client requires --arm and --session')
+    if args.session and not args.client:
+        parser.error('--session requires --client')
     try:
         if args.hook:
             print(json.dumps(hook(json.load(sys.stdin))))
         else:
-            print(arm(Path.cwd(), args.arm))
+            print(arm_continuation(Path.cwd(), args.arm, args.client, args.session) if args.client
+                  else arm(Path.cwd(), args.arm))
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         if args.hook:
             print('{}')

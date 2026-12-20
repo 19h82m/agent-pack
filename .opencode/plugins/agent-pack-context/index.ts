@@ -1,11 +1,6 @@
-// Agent pack: the subagent context warning for OpenCode subagents. Pack-owned; an upgrade replaces it.
-// Before every model request of a child session (one with a parentID) it reads the session's context, the tokens of
-// its last assistant message (ctx.session.context; the session.step.ended events arrive too late for the next
-// request), and asks scripts/context_watch.py --client opencode for the warning, which holds the text and the
-// threshold (AGENT_PACK_SUBAGENT_HANDOFF_AT, read in the OpenCode server's environment: with `opencode serve
-// --service` that is the service's, not the shell's). A context-hook push affects only that request, so the warning
-// is pushed on every request past the threshold. Any failure, or no answer within DEADLINE_MS, leaves the request
-// as is; on OpenCode versions before 2.4.4 the plugin does nothing. Live test with OpenCode 2.5.1, 2026-12-14.
+// Agent Pack context thresholds and explicit one-shot continuation for OpenCode 2.4.4+.
+// The context hook injects reminders for the pending model call. The prompt hook expands only
+// the exact continuation phrase in a fresh root session, so Resume persists in user history.
 import { Plugin } from "@opencode/plugin"
 import { spawn } from "node:child_process"
 import { existsSync } from "node:fs"
@@ -66,22 +61,46 @@ export default Plugin.define({
   id: "agent-pack-context",
   async setup(ctx: any) {
     if (!supported(ctx?.app?.version)) return
-    const parents = new Map<string, string | null>()
+    const sessions = new Map<string, { parentID?: string | null; directory?: string }>()
+    const sessionInfo = async (sessionID: string) => {
+      if (!sessions.has(sessionID)) {
+        const session = await ctx.session.get({ sessionID })
+        if (session?.id === sessionID) sessions.set(sessionID, session)
+      }
+      return sessions.get(sessionID)
+    }
+
     const check = async (event: any, until: number): Promise<string | undefined> => {
       const sessionID = event?.sessionID
       if (typeof sessionID !== "string" || !existsSync(SCRIPT)) return undefined
-      if (!parents.has(sessionID)) {
-        const session = await ctx.session.get({ sessionID })
-        parents.set(sessionID, typeof session?.parentID === "string" ? session.parentID : null)
-      }
-      const parent = parents.get(sessionID)
-      if (!parent) return undefined  // the main session keeps the /ap-handoff rule
+      const session = await sessionInfo(sessionID)
+      if (!session) return undefined
       const messages = await ctx.session.context({ sessionID })
-      const last = Array.isArray(messages) ? messages.filter((m: any) => m?.type === "assistant").at(-1) : undefined
+      const last = Array.isArray(messages) ? messages.findLast((m: any) => m?.type === "assistant") : undefined
       const tokens = used(last)
-      if (tokens <= 0 || Date.now() >= until) return undefined  // the request already went out
-      return warning({ session_id: parent, agent_id: sessionID, tokens }, until)
+      if (tokens <= 0 || Date.now() >= until) return undefined
+      const parent = session.parentID
+      return warning({ session_id: parent || sessionID, agent_id: parent ? sessionID : undefined, tokens }, until)
     }
+
+    const resume = async (sessionID: string, prompt: string, until: number) => {
+      const session = await sessionInfo(sessionID)
+      if (!session || session.parentID) return undefined
+      const messages = await ctx.session.context({ sessionID })
+      if (!Array.isArray(messages) || messages.length || Date.now() >= until) return undefined
+      return warning({ session_id: sessionID, cwd: session.directory || ctx.location?.directory,
+        hook_event_name: "UserPromptSubmit", prompt }, until)
+    }
+
+    await ctx.session.hook("prompt", async (event: any) => {
+      const prompt = event.prompt?.text
+      if (typeof prompt !== "string" || !/^continue ap-[a-f0-9]{12}$/i.test(prompt.trim())
+          || event.prompt.files?.length || event.prompt.agents?.length || event.prompt.skills?.length) return
+      try {
+        const text = await deadline(resume(event.sessionID, prompt, Date.now() + DEADLINE_MS))
+        if (text) event.prompt.text = "Continue.\n\n" + text
+      } catch {}
+    })
     await ctx.session.hook("context", async (event: any) => {
       try {
         const text = await deadline(check(event, Date.now() + DEADLINE_MS))

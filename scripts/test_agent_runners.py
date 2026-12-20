@@ -71,6 +71,7 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(echoed['stdin'], 'prompt with `backticks`')
         self.assertNotIn('SECRET_TOKEN', echoed['env'])
         self.assertNotIn('DATABASE_URL', echoed['env'])
+        self.assertEqual(echoed['env']['AGENT_PACK_CONTEXT_HEADLESS'], '1')
         self.assertFalse((self.base / 'pwned').exists())
         self.assertEqual(stat.S_IMODE(log.stat().st_mode), 0o600)
 

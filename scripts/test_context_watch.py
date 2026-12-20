@@ -23,7 +23,7 @@ class ContextWatchTests(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
         for key in ("AGENT_PACK_HANDOFF_AT", "AGENT_PACK_CONTEXT_WATCH", "AGENT_PACK_NEW_SESSION",
-                    "AGENT_PACK_SUBAGENT_HANDOFF_AT"):
+                    "AGENT_PACK_SUBAGENT_HANDOFF_AT", "AGENT_PACK_CONTEXT_HEADLESS"):
             os.environ.pop(key, None)
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -74,6 +74,42 @@ class ContextWatchTests(unittest.TestCase):
         self.assertIn("start no new work", second)
         self.assertIn("clear_handoff.py --arm", second)
         self.assertNotIn("new_session.py", second)
+
+    def test_other_clients_use_main_thresholds_and_keep_headless_run_out(self):
+        (self.dir / "config/agent-pack.json").write_text(json.dumps({"context": {"transition": "clear"}}))
+
+        def event(client, tokens):
+            if client == "codex":
+                rollout = self.codex_rollout(tokens, name=f"codex-{tokens}.jsonl")
+                return self.event(transcript_path=rollout)
+            if client == "antigravity":
+                self.transcript.write_text(json.dumps({"input_tokens": tokens}))
+                return {"conversationId": self.session, "rootConversationId": self.session,
+                        "transcriptPath": str(self.transcript)}
+            return {"session_id": self.session, "tokens": tokens}
+
+        for client in ("codex", "antigravity", "opencode"):
+            with self.subTest(client=client):
+                self.assertIsNone(context_watch.context(event(client, 159_999), client))
+                with patch.dict(os.environ, {"AGENT_PACK_CONTEXT_HEADLESS": "1"}):
+                    self.assertIsNone(context_watch.context(event(client, 180_000), client))
+                self.assertIn("Prepare or update", context_watch.context(event(client, 160_000), client))
+                handoff = context_watch.context(event(client, 180_000), client)
+                self.assertIn(f"--client {client} --session {self.session}", handoff)
+                self.assertIsNone(context_watch.context(event(client, 180_000), client))
+
+    def test_fresh_root_continuation_dispatch(self):
+        common = {"cwd": str(self.dir), "prompt": "Continue AP-123456abcdef"}
+        for client, event in (
+            ("codex", {**self.event(), **common, "hook_event_name": "UserPromptSubmit"}),
+            ("opencode", {**common, "session_id": self.session, "hook_event_name": "UserPromptSubmit"}),
+            ("antigravity", {"cwd": common["cwd"], "lastUserInput": common["prompt"], "invocationNum": 0,
+                            "rootConversationId": self.session, "conversationId": self.session,
+                            "transcriptPath": str(self.transcript)}),
+        ):
+            with self.subTest(client=client), patch("clear_handoff.claim_continuation", return_value="Resume") as claim:
+                self.assertEqual(context_watch.context(event, client), "Resume")
+                claim.assert_called_once_with(common["cwd"], client, self.session, common["prompt"])
 
     def test_a_jump_past_both_levels_asks_for_the_handoff_now(self):
         self.write(reply(250_000))
@@ -259,7 +295,7 @@ class ContextWatchTests(unittest.TestCase):
     def test_codex_main_session_and_missing_usage_say_nothing(self):
         rollout = self.codex_rollout(390_000, name="rollout-main.jsonl")
         main = {"session_id": self.session, "transcript_path": rollout, "hook_event_name": "PostToolUse"}
-        self.assertIsNone(context_watch.context(main, "codex"))  # the main Codex session keeps the /ap-handoff rule
+        self.assertIsNone(context_watch.context(main, "codex"))
         empty = self.dir / "rollout-empty.jsonl"
         empty.write_text(json.dumps({"type": "event_msg", "payload": {"type": "token_count", "info": None}}) + "\n")
         self.assertIsNone(context_watch.context({**main, "agent_id": "c2", "transcript_path": str(empty)}, "codex"))
@@ -312,7 +348,7 @@ class ContextWatchTests(unittest.TestCase):
     def test_antigravity_main_conversation_and_missing_data_say_nothing(self):
         transcript = self.agy_transcript((2_000, 300_000))
         main = {"conversationId": "root", "rootConversationId": "root", "transcriptPath": transcript}
-        self.assertIsNone(context_watch.context(main, "antigravity"))  # the main session keeps the /ap-handoff rule
+        self.assertIsNone(context_watch.context(main, "antigravity"))
         sub = {**main, "conversationId": "sub"}
         for bad in ({**sub, "rootConversationId": None}, {**sub, "conversationId": ""},
                     {**sub, "transcriptPath": str(self.dir / "absent.jsonl")}):  # no transcript before the first call

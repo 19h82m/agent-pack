@@ -34,6 +34,37 @@ class ClearHandoffTests(unittest.TestCase):
     def start(self, session='new', source='clear'):
         return clear.hook({'hook_event_name': 'SessionStart', 'cwd': str(self.root), 'session_id': session, 'source': source})
 
+    def test_continuation_claim_checks_client_worktree_and_old_session(self):
+        other = self.root / 'other'
+        other.mkdir()
+        with patch.object(clear, 'state_directory', return_value=self.marker.parent), \
+                patch.object(clear, 'repository', side_effect=lambda cwd: (cwd,)):
+            for client, reset in clear.NEW_CONVERSATION.items():
+                with self.subTest(client=client):
+                    reply = clear.arm_continuation(self.root, self.name, client, 'old')
+                    self.assertIn(reset, reply)
+                    prompt = reply.partition('then send ')[2].removesuffix('.')
+                    self.assertIsNone(clear.claim_continuation(str(other), client, 'new', prompt))
+                    self.assertIsNone(clear.claim_continuation(str(self.root), 'claude', 'new', prompt))
+                    self.assertIsNone(clear.claim_continuation(str(self.root), client, 'old', prompt))
+                    self.assertIsNone(clear.claim_continuation(str(self.root), client, 'new', 'Continue'))
+                    loaded = clear.claim_continuation(str(self.root), client, 'new', prompt)
+                    self.assertIn('Continue task A.', loaded)
+                    self.assertIsNone(clear.claim_continuation(str(self.root), client, 'other', prompt))
+
+    def test_continuation_claim_expires_and_file_changes_invalidate_it(self):
+        with patch.object(clear, 'state_directory', return_value=self.marker.parent), \
+                patch.object(clear, 'repository', return_value=(self.root,)):
+            def arm():
+                return clear.arm_continuation(self.root, self.name, 'codex', 'old').partition('then send ')[2][:-1]
+            prompt = arm()
+            future = clear.time.time() + clear.TTL + 1
+            with patch.object(clear.time, 'time', return_value=future):
+                self.assertIsNone(clear.claim_continuation(str(self.root), 'codex', 'new', prompt))
+            prompt = arm()
+            self.path.write_text(self.path.read_text().replace('task A', 'task B'))
+            self.assertIsNone(clear.claim_continuation(str(self.root), 'codex', 'new', prompt))
+
     def test_exact_handoff_is_loaded_once_only_after_old_session_clears(self):
         self.assertIn(self.name, clear.arm(self.root, self.name))
         self.assertEqual(self.start(source='startup'), {})
