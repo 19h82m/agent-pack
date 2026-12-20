@@ -2,11 +2,19 @@
 
 The pack version is in config/agent-pack.version (the pack repository's pyproject.toml repeats it; scripts/test_single_source.py checks that they agree); bootstrap records it in config/agent-pack.lock.json and `--upgrade --preview` shows the installed and the new version. In the pack's own repository each release commit gets the lightweight tag `vX.Y.Z`, pushed with it, and a GitHub release whose notes come from its section below (`gh release create vX.Y.Z --title vX.Y.Z --notes-file …`; a tag starts no workflow, see `.github/workflows/pack-ci.yml`); releases share a tag's commit only when one commit made them both (0.47.0 and 0.48.0). Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [2.11.0] - 2026-12-20
 
 - Codex, Antigravity and OpenCode main sessions can use the same context checkpoints. After the reset, a short continuation phrase selects and loads the exact handoff once, without pasting Resume.
 
 - Claude Code handoff preparation and transition default to 40% and 45% of a 400k-token reference. New pack installs arm a saved handoff at the transition mark and load its Resume after interactive `/clear`, scoped to the same process and worktree. Existing projects can opt in by merging `context.transition: clear` and the two project-owned clear hooks.
+
+- Add the Codex session guard through a trusted PreToolUse hook for patches and Git-changing commands. The CLI uses process identity, and app-server threads have separate ownership. Live CLI and app-server validation remains open.
+- Expand README with feature guides, client capabilities, examples, deterministic workflow boundaries and context and usage tuning.
+
+### Upgrade
+
+- Existing projects retain their project-owned context settings and Claude Code hooks. Merge the context settings and both synchronous clear hooks from the pack's `.claude/settings.json` to opt in to clear-based handoff.
+- Approve the updated Codex project hooks in `/hooks` after synchronization.
 
 ## [2.10.0] - 2026-12-20
 

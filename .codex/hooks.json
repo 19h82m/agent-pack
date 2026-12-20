@@ -1,5 +1,17 @@
 {
   "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^(Bash|apply_patch)$",
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 10,
+            "command": "r=\"$(git rev-parse --show-toplevel 2>/dev/null)\" && [ -f \"$r/scripts/session_guard.py\" ] && exec python3 \"$r/scripts/session_guard.py\" --hook --client codex; echo \"{}\""
+          }
+        ]
+      }
+    ],
     "PostToolUse": [
       {
         "hooks": [

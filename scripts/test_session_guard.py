@@ -135,6 +135,39 @@ class GuardTests(unittest.TestCase):
             self.assertIn('uncommitted changes of a session that ended: one.py', text)
             self.assertEqual(self.opencode('x', 'edit', {'path': 'one.py'})[0], 'deny')
 
+    def codex(self, who, tool, command, argv=('codex',)):
+        event = {'hook_event_name': 'PreToolUse', 'session_id': f'{who}-1', 'cwd': str(self.repo), 'tool_name': tool,
+                 'tool_input': {'command': command}}
+        with patch.object(sg, 'client_above', lambda name: (self.procs['a' if 'app-server' in argv else who].pid, list(argv))):
+            answer = sg.hook(sg.from_codex(event)).get('hookSpecificOutput', {})
+        return answer.get('permissionDecision', 'allow'), answer.get('permissionDecisionReason') or answer.get('additionalContext')
+
+    def test_codex_is_one_session_per_process_and_the_app_server_runs_many(self):
+        change = '*** Begin Patch\n*** Update File: one.py\n@@\n-1\n+2\n*** End Patch'
+        self.assertEqual(self.codex('a', 'apply_patch', change), ('allow', None))
+        decision, text = self.codex('b', 'apply_patch', change)
+        self.assertEqual(decision, 'deny')
+        self.assertIn(f"(pid {self.procs['a'].pid}, branch main", text)
+        self.assertEqual(self.codex('b', 'Bash', 'git add -A')[0], 'deny')
+        self.assertEqual(self.codex('b', 'Bash', 'git status'), ('allow', None))
+        self.assertEqual(self.edit('b', self.repo / 'two.py')[0], 'deny')   # nor a Claude Code session
+        side = change.replace('one.py', '../app-side/one.py')
+        server = ('codex', 'app-server')
+        self.assertEqual(self.codex('a', 'apply_patch', side, server)[0], 'allow')
+        decision, text = self.codex('b', 'apply_patch', side, server)
+        self.assertEqual(decision, 'deny')
+        self.assertIn('Codex session a-1', text)
+
+    def test_the_codex_process_above_the_hook_is_found(self):
+        tree = {30: (['sh', '-c', 'x --client codex'], 20), 20: (['/usr/bin/codex', 'exec'], 10), 10: (['codex'], 1)}
+        proc = Path(self.tmp.name) / 'proc'
+        for pid, (_, above) in tree.items():
+            (proc / str(pid)).mkdir(parents=True)
+            (proc / str(pid) / 'stat').write_text(f'{pid} (a b) S {above} 0')
+        with patch.object(sg, 'PROC', proc), patch.object(sg, 'argv_of', lambda pid: tree[pid][0]), patch.object(sg.os, 'getppid', lambda: 30):
+            self.assertEqual(sg.client_above('codex'), (20, ['/usr/bin/codex', 'exec']))
+            self.assertEqual(sg.client_above('claude'), (None, []))
+
     def test_a_patch_of_many_files_asks_git_once_per_folder(self):
         self.edit('b', self.side / 'one.py')
         names = ''.join(f'*** Add File: new{number}.py\n' for number in range(30)) + '*** Add File: ../app-side/new.py\n'
@@ -160,11 +193,12 @@ class GuardTests(unittest.TestCase):
         self.assertIn('n11.py', self.opencode('x', 'edit', {'path': 'n11.py'})[1])
         self.assertEqual(self.opencode('x', 'edit', {'path': 'n01.py'}), ('allow', None))
 
-    def test_the_command_for_opencode_never_fails_the_tool(self):
-        for given in ('{}', '[]', 'x', '{"sessionID": "ses_1", "pid": "x"}'):
-            with self.subTest(given=given), patch('sys.stdin', io.StringIO(given)), patch.object(sg, 'deadline', None), \
+    def test_the_command_for_other_clients_never_fails_the_tool(self):
+        for client, given in [(client, given) for client in ('opencode', 'codex')
+                              for given in ('{}', '[]', 'x', '{"sessionID": "ses_1", "pid": "x"}')]:
+            with self.subTest(client=client, given=given), patch('sys.stdin', io.StringIO(given)), patch.object(sg, 'deadline', None), \
                     contextlib.redirect_stdout(io.StringIO()) as out:
-                self.assertEqual(sg.main(['--hook', '--client', 'opencode']), 0)
+                self.assertEqual(sg.main(['--hook', '--client', client]), 0)
             self.assertEqual(json.loads(out.getvalue()), {})
 
     def test_one_process_is_one_session_after_clear(self):

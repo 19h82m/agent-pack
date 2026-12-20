@@ -61,11 +61,16 @@ CONFIGS = (".mcp.json", ".codex/config.toml", ".codex/hooks.json", "opencode.jso
 # Codex also ran it from ~/.codex/memories, a git repository of its own, around spawn_agent and wait_agent (live
 # test 2026-12-14): outside a git repository or where its root has no scripts/context_watch.py the command
 # prints {} instead of an error.
-CODEX_CONTEXT = {"hooks": [{
-    "type": "command", "timeout": 10,
-    "command": 'r="$(git rev-parse --show-toplevel 2>/dev/null)" && [ -f "$r/scripts/context_watch.py" ] '
-               '&& exec python3 "$r/scripts/context_watch.py" --hook --client codex; echo "{}"'}]}
-CODEX_HOOKS = {"hooks": {event: [CODEX_CONTEXT] for event in ("PostToolUse", "UserPromptSubmit")}}
+def codex_hook(script):
+    return {"type": "command", "timeout": 10,
+            "command": f'r="$(git rev-parse --show-toplevel 2>/dev/null)" && [ -f "$r/scripts/{script}" ] '
+                       f'&& exec python3 "$r/scripts/{script}" --hook --client codex; echo "{{}}"'}
+
+
+CODEX_CONTEXT = {"hooks": [codex_hook("context_watch.py")]}
+CODEX_HOOKS = {"hooks": {
+    "PreToolUse": [{"matcher": "^(Bash|apply_patch)$", "hooks": [codex_hook("session_guard.py")]}],
+    **{event: [CODEX_CONTEXT] for event in ("PostToolUse", "UserPromptSubmit")}}}
 # A legacy .codex/hooks.json (older packs, or Codex importing Claude settings) holds a pack hook command as the Claude
 # settings write it, python3 "${CLAUDE_PROJECT_DIR}/scripts/<script>.py" ...; a project's own hook that merely mentions
 # the variable or the path is not one.

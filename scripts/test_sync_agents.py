@@ -139,7 +139,11 @@ class PackTests(unittest.TestCase):
     def test_codex_hooks_run_the_context_watch(self):
         sa.sync_pack(self.root)
         hooks = json.loads((self.root / '.codex/hooks.json').read_text())['hooks']
-        self.assertEqual(set(hooks), {'PostToolUse', 'UserPromptSubmit'})
+        self.assertEqual(set(hooks), {'PreToolUse', 'PostToolUse', 'UserPromptSubmit'})
+        guard = hooks['PreToolUse'][0]
+        for tool, expected in (('Bash', True), ('apply_patch', True), ('mcp__x__Bash', False)):
+            self.assertEqual(bool(re.search(guard['matcher'], tool)), expected)
+        self.assertIn('exec python3 "$r/scripts/session_guard.py" --hook --client codex', guard['hooks'][0]['command'])
         self.assertEqual(hooks['UserPromptSubmit'], hooks['PostToolUse'])
         command = hooks['PostToolUse'][0]['hooks'][0]['command']
         self.assertIn('r="$(git rev-parse --show-toplevel 2>/dev/null)" && ', command)
