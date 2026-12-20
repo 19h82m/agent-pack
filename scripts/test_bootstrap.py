@@ -126,6 +126,26 @@ class ExistingProjectTests(unittest.TestCase):
             self.assertIn(script, wanted)
             self.assertIn(wanted, bootstrap.commands(settings[event]))
 
+    def test_session_guard_requires_all_editing_tool_matchers(self):
+        path = self.project / '.claude/settings.json'
+        settings = json.loads((self.source / '.claude/settings.json').read_text())
+        groups = settings['hooks']['PreToolUse']
+        guard = next(group for group in groups if 'scripts/session_guard.py' in str(group))
+        guard['matcher'] = 'Read'
+        path.write_text(json.dumps(settings))
+        self.assertTrue(any('session_guard.py' in gap and 'matcher Edit|Write|MultiEdit|NotebookEdit|Bash' in gap
+                            for gap in bootstrap.integration_gaps(self.source, self.project)))
+        guard['matcher'] = 'Edit|Write|MultiEdit|NotebookEdit'
+        path.write_text(json.dumps(settings))
+        self.assertTrue(any('session_guard.py' in gap for gap in bootstrap.integration_gaps(self.source, self.project)))
+        groups.append({**guard, 'matcher': 'Bash'})
+        path.write_text(json.dumps(settings))
+        self.assertFalse(any('session_guard.py' in gap for gap in bootstrap.integration_gaps(self.source, self.project)))
+        groups.pop()
+        guard['matcher'] = '*'
+        path.write_text(json.dumps(settings))
+        self.assertFalse(any('session_guard.py' in gap for gap in bootstrap.integration_gaps(self.source, self.project)))
+
     def test_manual_merge_asks_for_the_staged_scan_in_the_memory_hook(self):
         precommit = self.project / '.pre-commit-config.yaml'
         gaps = lambda: [g for g in bootstrap.integration_gaps(self.source, self.project) if g.startswith('.pre-commit')]
@@ -146,7 +166,7 @@ class ExistingProjectTests(unittest.TestCase):
                     '.claude/settings.json: add a PostToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/sync_agents.py" --hook claude',
                     '.claude/settings.json: add a SessionStart hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/bootstrap_claude_memory.py" --hook',
                     '.claude/settings.json: add a PreToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/note_context.py" --hook',
-                    '.claude/settings.json: add a PreToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/session_guard.py" --hook',
+                    '.claude/settings.json: add a PreToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/session_guard.py" --hook and matcher Edit|Write|MultiEdit|NotebookEdit|Bash',
                     '.claude/settings.json: add a SessionStart hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/session_guard.py" --hook',
                     '.claude/settings.json: add a PreToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/agent_model_guard.py" --hook',
                     '.claude/settings.json: add a SubagentStop hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/run_usage.py" --hook and "async": true',
@@ -665,6 +685,42 @@ class ExistingProjectTests(unittest.TestCase):
         self.assertEqual(self.run_bootstrap()[0], 0)
         self.assertFalse((self.project / rel).is_symlink())
         self.assertEqual((self.project / rel).read_text(), sa.desired(self.project)[rel])
+
+    def test_preview_accepts_equivalent_unlisted_text_and_symlink(self):
+        self.run_bootstrap()
+        rel = '.claude/agents/ap-explorer.md'
+        path = self.project / rel
+        text = path.read_text()
+        state = self.project / sa.STATE
+        known = json.loads(state.read_text())
+        del known[rel]
+        state.write_text(json.dumps(known))
+        path.write_bytes(text.replace('\n', '\r\n').encode())
+        self.assertNotIn(('conflict', rel), bootstrap.unmanaged_outputs(self.source, self.project))
+        self.assertEqual(self.run_upgrade(preview=True)[0], 0)
+        self.run_upgrade()
+        state.write_text(json.dumps(known))
+        path.unlink()
+        target = self.project / 'equivalent.md'
+        target.write_text(text)
+        path.symlink_to(target)
+        self.assertEqual(self.run_upgrade(preview=True)[0], 0)
+        self.run_upgrade()
+        self.assertEqual(path.read_text(), text)
+        self.assertEqual(target.read_text(), text)
+
+    def test_preview_refuses_edited_listed_output_still_generated(self):
+        self.run_bootstrap()
+        rel = '.claude/agents/ap-explorer.md'
+        path = self.project / rel
+        path.write_text(path.read_text() + 'Local edit.\n')
+        before = snapshot(self.project)
+        code, output = self.run_upgrade(preview=True)
+        self.assertEqual(code, 1)
+        self.assertIn(rel, output)
+        with self.assertRaisesRegex(ValueError, 'Resolve conflicts first'):
+            self.run_upgrade()
+        self.assertEqual(snapshot(self.project), before)
 
     def test_an_edited_adapter_of_a_removed_agent_is_a_conflict_in_preview(self):
         self.run_bootstrap()

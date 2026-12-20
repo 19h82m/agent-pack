@@ -2,6 +2,8 @@
 """One usage record per agent run, written by a script right after the run from what the client itself reported.
 
   python3 scripts/run_usage.py report [--days N] [--task TEXT]   # the recorded runs, newest last
+  python3 scripts/run_usage.py baseline [--days N]               # observational measurements as JSON
+  python3 scripts/run_usage.py findings RUN --file FILE          # adjudicated finding IDs and evidence
   python3 scripts/run_usage.py outcome RUN --confirmed N --rejected N [--fixups N]
                                                                  # what became of a review's findings
   python3 scripts/run_usage.py --hook                            # Claude Code SubagentStop, JSON on stdin
@@ -30,7 +32,7 @@ import subprocess
 import sys
 import time
 import uuid
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -392,6 +394,9 @@ def record_external(repo: Path, client: str, stdout: str, used: dict[str, Any] |
         used = used or {}
         run = uuid.uuid4().hex[:12]
         fields['diff'] = diff_size(Path(repo), start, str(fields.get('sha')))
+        fields['start'] = start
+        if since is not None:
+            fields['started_at'] = since.isoformat()
         append(repo, {'run': run, 'at': stamp(), 'client': client, 'status': status, **fields,
                       **{name: used.get(key) for name, key in TOKENS.items()}, 'seconds': used.get('seconds'),
                       **run_details(client, stdout, config, since, Path(repo), used.get('steps'))})
@@ -455,6 +460,102 @@ def outcome(repo: Path, run: str, confirmed: int, rejected: int, fixups: int | N
                   **({'fixups': fixups} if fixups is not None else {})})
 
 
+def finding_outcome(repo: Path, run: str, findings: object) -> None:
+    """Record coordinator-adjudicated stable finding IDs and references, never infer them from prose."""
+    if run not in {row['run'] for row in read_records(repo)}:
+        raise ValueError(f'no recorded run {run}')
+    if not isinstance(findings, list):
+        raise ValueError('findings must be a list')
+    seen: set[str] = set()
+    for finding in findings:
+        if (not isinstance(finding, dict) or set(finding) != {'id', 'status', 'reference'}
+                or not all(isinstance(value, str) and value.strip() for value in finding.values())
+                or finding['status'] not in ('fixed', 'accepted', 'rejected', 'duplicate', 'open', 'escaped')
+                or finding['id'] in seen):
+            raise ValueError('each finding needs a unique id, status and evidence reference')
+        seen.add(finding['id'])
+    append(repo, {'run': run, 'finding_outcomes': findings})
+
+
+def measurement(values: Iterable[object]) -> dict[str, Any]:
+    """Known subtotal and sample coverage; a wholly unknown field stays null."""
+    numbers = [value for value in values if type(value) in (int, float)]
+    return {'known': len(numbers), 'sum': sum(numbers) if numbers else None}
+
+
+def round_outcomes(rows: list[dict[str, Any]], since: datetime | None = None) -> list[dict[str, Any]]:
+    """Marginal confirmed IDs within each cross-check, in round order, from explicit adjudications only."""
+    groups: dict[str, dict[int, list[dict[str, Any]]]] = defaultdict(lambda: defaultdict(list))
+    for row in rows:
+        if isinstance(row.get('cross_check'), str) and type(row.get('round')) is int:
+            groups[row['cross_check']][row['round']].append(row)
+    results = []
+    for run, rounds in groups.items():
+        seen: set[str] = set()
+        for number, attempts in sorted(rounds.items()):
+            sample = [row for row in attempts if since is None or recent(row.get('at'), since)]
+            adjudicated = [row for row in sample if isinstance(row.get('finding_outcomes'), list)]
+            confirmed = {item['id'] for row in adjudicated for item in row['finding_outcomes']
+                         if item['status'] in ('fixed', 'accepted')}
+            if sample:
+                results.append({'cross_check': run, 'round': number, 'runs': len(sample),
+                                'adjudicated_runs': len(adjudicated),
+                                'new_confirmed_ids': len(confirmed - seen) if adjudicated else None,
+                                'previously_confirmed_ids': len(confirmed & seen) if adjudicated else None})
+            seen.update(item['id'] for row in attempts for item in row.get('finding_outcomes', [])
+                        if item['status'] in ('fixed', 'accepted'))
+    return results
+
+
+def baseline(rows: list[dict[str, Any]], since: datetime | None = None) -> dict[str, Any]:
+    """Observational measurements, grouped without combining unlike models or check levels."""
+    history = rows
+    rows = [row for row in history if since is None or recent(row.get('at'), since)]
+    keys = ('role', 'client', 'model', 'level')
+    groups: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(list)
+    comparisons: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(list)
+    for row in rows:
+        groups[tuple(row.get(key) for key in keys)].append(row)
+        if row.get('start') and row.get('sha') and row.get('level') is not None:
+            comparisons[(row['start'], row['sha'], row['level'], row.get('role'))].append(row)
+
+    def metrics(sample: list[dict[str, Any]]) -> dict[str, Any]:
+        sources = sorted({name for row in sample for name in (row.get('input_sources') or {})})
+        return {'runs': len(sample), 'statuses': dict(Counter(str(row.get('status') or 'unknown') for row in sample)),
+                'metrics': {key: measurement(row.get(key) for row in sample) for key in
+                            (*TOKENS, 'seconds', 'requests', 'first_context', 'max_context', 'repeated_reads',
+                             'confirmed', 'rejected', 'fixups', 'package_chars')},
+                'retry_attempts': measurement(row.get('retry_attempt') for row in sample),
+                'input_chars': {name: measurement((row.get('input_sources') or {}).get(name, {}).get('chars')
+                                                  for row in sample) for name in sources},
+                'input_calls': {name: measurement((row.get('input_sources') or {}).get(name, {}).get('calls')
+                                                  for row in sample) for name in sources},
+                'recorded_fixups': {'known': sum(type(row.get('fixups')) is int for row in sample),
+                               'without_fixups': sum(row.get('fixups') == 0 for row in sample)},
+                'adjudicated_runs': sum(isinstance(row.get('finding_outcomes'), list) for row in sample),
+                'finding_outcomes': dict(Counter(finding['status'] for row in sample
+                                                for finding in row.get('finding_outcomes', [])))}
+
+    return {'total': metrics(rows), 'groups': [{**dict(zip(keys, key, strict=True)), **metrics(sample)}
+                                              for key, sample in groups.items()],
+            'same_range_comparisons': [{'start': key[0], 'sha': key[1], 'level': key[2], 'role': key[3],
+                                        'answered_runs': sum(row.get('status') == 'answered' for row in sample),
+                                        'answered_variants': len({(row.get('client'), row.get('model'),
+                                                                   row.get('package_chars'), row.get('resumed'))
+                                                                  for row in sample if row.get('status') == 'answered'}),
+                                        'runs': [{field: row.get(field) for field in
+                                                  ('run', 'client', 'model', 'effort', 'step', 'resumed', 'status', 'seconds', *TOKENS,
+                                                   'confirmed', 'rejected', 'finding_outcomes', 'package_chars')}
+                                                 for row in sample]}
+                                       for key, sample in comparisons.items()
+                                       if len({(row.get('client'), row.get('model'), row.get('package_chars'), row.get('resumed'))
+                                               for row in sample}) > 1],
+            'round_outcomes': round_outcomes(history, since),
+            'rounds': [{'cross_check': row['cross_check'], 'round': row.get('round'), 'side': row.get('side'),
+                        'run': row['run'], 'status': row.get('status'), 'findings': row.get('finding_outcomes')}
+                       for row in rows if row.get('cross_check')]}
+
+
 def short(number: object) -> str:
     if not isinstance(number, (int, float)):
         return '-'
@@ -493,6 +594,11 @@ def main(argv: list[str] | None = None) -> int:
     show = sub.add_parser('report', help='the recorded runs')
     show.add_argument('--days', type=int, default=7)
     show.add_argument('--task', help='only runs whose task contains this text')
+    base = sub.add_parser('baseline', help='observational usage and outcome measurements as JSON')
+    base.add_argument('--days', type=int, default=30)
+    evidence = sub.add_parser('findings', help='record adjudicated findings from a JSON file')
+    evidence.add_argument('run')
+    evidence.add_argument('--file', type=Path, required=True)
     after = sub.add_parser('outcome', help="what became of a review's findings")
     after.add_argument('run')
     after.add_argument('--confirmed', type=int, required=True)
@@ -508,6 +614,16 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == 'report':
         print(report(ROOT, args.days, args.task))
+        return 0
+    if args.command == 'baseline':
+        since = datetime.now(UTC) - timedelta(days=args.days)
+        print(json.dumps(baseline(read_records(ROOT), since), indent=2))
+        return 0
+    if args.command == 'findings':
+        try:
+            finding_outcome(ROOT, args.run, json.loads(args.file.read_text(encoding='utf-8')))
+        except (ValueError, OSError) as error:
+            parser.error(str(error))
         return 0
     if args.command == 'outcome':
         outcome(ROOT, args.run, args.confirmed, args.rejected, args.fixups)

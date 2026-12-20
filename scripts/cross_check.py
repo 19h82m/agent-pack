@@ -38,6 +38,7 @@ This file is the command line and the commands; the rest is in cross_check_commo
 cross_check_prompts, cross_check_launch (one agent run) and cross_check_runner (the rounds). Every name stays
 importable from cross_check."""
 import argparse
+import contextlib
 import fcntl
 import json
 import os
@@ -190,6 +191,11 @@ def start(repo, config, task, name=None, max_rounds=None, with_changes=False, re
     and reason its usage records carry (check_fields)."""
     if not task.strip():
         raise RunError('the task is empty')
+    round_count = config['rounds'] if max_rounds is None else max_rounds
+    if round_count < 0:
+        raise RunError('--rounds is a whole number from 0')
+    if with_changes and ref:
+        raise RunError('--with-changes applies to HEAD only, not to --ref')
     efforts = {a: e for a, e in (efforts or {}).items() if e is not None}
     sides = apart(sides_of(config))
     agents, taking_part = [side['agent'] for side in sides], run_agents({'sides': sides})
@@ -211,8 +217,6 @@ def start(repo, config, task, name=None, max_rounds=None, with_changes=False, re
     warnings = []
     dirty = git(repo, 'diff', 'HEAD', '--name-only')
     untracked = len(git(repo, 'ls-files', '--others', '--exclude-standard').splitlines())
-    if with_changes and ref:
-        raise RunError('--with-changes applies to HEAD only, not to --ref')
     if with_changes:
         # As bytes: git() strips its output, and a patch may end with an empty context line.
         patch = subprocess.run(['git', '-C', str(repo), 'diff', 'HEAD', '--binary'], capture_output=True)
@@ -227,15 +231,13 @@ def start(repo, config, task, name=None, max_rounds=None, with_changes=False, re
     status = {'run': run, 'folder': str(folder), 'repo': str(repo), 'ref': ref or 'HEAD', 'sha': sha,
               'with_changes': with_changes, 'warnings': warnings, 'created': (now or datetime.now()).isoformat(
                   timespec='seconds'),
-              'rounds': config['rounds'] if max_rounds is None else max_rounds, 'completed_round': -1,
+              'rounds': round_count, 'completed_round': -1,
               'agents': list(agents), 'sides': sides, 'step': config.get('step') or DEFAULT_STEP,
               'fallback_on': triggers_of(config), **({'switch': moves} if moves else {}),
               'reuse_sessions': config.get('reuse_sessions', True),
               **{a: config[a] for a in taking_part}, 'status': 'starting', 'pid': os.getpid(),
               'pid_started': process_started(os.getpid()),
               **({'agy_versions': [version]} if version else {}), **({'check': check} if check else {})}
-    if status['rounds'] < 0:
-        raise RunError('--rounds is a whole number from 0')
     write_status(folder, status)
     print(f'cross-check {run}: {folder}', flush=True)
     for warning in warnings:
@@ -522,17 +524,45 @@ def logs_of(output):
     return output.parent / f'{output.stem}-logs'
 
 
+@contextlib.contextmanager
+def review_session_lock(path):
+    """Serialize claims and replacements of one review's saved session."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with (path.parent / '.session.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def session_revision(stat):
+    return stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size
+
+
 def saved_review(output):
     """The session an earlier review saved next to its logs (review with keep): {'agent', 'session', 'section', 'totals',
     'home', 'sha', 'file'}, or None when there is none that can be continued."""
     path = logs_of(Path(output).resolve()) / SESSION_FILE
     try:
-        found = json.loads(path.read_text())
+        with path.open() as handle:
+            found = json.load(handle)
+            revision = session_revision(os.fstat(handle.fileno()))
     except (OSError, ValueError):
         return None
     good = (isinstance(found, dict) and found.get('agent') in SECONDS and isinstance(found.get('session'), str)
             and isinstance(found.get('section'), dict) and isinstance(found.get('sha'), str))
-    return {**found, 'file': path} if good else None
+    return {**found, 'file': path, 'revision': revision} if good else None
+
+
+def claim_saved_review(earlier):
+    """Consume exactly the saved session the caller read, once, before starting its continuation."""
+    path = earlier['file']
+    with review_session_lock(path):
+        try:
+            if session_revision(path.stat()) != earlier['revision']:
+                return False
+            path.unlink()
+        except FileNotFoundError:
+            return False
+    return True
 
 
 def session_start(config, earlier, worktree):
@@ -581,7 +611,10 @@ def review(repo, config, brief, output, ref=None, with_changes=False, now=None, 
     sha = git(repo, 'rev-parse', '--verify', f'{ref or "HEAD"}^{{commit}}')
     output = Path(output).resolve()
     logs = logs_of(output)
-    (logs / SESSION_FILE).unlink(missing_ok=True)   # of an older review with this output
+    destination_session = logs / SESSION_FILE
+    if destination_session.parent.is_dir() and (not earlier or earlier['file'] != destination_session):
+        with review_session_lock(destination_session):
+            destination_session.unlink(missing_ok=True)  # of an older review with this output
     base, worktree = worktrees_dir(repo, config), None
     name = review_name(now)
     scratch = Path(tempfile.mkdtemp(prefix='cross-check-review-'))
@@ -610,6 +643,9 @@ def review(repo, config, brief, output, ref=None, with_changes=False, now=None, 
             if worktree is None:
                 worktree = add_worktree(repo, base, name, sha, patch)
                 package = review_package(config, worktree, start, sha) if start and not with_changes else ''
+            if went and not claim_saved_review(went):
+                tried.append(f'{entry}: its earlier session was already claimed or replaced')
+                continue
             going, home = session_start(config, went, worktree) if went else (False, None)
             if went and not going:
                 tried.append(f'{entry}: its earlier session cannot be continued')
@@ -621,8 +657,6 @@ def review(repo, config, brief, output, ref=None, with_changes=False, now=None, 
                       'CHANGES': 'with the uncommitted changes of tracked files applied' if with_changes else 'as committed'}
             if went:
                 values['SINCE'] = went['sha']
-                # Used once: its totals are the baseline of this run only, so a second one would count this run again.
-                went['file'].unlink(missing_ok=True)
             values['PACKAGE'] = package
             log = logs / f"{entry}{'-continued' if went else ''}.log"
             result, answer, used, changed = launch(repo, settings, entry, worktree, fill(
@@ -639,11 +673,23 @@ def review(repo, config, brief, output, ref=None, with_changes=False, now=None, 
             # Every run is recorded before its outcome is handled: a failed one used tokens too.
             status = ('changed_worktree' if changed else result.error or ('answered' if (body or '').strip() else
                       'cut_off' if body is None and answer.strip() else 'empty'))
-            record_review_usage(repo, entry, reported or section.get('model') or '?', sha,
-                                config.get('step') or '', used, now=now, status=status, session=session)
+            attempts = getattr(result, 'attempts', None) or [(result, used)]
+            for attempt, attempt_used in attempts:
+                if len(attempts) == 1:
+                    attempt_used = used  # the cumulative session baseline has already been subtracted
+                ledger_session = None
+                if keep or entry == 'opencode':
+                    ledger_session = (getattr(attempt, 'session_id', None)
+                                      or ar.session_id(attempt.argv[0], attempt.stdout)
+                                      or (went['session'] if went else None))
+                model = (getattr(attempt, 'model', None) or ar.reported_model(attempt)
+                         or (reported if attempt is result else None) or section.get('model') or '?')
+                record_review_usage(repo, entry, model, sha, config.get('step') or '', attempt_used, now=now,
+                                    status=status if attempt is result else attempt.error or 'answered', session=ledger_session)
             record = record_runs(repo, settings, entry, result, used, status, role='review', step=config.get('step'),
                                  sha=sha, start=None if with_changes else start, author=author,
-                                 findings=findings_counts(body or ''), **({'resumed': True} if went else {}),
+                                 findings=findings_counts(body or ''), package_chars=len(package),
+                                 **({'resumed': True} if went else {}),
                                  **(check or {}))
             if changed:
                 raise RunError(f'{entry}: the worktree changed during its run ({changed_text(changed)}); its answer is '
@@ -669,11 +715,12 @@ def review(repo, config, brief, output, ref=None, with_changes=False, now=None, 
                                   f"{f', not independent: the author is also {entry}' if entry == author else ''} -->\n\n"
                                   + redact(relative_paths(answer.strip(), worktree)) + '\n').encode(), 0o644)
             if session:
-                atomic_bytes(logs / SESSION_FILE, (json.dumps({
-                    # auto-free: the free model that answered, not another search for one.
-                    'agent': entry, 'session': session, 'totals': totals,
-                    'section': {**section, 'model': getattr(result, 'model', None) or section['model']},
-                    'home': getattr(result, 'home', None), 'sha': sha}, indent=2) + '\n').encode(), 0o600)
+                with review_session_lock(destination_session):
+                    atomic_bytes(logs / SESSION_FILE, (json.dumps({
+                        # auto-free: the free model that answered, not another search for one.
+                        'agent': entry, 'session': session, 'totals': totals,
+                        'section': {**section, 'model': getattr(result, 'model', None) or section['model']},
+                        'home': getattr(result, 'home', None), 'sha': sha}, indent=2) + '\n').encode(), 0o600)
             return {'agent': entry, 'answered': True, 'kept': bool(session), 'continued': bool(went), 'tried': tried, 'usage': used, 'sha': sha, 'record': record,
                     'counts': findings_counts(answer), 'warning': ar.model_mismatch(section['model'], reported)}
         raise RunError(f"no agent of step {config.get('step')} answered: " + ('; '.join(tried) or 'none is named'))

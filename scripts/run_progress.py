@@ -9,7 +9,7 @@ file per run, so two calls at once never lose an update and the panel never read
 Each run may also keep a folder runs/<run>/ (path creates it): the queue file, briefs, patches, review reports and the
 end page of /ap-parallel --queue, so a reboot loses nothing. The panel reads only the JSON files there and skips
 folders. clean removes the folder of a run finished more than --days days ago (default keep_days_done of
-config/parallel.json, 7) and of an unfinished run idle more than --stale-days days (default keep_days_stale, 30), with the
+the run's project config/parallel.json, 7) and of an unfinished run idle more than --stale-days days (default keep_days_stale, 30), with the
 run's JSON and lock file; never a run whose lock is held or that changed in the last day.
 
 It is optional: a command works the same without it. It never stops the caller: a problem of its own (no such run, a
@@ -241,7 +241,10 @@ def line_of(data: dict, name: str) -> dict:
 
 
 def start(args: argparse.Namespace) -> str:
-    project = clean(args.project) or Path.cwd().name
+    project_root = Path.cwd().resolve()
+    project = clean(args.project) or project_root.name
+    retention = {key: parallel_setting(key, default, project_root) for key, default in
+                 (('keep_days_done', KEEP_DAYS_DONE), ('keep_days_stale', KEEP_DAYS_STALE))}
     base = run_id(args.run or f"{project}-{args.kind}-{datetime.now().strftime('%Y%m%d-%H%M%S')}")
     used_archived = archived_ids(fleet_runs())
     number = 1
@@ -253,7 +256,7 @@ def start(args: argparse.Namespace) -> str:
             if not path.exists() and run not in used_archived:
                 stamp = now()
                 write(path, {'kind': args.kind, 'run': run, 'project': project,
-                             'project_root': str(Path.cwd().resolve()), 'repo_common_dir': repo_common_dir(),
+                             'project_root': str(project_root), 'repo_common_dir': repo_common_dir(), 'retention': retention,
                              'session': clean(args.session),
                              'title': clean(args.title), 'status': 'running', 'total': max(0, args.total),
                              'current': None, 'created': stamp, 'finished': None, 'tasks': [], 'lines': [],
@@ -314,7 +317,7 @@ def change(args: argparse.Namespace) -> None:
         write(path, data)
     if args.command == 'finish':
         folder = folder_of(args.run)
-        days = (parallel_setting('keep_days_done', KEEP_DAYS_DONE) if args.keep_days is None
+        days = (run_retention(data, 'keep_days_done', KEEP_DAYS_DONE) if args.keep_days is None
                 else max(0, args.keep_days))
         when = (datetime.now() + timedelta(days=days)).strftime('%Y-%m-%d')
         if folder.is_dir():
@@ -387,7 +390,24 @@ def try_lock(run: str) -> Iterator[bool]:
             fcntl.flock(handle, fcntl.LOCK_UN)
 
 
-def expired(entry: Path, json_path: Path, now_ts: float, done_age: float, stale_age: float) -> tuple[object, str] | None:
+def run_retention(data: object, key: str, default: int) -> int:
+    """Use the owning checkout's settings, retaining its starting policy if that checkout is removed."""
+    if not isinstance(data, dict):
+        return default
+    root = data.get('project_root')
+    if isinstance(root, str) and Path(root).is_absolute() and Path(root).is_dir():
+        return parallel_setting(key, default, Path(root))
+    retained = data.get('retention')
+    value = retained.get(key) if isinstance(retained, dict) else None
+    if type(value) is int and value >= 0:
+        return value  # the run's worktree may have been removed since it started
+    common = data.get('repo_common_dir')
+    if isinstance(common, str) and Path(common).is_absolute() and Path(common).name == '.git' and Path(common).is_dir():
+        return parallel_setting(key, default, Path(common).parent)
+    return default
+
+
+def expired(entry: Path, json_path: Path, now_ts: float, days: int | None, stale_days: int | None) -> tuple[object, str] | None:
     """The run's data (None when unreadable) and why sweep may remove it, or None when it must stay."""
     try:
         data = json.loads(json_path.read_text())
@@ -395,6 +415,8 @@ def expired(entry: Path, json_path: Path, now_ts: float, done_age: float, stale_
         data = None
     if json_path.is_file() and not (isinstance(data, dict) and data.get('kind') in KINDS):
         return None  # a cross-check run or a file this script did not write: not ours to remove
+    done_age = max(0, run_retention(data, 'keep_days_done', KEEP_DAYS_DONE) if days is None else days) * DAY
+    stale_age = max(1, run_retention(data, 'keep_days_stale', KEEP_DAYS_STALE) if stale_days is None else stale_days) * DAY
     changed = last_change([entry, json_path])
     finished = parse_time(data.get('finished')) if data and data.get('status') in ('done', 'stopped') else None
     if finished is not None:
@@ -406,27 +428,25 @@ def expired(entry: Path, json_path: Path, now_ts: float, done_age: float, stale_
     return data, f'unfinished, idle since {datetime.fromtimestamp(changed).strftime("%Y-%m-%d")}'
 
 
-def sweep(days: int, stale_days: int) -> list[str]:
+def sweep(days: int | None = None, stale_days: int | None = None) -> list[str]:
     """Remove the folders of old runs (see the module docstring); returns one line per removed run."""
     runs = fleet_runs()
     if not runs.is_dir():
         return []
     now_ts = time.time()
-    done_age = max(0, days) * DAY
-    stale_age = max(1, stale_days) * DAY  # never a run that changed in the last day
     removed = []
     for entry in sorted(runs.iterdir()):
         if not entry.is_dir() or entry.is_symlink() or entry.name.startswith('.'):
             continue
         run = entry.name
         json_path = runs / f'{run}.json'
-        if expired(entry, json_path, now_ts, done_age, stale_age) is None:
+        if expired(entry, json_path, now_ts, days, stale_days) is None:
             continue
         with try_lock(run) as free:
             if not free:
                 continue
             # Read again under the lock: the run may have been resumed since.
-            found = expired(entry, json_path, now_ts, done_age, stale_age)
+            found = expired(entry, json_path, now_ts, days, stale_days)
             if found is None:
                 continue
             data, why = found
@@ -512,10 +532,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == 'show':
             print('\n'.join(show(args)))
         elif args.command == 'clean':
-            days = parallel_setting('keep_days_done', KEEP_DAYS_DONE) if args.days is None else args.days
-            stale = (parallel_setting('keep_days_stale', KEEP_DAYS_STALE) if args.stale_days is None
-                     else args.stale_days)
-            for line in sweep(days, stale):
+            for line in sweep(args.days, args.stale_days):
                 print(line)
         else:
             change(args)

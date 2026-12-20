@@ -172,7 +172,7 @@ transaction and does not lock editors; an I/O failure can leave partial outputs,
 unmodified outputs.
 
 Claude PostToolUse runs the synchronizer, also after shell commands, so rule edits made through the shell are
-synchronized at once. The hook never blocks: a failed run exits 0, and Claude Code receives the error as added context,
+synchronized at once. When the destination checkout is held by another live session, the hook defers writes and reports the reason. A changing automatic sync temporarily reserves its destination so folder blocking applies during synchronization. The hook never blocks: a failed run exits 0, and Claude Code receives the error as added context,
 so the agent sees it before commit or CI. Claude PreToolUse runs scripts/note_context.py for Read, Edit, Write,
 MultiEdit and NotebookEdit: when the file matches the Paths of a candidate or approved note in docs/agent-memory/, the
 agent receives the note's path, status and title as added context, once per note and session (the session's list is a
@@ -242,7 +242,7 @@ the task is finished (after the second level: the step in progress) and nothing 
 --handoff <file> (step 10 of /ap-handoff); at propose, to ask the person first and add --confirmed after their yes; at
 manual (the default) the script refuses. The script refuses
 a handoff whose Work in flight is not None., and work that scripts/session_work.py still finds running: the client's
-background agents and shells (Claude Code: tasks/<id>.output whose last <task-notification> status or SubagentHandback report does not say it ended, or held open by a
+background agents and shells (Claude Code: tasks/<id>.output whose last <task-notification> status or SubagentHandback report in the main or parent subagent transcript does not say it ended, or held open by a
 shell; Codex: a SubAgentActivity child whose last turn has not ended; OpenCode: a busy child session in opencode.db)
 and known agent commands (claude -p, codex exec, opencode run, agy --print, cross_check.py) under this tmux session's
 panes. It runs the command in the current folder with the handoff's Resume text as
@@ -306,7 +306,7 @@ preview and apply list what such a kept file still lacks or still refers to (MAN
 and .env.* (git check-ignore on .env and a made-up .env.* name inside Git, so tracked templates such as !.env.local are
 fine; exact lines outside), a Claude PostToolUse command with scripts/sync_agents.py --hook, a SessionStart command with
 scripts/bootstrap_claude_memory.py --hook, PreToolUse commands with scripts/note_context.py --hook and
-scripts/agent_model_guard.py --hook, PreToolUse and SessionStart commands with scripts/session_guard.py --hook, a SubagentStop command with scripts/run_usage.py --hook, PreToolUse,
+scripts/agent_model_guard.py --hook, PreToolUse (covering Edit, Write, MultiEdit, NotebookEdit and Bash) and SessionStart commands with scripts/session_guard.py --hook, a SubagentStop command with scripts/run_usage.py --hook, PreToolUse,
 Notification and Stop commands with scripts/notify.py --hook, PostToolUse and UserPromptSubmit commands with
 scripts/context_watch.py --hook, Claude hooks that still run .cursor/hooks scripts, a pack rule duplicated by a project
 rule of the same name, pack Python files that no exclude pattern of the pre-commit config matches while it runs ruff,
@@ -594,7 +594,7 @@ scripts/usage_ledger.py (shared command /ap-usage) keeps the project's token usa
 the project: `update` appends each complete local day since the ledger's last day (the first run takes the last 30
 days), deduplicating Claude message IDs across forked transcripts, persisting finished `/ap-parallel` run quality
 summaries into `runs.csv`, and folding one-shot external review usage (`<git-common-dir>/agent-pack-review-usage.jsonl` for
-Codex `--ephemeral`, OpenCode and Antigravity) into `clients.csv`; `report NAME:FIRST:AFTER_LAST ...` compares periods, `detail FROM [TO]` breaks down live Claude Code transcripts
+Codex `--ephemeral`, OpenCode and Antigravity) and session-aware cross-check attempt usage into `clients.csv`; `report NAME:FIRST:AFTER_LAST ...` compares periods, `detail FROM [TO]` breaks down live Claude Code transcripts
 by command, trigger, context size, subagent run, Bash call, work vs. rework & reviews and `/ap-parallel` fleet runs. Claude Code deletes transcripts after 30 days, so run
 `update` at least every three weeks; past rows are never rewritten, and a method change starts new columns or a new
 file. Claude Code goes into daily.csv, segments.csv and subagents.csv in list-price dollars, Codex (rollouts under
@@ -603,10 +603,11 @@ covering Codex `--ephemeral`, OpenCode and Antigravity reviews; every run has a 
 included, but a run whose client reported no tokens, such as a timeout, adds nothing) into clients.csv in tokens; interactive Antigravity
 sessions keep no readable token counts and are not counted. A session counts when it started in the checkout or a worktree from `git worktree list`, or in a removed
 worktree named <checkout>-* next to the checkout unless a longer-named existing sibling (another repository) claims it.
-Cross-check limits: OpenCode reviewers start in a temporary folder, so they count only through the session id their
-run's status.json records, which it does with `reuse_sessions` (a new session of a later round replaces the earlier
-id); Codex reviewers run in the review worktree and count by folder, but a run without `reuse_sessions`, and every
-`cross_check.py review`, passes `--ephemeral` and leaves no rollout to count (issue #213). daily.csv marks the days
+External cross-check attempts record their session ids even without `reuse_sessions`, so replaced or temporary OpenCode
+sessions can be attributed. The daily ledger prefers native tokens within each attempt's interval and uses runner tokens
+when matching native usage is unavailable (including ephemeral Codex). One-shot reviews use their own ledger records;
+older attempts without session provenance, interactive Antigravity and runs without reported tokens remain incomplete.
+daily.csv marks the days
 as done: update reads every source first (an unreadable OpenCode database stops it before anything is written), then
 rewrites each file whole through a temporary file and os.replace(), daily.csv last, with a row for every day of its
 window (zero on a day without use); rows of the other files after the marked day, left by an interrupted update, are
@@ -635,6 +636,10 @@ transcript to stop growing, since Claude Code writes it asynchronously. A subage
 the later line replaces the earlier. What a client does not report is null: single requests of Codex with
 `--ephemeral` and of Antigravity, so their context is unknown and `requests` (tool calls plus one) is marked estimated; input by source
 of a Claude Code round whose transcript is not found, and sizes Antigravity leaves out.
+`run_usage.py baseline --days N` reports coverage, totals and same-range comparisons with answered-variant counts;
+marginal confirmed IDs account for earlier recorded rounds outside the period.
+`run_usage.py findings RUN --file FILE` attaches adjudicated finding IDs with evidence references. See
+[usage configuration](configuration.md#configusagejson).
 `run_usage.py report [--days N] [--task TEXT]` lists the runs; `run_usage.py outcome RUN --confirmed N --rejected N
 [--fixups N]` adds what became of a review's findings. The records overlap with the ledger above, which does not read
 them, so never add the two. Settings: config/usage.json ([configuration](configuration.md#configusagejson)).
@@ -643,6 +648,8 @@ The optional wiki skill creates llm-wiki/ on first ingest (raw/ sources, wiki/ a
 configuration, product docs or secrets. Ordinary wiki queries do not write files.
 
 ## Parallel work
+
+Queue mode records the approved project policy at initialization (`--policy-root`, `--pr-base`), then uses `next-actions` for read-only claim advice, `verify --record` for immutable task Git facts and applicable checks, `record-check` and `question` for evidence, `report` for the end-page facts, and `publication` for conservative local eligibility. The coordinator still dispatches native agents, checks shared resources, evaluates semantic findings and obtains required decisions. Review coverage is tracked by `review_coverage.py record/report`, which verifies base and commit ancestry; `suggest` proposes a minimum check level from changed paths and configured risky patterns. These scripts never publish or merge.
 
 The shared ap-parallel command (/ap-parallel; Codex: $ap-parallel) takes a numbered plan and keeps its IDs. For each
 item it writes down the files the item will change (its write set), the items it needs, and the resources it shares with
@@ -687,7 +694,8 @@ free slot (up to `max_lines`, default 6) gets a new line for a task whose needs 
 resources overlap no running line; each start is one line of output. Never started automatically: BLOCKED and EXTERNAL
 tasks, anything that needs a push, merge or pull request (except the clear line's pushes that `push` allows and, with
 `push: pr`, its pull request), a write on a shared environment such as staging, anything on production, a task
-overlapping a running line. With `review_routing` the reviewer's blocking and fix-before-deploy
+overlapping a running line. Queue initialization rejects malformed task fields, and review recording requires non-negative integer counts.
+With `review_routing` the reviewer's blocking and fix-before-deploy
 findings become the next fixup task of the line, its low findings one fixup at the end of the line (reviewed at the highest tier of the tasks they came from), and findings that
 need a decision end-of-run questions. `prechecks` are read-only checks of a few seconds (an agent or a command,
 `timeout_seconds` default 60) that run right after a task's commit when the commit's files match their `paths` or the
@@ -703,7 +711,7 @@ so `test_lock` may be null for those tests; a line whose setup failed falls back
 review and precheck reports, end page) lives in the run folder `~/.claude-fleet/runs/<run>/` (`FLEET_HOME` moves it;
 `run_progress.py path` creates it), not in a scratchpad or `/tmp`, so a reboot loses nothing; each queue run first calls
 `run_progress.py clean`, which removes the folders of runs finished more than `keep_days_done` (7) days ago and of
-unfinished runs idle more than `keep_days_stale` (30) days, never a run being written or changed in the last day, and
+unfinished runs idle more than `keep_days_stale` (30) days, using each run’s project settings (the saved starting policy when its worktree was removed, and pack defaults for legacy runs without a known project), never a run being written or changed in the last day, and
 `finish` prints the folder and when it will be removed. The run ends with one page (`end.md` in the run folder): commits
 per line, review and precheck results, test resources per line, what started automatically, compare or pull request
 links, held branches with their cross-check lines, waiting tasks and every question. Settings are in

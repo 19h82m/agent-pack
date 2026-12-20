@@ -57,6 +57,34 @@ class GuardTests(unittest.TestCase):
     def bash(self, who, command):
         return self.call(who, 'Bash', {'command': command})
 
+    def test_automatic_sync_preserves_another_sessions_holder(self):
+        self.edit('a', self.repo / 'one.py')
+        self.edit('b', self.side / 'one.py')
+        common = sg.repository(self.repo)[1]
+        previous = sg.read_state(common)[1]['folders'].copy()
+        with patch.object(sg, 'client_pid', return_value=self.procs['b'].pid):
+            for mode in ('block', 'warn'):
+                self.settings['same_folder'] = mode
+                with self.assertRaisesRegex(ValueError, 'another live session'):
+                    with sg.guard_automatic_sync(self.repo, {'session_id': 'bbbbbbbb-1'}):
+                        self.fail('foreign folder must not be written')
+        self.assertEqual(sg.read_state(common)[1]['folders'], previous)
+        self.settings['same_folder'] = 'block'
+        with patch.object(sg, 'client_pid', return_value=self.procs['a'].pid):
+            with sg.guard_automatic_sync(self.repo, {'session_id': 'aaaaaaaa-1'}):
+                self.assertEqual(self.edit('b', self.repo / 'two.py')[0], 'deny')
+        self.assertEqual(sg.read_state(common)[1]['folders'], previous)
+
+    def test_automatic_sync_reservation_is_temporary_and_protects_writes(self):
+        common = sg.repository(self.repo)[1]
+        with patch.object(sg, 'client_pid', return_value=self.procs['a'].pid):
+            with self.assertRaisesRegex(ValueError, 'sync failed'):
+                with sg.guard_automatic_sync(self.repo, {'session_id': 'aaaaaaaa-1'}):
+                    self.assertEqual(self.edit('b', self.repo / 'two.py')[0], 'deny')
+                    raise ValueError('sync failed')
+        self.assertEqual(sg.read_state(common)[1]['folders'], {})
+        self.assertEqual(self.edit('b', self.repo / 'two.py')[0], 'allow')
+
     def test_the_second_session_is_sent_to_a_worktree_that_works(self):
         self.assertEqual(self.edit('a', self.repo / 'one.py'), ('allow', None))
         decision, text = self.edit('b', self.repo / 'two.py')

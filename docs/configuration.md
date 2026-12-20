@@ -142,7 +142,7 @@ Each key is described in `config/commands/ap-parallel/queue.md`, section 7.1.
 | `max_groups_per_wave` | 3 | groups at once in the default mode (without `--queue`) |
 | `tier_models` (`low`, `normal`, `high`, `fixup`) | `sonnet`, `sonnet`, `opus`, `sonnet` | the model of the agent that implements a task or group of that tier, and of a fixup with concrete findings; a tier left out takes its default |
 | `stale_hours` | 2 | `queue_state.py summary` marks a running or reviewing task unchanged this long as `[stale]`; 0: off |
-| `keep_days_done`, `keep_days_stale` | 7, 30 | when old run folders are removed |
+| `keep_days_done`, `keep_days_stale` | 7, 30 | retention of this project’s old run folders; explicit cleanup options override it |
 
 ### Example: a project with Postgres and pytest
 
@@ -184,6 +184,8 @@ Merge these keys into the project's `config/parallel.json`; `python3 -B scripts/
 
 ## config/usage.json
 
+External cross-check attempt records retain client session provenance. The daily ledger uses native token totals within the attempt’s time window when available and runner totals otherwise. One-shot reviews retain their dedicated ledger records. Earlier runner records without provenance are excluded from this fallback to avoid duplicate counts.
+
 One record per agent run (external review, cross-check round, Claude Code subagent), written by `scripts/run_usage.py`;
 see [shared context](shared-agent-context.md). Doctor warns about an invalid file.
 
@@ -195,7 +197,21 @@ see [shared context](shared-agent-context.md). Doctor warns about an invalid fil
 | `prices` | `opus` 4 / 20 / 0.2, `sonnet` 2 / 10 / 0.1, `haiku` 1 / 5 / 0.1 | list prices in dollars per 1M tokens (`input`, `output`, `cache_read`) that `scripts/usage_ledger.py` counts with; a family left out keeps its default, another family is refused (the ledger counts an unknown model as `opus`). A change applies to the days added after it |
 | `input_sources` | `diff`, `rules`, `tests`, `search`, `code` | source name to regular expressions; a tool call (its shell command, or `read PATH`) belongs to the first source with a match, in the file's order, else to `other`; a command that does several things counts whole under that one; naming this key replaces the whole list. The names `diff`, `search` and `tests` are special: their calls are never counted as repeated reads |
 
+For an observational baseline, run `python3 -B scripts/run_usage.py baseline --days 30`. It groups recorded runs by role,
+client, model and check level, reports known counts and subtotals (null for wholly missing measurements), and lists
+comparisons only when the exact start, head and check level are recorded, with answered-run and answered-variant counts
+so failed attempts cannot be mistaken for successful comparisons. These totals overlap the daily usage ledger.
+Record adjudicated findings with `run_usage.py findings RUN --file FILE`, where FILE is a JSON list of objects with
+`id`, `status` (`fixed`, `accepted`, `rejected`, `duplicate`, `open`, or `escaped`) and `reference` to a fix or decision.
+The file replaces the run’s earlier finding list. Use stable finding IDs within a review or cross-check and explicitly
+adjudicate duplicates. The report counts adjudicated statuses and reports known fixup and round data, including newly
+confirmed IDs among the adjudicated cross-check attempts in each round, using earlier recorded rounds even outside the report period; historical missing data remains unknown. Review records also capture
+package length and exact range, and launch attempts indicate retries. Compare matched ranges with identical instructions
+and settings before changing models or review levels; escaped defects need independently verified follow-up evidence.
+
 ## config/check-levels.json
+
+`review_coverage.py suggest` offers a numeric risk floor from changed paths and `config/parallel.json` risky paths and keywords, using this project’s configured check definition. The coordinator selects or elevates the level for semantic risk.
 
 One level is chosen per change and levels do not add up; [cross-check](cross-check.md#check-levels) says how.
 `python3 -B scripts/check_levels.py` prints them as they apply here. A project's file may name only the levels and keys

@@ -62,6 +62,17 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(line, '- `total` (lib/prices.py): app.py:7, late.py:3')
         self.assertNotIn('`other`', self.build())   # unchanged
 
+    def test_related_paths_are_hints_from_the_checked_commit(self):
+        self.write('lib/helper.py', 'def helper(): pass\n')
+        self.write('tests/test_prices.py', 'from lib.prices import total\n')
+        self.start = self.commit()
+        self.write('lib/prices.py', 'from lib.helper import helper\ndef total(x): return x + 1\n')
+        self.sha = self.commit()
+        self.write('tests/prices_test.py', 'untracked')
+        self.assertEqual(rp.related_paths(self.root, self.sha, ['lib/prices.py']),
+                         ['tests/test_prices.py', 'lib/helper.py'])
+        self.assertIn('Candidate tests and direct local dependencies', self.build())
+
     def test_what_does_not_fit_is_named(self):
         self.write('.agents/rules/money.md', '---\npaths:\n  - "lib/**"\n---\n\n' + 'Round half up. ' * 60)
         self.start = self.commit()

@@ -18,8 +18,8 @@ Counted: sessions started in the project's checkout or one of its Git worktrees
 (<checkout>-*), unless a longer-named sibling directory, another repository,
 claims it, and cross-check sessions whose id the run's status.json recorded. Claude
 Code in dollars (daily.csv, segments.csv, subagents.csv); Codex and OpenCode in
-tokens (clients.csv), since their plans have no list price here. Not counted:
-Antigravity (no readable token counts) and Codex runs with --ephemeral (no rollout).
+tokens (clients.csv), since their plans have no list price here. Runner records cover external reviews and cross-check
+rounds when native usage is unavailable. Interactive Antigravity sessions remain outside the ledger.
 The first run takes the last 30 days.
 
 Dollars are list-price equivalents: prices of config/usage.json (per 1M tokens: input,
@@ -47,7 +47,7 @@ from datetime import date, datetime, timedelta, tzinfo
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from run_usage import PRICES, load_config
+from run_usage import PRICES, load_config, read_records, records_path
 from sessions import claude_folders, in_project
 from worktrees import parse_worktrees
 
@@ -310,7 +310,76 @@ def day_of(stamp: object) -> date | None:
         return None
 
 
-def codex_usage(keep, since: datetime, paths: list[Path]) -> dict[tuple, list[int]]:
+def cross_check_runner_rows(paths: list[Path]) -> list[dict]:
+    """One usage row per external cross-check attempt, including sessions no longer present in run status."""
+    found = {}
+    seen_paths = set()
+    for root in paths:
+        if not root.is_dir():
+            continue
+        try:
+            path = records_path(root).resolve()
+            if path in seen_paths:
+                continue
+            seen_paths.add(path)
+            for row in read_records(root):
+                # Older telemetry lacks session provenance; importing it could double-count native history.
+                if row.get('role') == 'cross-check' and 'session' in row and row.get('client') in RUNNER_ONLY_CLIENTS:
+                    found[row['run']] = row
+        except OSError:
+            continue
+    return list(found.values())
+
+
+def runner_sessions(rows: list[dict], client: str) -> set[str]:
+    return {row['session'] for row in rows if row.get('client') == client and isinstance(row.get('session'), str)}
+
+
+def instant_of(stamp: object) -> datetime | None:
+    try:
+        return datetime.fromisoformat(str(stamp).replace('Z', '+00:00')).astimezone(TZ)
+    except (ValueError, OverflowError):
+        return None
+
+
+def native_window(since: datetime, keep, rows: list[dict], client: str) -> datetime:
+    starts = [start for row in rows if row.get('client') == client and (day := day_of(row.get('at'))) is not None and keep(day)
+              and (start := instant_of(row.get('started_at'))) is not None]
+    return min([since, *starts])
+
+
+def cross_check_runner_usage(keep, rows: list[dict], native_seen: set[tuple[str, str, datetime]]) -> dict[tuple, list[int]]:
+    """Runner totals fill missing native attempt usage; one-shot reviews have their own ledger source."""
+    out: dict[tuple, list[int]] = defaultdict(lambda: [0] * 5)
+    timestamps: dict[tuple[str, str], list[datetime]] = defaultdict(list)
+    for client, session, stamp in native_seen:
+        timestamps[(client, session)].append(stamp)
+    for row in rows:
+        day = day_of(row.get('at'))
+        client, session = row.get('client'), row.get('session')
+        if day is None or not keep(day):
+            continue
+        start, end = instant_of(row.get('started_at')), instant_of(row.get('at'))
+        actual = timestamps.get((client, session), [])
+        # Timestamps of completion are recorded to seconds; include that entire second.
+        if start is not None and end is not None:
+            if any(start <= stamp < end + timedelta(seconds=1) for stamp in actual):
+                continue
+        elif any(stamp.date() == day for stamp in actual):
+            continue
+        counts = [row.get(key) for key in ('fresh', 'cached', 'write', 'output')]
+        if any(value is not None and (type(value) is not int or value < 0) for value in counts) or not any(counts):
+            continue
+        total = out[(day, client, str(row.get('model') or '?'))]
+        requests = row.get('requests')
+        total[0] += requests if type(requests) is int and requests > 0 else 1
+        for index, value in enumerate(counts, 1):
+            total[index] += value or 0
+    return out
+
+
+def codex_usage(keep, since: datetime, paths: list[Path], runner_rows: list[dict] | None = None,
+                native_seen: set[tuple[str, str, datetime]] | None = None) -> dict[tuple, list[int]]:
     """{(day, model): [requests, input, cached, write, output]} from Codex rollouts. A token_count event carries the
     last request's usage; one whose running total did not change repeats it and is skipped. Codex input includes the
     cached and cache-write parts, which have their own columns; output includes reasoning. Counted: threads started in
@@ -318,8 +387,10 @@ def codex_usage(keep, since: datetime, paths: list[Path]) -> dict[tuple, list[in
     review, which review_usage counts."""
     home = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
     out: dict[tuple, list[int]] = defaultdict(lambda: [0] * 5)
-    ids = cross_check_sessions(paths, "codex")
-    reviews = {r["session"] for r in review_rows(paths) if isinstance(r.get("session"), str)}
+    runner_rows = cross_check_runner_rows(paths) if runner_rows is None else runner_rows
+    ids = cross_check_sessions(paths, "codex") | runner_sessions(runner_rows, 'codex')
+    since = native_window(since, keep, runner_rows, 'codex')
+    reviews = {r["session"] for r in review_rows(paths) if r.get('client') == 'codex' and isinstance(r.get("session"), str)}
     files = [f for d in ("sessions", "archived_sessions") for f in (home / d).rglob("rollout-*.jsonl")]
     # A thread whose rollout is in both sessions/ and archived_sessions/ counts once, from the longer copy.
     best: dict[object, Path] = {}
@@ -333,7 +404,7 @@ def codex_usage(keep, since: datetime, paths: list[Path]) -> dict[tuple, list[in
         with contextlib.suppress(OSError):
             if f.stat().st_mtime < since.timestamp():
                 continue
-        model, total, matched = "?", None, False
+        model, total, matched, session = "?", None, False, None
         try:
             fh = open(f, encoding="utf-8")
         except OSError:
@@ -346,7 +417,8 @@ def codex_usage(keep, since: datetime, paths: list[Path]) -> dict[tuple, list[in
                 except (ValueError, AttributeError):
                     continue
                 if t == "session_meta":
-                    threads = {pl.get("id"), pl.get("parent_thread_id")}
+                    session = pl.get("id")
+                    threads = {session, pl.get("parent_thread_id")}
                     matched = not threads & reviews and (bool(threads & ids) or counted(pl.get("cwd"), paths))
                 if not matched:
                     if t != "session_meta":
@@ -361,11 +433,16 @@ def codex_usage(keep, since: datetime, paths: list[Path]) -> dict[tuple, list[in
                 if not isinstance(last, dict) or now == total:
                     continue
                 total = now
-                day = day_of(r.get("timestamp"))
-                if day is None or not keep(day):
+                stamp = instant_of(r.get("timestamp"))
+                if stamp is None:
                     continue
+                day = stamp.date()
                 n = {k: int(last.get(k) or 0) for k in ("input_tokens", "cached_input_tokens",
                                                        "cache_write_input_tokens", "output_tokens")}
+                if native_seen is not None and isinstance(session, str) and any(n.values()):
+                    native_seen.add(('codex', session, stamp))
+                if not keep(day):
+                    continue
                 row = out[(day, model)]
                 row[0] += 1
                 row[1] += max(n["input_tokens"] - n["cached_input_tokens"] - n["cache_write_input_tokens"], 0)
@@ -392,12 +469,15 @@ def cross_check_sessions(paths: list[Path], client: str) -> set[str]:
     return found
 
 
-def opencode_usage(keep, since: datetime, paths: list[Path]) -> dict[tuple, list[int]]:
+def opencode_usage(keep, since: datetime, paths: list[Path], runner_rows: list[dict] | None = None,
+                   native_seen: set[tuple[str, str, datetime]] | None = None) -> dict[tuple, list[int]]:
     """{(day, model): [requests, input, cached, write, output]} from OpenCode 2's database (assistant messages; output
     includes reasoning): sessions started in the project and cross-check sessions it recorded, with their child
     sessions. OpenCode 1.x databases are not read."""
     db = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "opencode/opencode.db"
     out: dict[tuple, list[int]] = defaultdict(lambda: [0] * 5)
+    runner_rows = cross_check_runner_rows(paths) if runner_rows is None else runner_rows
+    since = native_window(since, keep, runner_rows, 'opencode')
     if not db.is_file():
         return out
     try:
@@ -413,21 +493,27 @@ def opencode_usage(keep, since: datetime, paths: list[Path]) -> dict[tuple, list
     except sqlite3.Error as error:
         # Skipping would lose these days for good once daily.csv marks them: stop before anything is written.
         raise SystemExit(f"usage_ledger: cannot read {db}: {error}; nothing written, run update again") from error
-    ids = cross_check_sessions(paths, "opencode")
+    ids = cross_check_sessions(paths, "opencode") | runner_sessions(runner_rows, 'opencode')
+    reviews = {r['session'] for r in review_rows(paths) if r.get('client') == 'opencode' and isinstance(r.get('session'), str)}
     for sid, parent, directory, data, created in rows:
-        if not (sid in ids or parent in ids or counted(directory, paths)):
+        if sid in reviews or parent in reviews or not (sid in ids or parent in ids or counted(directory, paths)):
             continue
         try:
             m = json.loads(data)
             tok = m.get("tokens") or {}
             cache = tok.get("cache") or {}
             model = (m.get("model") or {}).get("id") or m.get("modelID") or "?"
-            day = datetime.fromtimestamp(created / 1000, TZ).date()
+            stamp = datetime.fromtimestamp(created / 1000, TZ)
+            day = stamp.date()
             n = [int(v or 0) for v in (tok.get("input"), cache.get("read"), cache.get("write"),
                                        tok.get("output"), tok.get("reasoning"))]
         except (ValueError, TypeError, AttributeError, OverflowError):
             continue
-        if not keep(day) or not any(n):
+        if not any(n):
+            continue
+        if native_seen is not None and isinstance(sid, str):
+            native_seen.add(('opencode', sid, stamp))
+        if not keep(day):
             continue
         row = out[(day, str(model))]
         row[0] += 1
@@ -447,7 +533,7 @@ only adds the days since the last one.
 | `daily.csv` | day (this machine's time zone): Claude Code list-price dollars of the main sessions (read / write / output) and of subagents, main requests, context sums and requests over 160k / 200k / 250k / 400k, tokens, rewrite after a pause over 1 h, dollars per model |
 | `segments.csv` | Claude Code main session part between two context drops (`/clear`, compaction): start and peak context, requests; dated by its last request |
 | `subagents.csv` | day and Claude Code agent kind (`type/model`): dollars, runs started that day |
-| `clients.csv` | day, client (`codex`, `opencode`, `antigravity` reviews) and model: requests, input (without cache), cached, cache write and output tokens (reasoning included); a day without their use has one `none` row |
+| `clients.csv` | day, client (`codex`, `opencode`, `antigravity` external runs) and model: requests, input (without cache), cached, cache write and output tokens (reasoning included); a day without their use has one `none` row |
 | `runs.csv` | finished `/ap-parallel` run quality summary: done tasks, first-pass without fixup, fixups, reviews, reviews with findings, findings, human stops |
 | `YYYY-MM-DD-usage-report.md` | one analysis: periods, trends, findings, what to measure next |
 
@@ -466,11 +552,12 @@ the days as done: `update` reads every source first, then rewrites each file who
 with a zero row on a day without use; `report` reads rows up to its last day and divides by the calendar days the
 ledger covers. Dollars are list-price equivalents (`prices` of `config/usage.json`, per 1M tokens; cache write 5 min
 1.25x, 1 h 2x input; a changed price applies to the days added after it); a subscription does not bill in dollars,
-they show proportions. Codex, OpenCode and one-shot Antigravity reviews are counted in tokens only (one-shot
+they show proportions. Codex, OpenCode and external Antigravity runs are counted in tokens only (one-shot
 external reviews from `cross_check.py review` are recorded in `<git-common-dir>/agent-pack-review-usage.jsonl`,
-covering Codex `--ephemeral`, OpenCode and Antigravity reviews without double-counting Claude transcripts). Still not
-counted: interactive Antigravity sessions, Codex multi-round cross-check runs without `reuse_sessions`, and OpenCode
-cross-check sessions whose id was not recorded.
+covering Codex `--ephemeral`, OpenCode and Antigravity reviews without double-counting Claude transcripts).
+External cross-check attempts with session provenance in the run-usage records supply tokens when native usage within the attempt’s time window
+is unavailable; native usage takes precedence when present. Interactive Antigravity sessions and older runner
+records without session provenance are not added as runner usage.
 """
 
 
@@ -625,8 +712,10 @@ def write_update() -> None:
         if keep(every[0]["day"]):  # a run counts once, on its first day
             sub_rows[(every[0]["day"], kind)][1] += 1
     client_acc: dict[tuple[date, str, str], list[int]] = defaultdict(lambda: [0] * 5)
+    runner_rows = cross_check_runner_rows(paths)
+    native_seen: set[tuple[str, str, datetime]] = set()
     for client, reader in (("codex", codex_usage), ("opencode", opencode_usage)):
-        for (d, model), v in reader(keep, since, paths).items():
+        for (d, model), v in reader(keep, since, paths, runner_rows, native_seen).items():
             row = client_acc[(d, client, model)]
             for i, val in enumerate(v):
                 row[i] += val
@@ -634,6 +723,10 @@ def write_update() -> None:
         row = client_acc[(d, client, model)]
         for i, val in enumerate(v):
             row[i] += val
+    for key, values in cross_check_runner_usage(keep, runner_rows, native_seen).items():
+        row = client_acc[key]
+        for index, value in enumerate(values):
+            row[index] += value
     client_rows = [
         dict(date=d, client=client, model=model, **dict(zip(CLIENT_FIELDS[3:], v, strict=True)))
         for (d, client, model), v in client_acc.items()

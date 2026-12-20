@@ -172,7 +172,7 @@ class RunProgressTests(unittest.TestCase):
         root = self.home / 'project'
         (root / 'config').mkdir(parents=True)
         (root / 'config/parallel.json').write_text(json.dumps({'keep_days_done': 20, 'keep_days_stale': 50}))
-        with patch.object(run_progress, 'ROOT', root):
+        with patch.object(run_progress.Path, 'cwd', return_value=root):
             done, idle = self.start(run='done-run'), self.start(run='idle-run')
             for run in (done, idle):
                 self.call('path', '--run', run)
@@ -183,6 +183,43 @@ class RunProgressTests(unittest.TestCase):
             self.assertTrue((self.home / 'runs' / done).is_dir() and (self.home / 'runs' / idle).is_dir())
             self.call('clean', '--days', '7', '--stale-days', '30')  # an option still wins
             self.assertFalse((self.home / 'runs' / done).exists() or (self.home / 'runs' / idle).exists())
+
+    def test_clean_respects_each_project_retention_and_explicit_overrides(self):
+        roots = [self.home / name for name in ('short', 'long')]
+        for root, done, stale in ((roots[0], 3, 5), (roots[1], 20, 50)):
+            (root / 'config').mkdir(parents=True)
+            (root / 'config/parallel.json').write_text(json.dumps({'keep_days_done': done, 'keep_days_stale': stale}))
+            with patch.object(run_progress.Path, 'cwd', return_value=root):
+                finished, idle = self.start(run=root.name + '-done'), self.start(run=root.name + '-idle')
+                for run in (finished, idle):
+                    self.call('path', '--run', run)
+                self.call('finish', '--run', finished)
+                self.age(finished, days=10, finished_days=10)
+                self.age(idle, days=10)
+        with patch.object(run_progress, 'ROOT', roots[0]):
+            self.call('clean')
+        for suffix in ('done', 'idle'):
+            self.assertFalse((self.home / 'runs' / ('short-' + suffix)).exists())
+            self.assertTrue((self.home / 'runs' / ('long-' + suffix)).exists())
+        self.call('clean', '--days', '7')
+        self.assertFalse((self.home / 'runs/long-done').exists())
+        self.assertTrue((self.home / 'runs/long-idle').exists())
+
+    def test_removed_worktree_keeps_its_recorded_retention(self):
+        root = self.home / 'worktree'
+        (root / 'config').mkdir(parents=True)
+        (root / 'config/parallel.json').write_text(json.dumps({'keep_days_done': 20, 'keep_days_stale': 50}))
+        with patch.object(run_progress.Path, 'cwd', return_value=root):
+            finished, idle = self.start(run='gone-done'), self.start(run='gone-idle')
+            for run in (finished, idle):
+                self.call('path', '--run', run)
+            self.call('finish', '--run', finished)
+        self.age(finished, days=10, finished_days=10)
+        self.age(idle, days=40)
+        shutil.rmtree(root)
+        self.call('clean')
+        self.assertTrue((self.home / 'runs/gone-done').exists())
+        self.assertTrue((self.home / 'runs/gone-idle').exists())
 
     def test_an_absurd_number_of_kept_days_never_stops_the_caller(self):
         run = self.start(run='far')

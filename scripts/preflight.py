@@ -529,6 +529,36 @@ def is_documentation(rel: str) -> bool:
     return matches_paths(list(DOC_PATHS), [rel])
 
 
+def review_range(root: Path, base: str, head: str) -> dict:
+    """The review policy and exact range, from a resolved local base, without fetching or opening a PR."""
+    listed = git(root, 'ls-tree', '--name-only', base, '--', CONFIG_REL)
+    if listed.returncode != 0:
+        raise ValueError(f'git ls-tree {base} failed: {listed.stdout.strip()}')
+    data = {}
+    if listed.stdout.strip():
+        shown = git(root, 'show', f'{base}:{CONFIG_REL}')
+        if shown.returncode != 0:
+            raise ValueError(f'git show {base}:{CONFIG_REL} failed: {shown.stdout.strip()}')
+        data = json.loads(shown.stdout)
+    if not isinstance(data, dict):
+        raise ValueError(f'{CONFIG_REL} on {base}: must be a JSON object')
+    setting = data.get('review_before_merge')
+    if setting is None:
+        return {'policy': 'off', 'message': f'review: off (review_before_merge is not set in {CONFIG_REL} on {base})'}
+    if setting not in REVIEW_SETTINGS:
+        raise ValueError(f'{CONFIG_REL} on {base}: review_before_merge must be one of {", ".join(REVIEW_SETTINGS)}')
+    if setting == 'off':
+        return {'policy': 'off', 'message': f'review: off (review_before_merge is off on {base})'}
+    found = git(root, 'diff', '--no-renames', '--name-only', '-z', f'{base}...{head}')  # a move keeps its source
+    if found.returncode != 0:
+        raise ValueError(f'git diff {base}...{head} failed: {found.stdout.strip()}')
+    changed = [rel for rel in found.stdout.split('\0') if rel]
+    code_files = [rel for rel in changed if not is_documentation(rel)]
+    merge_base = git(root, 'merge-base', base, head).stdout.strip()
+    return {'policy': 'skipped' if setting == 'code' and not code_files else 'needed',
+            'setting': setting, 'changed': changed, 'code_files': code_files, 'merge_base': merge_base}
+
+
 def review_needed(root: Path = ROOT, pr: str | None = None, base_branch: str | None = None) -> str:
     """Whether a branch needs an external review before its pull request merges, by review_before_merge of the
     project's own config/ci-checks.json as the base branch has it (off, code or all; not set is off). Read from the
@@ -560,30 +590,11 @@ def review_needed(root: Path = ROOT, pr: str | None = None, base_branch: str | N
                 raise ValueError(f'the head {head} of PR #{pr} is not available: fetch it first')
     if git(root, 'rev-parse', '--verify', '--quiet', f'{base}^{{commit}}').returncode != 0:
         raise ValueError(f'{base} not found: fetch it first')
-    listed = git(root, 'ls-tree', '--name-only', base, '--', CONFIG_REL)
-    if listed.returncode != 0:
-        raise ValueError(f'git ls-tree {base} failed: {listed.stdout.strip()}')
-    data = {}
-    if listed.stdout.strip():
-        shown = git(root, 'show', f'{base}:{CONFIG_REL}')
-        if shown.returncode != 0:
-            raise ValueError(f'git show {base}:{CONFIG_REL} failed: {shown.stdout.strip()}')
-        data = json.loads(shown.stdout)
-    if not isinstance(data, dict):
-        raise ValueError(f'{CONFIG_REL} on {base}: must be a JSON object')
-    setting = data.get('review_before_merge')
-    if setting is None:
-        return f'review: off (review_before_merge is not set in {CONFIG_REL} on {base})'
-    if setting not in REVIEW_SETTINGS:
-        raise ValueError(f'{CONFIG_REL} on {base}: review_before_merge must be one of {", ".join(REVIEW_SETTINGS)}')
-    if setting == 'off':
-        return f'review: off (review_before_merge is off on {base})'
-    found = git(root, 'diff', '--no-renames', '--name-only', '-z', f'{base}...{head}')  # a move keeps its source
-    if found.returncode != 0:
-        raise ValueError(f'git diff {base}...{head} failed: {found.stdout.strip()}')
-    changed = [rel for rel in found.stdout.split('\0') if rel]
-    code_files = [rel for rel in changed if not is_documentation(rel)]
-    merge_base = git(root, 'merge-base', base, head).stdout.strip()
+    decision = review_range(root, base, head)
+    if decision['policy'] == 'off':
+        return decision['message']
+    changed, code_files = decision['changed'], decision['code_files']
+    merge_base, setting = decision['merge_base'], decision['setting']
     pr_name = '' if pr is None else f' PR #{pr}'
     at = f',{pr_name} merge base {merge_base} head {head}'
     if setting == 'code' and not code_files:

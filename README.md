@@ -58,9 +58,9 @@ When you work across multiple AI coding agents — **Claude Code**, **Codex**, *
 Run directly with `uvx` (no clone required), pinned to a release tag (use the newest one):
 
 ```bash
-uvx --from git+https://github.com/19h82m/agent-pack@v2.9.0 agent-pack init /absolute/path/to/new-project
-uvx --from git+https://github.com/19h82m/agent-pack@v2.9.0 agent-pack upgrade /absolute/path/to/project --preview
-uvx --from git+https://github.com/19h82m/agent-pack@v2.9.0 agent-pack doctor --root /absolute/path/to/project
+uvx --from git+https://github.com/19h82m/agent-pack@v2.10.0 agent-pack init /absolute/path/to/new-project
+uvx --from git+https://github.com/19h82m/agent-pack@v2.10.0 agent-pack upgrade /absolute/path/to/project --preview
+uvx --from git+https://github.com/19h82m/agent-pack@v2.10.0 agent-pack doctor --root /absolute/path/to/project
 ```
 
 ### CLI Subcommands (`agent-pack <command>`)
@@ -213,7 +213,7 @@ Defined in `config/commands/*.md` and invoked as `/NAME` in Claude Code, OpenCod
 - **Use it to:** Execute a multi-step plan in parallel Git worktrees without file collisions, or process a long backlog unattended with `--queue <source>`.
 - **Key features:**
   - **Wave mode:** Groups independent tasks into waves, runs one background worker and worktree per group, checks write sets and shared resources, and reviews each group by risk tier (`low`, `normal`, `high`).
-  - **Queue mode (`--queue`):** Runs line branches with deterministic state and verification (`scripts/queue_state.py verify`, `wave-check`, `merge-check`, `[stale]` detection), retry caps (`max_task_starts`, `max_fixup_rounds`), per-commit external reviews, automatic Sonnet fixup routing for concrete findings, `PARTIAL` context-full continuations, and end-of-run decision summaries.
+  - **Queue mode (`--queue`):** Runs line branches with deterministic state and verification (`scripts/queue_state.py verify`, `wave-check`, `merge-check`, `[stale]` detection), strict task and review-count validation, JSON dispatch advice, recorded Git/check evidence, local publication eligibility, structured end reports, retry caps (`max_task_starts`, `max_fixup_rounds`), per-commit external reviews, automatic Sonnet fixup routing for concrete findings, `PARTIAL` context-full continuations, and end-of-run decision summaries.
   - **Settings:** `config/parallel.json`. Details: [docs/shared-agent-context.md](docs/shared-agent-context.md#parallel-work).
 
 ### `/ap-preflight` — Local CI Checks, Test Freshness & PR Guards
@@ -238,7 +238,7 @@ Defined in `config/commands/*.md` and invoked as `/NAME` in Claude Code, OpenCod
 ### `/ap-usage` — Token Usage Ledger & Rework Efficiency Reports
 - **Use it to:** Maintain an append-only daily token/cost ledger in `reports/usage/` (`scripts/usage_ledger.py`) and generate comparative period reports with concrete cost levers.
 - **Key features:**
-  - `update` — Appends complete local days (Claude Code list-price dollars in `daily.csv`, `segments.csv`, `subagents.csv`, deduplicated across forked transcripts; finished `/ap-parallel` run outcomes in `runs.csv`; Codex, OpenCode and one-shot external review tokens in `clients.csv`) before Claude Code's 30-day transcript cleanup deletes them.
+  - `update` — Appends complete local days (Claude Code list-price dollars in `daily.csv`, `segments.csv`, `subagents.csv`, deduplicated across forked transcripts; finished `/ap-parallel` run outcomes in `runs.csv`; Codex, OpenCode and external review and cross-check tokens in `clients.csv`) before Claude Code's 30-day transcript cleanup deletes them.
   - `report NAME:FIRST:AFTER_LAST ...` — Compares $/day, requests/day, context sizes, model shares and Codex/OpenCode tokens across periods.
   - `detail FROM [TO]` — Read-only breakdown of live transcripts into sections `(a)`–`(k)`: cost by command/skill, trigger, context bucket, subagent type/model, Bash call streaks/repeats, **`(j) work vs. rework & reviews`** (implement vs. fixup vs. review/cross-check share) and **`(k) /ap-parallel runs`** (done tasks, first-pass rate without fixup, fixup tasks, human stops, review counts and average findings).
 
@@ -248,6 +248,8 @@ Defined in `config/commands/*.md` and invoked as `/NAME` in Claude Code, OpenCod
 ---
 
 ## Quality Gates & Pre-Push Workflow
+
+`review_coverage.py` records adjudicated review evidence and calculates uncovered commits on a fetched PR base. Its risk suggestion uses project-configured risky paths and keywords as a floor for semantic classification.
 
 Before every push or pull request, the pack's gate skill ([ap-docs-sync-before-push](.agents/skills/ap-docs-sync-before-push/SKILL.md)) enforces:
 
@@ -311,6 +313,8 @@ A Claude Code side panel (installed per user from `plugins/`, not copied into ta
 Details: [docs/shared-agent-context.md](docs/shared-agent-context.md#synchronization-and-conflicts).
 
 ---
+
+Automatic sync defers writes when another live session holds the destination checkout. Bootstrap and doctor verify the Claude session guard covers every editing tool and Bash.
 
 ## Where to Edit
 

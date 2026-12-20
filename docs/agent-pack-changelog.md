@@ -4,6 +4,10 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+## [2.10.0] - 2026-12-20
+
+- Usage baselines report known coverage, exact-range comparisons and adjudicated finding references; reviews record package size and retry evidence. Queue briefs expose Git and task facts with scoped rule hints; review packages name candidate Python tests and direct dependencies.
+
 ### Upgrade
 
 - `.claude/settings.json` is project-owned: add the PreToolUse and SessionStart hooks of `scripts/session_guard.py` by hand too.
@@ -11,6 +15,7 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ### Added
 
+- Deterministic stage-two workflow: queue next actions, immutable task Git/check evidence, question and waiting-event records, read-only publication eligibility and end-report data; `review_coverage.py` records accepted review ranges, calculates missing commits and suggests a configured risk floor. `/ap-parallel` and the review gate use these helpers while the session retains dispatch and semantic decisions. Rewritten task evidence is explicitly replaced and its review reopened; clean base merges can be verified without inventing a task.
 - `scripts/run_usage.py`: one usage record per agent run, written by a script right after the run (external reviews and cross-check rounds through `cross_check.py`, Claude Code subagents through the new SubagentStop hook) to `<git-common-dir>/agent-pack-run-usage.jsonl`: tokens by kind, requests, first and largest context, input by source, repeated reads, large outputs, diff size and findings. `report` lists them, `outcome` adds confirmed and rejected findings. `cross_check.py review` and `start` take `--task`, `--level` and `--reason` for the record.
 - `config/usage.json` (project-owned, from `templates/usage.json`): switches for the records, the size of a large output and the input sources.
 - `/ap-parallel`: a worker sends a question with SendMessage and goes on with what the answer cannot change, instead of ending with NEEDS_DECISION at once; without an answer it saves its edits as a partial patch, which a continuation applies. When a commit changes a shared contract, the session sends a short `[contract]` message to the running workers that use it (Claude Code only; user decision 2026-12-18).
@@ -23,7 +28,18 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ### Fixed
 
+- Required review coverage rejects level-zero evidence; rewritten task verification invalidates earlier task reviews so publication cannot use stale evidence.
+
+- Usage baselines keep earlier adjudicated cross-check rounds when computing marginal findings across a reporting boundary, and report answered-run and distinct answered-variant coverage separately from failed attempts.
+
+- Usage ledger (#213) attributes external cross-check attempts using their recorded session IDs (including ephemeral and replaced sessions), prefers native usage within the attempt’s time window when available, and excludes OpenCode one-shot review sessions from native totals.
+- Cross-check (#226, #208) refuses negative rounds before creating a run, claims a saved review session only once and reports failed start-folder cleanup.
+- Bootstrap preview (#210) uses sync’s decoded-text comparison, accepts equivalent CRLF and symlinked outputs, and reports local edits to still-generated managed files as conflicts.
+- Session continuation (#211) finds nested background agent notifications in parent subagent transcripts, taking later notifications into account and keeping ambiguous active tasks open.
+- Run cleanup (#222) uses the recorded owner checkout’s retention for each run; explicit `clean` options override the corresponding settings, a removed worktree uses the saved starting policy, and unidentified legacy runs use pack defaults.
+- `scripts/queue_state.py`: reject malformed task inputs and negative or non-integer review counts before writing queue state; valid task defaults and existing queues are unchanged.
 - `scripts/run_progress.py`: `clean` and `finish` without options read `keep_days_done` and `keep_days_stale` of `config/parallel.json`; they always used 7 and 30 days.
+- Session guard (#228): bootstrap and doctor check that the Claude PreToolUse hook covers all editing tools and Bash; automatic synchronization defers writes to another live session's checkout and temporarily reserves its own destination.
 
 ## [2.9.0] - 2026-12-18
 

@@ -250,6 +250,33 @@ def callers(root: Path, start: str, sha: str, files: list[str]) -> list[str]:
     return [f"- `{name}` ({source}): {', '.join(places)}" for (source, name), places in sorted(found.items())]
 
 
+def related_paths(root: Path, sha: str, changed: list[str]) -> list[str]:
+    """Hints from the checked tree: conventional Python tests and direct local imports."""
+    tracked = set(output(root, 'ls-tree', '-r', '--name-only', '-z', sha).split('\0')) - {''}
+    related: set[str] = set()
+    for rel in changed:
+        if not rel.endswith('.py') or rel not in tracked:
+            continue
+        stem = PurePosixPath(rel).stem
+        related.update(path for path in tracked if PurePosixPath(path).name in
+                       {f'test_{stem}.py', f'{stem}_test.py'})
+        try:
+            tree = ast.parse(output(root, 'show', f'{sha}:{rel}'))
+        except (ValueError, SyntaxError, RecursionError, MemoryError):
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                names = [(0, alias.name) for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                names = [(node.level, node.module or '')]
+            else:
+                continue
+            for level, name in names:
+                if path := module_file(tracked, rel, level, name):
+                    related.add(path)
+    return sorted(related - set(changed), key=lambda path: (reading_order(path) != 1, path))
+
+
 def build(root: Path, start: str, sha: str, max_chars: int) -> str:
     """The package of start..sha in at most max_chars, read from root, a worktree of sha. '' for an empty range;
     ValueError when even the names do not fit."""
@@ -269,6 +296,10 @@ def build(root: Path, start: str, sha: str, max_chars: int) -> str:
         blocks.append(('callers of the changed Python functions',
                        'Callers of the changed Python functions (top-level ones; methods and other languages are not '
                        'followed):\n' + '\n'.join(lines)))
+    if related := related_paths(root, sha, written):
+        blocks.append(('related test and dependency paths',
+                       'Candidate tests and direct local dependencies (open only what is needed):\n'
+                       + '\n'.join(f'- {path}' for path in related)))
     try:
         check_plain(root, MEMORY)
         notes = [f'- {MEMORY}/{name} ({status}): {title}' for name, title, status, globs in scoped_notes(root / MEMORY)

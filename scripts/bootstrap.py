@@ -13,6 +13,7 @@ import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 
+from session_guard import EDITS
 from sync_agents import (
     CONFIGS,
     LINKS,
@@ -83,6 +84,8 @@ HOOKS = (('.claude/settings.json', 'PostToolUse', 'scripts/sync_agents.py',
          *(('.claude/settings.json', event, 'scripts/context_watch.py',
             'python3 "${CLAUDE_PROJECT_DIR}/scripts/context_watch.py" --hook')
            for event in ('PostToolUse', 'UserPromptSubmit')))
+GUARD_TOOLS = (*EDITS, 'Bash')
+GUARD_MATCHER = '|'.join(GUARD_TOOLS)
 LEGACY_HOOKS = ('sync_claude_rules.py', '.cursor/hooks/bootstrap_claude_memory.py')
 IGNORED = ('__pycache__', '*.pyc', '.env', '.env.*', '*.local.*')
 
@@ -189,8 +192,8 @@ def shadowed(source, target):
 
 def unmanaged_outputs(source, target, kept=()):
     """Conflicts: existing files at the paths of generated MCP and agent files that the project's state does not list;
-    their content must be migrated into config/agent-pack.json first, and listed outputs that sync would delete but
-    the project edited. A legacy .codex/hooks.json, also through a symlink as sync reads it, is listed as legacy-hook
+    their content must be migrated into config/agent-pack.json first, and listed outputs that the project edited.
+    Compare their decoded text with sync's desired output and recorded hashes. A legacy .codex/hooks.json, also through a symlink as sync reads it, is listed as legacy-hook
     instead. kept names shipped prompt files that an upgrade leaves as they are."""
     state = node(target, STATE)
     known = json.loads(state[1]) if state and state[0] == 'file' else {}
@@ -208,13 +211,26 @@ def unmanaged_outputs(source, target, kept=()):
     # A legacy Claude hook in .codex/hooks.json (Codex's import from Claude) is no conflict: sync --migrate archives it
     # and writes the pack's Codex hook in its place, which the preview lists.
     plan = []
-    for rel in outputs:
+    generated = (path for path in known if path in (wanted or {}) and path != 'AGENTS.md')
+    for rel in dict.fromkeys([*outputs, *generated]):
         found = node(target, rel)
-        if found is None or (rel in (wanted or {}) and found[0] == 'file' and found[1] == wanted[rel].encode()):
+        if found is None:
             continue
-        if rel == '.codex/hooks.json' and legacy_hook(target / rel):
+        path = target / rel
+        if rel == '.codex/hooks.json' and legacy_hook(path):
             plan.append(('legacy-hook', rel))
-        elif rel not in known:
+            continue
+        if wanted is None or rel not in wanted:
+            if rel not in known:
+                plan.append(('conflict', rel))
+            continue
+        try:
+            # read_text normalizes CRLF and follows a non-dangling symlink, just as sync does.
+            current = path.read_text()
+        except (OSError, UnicodeDecodeError):
+            plan.append(('conflict', rel))
+            continue
+        if current != wanted[rel] and (rel not in known or digest(current) != known[rel]):
             plan.append(('conflict', rel))
     # Sync deletes listed outputs it no longer generates (an agent removed from config/agent-pack.json, a command the
     # project deleted), and stops when one was edited.
@@ -273,6 +289,24 @@ def cross_check_reports(root):
     return (found if isinstance(found, str) and found.strip() else 'reports/cross-check').strip().rstrip('/')
 
 
+def guard_hook_covers(groups):
+    """Whether the session guard runs for every editing tool and Bash, even with separate matcher groups."""
+    covered = set()
+    for group in groups if isinstance(groups, list) else []:
+        if not isinstance(group, dict) or not any('scripts/session_guard.py' in command and '--hook' in command
+                                                  for command in commands(group.get('hooks', []))):
+            continue
+        matcher = group.get('matcher', '')
+        if isinstance(matcher, str):
+            if matcher in ('', '*'):
+                return True
+            try:
+                covered.update(tool for tool in GUARD_TOOLS if re.fullmatch(matcher, tool))
+            except re.error:
+                continue
+    return covered == set(GUARD_TOOLS)
+
+
 def integration_gaps(source, root):
     """What the project's own files still need or still refer to; the pack copy counts when a file is absent."""
     gaps = []
@@ -301,11 +335,16 @@ def integration_gaps(source, root):
         if not path.is_file():
             continue  # bootstrap installs the pack's copy
         try:
-            found = commands(json.loads(path.read_text()).get('hooks', {}).get(event, []))
+            groups = json.loads(path.read_text()).get('hooks', {}).get(event, [])
         except (ValueError, AttributeError):
-            found = []
-        if not any(script in command and '--hook' in command for command in found):
+            groups = []
+        is_guard = event == 'PreToolUse' and script == 'scripts/session_guard.py'
+        present = (guard_hook_covers(groups) if is_guard else
+                   any(script in command and '--hook' in command for command in commands(groups)))
+        if not present:
             extra = ' and "async": true' if event == 'SubagentStop' else ''  # it waits for the transcript
+            if is_guard:
+                extra = f' and matcher {GUARD_MATCHER}'
             gaps.append(f'{rel}: add a {event} hook with command {wanted}{extra}')
     settings = pack_destination(root, '.claude/settings.json')
     try:

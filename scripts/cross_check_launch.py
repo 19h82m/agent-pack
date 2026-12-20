@@ -3,6 +3,7 @@ free models OpenCode's auto-free tries, the worktree's state before and after, t
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from datetime import UTC, datetime
@@ -106,6 +107,7 @@ def launch(repo, config, agent, worktree, text, log, on_start=None, session=None
                             stdin_text=stdin, on_start=on_start, env_extra=extra)
             own = run_usage(result, time.monotonic() - begun)
             result.began = began
+            result.session_id = ar.session_id(result.argv[0], result.stdout) or session
             attempts.append((result, own))
             used = combine(used, own)
             if not free or TRIGGER_OF.get(result.error) not in ('limit', 'model'):
@@ -142,7 +144,12 @@ def launch(repo, config, agent, worktree, text, log, on_start=None, session=None
         if scratch:
             shutil.rmtree(scratch, ignore_errors=True)
         if home:
-            shutil.rmtree(home, ignore_errors=True)
+            try:
+                shutil.rmtree(home)
+            except FileNotFoundError:
+                pass
+            except OSError as error:
+                print(f'warning: could not remove cross-check start folder {home}: {error}', file=sys.stderr)
     after = tree_state(worktree) if before is not None else None
     changed = sorted(name for name in {*before, *after} if before.get(name) != after.get(name)) if after != before else []
     if before is not None and head_of(worktree) != head:
@@ -155,12 +162,13 @@ def record_runs(repo, config, agent, result, spent, status, **fields):
     (a free model that gave way) with its own error. spent: what a single attempt used by itself, the totals of a
     continued session taken off. result may be the RunError of a stopped launch, whose attempts count as they ended. Returns the record id of the attempt that gave result, or None."""
     found, attempts = None, getattr(result, 'attempts', None) or []
-    for attempt, used in attempts:
+    for index, (attempt, used) in enumerate(attempts):
         used = spent if len(attempts) == 1 and attempt is result else used
+        session_id = getattr(attempt, 'session_id', None) or ar.session_id(attempt.argv[0], attempt.stdout)
         run = record_external(repo, agent, attempt.stdout, used,
                               status=status if attempt is result else attempt.error or 'answered', since=attempt.began,
                               model=attempt.model or ar.reported_model(attempt) or config[agent].get('model'),
-                              effort=config[agent].get('effort'), **fields)
+                              effort=config[agent].get('effort'), session=session_id, retry_attempt=int(index > 0), **fields)
         found = run if attempt is result else found
     return found
 
