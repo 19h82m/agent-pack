@@ -92,6 +92,11 @@ class QueueWorkflowTests(GitRepoCase):
 
     def test_rewritten_task_cannot_reuse_old_review_after_returning_to_done(self):
         old = self.head
+        data = qs.read_queue(self.queue)
+        qs.set_status(data['tasks'][0], 'reviewing')
+        qs.write_queue(self.queue, data)
+        qs.record_review(self.queue, 'T1', blocking=1, reviewers=['codex'])
+        qs.claim_task(self.queue, 'T1')
         self.git('commit', '--amend', '-q', '-m', 'rewritten task')
         new = self.git('rev-parse', 'HEAD')
         with contextlib.redirect_stdout(io.StringIO()):

@@ -99,7 +99,7 @@ def record_verification(path: Path, task_id: str, data: dict, expected: dict, re
     with locked_queue(path):
         queue = read_queue(path)
         task = _find(queue, task_id)
-        allowed = ('done', 'held', 'reviewing') if replace else ('running',)
+        allowed = ('done', 'held', 'reviewing', 'running') if replace else ('running',)
         if task != expected or task['status'] not in allowed:
             raise ValueError(f'task {task_id} changed during verification or is not in an allowed status')
         if (resolved_commit(Path(data['worktree']), 'HEAD') != data['head']

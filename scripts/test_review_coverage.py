@@ -56,6 +56,18 @@ class CoverageTests(GitRepoCase):
         self.assertFalse(result['ready'])
         self.assertEqual(result['uncovered'], [head])
         self.assertEqual(result['rejected_records'], [0])
+        for level in (0, '0'):
+            disguised = {**legacy, 'kind': 'review', 'level': level}
+            self.assertFalse(rc.coverage(self.repo, current, [disguised])['ready'])
+
+    def test_level_zero_cannot_anchor_a_fixup_exemption(self):
+        first = self.change('ordinary')
+        current = self.scope()
+        self.file.write_text(json.dumps([{**current, 'kind': 'review', 'accepted': True,
+                                          'reviewers': ['coordinator'], 'reference': 'decision', 'level': '0'}]))
+        self.change('fixup')
+        with self.assertRaisesRegex(ValueError, 'already covered'):
+            rc.record(self.repo, self.file, self.scope(), 'fixup-exemption', 'test', 'coordinator', True, start=first)
 
     def test_multistep_review_requires_distinct_reviewers(self):
         self.change('first')

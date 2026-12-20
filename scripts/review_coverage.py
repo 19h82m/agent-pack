@@ -55,16 +55,22 @@ def read_evidence(path: Path) -> list[dict]:
     return data
 
 
+def level_zero(row: dict, levels: dict) -> bool:
+    configured = levels.get(str(row.get('level')), {})
+    return row.get('kind') == 'level-zero' or configured.get('check') == 'none'
+
+
 def coverage(repo: Path, current: dict, evidence: list[dict]) -> dict:
     """Count accepted records only when the reviewed head and merge base still apply, including mixed ranges."""
     needed = requirement(repo, current)
+    levels = check_levels.load_levels(repo)['levels']
     required = set(current['commits'])
     covered: set[str] = set()
     rejected = []
     for index, row in enumerate(evidence):
         valid = (row.get('base_branch') == current['base_branch'] and row.get('accepted') is True
                  and row.get('kind') in KINDS
-                 and not (needed == 'needed' and row.get('kind') == 'level-zero')
+                 and not (needed == 'needed' and level_zero(row, levels))
                  and isinstance(row.get('reference'), str) and bool(row['reference'])
                  and isinstance(row.get('reviewers'), list) and bool(row['reviewers'])
                  and all(isinstance(name, str) and name.strip() for name in row['reviewers'])
@@ -135,7 +141,8 @@ def record(repo: Path, path: Path, current: dict, kind: str, reference: str, rev
             if not start:
                 raise ValueError('a tested fixup exemption requires --from the earlier reviewed head')
             earlier = scope(repo, current['base_branch'], start)
-            if not earlier['commits'] or set(earlier['commits']) != set(coverage(repo, earlier, [item for item in records if item.get('kind') != 'level-zero'])['covered']):
+            levels = check_levels.load_levels(repo)['levels']
+            if not earlier['commits'] or set(earlier['commits']) != set(coverage(repo, earlier, [item for item in records if not level_zero(item, levels)])['covered']):
                 raise ValueError('a fixup exemption needs an already covered earlier branch range')
         if row not in records:
             records.append(row)
