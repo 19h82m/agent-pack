@@ -55,20 +55,21 @@ MODEL_ID = re.compile(r"(?i)(?!(?:true|false|yes|no|on|off|y|n|null)\Z)[a-z0-9][
 # The generated files with one fixed name; the others match MANAGED.
 CONFIGS = (".mcp.json", ".codex/config.toml", ".codex/hooks.json", "opencode.json", ".agents/mcp_config.json",
            ".agents/hooks.json")
-# Codex project hooks: the subagent context watch (scripts/context_watch.py). Codex runs a project hook only in a
+# Codex project hooks: context thresholds and first-prompt handoff loading. Codex runs a project hook only in a
 # trusted project and only after the user trusted the hook's hash (/hooks), and it has no project-root variable,
 # so the command finds the root with git (user decision 2026-12-12; live test with Codex 0.177.3, 2026-12-13).
 # Codex also ran it from ~/.codex/memories, a git repository of its own, around spawn_agent and wait_agent (live
 # test 2026-12-14): outside a git repository or where its root has no scripts/context_watch.py the command
 # prints {} instead of an error.
-CODEX_HOOKS = {"hooks": {"PostToolUse": [{"hooks": [{
+CODEX_CONTEXT = {"hooks": [{
     "type": "command", "timeout": 10,
     "command": 'r="$(git rev-parse --show-toplevel 2>/dev/null)" && [ -f "$r/scripts/context_watch.py" ] '
-               '&& exec python3 "$r/scripts/context_watch.py" --hook --client codex; echo "{}"'}]}]}}
+               '&& exec python3 "$r/scripts/context_watch.py" --hook --client codex; echo "{}"'}]}
+CODEX_HOOKS = {"hooks": {event: [CODEX_CONTEXT] for event in ("PostToolUse", "UserPromptSubmit")}}
 # A legacy .codex/hooks.json (older packs, or Codex importing Claude settings) holds a pack hook command as the Claude
 # settings write it, python3 "${CLAUDE_PROJECT_DIR}/scripts/<script>.py" ...; a project's own hook that merely mentions
 # the variable or the path is not one.
-PACK_CLAUDE_HOOK = re.compile(r'\s*python3 "\$\{CLAUDE_PROJECT_DIR\}/scripts/(?:sync_agents|context_watch'
+PACK_CLAUDE_HOOK = re.compile(r'\s*python3 "\$\{CLAUDE_PROJECT_DIR\}/scripts/(?:sync_agents|context_watch|clear_handoff'
                               r'|bootstrap_claude_memory|note_context|session_guard|agent_model_guard|notify|run_usage)\.py"(?:\s|$)')
 
 
@@ -88,7 +89,7 @@ def legacy_codex_hook(text):
     return any(PACK_CLAUDE_HOOK.match(command) for command in commands(data))
 
 
-# Antigravity workspace hooks: the subagent context watch before every model call. agy runs a hook command with sh -c
+# Antigravity workspace hooks: context thresholds and first-prompt loading before model calls. agy runs a hook command with sh -c
 # in the folder that holds hooks.json (.agents/), so the script is one level up; elsewhere the command prints {}
 # (agy 1.5.30, live test 2026-12-14).
 ANTIGRAVITY_HOOKS = {"agent-pack-context": {"PreInvocation": [{
@@ -346,7 +347,7 @@ def agent_models(name, models):
 DEFAULT_CONTEXT_WARN_PERCENT = 5
 
 
-CONTEXT_KEYS = {"always_on_warn_percent", "window_tokens", "handoff_at_percent", "subagent_handoff_at_tokens"}
+CONTEXT_KEYS = {"always_on_warn_percent", "window_tokens", "handoff_at_percent", "subagent_handoff_at_tokens", "transition"}
 
 
 def context_warn_percent(config):

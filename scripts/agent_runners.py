@@ -520,7 +520,7 @@ def stream(process, stdin_text, timeout):
 def run(argv, *, cwd, env_allowlist, timeout, log_path, stdin_text=None, on_start=None, env_extra=None):
     """Run argv to completion; on_start(pid) gets the process ID, which is also its process group. env_extra sets
     variables of the run itself (such as OpenCode's settings), over the allowlisted ones."""
-    env = {**environment(env_allowlist), **(env_extra or {})}
+    env = {**environment(env_allowlist), **(env_extra or {}), 'AGENT_PACK_CONTEXT_HEADLESS': '1'}
     executable = shutil.which(argv[0], path=env.get('PATH'))
     if executable is None:
         result = Result(list(argv), None, 'missing_cli', '', '')

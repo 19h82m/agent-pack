@@ -192,15 +192,13 @@ nothing happens. It does nothing outside Linux or with AGENT_PACK_NOTIFY=0 (for 
 .claude/settings.local.json); AGENT_PACK_NOTIFY_SOUND=0 there rings the bell without the sound. It never blocks and
 prints nothing. Claude PostToolUse (every tool) and UserPromptSubmit run scripts/context_watch.py: it reads the usage of
 the last main-conversation reply in the session's transcript (input, cache read, cache creation and output tokens) and,
-the first time the context reaches a level of `context.handoff_at_percent` (default 40 and 50) of
-`context.window_tokens` (default 200000; the transcript does not record the window) in config/agent-pack.json, gives the agent added context. At the lowest level: if the task is
-finished, update the handoff and suggest /clear or a new session from its Resume text, else go on; at a higher level
-(or a jump past both): write or update the session's handoff with /ap-handoff now, updating the file this session
-already wrote today (never another session's), then start no new work (no new task, subagent, background run, review,
-cross-check or pull request), finish only the step in progress, wait for what already runs, update the handoff again
-and move to the next session (user decision 2026-12-11). The usage
-counts input, cache read, cache creation and output tokens; Claude Code's synthetic replies (limits, API errors) have
-none and are skipped. Each level is named once per session (a 0600 file in the temp directory); when the context falls
+the first time context reaches a mark of `context.handoff_at_percent` (defaults 40 and 45) against the
+`context.window_tokens` reference (default 400000). With `context.transition: clear`, 160k prepares the handoff and
+180k drains current work. The session arms the named handoff, and Claude Code's `SessionEnd` and `SessionStart` clear
+hooks load its Resume once in the same process and worktree after the user runs `/clear`. A short `Continue` starts the
+next turn. Existing projects without that setting keep the launcher behavior, using `AGENT_PACK_NEW_SESSION` and
+`invocation.new_session`; `manual` leaves the transition to the user. See [context tuning](configuration.md#context-handoff-tuning).
+The context check skips Claude Code's synthetic replies (limits, API errors), which have no usage. Each level is named once per session (a 0600 file in the temp directory); when the context falls
 below the lowest level again, after a compaction, the levels start over. A hook event inside a Claude Code subagent (agent_id in the input) is
 checked on its own, from the subagent's transcript (<transcript_path without .jsonl>/subagents/agent-<agent_id>.jsonl): at
 `context.subagent_handoff_at_tokens` (default 200000) the subagent is told once to finish the
@@ -209,7 +207,7 @@ main session's levels are unaffected. AGENT_PACK_CONTEXT_WINDOW, AGENT_PACK_HAND
 subagents get the same warning from the generated .codex/hooks.json (PostToolUse, `context_watch.py --hook --client
 codex`): a Codex subagent's hook input carries agent_id and its own rollout as transcript_path, whose last usage
 record gives the context (token_usage_record usage.total_tokens, written before the tool output, or token_count
-last_token_usage.total_tokens, written after the tool output); the main Codex session keeps the /ap-handoff rule. Codex runs
+last_token_usage.total_tokens, written after the tool output). The main Codex session uses the same reader and checks thresholds in PostToolUse and UserPromptSubmit. Codex runs
 project hooks only in a trusted project and only after the user trusted the hook in /hooks (again after each change of
 the file); the command finds the project root with git rev-parse --show-toplevel and prints {} outside a git
 repository or where its root has no scripts/context_watch.py (Codex also ran it from ~/.codex/memories, a git repository of its own, live test
@@ -229,14 +227,19 @@ warning comes on every request past the threshold, and the threshold is read in 
 lets it go without the warning, and does nothing on OpenCode versions before 2.4.4, which could report token counts above the context. Live test with OpenCode 2.5.1 on 2026-12-14: the
 subagent got the warning and ended with STATUS: PARTIAL. Antigravity subagents get it from the generated
 .agents/hooks.json: a PreInvocation hook (before every model call) runs `context_watch.py --hook --client antigravity`
-from .agents/ (agy runs a hook in the folder that holds hooks.json; elsewhere it prints {}), which acts only where
-conversationId differs from rootConversationId, reads the subagent's own transcript (input, cache read and output
+from .agents/ (agy runs a hook in the folder that holds hooks.json; elsewhere it prints {}). It identifies a subagent
+when conversationId differs from rootConversationId and reads its transcript (input, cache read and output
 tokens of its last model call) and returns the text once per subagent as an injectSteps systemMessage, which stays in
-the conversation. The main Antigravity session keeps the rule in /ap-handoff. Live test with agy 1.5.30 on
+the conversation. The main Antigravity session uses the same transcript reader in clear mode. Live test with agy 1.5.30 on
 2026-12-14: the hook ran inside the subagent and the injected text reached it; in a second run (threshold 11000, a
 12-step task) the subagent got it once and ended with STATUS: PARTIAL after step 2. agy runs workspace hooks without a trust prompt, so a change of
 scripts/context_watch.py runs at once, as with the Claude Code hooks; doctor warns about a .agents/hooks.json that
-differs from the generated one. Opt-in: with AGENT_PACK_NEW_SESSION set (a command, for example in the env of
+differs from the generated one. For Codex CLI, Antigravity CLI and OpenCode main sessions in clear mode, a private, expiring marker binds
+the exact saved handoff to the client and Git worktree. A fresh conversation before its first reply takes the marker
+once when the user sends its short continuation phrase. Codex uses UserPromptSubmit, Antigravity uses PreInvocation,
+and OpenCode expands the phrase into the admitted user message so the Resume remains available on later steps.
+OpenCode's per-request plugin also monitors the root session's tokens. The pack's external runners skip these main
+reminders for the three clients. For the Claude Code new-session launcher, with AGENT_PACK_NEW_SESSION set (a command, for example in the env of
 ~/.claude/settings.json) and invocation.new_session of config/agent-pack.json at auto, both texts tell the agent, once
 the task is finished (after the second level: the step in progress) and nothing is in flight, to start the next session itself with python3 -B scripts/new_session.py
 --handoff <file> (step 10 of /ap-handoff); at propose, to ask the person first and add --confirmed after their yes; at

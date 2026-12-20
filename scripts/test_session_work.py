@@ -217,6 +217,11 @@ class DecisionTests(unittest.TestCase):
                 patch.object(work, "parent_map", return_value={1: 0}):
             self.assertEqual(work.in_flight_work(claude, None), ([], "the tmux session's panes could not be listed"))
 
+    def test_missing_claude_transcript_is_reported_without_proc(self):
+        with patch.object(work, 'parent_map', return_value=None), patch.dict(work.READERS, {'claude': lambda e, m: None}):
+            self.assertEqual(work.in_flight_work({'CLAUDE_CODE_SESSION_ID': SESSION}, [1]),
+                             ([], "the claude session's records were not found"))
+
     def test_tmux_panes_and_the_command_line(self):
         done = work.subprocess.CompletedProcess([], 0, stdout="101\n202\n")
         with patch.object(work.subprocess, "run", return_value=done) as run:

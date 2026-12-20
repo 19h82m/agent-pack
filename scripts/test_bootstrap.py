@@ -163,6 +163,9 @@ class ExistingProjectTests(unittest.TestCase):
         expected = ['.gitignore: add .env', '.gitignore: add .env.*', '.gitignore: add .claude/worktrees/',
                     '.gitignore: add reports/cross-check/*/* and !reports/cross-check/*/final-result.md (cross-check '
                     'keeps only final-result.md in Git)',
+                    *[f'.claude/settings.json: add a synchronous {event} hook with matcher clear and command '
+                      'python3 "${CLAUDE_PROJECT_DIR}/scripts/clear_handoff.py" --hook'
+                      for event in ('SessionEnd', 'SessionStart')],
                     '.claude/settings.json: add a PostToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/sync_agents.py" --hook claude',
                     '.claude/settings.json: add a SessionStart hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/bootstrap_claude_memory.py" --hook',
                     '.claude/settings.json: add a PreToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/note_context.py" --hook',
@@ -178,9 +181,9 @@ class ExistingProjectTests(unittest.TestCase):
                     '.pre-commit-config.yaml (optional): add the sync-agent-pack and check-agent-memory hooks']
         self.assertEqual(bootstrap.integration_gaps(self.source, self.project), expected)
         _, preview = self.run_bootstrap(preview=True)
-        self.assertIn('MANUAL MERGE (17):', preview)
+        self.assertIn('MANUAL MERGE (19):', preview)
         _, applied = self.run_bootstrap()
-        self.assertIn('MANUAL MERGE (17):', applied)
+        self.assertIn('MANUAL MERGE (19):', applied)
         self.assertFalse((self.project / '.cursor').exists())
 
     def test_git_patterns_count_and_new_projects_have_no_gaps(self):

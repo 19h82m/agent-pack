@@ -2,7 +2,7 @@
   ".mcp.json": "d8e397af03b5b032f21d0aa967086f0c78b33c87b76f2e9898ae0a144df7de02",
   ".agents/mcp_config.json": "d8e397af03b5b032f21d0aa967086f0c78b33c87b76f2e9898ae0a144df7de02",
   ".codex/config.toml": "1df4e9a9ae0b5d94066c6537097fb5d21e344419eabf27f7cb830465d38f562d",
-  ".codex/hooks.json": "40032a2b68544254bc727d42f80e763dff6e548d1b696a24a8ff1fa997899ef7",
+  ".codex/hooks.json": "4f7fee951079c18c1376ec12e52ced2875e8a1e327d490de47101503cdc7778e",
   ".agents/hooks.json": "fa91fd823b1ec166077cef482cd1c705f275972e4a30b16d616303a2ef633172",
   ".claude/agents/ap-reviewer.md": "d36f08c537a32b5a76b4dcea8d09e193f42c18013b47ef163192e04eea494ac5",
   ".opencode/agents/ap-reviewer.md": "24bcce1db10b7a55886dee0b18667daeffb6c76947b0a3a3b197fa291dd2196e",
@@ -30,7 +30,7 @@
   ".codex/agents/ap-task-implementer.toml": "82f0f908b00d705a412ebda3ad55f924c686bcf2a619aa0f7d7b08ca494ea741",
   ".agents/skills/ap-cross-check/SKILL.md": "2bc3d0170d0e1e29e4870b84e52c3da86ebdf419048c860d28b3a6e8f3e9932b",
   ".agents/skills/ap-cross-check/agents/openai.yaml": "a1499d95abd8447558c535fe5554adcc3c9b988a0a39264a6283d430effe1e94",
-  ".agents/skills/ap-handoff/SKILL.md": "b70bf5f8017a962c35d4faaefff878a9e1cf6e398ee08581d0bb9d7ce3a05161",
+  ".agents/skills/ap-handoff/SKILL.md": "6139217991b49d525491775a1d4756fbf1eee2b19f3f474999464fe37e8b206a",
   ".agents/skills/ap-handoff/agents/openai.yaml": "a1499d95abd8447558c535fe5554adcc3c9b988a0a39264a6283d430effe1e94",
   ".agents/skills/ap-one-by-one/SKILL.md": "63415aa23eeb603110b63e29383a6a15d389256b446d0682cb1215b8ac876207",
   ".agents/skills/ap-one-by-one/agents/openai.yaml": "a1499d95abd8447558c535fe5554adcc3c9b988a0a39264a6283d430effe1e94",
@@ -44,5 +44,5 @@
   ".agents/skills/ap-usage/agents/openai.yaml": "a1499d95abd8447558c535fe5554adcc3c9b988a0a39264a6283d430effe1e94",
   ".agents/skills/ap-whats-left/SKILL.md": "f3871d87b517a706f6f83bf355989f27846f63858a48b43a8c882bf940e0195f",
   ".agents/skills/ap-whats-left/agents/openai.yaml": "a1499d95abd8447558c535fe5554adcc3c9b988a0a39264a6283d430effe1e94",
-  "opencode.json": "d0fc4b04a232cbe46b7ac4956e5f18df59717928be5027c90265633702365d89"
+  "opencode.json": "db5104087c7042702bc9354f593e87764793cd15a35f404077bebbcfd24442c5"
 }

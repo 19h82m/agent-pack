@@ -357,12 +357,12 @@ def in_flight_work(env: Mapping[str, str], panes: list[int] | None) -> tuple[lis
         found += agent_processes(panes or [], parents, mine)
     if panes is None:
         keep = "the tmux session's panes could not be listed"
-    elif parents is None:
-        keep = "processes cannot be listed here (no /proc)"
     elif kind == "unknown":
         keep = "the client is not Claude Code, Codex or OpenCode, so its subagents cannot be checked"
     elif own is None:
         keep = f"the {kind} session's records were not found"
+    elif parents is None:
+        keep = "processes cannot be listed here (no /proc)"
     elif kind != "claude":
         keep = f"{kind} leaves no record of background shells"
     else:

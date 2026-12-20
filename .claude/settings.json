@@ -21,7 +21,29 @@
         ]
       }
     ],
+    "SessionEnd": [
+      {
+        "matcher": "clear",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PROJECT_DIR}/scripts/clear_handoff.py\" --hook",
+            "timeout": 8
+          }
+        ]
+      }
+    ],
     "SessionStart": [
+      {
+        "matcher": "clear",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PROJECT_DIR}/scripts/clear_handoff.py\" --hook",
+            "timeout": 8
+          }
+        ]
+      },
       {
         "hooks": [
           {

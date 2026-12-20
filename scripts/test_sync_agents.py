@@ -136,10 +136,11 @@ class PackTests(unittest.TestCase):
             sa.sync_pack(self.root)
         self.assertFalse((self.root / '.codex').exists())
 
-    def test_codex_hooks_run_the_subagent_context_watch(self):
+    def test_codex_hooks_run_the_context_watch(self):
         sa.sync_pack(self.root)
         hooks = json.loads((self.root / '.codex/hooks.json').read_text())['hooks']
-        self.assertEqual(list(hooks), ['PostToolUse'])
+        self.assertEqual(set(hooks), {'PostToolUse', 'UserPromptSubmit'})
+        self.assertEqual(hooks['UserPromptSubmit'], hooks['PostToolUse'])
         command = hooks['PostToolUse'][0]['hooks'][0]['command']
         self.assertIn('r="$(git rev-parse --show-toplevel 2>/dev/null)" && ', command)
         self.assertIn('exec python3 "$r/scripts/context_watch.py" --hook --client codex', command)

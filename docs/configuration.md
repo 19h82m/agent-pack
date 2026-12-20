@@ -73,10 +73,11 @@ the order or drop an agent in `steps`.
 | `agents` → `models` | none: the session's model | per client, `claude` and `codex` only: `{"model": ID, "effort": LEVEL}`; Claude effort `low`..`max`, Codex `minimal`..`xhigh`. Antigravity and OpenCode subagents use the session's model |
 | `clients` | none | `codex`: keys placed at the top of `.codex/config.toml`; `opencode`: merged into `opencode.json` (`permissions` as `{action, resource, effect}` rules) |
 | `invocation` → `auto_commands` | `[]` | shared commands (`config/commands/NAME.md`) the model may start on its own; every other command stays explicit-only: Claude Code and Antigravity `disable-model-invocation: true`, Codex `allow_implicit_invocation: false`, an OpenCode skill deny rule. A name with no command fails the sync |
-| `invocation` → `new_session` | `manual` | who starts the next session after a handoff (`scripts/new_session.py`, launcher command in `AGENT_PACK_NEW_SESSION`): `manual`, the user from the Resume text (the script refuses); `propose`, the agent asks in one line and runs it with `--confirmed` after the user's yes; `auto`, the agent runs it once the task is finished and nothing is in flight. The pack's own file sets `auto` (user decision 2026-12-11; `propose` before), and a new install copies it, so a new project starts with `auto`; an existing project keeps its own value |
+| `invocation` → `new_session` | `manual` | who starts the next session with the `new_session` transition (`scripts/new_session.py`, launcher command in `AGENT_PACK_NEW_SESSION`): `manual`, the user from the Resume text (the script refuses); `propose`, the agent asks in one line and runs it with `--confirmed` after the user's yes; `auto`, the agent runs it once the task is finished and nothing is in flight. The pack's own file sets `auto` (user decision 2026-12-11; `propose` before), and a new install copies it, so a new project starts with `auto`; an existing project keeps its own value |
 | `context` → `always_on_warn_percent` | 5 | doctor and `projects` warn when the always-on rules and AGENTS.md take more than this share of the context window |
-| `context` → `window_tokens` | 200000 | tokens of the model's context window, for the handoff hook and doctor's context share; `AGENT_PACK_CONTEXT_WINDOW` overrides it |
-| `context` → `handoff_at_percent` | `[40, 50]` | context percentages at which the hook asks for a handoff; from the second one the agent starts no new work and hands over once the running work ended; `AGENT_PACK_HANDOFF_AT` overrides it |
+| `context` → `window_tokens` | 400000 | planning reference in tokens for the handoff hook and doctor's context share; provider limits are separate; `AGENT_PACK_CONTEXT_WINDOW` overrides it |
+| `context` → `handoff_at_percent` | `[40, 45]` | prepare and transition marks (160k and 180k at 400k); from the second the agent finishes only the active step and waits for running work; `AGENT_PACK_HANDOFF_AT` overrides it |
+| `context` → `transition` | `new_session` when absent; `clear` in new pack installs | `clear` arms the handoff and asks for interactive `/clear` or OpenCode `/new` at the second mark; `new_session` follows `invocation.new_session` and the configured launcher; `manual` leaves the transition to the user |
 | `context` → `subagent_handoff_at_tokens` | 200000 | tokens in a Claude Code, Codex, OpenCode or Antigravity subagent's own context at which the hook tells it once (OpenCode: on every model request from then on), unless its final commit is already made, to finish the step without committing and end with `STATUS: PARTIAL` and a handoff; `AGENT_PACK_SUBAGENT_HANDOFF_AT` overrides it |
 | `sessions` → `same_folder` | `block` | a second live Claude Code or OpenCode session that edits, or changes with git, the checkout or worktree another one holds: `block` refuses and gives the command for a worktree of its own, `warn` only says so, `off` ([shared context](shared-agent-context.md#parallel-sessions)) |
 | `sessions` → `same_file` | `warn` | a file another worktree of the repository changed too: `warn` names it once before the edit or the commit (in OpenCode with the tool's result), `off` |
@@ -85,6 +86,16 @@ the order or drop an agent in `steps`.
 | `sessions` → `ignore_paths` | `[]` | globs of files never named, such as a changelog that every branch adds a line to |
 | `sessions` → `claim_from_branch` | `true` | an edit on a branch whose name starts with an issue number (`fix/123-title`) claims that issue |
 | `sessions` → `claim_hours` | 24 | hours without an edit or a commit on its branch after which the claim of an issue ends |
+
+### Context handoff tuning
+
+For new installs the clear workflow uses `"context": {"window_tokens": 400000, "handoff_at_percent": [40, 45], "transition": "clear"}`. Existing projects retain their project-owned `config/agent-pack.json` and `.claude/settings.json`. To opt in on upgrade, merge these fields and the two `clear` matcher hooks in the pack's `.claude/settings.json`. A prior environment override still takes precedence. The subagent threshold is separate and remains 200k tokens by default.
+
+At the first mark, prepare the handoff without interrupting the task. At the second, finish the active step, check that background work is idle, and arm the exact handoff. For Claude Code, run `/clear` and send `Continue`; the clear hooks relay Resume in the same process and worktree. For Codex CLI and Antigravity CLI, run `/clear`. For OpenCode 2.4.4+, run `/new` in the same worktree. In these three clients, send the printed `Continue AP-…` phrase as the first prompt. It selects a single prepared handoff in the same Git worktree and client, including when several sessions run in parallel. In Codex approve the updated project hook in `/hooks`.
+
+The marker expires after 30 minutes. Re-arm if the saved file changes or if a reset or hook fails. The manual fallback is `python3 -B scripts/sessions.py resume <file>`. With a single configured mark, clear mode transitions at that mark. Other main-session transitions and the headless review and cross-check workflows keep their existing behavior.
+
+The watch uses the last recorded request's fresh input, cache reads, cache writes and output tokens. Use `/ap-usage` to compare per-request context bands and account for cache rebuilding, then compare end-to-end spend and quality on completed tasks before tuning this reference or the percentages. Treat provider quota and cumulative token spend as separate measurements.
 
 ## config/agents.json
 
@@ -241,9 +252,10 @@ project, not in Git).
 | Variable | Default | Meaning |
 |---|---|---|
 | `AGENT_PACK_CONTEXT_WINDOW` | unset | a whole number above 0 replaces `context.window_tokens` of `config/agent-pack.json` on this machine |
-| `AGENT_PACK_HANDOFF_AT` | unset | percentages such as `40,50` replace `context.handoff_at_percent` |
+| `AGENT_PACK_HANDOFF_AT` | unset | percentages such as `40,45` replace `context.handoff_at_percent` |
 | `AGENT_PACK_SUBAGENT_HANDOFF_AT` | unset | a whole number above 0 replaces `context.subagent_handoff_at_tokens` (OpenCode reads it in its server's environment, with `opencode serve --service` the service's) |
 | `AGENT_PACK_CONTEXT_WATCH` | on | `0` turns the context hook off |
+| `AGENT_PACK_CONTEXT_HEADLESS` | unset | private launcher flag set to `1` for pack-run external agents; skips main clear reminders and continuation for Codex, OpenCode and Antigravity |
 | `AGENT_PACK_NEW_SESSION` | unset | a launcher command (for example `ap-launch --`) that `scripts/new_session.py` runs to start the next session when `invocation.new_session` allows it; it must exit 0 only once the new session started. What the script refuses and when it closes the old session: [shared context](shared-agent-context.md#synchronization-and-conflicts) |
 | `AGENT_PACK_SESSION_GUARD` | on | `0` turns off the hook that keeps parallel sessions apart |
 | `AGENT_PACK_MODEL_GUARD` | on | `0` turns off the subagent model guard |

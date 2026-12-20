@@ -374,10 +374,14 @@ class SessionTests(unittest.TestCase):
         (folder / "2026-11-03-none.md").write_text("# T\n\n## Next step\n\nGo.\n")
         self.run_tool("resume", code=1)
 
-    def test_the_handoff_command_ends_with_the_printed_resume_text(self):
+    def test_the_handoff_command_prints_resume_only_in_the_fallback(self):
         # The user pastes it after /clear; an agent that retypes or forgets it loses the next session's start.
         command = (SCRIPT.parent.parent / "config/commands/ap-handoff.md").read_text(encoding="utf-8")
-        step = re.search(r"^9\. (.*)$", command, re.M).group(1)
+        step = re.search(r"^9\. (.*?)^10\.", command, re.M | re.S).group(1)
+        prepared, step = step.split("For a manual handoff", 1)
+        self.assertIn("scripts/clear_handoff.py --arm", prepared)
+        self.assertIn("skip printing that text", prepared)
+        self.assertNotIn("scripts/sessions.py resume", prepared)
         self.assertIn("python3 -B scripts/sessions.py resume", step)
         self.assertIn("nothing after it", step)
         self.assertIn("scripts/tidy.py", step)

@@ -4,44 +4,27 @@
 The pack's .claude/settings.json calls it on PostToolUse (every tool) and UserPromptSubmit. It reads
 the usage of the last main-conversation reply in the session's transcript (input, cache read, cache
 creation and output tokens: what the context holds now; synthetic replies with no usage are skipped) and compares it with the context window. When
-the context first reaches a level of context.handoff_at_percent (default 40 and 50), the agent
-gets added context. At the lowest level: if the task is finished, update the handoff and suggest /clear or a
-new session from its Resume text; mid-task, go on. At a higher level: run /ap-handoff now, updating the
-handoff this session already wrote today, and start no new work: finish only the step in progress, wait for
-what already runs, update the handoff and move to the next session (user decision 2026-12-11).
-With AGENT_PACK_NEW_SESSION set (a command, see scripts/new_session.py) and invocation.new_session of
-config/agent-pack.json (in the hook's cwd) at auto, both texts tell the agent to start the next session
-itself with scripts/new_session.py once the task (after the second level: the step in progress) is
-finished and nothing is in flight; at propose, to
-ask the person first and run it with --confirmed after their yes; at manual (the default), neither.
+the context first reaches a level of context.handoff_at_percent (default 40 and 45), the agent
+gets added context. In clear mode the first mark prepares a handoff and the second mark finishes only the
+active step, waits for running work, and prepares /clear with automatic Resume loading. Existing projects
+without a transition retain the new-session launcher rules (AGENT_PACK_NEW_SESSION, invocation.new_session).
 Each level is named once per session; when the context drops below the lowest level again (after
 a compaction), the levels start over. State: a 0600 file in the temp directory.
 
-The window is context.window_tokens (default 200000); the transcript does not record it. The settings are in the context
+The window is context.window_tokens (default 400000); the transcript does not record it. The settings are in the context
 object of config/agent-pack.json; AGENT_PACK_CONTEXT_WINDOW, AGENT_PACK_HANDOFF_AT (such as "40,50") and
 AGENT_PACK_SUBAGENT_HANDOFF_AT in the environment, such as the env of ~/.claude/settings.json, override them.
-AGENT_PACK_CONTEXT_WATCH=0 turns the hook off, subagents included. The main-session levels are Claude Code only; for Codex, OpenCode and
-Antigravity /ap-handoff tells the agent to write a handoff at about 40 %.
+AGENT_PACK_CONTEXT_WATCH=0 turns the hook off, subagents included.
 A hook event inside a Claude Code subagent (agent_id in the input) is checked on its own: its tokens come from
 <transcript_path without .jsonl>/subagents/agent-<agent_id>.jsonl, and once the count reaches
 context.subagent_handoff_at_tokens (default 200000) the subagent is told to
 finish the step in progress without committing, and end with STATUS: PARTIAL and a handoff so the parent can
 start a fresh subagent on the uncommitted edits. Named once per subagent (a marker keyed by session and agent,
 created with O_EXCL so overlapping hooks warn once), apart from the main session's levels.
-Codex (--client codex, from the generated .codex/hooks.json on PostToolUse) watches only its subagents: a
-Codex subagent's hook input carries agent_id and a transcript_path to its own rollout, whose last usage record
-gives the context: token_usage_record (usage.total_tokens, written before the tool output) or event_msg token_count
-(last_token_usage.total_tokens, written after the tool output; live tests with Codex 0.177.3, 2026-12-13/14). The same
-threshold, text and marker apply. The main Codex session keeps the /ap-handoff rule.
-OpenCode (--client opencode, from the pack's .opencode/plugins/agent-pack-context/index.ts before every model request
-of a child session) passes {session_id: the parent session, agent_id: the child session, tokens: the context of its
-last model call}. A context-hook push lasts only that request, so the text comes back on every call at or past the
-threshold, without a marker (live test with OpenCode 2.5.1, 2026-12-14).
-Antigravity (--client antigravity, from the generated .agents/hooks.json on PreInvocation, before every model call)
-watches only its subagents: a subagent's conversationId differs from its rootConversationId, and its transcriptPath
-is its own transcript_full.jsonl, whose last record with input_tokens gives the context (input_tokens,
-cache_read_tokens and output_tokens of that model call). The text is injected as a systemMessage step, which stays in
-the conversation, so it comes once per subagent with the same marker (live test with agy 1.5.30, 2026-12-14).
+Codex, OpenCode and Antigravity use the same subagent handling and can use the main thresholds in clear
+mode. Codex reads its rollout, OpenCode passes latest assistant usage from its plugin, and Antigravity reads
+the transcript during PreInvocation. A short user continuation phrase identifies the exact handoff in a
+fresh conversation. Pack-launched headless tasks keep only subagent warnings on these three clients.
 The hook never blocks: on any problem it prints {} and exits 0.
 
 Usage:
@@ -52,13 +35,14 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_WINDOW = 200_000
-DEFAULT_LEVELS = (40, 50)
+DEFAULT_WINDOW = 400_000
+DEFAULT_LEVELS = (40, 45)
 DEFAULT_SUBAGENT_AT = 200_000
 TAIL_BYTES = 4 * 1024 * 1024
 
@@ -66,6 +50,8 @@ TAIL_BYTES = 4 * 1024 * 1024
 def context_settings(config):
     """(window, levels, subagent threshold) of the context object of config/agent-pack.json; raises ValueError."""
     context = config.get("context", {})
+    if context.get("transition", "new_session") not in ("clear", "new_session", "manual"):
+        raise ValueError("context.transition must be clear, new_session or manual")
     size = context.get("window_tokens", DEFAULT_WINDOW)
     marks = context.get("handoff_at_percent", list(DEFAULT_LEVELS))
     subagent = context.get("subagent_handoff_at_tokens", DEFAULT_SUBAGENT_AT)
@@ -84,6 +70,44 @@ def settings(root=None):
         return context_settings(json.loads(((root or ROOT) / "config/agent-pack.json").read_text(encoding="utf-8")))
     except (OSError, ValueError, AttributeError):
         return DEFAULT_WINDOW, DEFAULT_LEVELS, DEFAULT_SUBAGENT_AT
+
+
+def transition(root):
+    """The project’s main Claude Code transition; existing projects keep launcher behavior."""
+    try:
+        config = json.loads((root / "config/agent-pack.json").read_text(encoding="utf-8"))
+        context_settings(config)
+        return config.get("context", {}).get("transition", "new_session")
+    except (OSError, ValueError, AttributeError):
+        return "manual"
+
+
+def matches_clear(matcher):
+    if not isinstance(matcher, str):
+        return False
+    try:
+        return matcher in ('', '*') or re.fullmatch(matcher, 'clear') is not None
+    except re.error:
+        return False
+
+
+def missing_clear_hooks(root):
+    try:
+        raw = json.loads((root / '.claude/settings.json').read_text(encoding='utf-8')).get('hooks', {})
+    except (OSError, ValueError, AttributeError):
+        raw = {}
+    missing = []
+    for event in ('SessionEnd', 'SessionStart'):
+        groups = raw.get(event, []) if isinstance(raw, dict) else []
+        if not any(isinstance(group, dict) and matches_clear(group.get('matcher', ''))
+                   and isinstance(group.get('hooks'), list)
+                   and any(isinstance(hook, dict) and hook.get('type') == 'command'
+                           and isinstance(hook.get('command'), str)
+                           and 'scripts/clear_handoff.py' in hook['command'] and '--hook' in hook['command']
+                           and not hook.get('async') for hook in group['hooks'])
+                   for group in (groups if isinstance(groups, list) else [])):
+            missing.append(event)
+    return missing
 
 
 def from_env(name):
@@ -262,13 +286,17 @@ def opencode_context(event):
 
 
 def antigravity_context(event):
-    """The subagent warning for an Antigravity subagent (conversationId != rootConversationId), once."""
+    """Read the context of a root or child conversation from its own transcript."""
     agent, root, transcript = (event.get(key) for key in ("conversationId", "rootConversationId", "transcriptPath"))
-    if not all(isinstance(value, str) and value for value in (agent, root, transcript)) or agent == root:
+    if not all(isinstance(value, str) and value for value in (agent, root, transcript)):
         return None
-    if not Path(transcript).is_file():  # before the subagent's first model call there is no transcript yet
-        return None
-    return warn_once(root, agent, antigravity_tokens(transcript))
+    tokens = antigravity_tokens(transcript) if Path(transcript).is_file() else None
+    if agent != root:
+        return warn_once(root, agent, tokens)
+    if tokens is None and event.get("invocationNum") == 0:
+        if text := load_continuation(event.get("cwd"), "antigravity", agent, event.get("lastUserInput")):
+            return text
+    return main_context(event, "antigravity", agent, tokens)
 
 
 def partial_text(tokens):
@@ -279,25 +307,51 @@ def partial_text(tokens):
             "(reviewer, explorer) ends with its findings so far and what it did not cover.")
 
 
+def load_continuation(cwd, client, session, prompt):
+    # The reader imports the watcher's configuration. Load it only for a possible continuation.
+    if (os.environ.get("AGENT_PACK_CONTEXT_HEADLESS") != "1" and isinstance(prompt, str)
+            and prompt.strip().lower().startswith("continue ap-")):
+        from clear_handoff import claim_continuation
+        return claim_continuation(cwd, client, session, prompt)
+    return None
+
+
 def context(event, client="claude"):
     """additionalContext for this event, or None; records the levels already named."""
     if os.environ.get("AGENT_PACK_CONTEXT_WATCH") == "0":
         return None
-    if client == "opencode":  # subagents only, from the pack's OpenCode plugin
-        return opencode_context(event)
-    if client == "antigravity":  # subagents only, from the generated .agents/hooks.json
+    if client == "opencode":
+        if event.get("agent_id"):
+            return opencode_context(event)
+        session = event.get("session_id")
+        if event.get("hook_event_name") == "UserPromptSubmit":
+            return load_continuation(event.get("cwd"), client, session, event.get("prompt"))
+        return main_context(event, client, session, event.get("tokens"))
+    if client == "antigravity":
         return antigravity_context(event)
     session, transcript = event.get("session_id"), event.get("transcript_path")
     if not (isinstance(session, str) and session and isinstance(transcript, str) and transcript):
         return None
-    if event.get("agent_id") or client == "codex":  # Codex: subagents only
+    if event.get("agent_id"):
         return subagent_context(event, session, transcript, client)
-    tokens = used_tokens(transcript)
-    if tokens is None:
+    if client == "codex":
+        tokens = codex_tokens(transcript) if Path(transcript).is_file() else None
+        if tokens is None and event.get("hook_event_name") == "UserPromptSubmit":
+            return load_continuation(event.get("cwd"), client, session, event.get("prompt"))
+    else:
+        tokens = used_tokens(transcript)
+    return main_context(event, client, session, tokens)
+
+
+def main_context(event, client, session, tokens):
+    if not isinstance(session, str) or not session or type(tokens) is not int or tokens <= 0:
+        return None
+    strategy = transition(ROOT)
+    if client != "claude" and (strategy != "clear" or os.environ.get("AGENT_PACK_CONTEXT_HEADLESS") == "1"):
         return None
     size, marks = window(), levels()
     percent = tokens * 100 / size
-    state = state_file(session)
+    state = state_file(session if client == "claude" else f"{client}:{ROOT}:{session}")
     fired = read_state(state)
     if percent < marks[0]:
         if fired:
@@ -308,11 +362,14 @@ def context(event, client="claude"):
         return None
     write_state(state, fired | set(reached))
     size_note = f"Context is at about {percent:.0f} % ({tokens:,} of {size:,} tokens). "
-    mode = relaunch_mode(event)
+    if strategy == "clear" and len(marks) > 1 and max(reached) == marks[0]:
+        return (size_note + "Prepare or update the session handoff (/ap-handoff). Continue the current work; "
+                "the clear transition is requested at the next threshold.")
+    mode = relaunch_mode(event) if strategy == "new_session" else None
     run = ("ask the person in one line whether to start the next session and, after their yes, run python3 -B "
            "scripts/new_session.py --handoff <file> --confirmed" if mode == "propose"
            else "start the next session with python3 -B scripts/new_session.py --handoff <file>")
-    if max(reached) == marks[0]:
+    if strategy != "clear" and max(reached) == marks[0]:
         if mode:
             return (size_note + "If the current task is finished (e.g. its PR merged) and nothing is in flight (no "
                     "running subagents or background shell tasks, no wait on CI or a merge), update the session's "
@@ -327,6 +384,18 @@ def context(event, client="claude"):
             "request): finish only the step in progress (such as the commit or pull request already started) and "
             "wait for the work already running. Once nothing is in flight, update that handoff again (Work in "
             "flight None., current Resume text), then ")
+    if strategy == "clear":
+        if client != "claude":
+            # These IDs come from native hook metadata, never from prompt text.
+            if re.fullmatch(r"[a-zA-Z0-9_-]+", session) is None:
+                return text + "give the user the Resume fallback."
+            return (text + "verify the client's running tasks are settled, then run python3 -B "
+                    f"scripts/clear_handoff.py --arm <handoff file> --client {client} --session {session}. "
+                    "Give the exact reset command and short continuation phrase printed by the script. "
+                    "Skip printing Resume unless arming fails.")
+        return (text + "verify /tasks, then run python3 -B scripts/clear_handoff.py --arm <handoff file>. "
+                "If armed, tell the user to run /clear and then send Continue. Skip printing the Resume text. "
+                "If arming fails, give the named handoff and Resume fallback.")
     return text + (f"{run}." if mode else "tell the person in one line that the session stopped at a clean point "
                                           "and the next one starts from the handoff's Resume text.")
 

@@ -146,6 +146,18 @@ class DoctorTests(DoctorTestCase):
             '.claude/settings.json: add a PostToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/context_watch.py" --hook',
             '.claude/settings.json: add a UserPromptSubmit hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/context_watch.py" --hook'])
 
+    def test_clear_transition_reports_missing_or_async_clear_hooks(self):
+        path = self.root / '.claude/settings.json'
+        path.parent.mkdir(exist_ok=True)
+        (self.root / 'config/agent-pack.json').write_text('{"context": {"transition": "clear"}}')
+        command = {'type': 'command', 'command': 'python3 scripts/clear_handoff.py --hook'}
+        settings = {'hooks': {'SessionStart': [{'matcher': 'startup|clear', 'hooks': [command]}],
+                              'SessionEnd': [{'matcher': 'clear', 'hooks': [{**command, 'async': True}]}]}}
+        path.write_text(json.dumps(settings))
+        warnings = [detail for level, detail in self.levels('integration') if 'clear_handoff.py' in detail]
+        self.assertEqual(len(warnings), 1)
+        self.assertIn('synchronous SessionEnd hook', warnings[0])
+
     def test_incomplete_session_guard_matcher_warns(self):
         path = self.root / '.claude/settings.json'
         path.parent.mkdir(exist_ok=True)

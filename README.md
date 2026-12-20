@@ -37,6 +37,7 @@ When you work across multiple AI coding agents — **Claude Code**, **Codex**, *
 - [Shared Commands (Full Reference)](#shared-commands-full-reference)
 - [Quality Gates & Pre-Push Workflow](#quality-gates--pre-push-workflow)
 - [Memory, Handoffs, Sessions & Usage Telemetry](#memory-handoffs-sessions--usage-telemetry)
+- [Context & Cost Tuning](#context--cost-tuning)
 - [Fleet Panel & Client Hooks](#fleet-panel--client-hooks)
 - [Where to Edit](#where-to-edit)
 - [Languages](#languages)
@@ -294,6 +295,12 @@ python3 -B scripts/sessions.py stats [--since YYYY-MM-DD] [--until YYYY-MM-DD]  
 
 ---
 
+## Context & Cost Tuning
+
+The default planning reference is **400,000 tokens**. At **40% (160k)** prepare a handoff and keep working. At **45% (180k)** finish the active step, wait for background work, and arm the handoff. In Claude Code run `/clear` and send `Continue`. In Codex CLI and Antigravity CLI run `/clear`, or in OpenCode run `/new`, then send the short `Continue AP-…` phrase the pack prints. The new conversation loads the selected Resume once.
+
+Adjust `context.window_tokens` and `context.handoff_at_percent` in `config/agent-pack.json`, or use `AGENT_PACK_CONTEXT_WINDOW` and `AGENT_PACK_HANDOFF_AT`. Set a smaller reference when the model has a smaller window. The watch uses the latest recorded request's context. Use `/ap-usage` to compare context bands and measure complete tasks, including handoff, cache rebuilds and rework. See [settings and upgrade instructions](docs/configuration.md#context-handoff-tuning).
+
 ## Fleet Panel & Client Hooks
 
 ### Fleet Board (`plugins/fleet-board/`)
@@ -306,7 +313,7 @@ A Claude Code side panel (installed per user from `plugins/`, not copied into ta
 | `sync_agents.py` (after Edit, Write, Bash) | Claude Code | Synchronizes generated adapters and reports failures without blocking. |
 | `note_context.py` (before Read / edits) | Claude Code | Surfaces the memory note whose `Paths:` match the file, once per session. |
 | `session_guard.py` (before edits and Bash; session start in Claude Code only) | Claude Code, OpenCode (`.opencode/plugins/agent-pack-session-guard/index.ts`) | Keeps parallel sessions apart: a second live session gets a worktree of its own instead of editing in the first one's folder, a file changed in another worktree is named before the edit (in OpenCode right after it), and an issue belongs to one branch: every client takes it with `session_guard.py claim N`, Claude Code and OpenCode also from a branch name such as `fix/123-title` (`sessions` in `config/agent-pack.json`, `AGENT_PACK_SESSION_GUARD=0` disables). |
-| `context_watch.py` (main session) | Claude Code | At 40% context (`context.handoff_at_percent`) suggests updating the handoff and `/clear`; at 50% asks the agent to stop starting new work and hand over; with `AGENT_PACK_NEW_SESSION` and `invocation.new_session` (`auto`/`propose`), launches the next session via `scripts/new_session.py` once running work finishes. |
+| `context_watch.py`, `clear_handoff.py` (main session) | Claude Code, Codex CLI, Antigravity CLI, OpenCode 2.4.4+ | Prepares the handoff at 40% and asks for a clean conversation after work settles at 45%. Loads the selected Resume once after reset. |
 | `context_watch.py` (subagent watch) | Claude Code, Codex (`.codex/hooks.json`), Antigravity (`.agents/hooks.json`), OpenCode (`.opencode/plugins/agent-pack-context/index.ts`, 2.4.4+) | At `context.subagent_handoff_at_tokens` of `config/agent-pack.json` (default `200000`), tells a subagent whose commit is not yet made to save a partial patch and exit with `STATUS: PARTIAL`, so the parent continues with a fresh worker instead of letting context bloat. |
 | `agent_model_guard.py` (before Agent calls) | Claude Code | Blocks general-purpose subagents without an explicit `model` and typed subagents asked for a stronger model than configured (`AGENT_PACK_MODEL_GUARD=0` disables). |
 | `notify.py` (turn end, questions, prompts) | Claude Code (Linux) | Rings terminal bell and plays a sound; adds 🔔 to Ghostty-compatible tab titles (`AGENT_PACK_NOTIFY=0` / `AGENT_PACK_NOTIFY_SOUND=0`). |

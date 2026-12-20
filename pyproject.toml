@@ -25,6 +25,7 @@ py-modules = [
   "check_memory",
   "cli",
   "clients",
+  "clear_handoff",
   "context_watch",
   "cross_check",
   "cross_check_common",
