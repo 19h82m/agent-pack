@@ -63,7 +63,9 @@ def coverage(repo: Path, current: dict, evidence: list[dict]) -> dict:
     rejected = []
     for index, row in enumerate(evidence):
         valid = (row.get('base_branch') == current['base_branch'] and row.get('accepted') is True
-                 and row.get('kind') in KINDS and isinstance(row.get('reference'), str) and bool(row['reference'])
+                 and row.get('kind') in KINDS
+                 and not (needed == 'needed' and row.get('kind') == 'level-zero')
+                 and isinstance(row.get('reference'), str) and bool(row['reference'])
                  and isinstance(row.get('reviewers'), list) and bool(row['reviewers'])
                  and all(isinstance(name, str) and name.strip() for name in row['reviewers'])
                  and all(isinstance(row.get(key), str) and re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', row[key])
@@ -105,8 +107,11 @@ def record(repo: Path, path: Path, current: dict, kind: str, reference: str, rev
             raise ValueError('evidence kind does not match the configured check level')
         if accepted and kind == 'review' and len(reviewers) < len(configured['steps']):
             raise ValueError('accepted review evidence needs distinct reviewers for every configured step')
-    if kind == 'level-zero' and level is None:
-        raise ValueError('level-zero evidence requires the configured check level')
+    if kind == 'level-zero':
+        if level is None:
+            raise ValueError('level-zero evidence requires the configured check level')
+        if requirement(repo, current) == 'needed':
+            raise ValueError('level-zero evidence cannot satisfy a required review')
     if start:
         first = commit(repo, start)
         if not ancestor(repo, first, current['head']):
@@ -130,7 +135,7 @@ def record(repo: Path, path: Path, current: dict, kind: str, reference: str, rev
             if not start:
                 raise ValueError('a tested fixup exemption requires --from the earlier reviewed head')
             earlier = scope(repo, current['base_branch'], start)
-            if not earlier['commits'] or set(earlier['commits']) != set(coverage(repo, earlier, records)['covered']):
+            if not earlier['commits'] or set(earlier['commits']) != set(coverage(repo, earlier, [item for item in records if item.get('kind') != 'level-zero'])['covered']):
                 raise ValueError('a fixup exemption needs an already covered earlier branch range')
         if row not in records:
             records.append(row)

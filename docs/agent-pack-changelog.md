@@ -28,6 +28,8 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ### Fixed
 
+- Required review coverage rejects level-zero evidence; rewritten task verification invalidates earlier task reviews so publication cannot use stale evidence.
+
 - Usage baselines keep earlier adjudicated cross-check rounds when computing marginal findings across a reporting boundary, and report answered-run and distinct answered-variant coverage separately from failed attempts.
 
 - Usage ledger (#213) attributes external cross-check attempts using their recorded session IDs (including ephemeral and replaced sessions), prefers native usage within the attempt’s time window when available, and excludes OpenCode one-shot review sessions from native totals.

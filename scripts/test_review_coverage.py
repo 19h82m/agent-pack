@@ -45,6 +45,18 @@ class CoverageTests(GitRepoCase):
         other = rc.scope(self.repo, 'other', 'HEAD')
         self.assertFalse(rc.coverage(self.repo, other, rc.read_evidence(self.file))['ready'])
 
+    def test_level_zero_cannot_satisfy_required_review(self):
+        head = self.change('ordinary')
+        current = self.scope()
+        with self.assertRaisesRegex(ValueError, 'required review'):
+            rc.record(self.repo, self.file, current, 'level-zero', 'decision', 'coordinator', True, level=0)
+        legacy = {**current, 'kind': 'level-zero', 'accepted': True, 'reviewers': ['coordinator'],
+                  'reference': 'decision', 'level': 0}
+        result = rc.coverage(self.repo, current, [legacy])
+        self.assertFalse(result['ready'])
+        self.assertEqual(result['uncovered'], [head])
+        self.assertEqual(result['rejected_records'], [0])
+
     def test_multistep_review_requires_distinct_reviewers(self):
         self.change('first')
         with self.assertRaisesRegex(ValueError, 'distinct reviewers'):

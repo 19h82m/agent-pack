@@ -116,6 +116,8 @@ def record_verification(path: Path, task_id: str, data: dict, expected: dict, re
                 raise ValueError('replacement must identify a recorded commit rewritten out of the verified history')
             old['superseded_by'] = data['head']
             data['replaces'] = replace
+            for review in task.get('reviews', []):
+                review.setdefault('superseded_by', data['head'])
             if (queue.get('policy') or {}).get('review_each_task', True):
                 set_status(task, 'reviewing')
         previous = next((entry for entry in task['verifications'] if entry['head'] == data['head']
@@ -199,7 +201,8 @@ def queue_report(data: dict, progress: dict | None = None) -> dict:
                'held': bool(task.get('held')), 'waits_for': task.get('waits_for'),
                'commits': [entry['head'] for entry in task.get('verifications', []) if not entry.get('superseded_by')],
                'unresolved_prechecks': unresolved, 'open_questions': open_questions(task),
-               'reviewers': (task.get('reviews') or [{}])[-1].get('reviewers', [])}
+               'reviewers': next((review.get('reviewers', []) for review in reversed(task.get('reviews', []))
+                                  if not review.get('superseded_by')), [])}
         grouped.setdefault(row['line'], []).append(row)
         if status not in ('done', 'closed', 'skipped', 'held'):
             pending.append(row)
@@ -290,7 +293,7 @@ def publication(data: dict, repo: Path, line: str, branch: str, base: str, workt
             tier = task.get('tier')
             need = 2 if tier == 'high' else 1
             fallback = last.get('single_fallback') and reviewers == {'ap-reviewer'} and last.get('note')
-            if (tier is None or (len(reviewers) < need and not fallback)
+            if (last.get('superseded_by') or tier is None or (len(reviewers) < need and not fallback)
                     or last.get('blocking') or last.get('fix_before_deploy')):
                 reasons.append(f"{task['id']}: required task review evidence is incomplete")
         for entry in entries:

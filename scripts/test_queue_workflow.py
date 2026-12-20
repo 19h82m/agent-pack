@@ -90,6 +90,25 @@ class QueueWorkflowTests(GitRepoCase):
         rc.record(self.repo, self.evidence, rc.scope(self.repo, 'main', 'work'), 'review', 'new.md', 'codex', True)
         self.assertTrue(self.gate()['eligible'], self.gate())
 
+    def test_rewritten_task_cannot_reuse_old_review_after_returning_to_done(self):
+        old = self.head
+        self.git('commit', '--amend', '-q', '-m', 'rewritten task')
+        new = self.git('rev-parse', 'HEAD')
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = qs.main(['verify', '--repo', str(self.repo), '--base', self.base, '--branch', new,
+                            '--file', str(self.queue), '--task', 'T1', '--one-commit', '--worktree', str(self.repo),
+                            '--record', '--replace', old])
+        self.assertEqual(code, 0)
+        task = qs.read_queue(self.queue)['tasks'][0]
+        self.assertEqual(task['reviews'][0]['superseded_by'], new)
+        qw.update_check_evidence(self.queue, 'T1', new, 'new checks')
+        qw.update_check_evidence(self.queue, 'T1', new, 'new precheck', 0, 'GO')
+        qs.release_task(self.queue, 'T1', 'needs_decision')
+        qs.release_task(self.queue, 'T1', 'running')
+        qs.release_task(self.queue, 'T1', 'done')
+        rc.record(self.repo, self.evidence, rc.scope(self.repo, 'main', 'work'), 'review', 'new.md', 'codex', True)
+        self.assertEqual(self.gate()['reasons'], ['T1: required task review evidence is incomplete'])
+
     def test_pure_base_merge_requires_coverage_but_no_extra_task_verification(self):
         qw.update_check_evidence(self.queue, 'T1', self.head, 'worker log')
         qw.update_check_evidence(self.queue, 'T1', self.head, 'precheck log', 0, 'GO')
