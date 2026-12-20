@@ -2179,7 +2179,8 @@ class ReviewTests(CrossCheckTestCase):
         super().setUp()
         (self.repo / 'config').mkdir()
         (self.repo / cc.CONFIG).write_text(json.dumps(self.config))
-        self.output = Path(self.tmp.name) / 'run' / 'reviews' / 'T-1.md'
+        # The CLI prints resolved paths; macOS temporary directories may use a symlink alias.
+        self.output = Path(self.tmp.name).resolve() / 'run' / 'reviews' / 'T-1.md'
 
     def main(self, *args, brief='Review HEAD~1..HEAD for task T-1'):
         out = io.StringIO()
