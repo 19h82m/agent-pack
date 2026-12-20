@@ -46,6 +46,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -92,6 +93,15 @@ def transition(root):
         return "manual"
 
 
+def matches_clear(matcher):
+    if not isinstance(matcher, str):
+        return False
+    try:
+        return matcher in ('', '*') or re.fullmatch(matcher, 'clear') is not None
+    except re.error:
+        return False
+
+
 def missing_clear_hooks(root):
     try:
         raw = json.loads((root / '.claude/settings.json').read_text(encoding='utf-8')).get('hooks', {})
@@ -100,7 +110,7 @@ def missing_clear_hooks(root):
     missing = []
     for event in ('SessionEnd', 'SessionStart'):
         groups = raw.get(event, []) if isinstance(raw, dict) else []
-        if not any(isinstance(group, dict) and group.get('matcher', '') in ('clear', '*', '')
+        if not any(isinstance(group, dict) and matches_clear(group.get('matcher', ''))
                    and isinstance(group.get('hooks'), list)
                    and any(isinstance(hook, dict) and hook.get('type') == 'command'
                            and isinstance(hook.get('command'), str)

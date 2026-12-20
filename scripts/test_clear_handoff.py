@@ -24,7 +24,6 @@ class ClearHandoffTests(unittest.TestCase):
                        patch.object(clear, 'location', return_value=(self.root, self.marker, 41)),
                        patch.object(clear, 'transition', return_value='clear'),
                        patch.object(clear, 'missing_clear_hooks', return_value=[]),
-                       patch.object(clear, 'tmux_session', return_value=None),
                        patch.object(clear, 'in_flight_work', return_value=([], None))):
             mocked.start()
             self.addCleanup(mocked.stop)
@@ -42,13 +41,29 @@ class ClearHandoffTests(unittest.TestCase):
         loaded = self.start()['hookSpecificOutput']['additionalContext']
         self.assertIn('Continue task A.', loaded)
         self.assertNotIn('Work in flight', loaded)
-        with self.assertRaises(FileNotFoundError):
-            self.start()
+        self.assertEqual(self.start(), {})
 
     def test_wrong_session_cannot_approve_the_transition(self):
         clear.arm(self.root, self.name)
         self.end(session='unrelated')
         self.assertEqual(self.start(), {})
+
+    def test_later_clear_discards_old_marker_when_previous_start_was_missed(self):
+        clear.arm(self.root, self.name)
+        self.end()
+        self.assertTrue(json.loads(self.marker.read_text())['cleared'])
+        self.end(session='intervening')
+        self.assertFalse(self.marker.exists())
+        self.assertEqual(self.start(session='third'), {})
+
+    def test_background_scan_is_scoped_to_the_current_process(self):
+        with patch.object(clear, 'in_flight_work', return_value=([], None)) as scan:
+            clear.arm(self.root, self.name)
+        self.assertEqual(scan.call_args.args[1], [41])
+
+    def test_non_object_hook_input_is_ignored(self):
+        for value in (None, '', [], 0):
+            self.assertEqual(clear.hook(value), {})
 
     def test_exit_and_changed_file_never_load(self):
         clear.arm(self.root, self.name)

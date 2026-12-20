@@ -68,7 +68,7 @@ CODEX_HOOKS = {"hooks": {"PostToolUse": [{"hooks": [{
 # A legacy .codex/hooks.json (older packs, or Codex importing Claude settings) holds a pack hook command as the Claude
 # settings write it, python3 "${CLAUDE_PROJECT_DIR}/scripts/<script>.py" ...; a project's own hook that merely mentions
 # the variable or the path is not one.
-PACK_CLAUDE_HOOK = re.compile(r'\s*python3 "\$\{CLAUDE_PROJECT_DIR\}/scripts/(?:sync_agents|context_watch'
+PACK_CLAUDE_HOOK = re.compile(r'\s*python3 "\$\{CLAUDE_PROJECT_DIR\}/scripts/(?:sync_agents|context_watch|clear_handoff'
                               r'|bootstrap_claude_memory|note_context|session_guard|agent_model_guard|notify|run_usage)\.py"(?:\s|$)')
 
 

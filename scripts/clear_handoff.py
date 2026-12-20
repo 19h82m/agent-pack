@@ -13,13 +13,14 @@ import tempfile
 import time
 from pathlib import Path
 
-from context_watch import missing_clear_hooks, transition
-from new_session import in_flight, tmux_session
-from redact import redact
-from session_guard import claude_above, repository, started
-from session_work import in_flight_work, tmux_panes
-from sessions import MEMORY, resume_text
-from sync_backups import atomic_bytes
+sys.dont_write_bytecode = True
+from context_watch import missing_clear_hooks, transition  # noqa: E402
+from new_session import in_flight  # noqa: E402
+from redact import redact  # noqa: E402
+from session_guard import claude_above, repository, started  # noqa: E402
+from session_work import in_flight_work  # noqa: E402
+from sessions import MEMORY, resume_text  # noqa: E402
+from sync_backups import atomic_bytes  # noqa: E402
 
 TTL = 1800
 MAX_CONTEXT_CHARS = 8000
@@ -54,10 +55,9 @@ def fingerprint(path: Path) -> str:
 
 
 def active_work(pid: int, session: str) -> str | None:
-    here = tmux_session()
     env = {name: os.environ[name] for name in ('CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_TMPDIR') if name in os.environ}
     env['CLAUDE_CODE_SESSION_ID'] = session
-    running, uncertain = in_flight_work(env, tmux_panes(here[0]) if here else [pid])
+    running, uncertain = in_flight_work(env, [pid])
     # The scanner cannot enumerate macOS background shells. The handoff command also checks /tasks.
     return '; '.join(running) or (None if uncertain == 'processes cannot be listed here (no /proc)' else uncertain)
 
@@ -86,7 +86,9 @@ def arm(cwd: Path, name: str) -> str:
     return f'Handoff armed for /clear: {data["path"]}. Run /clear, then send Continue.'
 
 
-def hook(event: dict) -> dict:
+def hook(event: object) -> dict:
+    if not isinstance(event, dict):
+        return {}
     kind = event.get('hook_event_name')
     if (kind, event.get('reason') if kind == 'SessionEnd' else event.get('source')) not in (
             ('SessionEnd', 'clear'), ('SessionStart', 'clear')):
@@ -98,17 +100,21 @@ def hook(event: dict) -> dict:
     if transition(root) != 'clear':
         return {}
     if kind == 'SessionEnd':
-        data = json.loads(marker.read_text())
-        if data['session'] == session and 0 <= time.time() - data['armed_at'] <= TTL:
-            if active_work(pid, session):
-                marker.unlink(missing_ok=True)
-            else:
+        if marker.is_file():
+            data = json.loads(marker.read_text())
+            if (data['session'] == session and not data['cleared']
+                    and 0 <= time.time() - data['armed_at'] <= TTL and not active_work(pid, session)):
                 atomic_bytes(marker, json.dumps({**data, 'cleared': True}).encode(), 0o600)
+            else:
+                marker.unlink(missing_ok=True)
         return {}
     # Claim the marker once, even if the same SessionStart event is delivered twice.
     with tempfile.TemporaryDirectory(dir=marker.parent) as claimed:
         path = Path(claimed) / 'handoff.json'
-        marker.replace(path)
+        try:
+            marker.replace(path)
+        except FileNotFoundError:
+            return {}
         data = json.loads(path.read_text())
     if not data['cleared'] or data['session'] == session or not 0 <= time.time() - data['armed_at'] <= TTL:
         return {}

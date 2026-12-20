@@ -151,7 +151,7 @@ class DoctorTests(DoctorTestCase):
         path.parent.mkdir(exist_ok=True)
         (self.root / 'config/agent-pack.json').write_text('{"context": {"transition": "clear"}}')
         command = {'type': 'command', 'command': 'python3 scripts/clear_handoff.py --hook'}
-        settings = {'hooks': {'SessionStart': [{'matcher': 'clear', 'hooks': [command]}],
+        settings = {'hooks': {'SessionStart': [{'matcher': 'startup|clear', 'hooks': [command]}],
                               'SessionEnd': [{'matcher': 'clear', 'hooks': [{**command, 'async': True}]}]}}
         path.write_text(json.dumps(settings))
         warnings = [detail for level, detail in self.levels('integration') if 'clear_handoff.py' in detail]
