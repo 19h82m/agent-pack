@@ -4,6 +4,8 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+## [2.10.0] - 2026-12-20
+
 - Usage baselines report known coverage, exact-range comparisons and adjudicated finding references; reviews record package size and retry evidence. Queue briefs expose Git and task facts with scoped rule hints; review packages name candidate Python tests and direct dependencies.
 
 ### Upgrade
@@ -25,6 +27,8 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 - Values that were fixed in the scripts are settings now, with the same defaults when a project's file lacks them: `tier_models` and `stale_hours` in `config/parallel.json`; `limit_waits` and `limit_wait_seconds` in `config/cross-check.json`; `prices` in `config/usage.json`; `context.window_tokens`, `context.handoff_at_percent` and `context.subagent_handoff_at_tokens` in `config/agent-pack.json` (the `AGENT_PACK_*` variables still override them; an invalid variable now falls back to the setting); a top-level `timeout_seconds` in `config/ci-checks.json`.
 
 ### Fixed
+
+- Usage baselines keep earlier adjudicated cross-check rounds when computing marginal findings across a reporting boundary, and report answered-run and distinct answered-variant coverage separately from failed attempts.
 
 - Usage ledger (#213) attributes external cross-check attempts using their recorded session IDs (including ephemeral and replaced sessions), prefers native usage within the attempt’s time window when available, and excludes OpenCode one-shot review sessions from native totals.
 - Cross-check (#226, #208) refuses negative rounds before creating a run, claims a saved review session only once and reports failed start-folder cleanup.

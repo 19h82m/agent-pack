@@ -269,6 +269,28 @@ class RunUsageTests(unittest.TestCase):
         self.assertEqual([row['new_confirmed_ids'] for row in result], [1, 1, None])
         self.assertEqual([row['previously_confirmed_ids'] for row in result], [0, 1, None])
 
+    def test_baseline_seeds_round_history_outside_period(self):
+        cutoff = datetime(2026, 12, 19, tzinfo=UTC)
+        rows = [dict(run='first', cross_check='run', round=1, at='2026-12-18T12:00:00Z',
+                     finding_outcomes=[{'id': 'F1', 'status': 'fixed'}]),
+                dict(run='second', cross_check='run', round=2, at='2026-12-19T12:00:00Z',
+                     finding_outcomes=[{'id': 'F1', 'status': 'accepted'}, {'id': 'F2', 'status': 'fixed'}])]
+        result = ru.baseline(rows, cutoff)
+        self.assertEqual(result['total']['runs'], 1)
+        self.assertEqual(len(result['round_outcomes']), 1)
+        self.assertEqual(result['round_outcomes'][0]['new_confirmed_ids'], 1)
+        self.assertEqual(result['round_outcomes'][0]['previously_confirmed_ids'], 1)
+
+    def test_baseline_distinguishes_answered_variants_from_failed_attempts(self):
+        common = dict(role='review', start='base', sha='head', level='2')
+        rows = [dict(common, run='a', model='one', status='limit'),
+                dict(common, run='b', model='two', status='answered')]
+        comparison = ru.baseline(rows)['same_range_comparisons'][0]
+        self.assertEqual(comparison['answered_runs'], 1)
+        self.assertEqual(comparison['answered_variants'], 1)
+        rows.append(dict(common, run='c', model='one', status='answered'))
+        self.assertEqual(ru.baseline(rows)['same_range_comparisons'][0]['answered_variants'], 2)
+
     def test_old_runs_leave_the_report(self):
         ru.append(self.root, {'run': 'old', 'at': (datetime.now(UTC) - timedelta(days=9)).isoformat()})
         self.assertIn('no recorded runs', ru.report(self.root, 7))

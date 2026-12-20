@@ -483,7 +483,7 @@ def measurement(values: Iterable[object]) -> dict[str, Any]:
     return {'known': len(numbers), 'sum': sum(numbers) if numbers else None}
 
 
-def round_outcomes(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def round_outcomes(rows: list[dict[str, Any]], since: datetime | None = None) -> list[dict[str, Any]]:
     """Marginal confirmed IDs within each cross-check, in round order, from explicit adjudications only."""
     groups: dict[str, dict[int, list[dict[str, Any]]]] = defaultdict(lambda: defaultdict(list))
     for row in rows:
@@ -493,19 +493,24 @@ def round_outcomes(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for run, rounds in groups.items():
         seen: set[str] = set()
         for number, attempts in sorted(rounds.items()):
-            adjudicated = [row for row in attempts if isinstance(row.get('finding_outcomes'), list)]
+            sample = [row for row in attempts if since is None or recent(row.get('at'), since)]
+            adjudicated = [row for row in sample if isinstance(row.get('finding_outcomes'), list)]
             confirmed = {item['id'] for row in adjudicated for item in row['finding_outcomes']
                          if item['status'] in ('fixed', 'accepted')}
-            results.append({'cross_check': run, 'round': number, 'runs': len(attempts),
-                            'adjudicated_runs': len(adjudicated),
-                            'new_confirmed_ids': len(confirmed - seen) if adjudicated else None,
-                            'previously_confirmed_ids': len(confirmed & seen) if adjudicated else None})
-            seen.update(confirmed)
+            if sample:
+                results.append({'cross_check': run, 'round': number, 'runs': len(sample),
+                                'adjudicated_runs': len(adjudicated),
+                                'new_confirmed_ids': len(confirmed - seen) if adjudicated else None,
+                                'previously_confirmed_ids': len(confirmed & seen) if adjudicated else None})
+            seen.update(item['id'] for row in attempts for item in row.get('finding_outcomes', [])
+                        if item['status'] in ('fixed', 'accepted'))
     return results
 
 
-def baseline(rows: list[dict[str, Any]]) -> dict[str, Any]:
+def baseline(rows: list[dict[str, Any]], since: datetime | None = None) -> dict[str, Any]:
     """Observational measurements, grouped without combining unlike models or check levels."""
+    history = rows
+    rows = [row for row in history if since is None or recent(row.get('at'), since)]
     keys = ('role', 'client', 'model', 'level')
     groups: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(list)
     comparisons: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(list)
@@ -534,6 +539,10 @@ def baseline(rows: list[dict[str, Any]]) -> dict[str, Any]:
     return {'total': metrics(rows), 'groups': [{**dict(zip(keys, key, strict=True)), **metrics(sample)}
                                               for key, sample in groups.items()],
             'same_range_comparisons': [{'start': key[0], 'sha': key[1], 'level': key[2], 'role': key[3],
+                                        'answered_runs': sum(row.get('status') == 'answered' for row in sample),
+                                        'answered_variants': len({(row.get('client'), row.get('model'),
+                                                                   row.get('package_chars'), row.get('resumed'))
+                                                                  for row in sample if row.get('status') == 'answered'}),
                                         'runs': [{field: row.get(field) for field in
                                                   ('run', 'client', 'model', 'effort', 'step', 'resumed', 'status', 'seconds', *TOKENS,
                                                    'confirmed', 'rejected', 'finding_outcomes', 'package_chars')}
@@ -541,7 +550,7 @@ def baseline(rows: list[dict[str, Any]]) -> dict[str, Any]:
                                        for key, sample in comparisons.items()
                                        if len({(row.get('client'), row.get('model'), row.get('package_chars'), row.get('resumed'))
                                                for row in sample}) > 1],
-            'round_outcomes': round_outcomes(rows),
+            'round_outcomes': round_outcomes(history, since),
             'rounds': [{'cross_check': row['cross_check'], 'round': row.get('round'), 'side': row.get('side'),
                         'run': row['run'], 'status': row.get('status'), 'findings': row.get('finding_outcomes')}
                        for row in rows if row.get('cross_check')]}
@@ -608,7 +617,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == 'baseline':
         since = datetime.now(UTC) - timedelta(days=args.days)
-        print(json.dumps(baseline([row for row in read_records(ROOT) if recent(row.get('at'), since)]), indent=2))
+        print(json.dumps(baseline(read_records(ROOT), since), indent=2))
         return 0
     if args.command == 'findings':
         try:

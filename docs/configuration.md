@@ -199,12 +199,13 @@ see [shared context](shared-agent-context.md). Doctor warns about an invalid fil
 
 For an observational baseline, run `python3 -B scripts/run_usage.py baseline --days 30`. It groups recorded runs by role,
 client, model and check level, reports known counts and subtotals (null for wholly missing measurements), and lists
-comparisons only when the exact start, head and check level are recorded. These totals overlap the daily usage ledger.
+comparisons only when the exact start, head and check level are recorded, with answered-run and answered-variant counts
+so failed attempts cannot be mistaken for successful comparisons. These totals overlap the daily usage ledger.
 Record adjudicated findings with `run_usage.py findings RUN --file FILE`, where FILE is a JSON list of objects with
 `id`, `status` (`fixed`, `accepted`, `rejected`, `duplicate`, `open`, or `escaped`) and `reference` to a fix or decision.
 The file replaces the run’s earlier finding list. Use stable finding IDs within a review or cross-check and explicitly
 adjudicate duplicates. The report counts adjudicated statuses and reports known fixup and round data, including newly
-confirmed IDs among the adjudicated cross-check attempts in each round; historical missing data remains unknown. Review records also capture
+confirmed IDs among the adjudicated cross-check attempts in each round, using earlier recorded rounds even outside the report period; historical missing data remains unknown. Review records also capture
 package length and exact range, and launch attempts indicate retries. Compare matched ranges with identical instructions
 and settings before changing models or review levels; escaped defects need independently verified follow-up evidence.
 

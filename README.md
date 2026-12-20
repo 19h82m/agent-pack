@@ -58,9 +58,9 @@ When you work across multiple AI coding agents — **Claude Code**, **Codex**, *
 Run directly with `uvx` (no clone required), pinned to a release tag (use the newest one):
 
 ```bash
-uvx --from git+https://github.com/19h82m/agent-pack@v2.9.0 agent-pack init /absolute/path/to/new-project
-uvx --from git+https://github.com/19h82m/agent-pack@v2.9.0 agent-pack upgrade /absolute/path/to/project --preview
-uvx --from git+https://github.com/19h82m/agent-pack@v2.9.0 agent-pack doctor --root /absolute/path/to/project
+uvx --from git+https://github.com/19h82m/agent-pack@v2.10.0 agent-pack init /absolute/path/to/new-project
+uvx --from git+https://github.com/19h82m/agent-pack@v2.10.0 agent-pack upgrade /absolute/path/to/project --preview
+uvx --from git+https://github.com/19h82m/agent-pack@v2.10.0 agent-pack doctor --root /absolute/path/to/project
 ```
 
 ### CLI Subcommands (`agent-pack <command>`)

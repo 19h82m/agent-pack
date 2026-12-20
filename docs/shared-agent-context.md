@@ -636,7 +636,8 @@ transcript to stop growing, since Claude Code writes it asynchronously. A subage
 the later line replaces the earlier. What a client does not report is null: single requests of Codex with
 `--ephemeral` and of Antigravity, so their context is unknown and `requests` (tool calls plus one) is marked estimated; input by source
 of a Claude Code round whose transcript is not found, and sizes Antigravity leaves out.
-`run_usage.py baseline --days N` reports coverage, totals and same-range comparisons;
+`run_usage.py baseline --days N` reports coverage, totals and same-range comparisons with answered-variant counts;
+marginal confirmed IDs account for earlier recorded rounds outside the period.
 `run_usage.py findings RUN --file FILE` attaches adjudicated finding IDs with evidence references. See
 [usage configuration](configuration.md#configusagejson).
 `run_usage.py report [--days N] [--task TEXT]` lists the runs; `run_usage.py outcome RUN --confirmed N --rejected N
