@@ -8,7 +8,7 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 - Claude Code handoff preparation and transition default to 40% and 45% of a 400k-token reference. New pack installs arm a saved handoff at the transition mark and load its Resume after interactive `/clear`, scoped to the same process and worktree. Existing projects can opt in by merging `context.transition: clear` and the two project-owned clear hooks.
 
-- Add the Codex session guard through a trusted PreToolUse hook for patches and Git-changing commands. The CLI uses process identity, and app-server threads have separate ownership. Live app-server validation remains open.
+- Add the Codex session guard through a trusted PreToolUse hook for patches and Git-changing commands. The CLI uses process identity, and app-server threads have separate ownership. Live CLI and app-server validation remains open.
 - Expand README with feature guides, client capabilities, examples, deterministic workflow boundaries and context and usage tuning.
 
 ### Upgrade

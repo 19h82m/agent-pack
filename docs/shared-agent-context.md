@@ -788,7 +788,7 @@ environment. There is no text at session start. When the script fails or does no
 Codex uses a generated PreToolUse hook for `apply_patch` and `Bash`. Approve the new hook in `/hooks`.
 A standalone CLI process owns its checkout, while an app-server thread has its own identity and idle lifetime.
 The hook checks Git-changing shell commands and patch file paths, and returns a refusal or a warning through
-the native hook output. The shared app-server behavior still needs a live test.
+the native hook output. The guard has fixture-based tests. A live CLI and shared app-server test remain open.
 
 An issue goes to one branch (user decision 2026-12-18). `python3 -B scripts/session_guard.py claim N` takes it for the branch
 of the current folder, or exits 1 and names the branch that has it; several numbers are taken all or none. It is a command,
