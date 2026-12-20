@@ -102,9 +102,10 @@
     "claim_hours": 24
   },
   "context": {
-    "window_tokens": 200000,
-    "handoff_at_percent": [40, 50],
-    "subagent_handoff_at_tokens": 200000
+    "window_tokens": 400000,
+    "handoff_at_percent": [40, 45],
+    "subagent_handoff_at_tokens": 200000,
+    "transition": "clear"
   },
   "invocation": {
     "new_session": "auto"

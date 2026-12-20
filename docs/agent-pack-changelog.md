@@ -4,6 +4,8 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+- Claude Code handoff preparation and transition default to 40% and 45% of a 400k-token reference. New pack installs arm a saved handoff at the transition mark and load its Resume after interactive `/clear`, scoped to the same process and worktree. Existing projects can opt in by merging `context.transition: clear` and the two project-owned clear hooks.
+
 ## [2.10.0] - 2026-12-20
 
 - Usage baselines report known coverage, exact-range comparisons and adjudicated finding references; reviews record package size and retry evidence. Queue briefs expose Git and task facts with scoped rule hints; review packages name candidate Python tests and direct dependencies.

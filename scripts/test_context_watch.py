@@ -28,6 +28,10 @@ class ContextWatchTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.dir = Path(folder.name)
+        root = patch.object(context_watch, "ROOT", self.dir)
+        root.start()
+        self.addCleanup(root.stop)
+        self.mode("manual")
         self.transcript = self.dir / "session.jsonl"
         self.session = f"s-{id(self)}"
         state = patch.object(context_watch.tempfile, "gettempdir", return_value=str(self.dir))
@@ -47,15 +51,29 @@ class ContextWatchTests(unittest.TestCase):
         self.write(reply(150_000))
         self.assertIsNone(context_watch.context(self.event()))
 
-    def test_default_levels_are_40_and_50(self):
+    def test_default_levels_are_40_and_45(self):
         self.write(reply(165_000))
         self.assertIn("41 %", context_watch.context(self.event()))
-        self.write(reply(195_000))
-        self.assertIsNone(context_watch.context(self.event()))   # 48.75 %: still below the second level
-        self.write(reply(201_000))
+        self.write(reply(179_999))
+        self.assertIsNone(context_watch.context(self.event()))   # Just below the second threshold
+        self.write(reply(180_000))
         text = context_watch.context(self.event())
-        self.assertIn("50 %", text)
+        self.assertIn("45 %", text)
         self.assertIn("start no new work", text)
+
+    def test_clear_mode_prepares_at_160k_and_arms_at_180k(self):
+        config = self.dir / "config/agent-pack.json"
+        config.write_text(json.dumps({"context": {"transition": "clear"}}))
+        os.environ["AGENT_PACK_NEW_SESSION"] = "ap-launch --"
+        self.write(reply(160_000))
+        first = context_watch.context(self.event())
+        self.assertIn("Prepare or update", first)
+        self.assertNotIn("--arm", first)
+        self.write(reply(180_000))
+        second = context_watch.context(self.event())
+        self.assertIn("start no new work", second)
+        self.assertIn("clear_handoff.py --arm", second)
+        self.assertNotIn("new_session.py", second)
 
     def test_a_jump_past_both_levels_asks_for_the_handoff_now(self):
         self.write(reply(250_000))
@@ -113,11 +131,11 @@ class ContextWatchTests(unittest.TestCase):
         self.assertNotIn("Resume text.", text)
 
     def test_each_level_is_named_once(self):
-        self.write(reply(180_000))
+        self.write(reply(165_000))
         first = context_watch.context(self.event())
         self.assertIn("If the current task is finished", first)
         self.assertIn("/clear", first)
-        self.assertIn("45 %", first)
+        self.assertIn("41 %", first)
         self.assertIsNone(context_watch.context(self.event()))
         self.write(reply(310_000))
         second = context_watch.context(self.event())
@@ -134,7 +152,7 @@ class ContextWatchTests(unittest.TestCase):
         self.assertIsNotNone(context_watch.context(self.event()))
         self.write(reply(40_000))
         self.assertIsNone(context_watch.context(self.event()))
-        self.write(reply(181_000))
+        self.write(reply(165_000))
         self.assertIn("/clear", context_watch.context(self.event()))
 
     def test_synthetic_replies_do_not_start_the_levels_over(self):
@@ -379,7 +397,7 @@ class ContextWatchTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, patch.object(context_watch, "ROOT", Path(folder)), \
                 patch.dict(os.environ, clean, clear=True):
             read = lambda: (context_watch.window(), context_watch.levels(), context_watch.subagent_threshold())
-            self.assertEqual(read(), (200_000, (40, 50), 200_000))  # no file
+            self.assertEqual(read(), (400_000, (40, 45), 200_000))  # no file
             (Path(folder) / "config").mkdir()
             config = Path(folder) / "config/agent-pack.json"
             config.write_text(json.dumps({"context": {"window_tokens": 300_000, "handoff_at_percent": [60, 30],
@@ -391,7 +409,7 @@ class ContextWatchTests(unittest.TestCase):
                 self.assertEqual(read(), (300_000, (30, 60), 90_000))
             for bad in ({"window_tokens": 0}, {"handoff_at_percent": "40"}, {"subagent_handoff_at_tokens": True}):
                 config.write_text(json.dumps({"context": bad}))
-                self.assertEqual(read(), (200_000, (40, 50), 200_000), bad)  # a hook never fails
+                self.assertEqual(read(), (400_000, (40, 45), 200_000), bad)  # a hook never fails
                 with self.assertRaises(ValueError):  # the sync does
                     context_watch.context_settings({"context": bad})
 

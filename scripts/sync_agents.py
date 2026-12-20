@@ -346,7 +346,7 @@ def agent_models(name, models):
 DEFAULT_CONTEXT_WARN_PERCENT = 5
 
 
-CONTEXT_KEYS = {"always_on_warn_percent", "window_tokens", "handoff_at_percent", "subagent_handoff_at_tokens"}
+CONTEXT_KEYS = {"always_on_warn_percent", "window_tokens", "handoff_at_percent", "subagent_handoff_at_tokens", "transition"}
 
 
 def context_warn_percent(config):
