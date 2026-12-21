@@ -11,6 +11,8 @@ class LocalCiTests(unittest.TestCase):
     def test_every_script_is_typed_or_listed_as_untyped(self):
         scripts = {f'scripts/{path.name}' for path in (local_ci.ROOT / 'scripts').glob('*.py') if not path.name.startswith('test_')}
         self.assertEqual(sorted(local_ci.UNTYPED), list(local_ci.UNTYPED))
+        for listed in (local_ci.TYPED, local_ci.UNTYPED):
+            self.assertEqual(len(set(listed)), len(listed), 'a script is listed twice')
         self.assertEqual(set(local_ci.TYPED) & set(local_ci.UNTYPED), set())
         self.assertEqual(sorted(scripts - set(local_ci.TYPED) - set(local_ci.UNTYPED)), [],
                          'new script: annotate it and add it to local_ci.TYPED, or to local_ci.UNTYPED')
