@@ -72,6 +72,13 @@ class SizeBudgetTests(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn('0 counted lines', out)
 
+    def test_own_native_agent_config_is_counted(self):
+        for rel in ('.codex/prompts/own.txt', '.claude/agents/notes.txt'):
+            self.write(rel, self.lines(3))
+        self.write('.codex/config.toml', self.lines(50))
+        self.commit('native')
+        self.assertIn('6 counted lines', self.run_main('--max-lines', '100')[1])
+
     def test_name_patterns_match_basename_only(self):
         for rel in ('test_helpers/parser.py', 'pkg/test_helpers/parser.py'):
             self.write(rel, self.lines(4))

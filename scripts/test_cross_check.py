@@ -2317,6 +2317,11 @@ class ReviewTests(CrossCheckTestCase):
         self.assertEqual(code, 0, out)
         self.assertEqual((self.run_records()[-1]['step'], self.run_records()[-1]['level']), ('parallel.review-low', '5'))
         self.assertIn('fixup reviews: at most 2 per change, then the user decides', out)
+        self.assertIn('Guard check, by reading only', self.calls()[-1]['stdin'])  # level 5 keeps its guard check
+        self.assertEqual(self.main('--fixup', '--since', 'HEAD', '--level', '2')[0], 0)
+        self.assertNotIn('Guard check, by reading only', self.calls()[-1]['stdin'])
+        self.assertEqual(self.main('--fixup', '--since', 'HEAD')[0], 0)
+        self.assertNotIn('Guard check, by reading only', self.calls()[-1]['stdin'])
 
     def first_review(self, *args):
         """A level 2 review that keeps its session, then another output for its fixup's review; the first output."""

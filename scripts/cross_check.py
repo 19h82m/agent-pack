@@ -431,8 +431,10 @@ def level_plan(repo, args):
         found = levels['fixup']
         if not found['max_rounds']:
             raise RunError('fixup.max_rounds is 0: the user decides about a fixup; on their yes review it without --fixup')
+        # An explicit level keeps its guard check on the fixup's review too (docs/configuration.md, guard_mutation).
+        guards = args.level is not None and levels['levels'][args.level]['guard_mutation']
         return {'step': args.step or step_or(repo, found['step'], REVIEW_STEP), 'model': found['subagent_model'],
-                'next': [], 'left': found['max_rounds'], 'keep': found['same_reviewer']}
+                'next': [], 'left': found['max_rounds'], 'keep': found['same_reviewer'], 'guards': guards}
     level = levels['levels'][args.level]
     wanted = 'review' if args.command == 'review' or getattr(args, 'review', False) else 'cross-check'
     if level['check'] != wanted:

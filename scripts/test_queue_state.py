@@ -638,6 +638,19 @@ class AntiSpinTests(unittest.TestCase):
             self.run_with({'task_tokens': 1000}, rows, lambda: queue_state.claim_task(self.q, 'T-1', 'A'))
         self.assertEqual(self.task()['status'], 'needs_decision')
 
+    def test_resuming_a_decision_checks_the_budget_but_not_old_failures(self):
+        queue_state.claim_task(self.q, 'T-1', 'A')
+        queue_state.release_task(self.q, 'T-1', 'needs_decision')
+        rows = [{'task': 'A: T-1', 'fresh': 1000}]
+        resume = lambda: queue_state.release_task(self.q, 'T-1', 'running')  # noqa: E731
+        with self.assertRaisesRegex(ValueError, 'task token budget reached: 1000 of 1000'):
+            self.run_with({'task_tokens': 1000}, rows, resume)
+        self.assertEqual(self.task()['status'], 'needs_decision')
+        data = queue_state.read_queue(self.q)
+        data['tasks'][0]['failures'] = [{'signature': 'x'}, {'signature': 'x'}]
+        queue_state.write_queue(self.q, data)
+        self.assertEqual(self.run_with({'task_tokens': 1001}, rows, resume)['status'], 'running')
+
     def test_a_reached_run_budget_counts_every_run(self):
         rows = [{'task': 'A: T-1', 'fresh': 400}, {'task': 'B: T-2', 'output': 700}]
         with self.assertRaisesRegex(ValueError, 'run token budget reached: 1100 of 1100'):

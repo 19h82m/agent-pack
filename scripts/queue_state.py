@@ -642,6 +642,11 @@ def release_task(path: Path, task_id: str, status: str, note: str = '', signatur
             if reasons:
                 raise ValueError(f"task {task_id} cannot run now: {'; '.join(reasons)}; release it again when that ends, "
                                  'or release --status queued')
+            # The token budget too (the failures start anew below: the user decided to go on).
+            budget = token_budget()
+            rows = usage_rows(data.get('created', '')) if budget else []
+            if stop := _stop_reason(data, {**task, 'failures': []}, budget, rows):
+                raise ValueError(f'task {task_id} cannot run now: {stop}; raise the budget, then release it again')
         if task['status'] == 'needs_decision' and status in ('queued', 'running'):
             # The user decided to go on: a new budget of starts and fixup rounds.
             task['starts'] = task['fixup_rounds'] = 0

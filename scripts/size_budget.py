@@ -21,9 +21,10 @@ ROOT = Path(__file__).resolve().parent.parent
 NAME_EXCLUDES = ('test_*.py', '*_test.*', '*.spec.*', '*.test.*', '*.md', '*.lock', 'package-lock.json', 'pnpm-lock.yaml',
                  'go.sum')
 DIR_EXCLUDES = ('tests', '__tests__')
-# Full-path fnmatch globs (`*` crosses `/`): top-level docs and the generated adapters (sync_agents.py's fixed files
-# and MANAGED paths, plus their generated trees). User --exclude globs use the same full-path semantics.
-PATH_EXCLUDES = ('docs/*', LOCK, *CONFIGS, '.codex/*', '.claude/agents/*', '.opencode/agents/*', '.agents/agents/*')
+# Full-path fnmatch globs (`*` crosses `/`): top-level docs and sync_agents.py's fixed generated files; its generated
+# agent and skill files are the MANAGED paths (excluded()). A project's own files under .codex/ and the agent folders
+# count. User --exclude globs use the same full-path semantics.
+PATH_EXCLUDES = ('docs/*', LOCK, *CONFIGS)
 
 
 def git(root: Path, *args: str) -> subprocess.CompletedProcess:
