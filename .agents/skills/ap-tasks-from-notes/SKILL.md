@@ -1,7 +1,6 @@
 ---
 name: ap-tasks-from-notes
 description: "Turn meeting notes or transcripts, chat exports, emails or comments into a draft of tasks, requirements, decisions and open questions with their sources; nothing is created before the user confirms it"
-disable-model-invocation: true
 ---
 
 Use the user's task input as command arguments; interpret $ARGUMENTS as that input.

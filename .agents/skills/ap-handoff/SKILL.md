@@ -1,7 +1,6 @@
 ---
 name: ap-handoff
 description: "Write a session handoff to docs/agent-memory/sessions/ so another client or model can continue the work"
-disable-model-invocation: true
 ---
 
 Use the user's task input as command arguments; interpret $ARGUMENTS as that input.

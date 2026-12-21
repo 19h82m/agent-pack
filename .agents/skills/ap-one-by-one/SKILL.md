@@ -1,7 +1,6 @@
 ---
 name: ap-one-by-one
 description: "Walk through a list of open items one at a time (from an earlier answer in this session, from handoffs through ap-whats-left, a file or pasted text): explain each, ask whether to do it, then move on"
-disable-model-invocation: true
 ---
 
 Use the user's task input as command arguments; interpret $ARGUMENTS as that input.

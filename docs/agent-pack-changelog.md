@@ -2,6 +2,14 @@
 
 The pack version is in config/agent-pack.version (the pack repository's pyproject.toml repeats it; scripts/test_single_source.py checks that they agree); bootstrap records it in config/agent-pack.lock.json and `--upgrade --preview` shows the installed and the new version. In the pack's own repository each release commit gets the lightweight tag `vX.Y.Z`, pushed with it, and a GitHub release whose notes come from its section below (`gh release create vX.Y.Z --title vX.Y.Z --notes-file …`; a tag starts no workflow, see `.github/workflows/pack-ci.yml`); releases share a tag's commit only when one commit made them both (0.47.0 and 0.48.0). Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+- The pack's `config/agent-pack.json` lets the model start six shared commands on its own: `invocation.auto_commands` lists `ap-handoff`, `ap-one-by-one`, `ap-parallel`, `ap-preflight`, `ap-tasks-from-notes` and `ap-whats-left` (user decision 2026-12-21). Their own approval steps stay: `/ap-parallel` still asks for the waves in plan mode and before every merge, and its `--queue` mode still waits for the user's command; `/ap-handoff` and `/ap-tasks-from-notes` still ask before creating issues or files. `ap-cross-check` (external agents, several rounds) and `ap-usage` (writes reports without asking) stay explicit-only. Why: with every command explicit-only, the agent could not start a parallel run when the user asked for one in plain words. Tests: 2 changed (bootstrap, commands) now follow `auto_commands` instead of asserting explicit-only.
+
+### Upgrade
+
+- New installs copy this list with the rest of `config/agent-pack.json`. The file is project-owned, so an existing project that wants the same commands auto-invoked adds them to `invocation.auto_commands` and runs `python3 scripts/sync_agents.py`.
+
 ## [2.11.0] - 2026-12-20
 
 - Codex, Antigravity and OpenCode main sessions can use the same context checkpoints. After the reset, a short continuation phrase selects and loads the exact handoff once, without pasting Resume.
