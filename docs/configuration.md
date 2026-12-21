@@ -17,7 +17,7 @@ The detailed behaviour stays in the linked pages; this page is the map. After an
 | `config/usage.json` | project | the usage record of each agent run: on or off, what counts as a large output, how input is sorted by source | [below](#configusagejson) |
 | `config/check-levels.json` | project | the check levels 0-5 of a change: which review or cross-check each runs, who decides it, and the lighter review of a fixup | [below](#configcheck-levelsjson) |
 | `config/guard.json` | project | what the irreversible-action gate holds for a person: pushes to the default branch, force pushes, publish, deploy, outbound messages, destructive SQL | [below](#configguardjson) |
-| `.claude/settings.json` | project | Claude Code hooks (sync, notify, context watch, model guard, irreversible-action gate) and permissions | [shared context](shared-agent-context.md) |
+| `.claude/settings.json` | project | Claude Code hooks (sync, notify, context watch, model guard, irreversible-action gate, skill shell guard) and permissions | [shared context](shared-agent-context.md) |
 | `config/subagents/*.md`, `config/commands/` | pack | the shipped subagent prompts and shared commands; replaced on upgrade | a project's own prompt goes inline (`prompt`) or in a file outside `config/subagents/` |
 | `config/agent-pack.version`, `config/agent-pack.lock.json` | pack, bootstrap | the pack version and the installed files | not settings |
 
@@ -281,6 +281,32 @@ and SQL read from a file are not.
 | `destructive_sql` | `\bDROP\s+[A-Z]`, `\bTRUNCATE\b` | regular expressions (any case) held in a word, a simple command or a here-document of such a line, outside SQL string literals and comments |
 | `sql_without_where` | `\bDELETE\s+FROM\b` | regular expressions held when no `WHERE` follows in the same statement (up to `;`, within one word, simple command or here-document) |
 
+## Load-time shell in skills
+
+A skill or command runs an inline `` !`cmd` `` (at the start of a line or after whitespace) and every line of a
+```` ```! ```` block while it loads, before Claude reads it; PreToolUse hooks do not see these commands, and a Bash
+entry of the skill's `allowed-tools` pre-approves them. Two pack checks cover that path:
+
+- `scripts/skill_shell_guard.py --hook`, a Claude Code `PreSkillShellCommand` hook (matcher `Bash|PowerShell`), lets a
+  command run only when every simple command in it only reads: `cat`, `head`, `tail`, `ls`, `cd`, `echo`, `printf`,
+  `wc`, `grep`, `rg` (not `--pre`), `find` (not `-exec`, `-delete`, `-fprint`), `fd` (not `-x`), `sort` (not `-o`),
+  `jq`, `date` (not `-s`) and similar, read-only `git` subcommands (`status`, `log`, `diff`, `show`, `rev-parse`,
+  `ls-files`, `branch --show-current`, ...; not `-c` or `--output`), read-only `gh` (`pr view`, `pr diff`, `pr list`,
+  `issue view`, `repo view`, `run view`, ...) and `<program> --version`. It blocks (exit 2; the skill loads with
+  `[not run: blocked by hook: <reason>]` in the command's place) a redirection to a file, `$`, backticks and process
+  substitution, `sudo`, a `VAR=value` prefix, a program given by path, every other program, every PowerShell
+  command, and input it cannot read: when unsure, the guard holds. `AGENT_PACK_SKILL_SHELL_GUARD=0` turns it off. Only
+  Claude Code has this event; other clients run no load-time skill commands of this kind.
+- `doctor.py` and `sync_agents.py --check` list each load-time shell line and each Bash or PowerShell entry of
+  `allowed-tools` in `.agents/skills/**`, `.claude/skills/**` and `config/commands/**` (`python3 scripts/skill_shell_guard.py --lint`
+  prints the same list). In the pack's own skills (the files `config/agent-pack.lock.json` lists; in the pack checkout,
+  every file) a finding fails unless `PACK_ALLOWED` in `scripts/skill_shell_guard.py` names it; in the project's own
+  skills it is a doctor warning.
+
+The strict option is Claude Code's own setting `"disableSkillShellExecution": true` (in `.claude/settings.json`, or in
+managed settings where users cannot override it): no load-time command of user, project or plugin skills runs, each is
+replaced with `[shell command execution disabled by policy]`. Bundled and managed skills are not affected.
+
 ## Environment variables
 
 Set them in the shell or in the `env` of `~/.claude/settings.json` (all projects) or `.claude/settings.local.json` (one
@@ -297,6 +323,7 @@ project, not in Git).
 | `AGENT_PACK_SESSION_GUARD` | on | `0` turns off the hook that keeps parallel sessions apart |
 | `AGENT_PACK_MODEL_GUARD` | on | `0` turns off the subagent model guard |
 | `AGENT_PACK_IRREVERSIBLE_GUARD` | on | `0` in the client's environment turns off the irreversible-action gate; a `VAR=0` prefix in the command does not |
+| `AGENT_PACK_SKILL_SHELL_GUARD` | on | `0` in Claude Code's environment lets every load-time skill command run ([load-time shell](#load-time-shell-in-skills)) |
 | `AGENT_PACK_NOTIFY` | on | `0` turns off the terminal bell when Claude Code waits for you (Linux) |
 | `AGENT_PACK_NOTIFY_SOUND` | on | `0` keeps the bell but drops the sound |
 | `AGENT_PACK_PRIVATE_WORDS` | `.private-words` | file of words `ci/check_public.py` refuses in a public repository |

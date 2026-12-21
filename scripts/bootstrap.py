@@ -79,6 +79,8 @@ HOOKS = (('.claude/settings.json', 'PostToolUse', 'scripts/sync_agents.py',
           'python3 "${CLAUDE_PROJECT_DIR}/scripts/agent_model_guard.py" --hook'),
          ('.claude/settings.json', 'PreToolUse', 'scripts/irreversible_guard.py',
           'python3 "${CLAUDE_PROJECT_DIR}/scripts/irreversible_guard.py" --hook'),
+         ('.claude/settings.json', 'PreSkillShellCommand', 'scripts/skill_shell_guard.py',
+          'python3 "${CLAUDE_PROJECT_DIR}/scripts/skill_shell_guard.py" --hook'),
          ('.claude/settings.json', 'SubagentStop', 'scripts/run_usage.py',
           'python3 "${CLAUDE_PROJECT_DIR}/scripts/run_usage.py" --hook'),
          *(('.claude/settings.json', event, 'scripts/notify.py', 'python3 "${CLAUDE_PROJECT_DIR}/scripts/notify.py" --hook')
@@ -87,8 +89,10 @@ HOOKS = (('.claude/settings.json', 'PostToolUse', 'scripts/sync_agents.py',
             'python3 "${CLAUDE_PROJECT_DIR}/scripts/context_watch.py" --hook')
            for event in ('PostToolUse', 'UserPromptSubmit')))
 GUARD_TOOLS = (*EDITS, 'Bash')
-# The guards a PreToolUse matcher must give every one of these tools.
-GUARD_HOOK_TOOLS = {'scripts/session_guard.py': GUARD_TOOLS, 'scripts/irreversible_guard.py': ('Bash',)}
+# The guards whose matcher must give every one of these tools, by hook event and script.
+GUARD_HOOK_TOOLS = {('PreToolUse', 'scripts/session_guard.py'): GUARD_TOOLS,
+                    ('PreToolUse', 'scripts/irreversible_guard.py'): ('Bash',),
+                    ('PreSkillShellCommand', 'scripts/skill_shell_guard.py'): ('Bash', 'PowerShell')}
 LEGACY_HOOKS = ('sync_claude_rules.py', '.cursor/hooks/bootstrap_claude_memory.py')
 IGNORED = ('__pycache__', '*.pyc', '.env', '.env.*', '*.local.*')
 
@@ -348,7 +352,7 @@ def integration_gaps(source, root):
             groups = json.loads(path.read_text()).get('hooks', {}).get(event, [])
         except (ValueError, AttributeError):
             groups = []
-        tools = GUARD_HOOK_TOOLS.get(script) if event == 'PreToolUse' else None
+        tools = GUARD_HOOK_TOOLS.get((event, script))
         present = (guard_hook_covers(groups, script, tools) if tools else
                    any(script in command and '--hook' in command for command in commands(groups)))
         if not present:
