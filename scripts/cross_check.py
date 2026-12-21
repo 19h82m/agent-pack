@@ -389,24 +389,48 @@ def review_start(repo, ref=None, base=None, since=None):
 
 
 FINDING_SECTION = re.compile(r'^#{1,6}\s*(?:\d+[.)]\s*)?\**(blocking|fix before deploy|low)\b', re.I)
-FINDING_ITEM = re.compile(r'^(?:#{3,6}\s+|\s*(?:\d+[.)]|[-*])\s+)(.+)$')
+FINDING_ITEM = re.compile(r'^(?:#{3,6}\s+|\s*(?:\d+[.)]\s+|\*\*\d+[.)]\s+))(.+)$')   # heading, numbered, bold numbered
+FINDING_BULLET = re.compile(r'^\s*[-*]\s+(.+)$')   # an item only where the section has no heading or numbered one
+FINDING_NONE = re.compile(r'(?:none|no findings?|n/a)\b', re.I)
 
 
 def previous_findings(text):
-    """(findings, quoted): the items of the ranked sections (blocking, fix before deploy, low) of an earlier review
-    as one line each, headed by their rank; with none found, the whole answer quoted instead."""
+    """(findings, quoted): the items of the ranked sections (blocking, fix before deploy, low) of an earlier review,
+    each headed by its rank and followed by its continuation lines (blank lines dropped); a ranked section with text
+    but no item is one finding; with none found, the whole answer quoted instead."""
     text = re.sub(r'\A<!--.*?-->\s*', '', text, flags=re.S)
-    found, rank = [], None
+    found, rank, items, strong, extra = [], None, [], False, []
+
+    def close():
+        nonlocal items, strong, extra
+        if rank and not items and extra:   # shortcut: a section of plain text becomes one finding; none other is split
+            items = [extra]
+        for item in items:
+            if not FINDING_NONE.match(item[0].strip('*_ .')):
+                found.append(f'[{rank}] ' + '\n   '.join(item))
+        items, strong, extra = [], False, []
+
     for line in text.splitlines():
         section = FINDING_SECTION.match(line)
-        if section:
-            rank = section.group(1).lower()
+        if section or re.match(r'#{1,2}\s', line):   # a new section: close the one before
+            close()
+            rank = section.group(1).lower() if section else None
             continue
-        if re.match(r'#{1,2}\s', line):   # another section: no more findings of that rank
-            rank = None
-        item = FINDING_ITEM.match(line) if rank else None
-        if item and not re.match(r'(?:none|no findings?|n/a)\b', item.group(1).strip('*_ .'), re.I):
-            found.append(f'[{rank}] {item.group(1).strip()}')
+        if not rank or not line.strip():
+            continue
+        item = FINDING_ITEM.match(line)
+        bullet = None if item or strong else FINDING_BULLET.match(line)
+        if item or bullet:
+            strong = strong or bool(item)
+            title = (item or bullet).group(1).strip()
+            if item and line.lstrip().startswith('**'):   # **1. Title** rest: the bold markers go
+                title = re.sub(r'\*\*', '', title, count=1).strip()
+            items.append([title])
+        elif items:
+            items[-1].append(line.strip())
+        else:
+            extra.append(line.strip())
+    close()
     return found, text.strip()
 
 
