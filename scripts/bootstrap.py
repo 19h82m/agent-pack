@@ -97,7 +97,7 @@ GUARD_HOOK_TOOLS = {('PreToolUse', 'scripts/session_guard.py'): GUARD_TOOLS,
                     ('PreToolUse', 'scripts/irreversible_guard.py'): ('Bash',),
                     ('PreSkillShellCommand', 'scripts/skill_shell_guard.py'): ('Bash', 'PowerShell'),
                     ('PostToolUse', 'scripts/output_redact.py'): ('Bash',),
-                    ('PreToolUse', 'scripts/output_redact.py'): ('Edit', 'Write')}
+                    ('PreToolUse', 'scripts/output_redact.py'): EDITS}
 LEGACY_HOOKS = ('sync_claude_rules.py', '.cursor/hooks/bootstrap_claude_memory.py')
 IGNORED = ('__pycache__', '*.pyc', '.env', '.env.*', '*.local.*')
 

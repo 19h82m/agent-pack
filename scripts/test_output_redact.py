@@ -83,6 +83,36 @@ class BashOutputTests(RedactTestCase):
                          'pass [REDACTED] sign [REDACTED] key [REDACTED] env development port 3000 abc '
                          'example-secret-value')
 
+    def test_a_quoted_value_with_a_comment_and_export_is_read_to_its_quote(self):
+        (self.root / '.env').write_text('export PASSWORD="samplepass" # comment\nexport API_TOKEN=\'quoted 1234\' # x\n')
+        self.assertEqual(hook.env_values(self.root), ['quoted 1234', 'samplepass'])
+        result, _ = self.run_hook(bash('pw samplepass t quoted 1234'))
+        self.assertEqual(result['hookSpecificOutput']['updatedToolOutput']['stdout'], 'pw [REDACTED] t [REDACTED]')
+
+    def test_urls_paths_hosts_and_flags_are_not_tokens(self):
+        (self.root / '.env').write_text('APP_URL=http://localhost:3000/api\nREDIS_URL=redis://localhost:6379/0\n'
+                                        'POSTGRES_HOST=db-prod-01.internal\nPROJECT_DIR=/home/user/proj2026\n'
+                                        'NODE_OPTIONS=--max-old-space-size=4096\nBUILD_ID=a1b2c3d4e5f6g7h8i9\n')
+        self.assertEqual(hook.env_values(self.root), ['a1b2c3d4e5f6g7h8i9'])
+
+    def test_a_short_value_inside_a_token_does_not_break_its_shape(self):
+        token = 'ghp_0123456789abcdefghij0123456789ab'
+        self.assertEqual(hook.masked(f'token {token}', ['abcdef']), 'token [REDACTED]')
+
+    def test_a_value_inside_the_placeholder_leaves_it_alone(self):
+        self.assertEqual(hook.masked('longsecretvalue REDACT', ['longsecretvalue', 'REDACT']), '[REDACTED] [REDACTED]')
+        (self.root / '.env').write_text('DB_PASSWORD=REDACT\n')
+        result, _ = self.run_hook(bash('REDACT ghp_0123456789abcdefghij0123456789ab'))
+        output = result['hookSpecificOutput']
+        self.assertEqual(output['updatedToolOutput']['stdout'], '[REDACTED] [REDACTED]')
+        self.assertIn('masked 2 secret-like value(s)', output['additionalContext'])
+
+    def test_the_count_is_at_least_one(self):
+        self.assertEqual(hook.placeholders('[REDACTED] [REDACTED PRIVATE KEY] [REDACTED_EXAMPLE]'), 2)
+        with patch.object(hook, 'redact', lambda text: text.replace('[REDACTED]', '').replace('a', 'b')):
+            result, _ = self.run_hook(bash('[REDACTED]', stderr='a'))
+        self.assertIn('masked 1 secret-like value(s)', result['hookSpecificOutput']['additionalContext'])
+
     def test_the_opt_out_turns_the_hooks_off(self):
         os.environ['AGENT_PACK_REDACT_OUTPUT'] = '0'
         self.assertEqual(self.run_hook(bash('DB_PASSWORD=topsecretvalue123')), ({}, ''))
@@ -131,6 +161,18 @@ class PlaceholderTests(RedactTestCase):
         self.assertEqual(self.edit('Write', file_path=str(path), content='MARK = "[REDACTED]"  # mark\n'), {})
         self.assert_asks(self.edit('Write', file_path=str(path), content='"[REDACTED]" "[REDACTED PRIVATE KEY]"\n'))
 
+    def test_multiedit_and_notebookedit_that_add_the_placeholder_ask(self):
+        self.assert_asks(self.edit('MultiEdit', file_path='/p/.env', edits=[
+            {'old_string': 'A=', 'new_string': 'A=x'}, {'old_string': 'B=', 'new_string': 'B=[REDACTED]'}]))
+        self.assertEqual(self.edit('MultiEdit', file_path='/p/r.py', edits=[
+            {'old_string': '"[REDACTED]" x', 'new_string': 'y'}, {'old_string': 'z', 'new_string': '"[REDACTED]"'}]), {})
+        self.assertEqual(self.edit('MultiEdit', file_path='/p/r.py', edits='x'), {})
+        self.assert_asks(self.edit('NotebookEdit', notebook_path='/p/n.ipynb', new_source='key = "[REDACTED]"'))
+        self.assertEqual(self.edit('NotebookEdit', notebook_path='/p/n.ipynb', new_source='x = 1'), {})
+
+    def test_other_placeholder_like_text_passes(self):
+        self.assertEqual(self.edit('Edit', file_path='/p/x', old_string='a', new_string='[REDACTED_EXAMPLE]'), {})
+
     def test_other_tools_and_shapes_pass(self):
         self.assertEqual(self.edit('Read', file_path='/p/x'), {})
         self.assertEqual(self.edit('Write', file_path='/p/x', content=5), {})
@@ -141,7 +183,7 @@ class RegistrationTests(unittest.TestCase):
     def test_the_pack_settings_register_both_hooks(self):
         settings = json.loads((hook.ROOT / '.claude/settings.json').read_text())['hooks']
         command = 'python3 "${CLAUDE_PROJECT_DIR}/scripts/output_redact.py" --hook'
-        for event, matcher in (('PostToolUse', 'Bash'), ('PreToolUse', 'Edit|Write')):
+        for event, matcher in (('PostToolUse', 'Bash'), ('PreToolUse', 'Edit|Write|MultiEdit|NotebookEdit')):
             groups = [group for group in settings[event] if command in json.dumps(group['hooks']).replace('\\"', '"')]
             self.assertEqual([group['matcher'] for group in groups], [matcher], event)
         self.assertTrue(sa.PACK_CLAUDE_HOOK.match(command))

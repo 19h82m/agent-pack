@@ -11,11 +11,13 @@ files the lock lists; in the pack checkout, which has no lock, every file) fails
 any other skill warns.
 
 Hook: Claude Code fires PreSkillShellCommand (matchers Bash, PowerShell) before a loading skill runs such a command;
-exit 2 blocks it and the skill loads with `[not run: blocked by hook: <reason>]` in its place. A command passes only
-when every simple command in it is on the read-only list below; a redirection to a file, a substitution, a variable,
-sudo, an unknown program and a PowerShell command are blocked, and so is input the hook cannot read: when unsure, the
-guard holds. AGENT_PACK_SKILL_SHELL_GUARD=0 in Claude Code's environment turns it off. The strict option is
-"disableSkillShellExecution": true in Claude Code's settings, which runs no load-time command at all.
+exit 2 blocks it and the skill loads with `[not run: blocked by hook: <reason>]` in its place. One shlex tokenizer
+splits the command into simple commands, and it passes only when every one is on the read-only list below: a wrapper
+(env, time, sudo, xargs, ...), a VAR=value word, a redirection other than 2>&1, >&2, 1>&2 and >/dev/null (also 2>, &>),
+a substitution, a variable, an unknown program and a PowerShell command are blocked, and so is input the hook cannot
+read or parse: when unsure, the guard holds. AGENT_PACK_SKILL_SHELL_GUARD=0 in Claude Code's environment turns it
+off. The strict option is "disableSkillShellExecution": true in Claude Code's settings, which runs no load-time command
+at all.
 
 Usage:
   python3 scripts/skill_shell_guard.py --hook     # stdin: Claude Code's PreSkillShellCommand input
@@ -33,7 +35,6 @@ from pathlib import Path
 from typing import Any
 
 sys.dont_write_bytecode = True
-from irreversible_guard import SHELL_NOISE, simple_commands  # noqa: E402 (after dont_write_bytecode)
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCK = 'config/agent-pack.lock.json'
@@ -43,13 +44,15 @@ TREES = ('.agents/skills', '.claude/skills', 'config/commands')
 PACK_ALLOWED: tuple[str, ...] = ()
 INLINE = re.compile(r'(?:^|(?<=\s))!`([^`\n]+)`')
 FENCE = re.compile(r'^\s*(`{3,}|~{3,})!\s*$')
-SHELL_TOOLS = ('Bash', 'PowerShell')
-# Programs that only read, with the options that make them write or run another program.
-READ_ONLY = {'cd': (), 'cat': (), 'head': (), 'tail': (), 'ls': (), 'pwd': (), 'echo': (), 'printf': (), 'wc': (), 'cut': (),
-             'tr': (), 'grep': (), 'egrep': (), 'fgrep': (), 'which': (), 'basename': (), 'dirname': (),
+# The first line sync_agents.py writes after the frontmatter of a skill it generates from config/commands.
+COMMAND_SKILL_LEAD = "Use the user's task input as command arguments; interpret $ARGUMENTS as that input.\n\n"
+# Programs that only read, with the options that make them write or run another program. A long option also matches
+# every abbreviation of it (GNU getopt and git accept unambiguous prefixes: --out for --output).
+READ_ONLY = {'cd': (), 'cat': (), 'head': (), 'tail': (), 'ls': (), 'pwd': (), 'echo': (), 'printf': ('-v',), 'wc': (),
+             'cut': (), 'tr': (), 'grep': (), 'egrep': (), 'fgrep': (), 'which': (), 'basename': (), 'dirname': (),
              'realpath': (), 'readlink': (), 'stat': (), 'du': (), 'df': (), 'true': (), 'false': (), 'test': (),
              '[': (), 'id': (), 'whoami': (), 'uname': (), 'nproc': (), 'printenv': (), 'jq': (),
-             'date': ('-s', '--set'), 'sort': ('-o', '--output'), 'rg': ('--pre',),
+             'date': ('-s', '--set'), 'sort': ('-o', '--output', '--compress-program'), 'rg': ('--pre',),
              'fd': ('-x', '-X', '--exec', '--exec-batch'),
              'find': ('-exec', '-execdir', '-ok', '-okdir', '-delete', '-fprint', '-fprint0', '-fprintf', '-fls')}
 # git subcommands that only read, each with the words it may take (None: any word but the blocked options).
@@ -58,13 +61,21 @@ GIT_READ: dict[str, tuple[str, ...] | None] = {
     'ls-tree': None, 'cat-file': None, 'rev-list': None, 'merge-base': None, 'blame': None, 'shortlog': None,
     'branch': ('--show-current', '--list', '-a', '-r', '-v', '-vv', '--all', '--remotes'),
     'remote': ('-v', '--verbose'), 'tag': ('-l', '--list'), 'worktree': ('list', '--porcelain')}
-GIT_BLOCKED = ('-c', '--config-env', '--exec-path', '--ext-diff', '--output', '--ou')   # --ou: any abbreviation
+# git options that run a program (a pager, a filter, a text converter, an external diff) or write a file.
+GIT_GLOBAL_BLOCKED = ('-p', '--paginate', '-c', '--config-env', '--exec-path')
+GIT_BLOCKED = ('--textconv', '--filters', '--ext-diff', '--output')
 GH_READ = {'pr': ('view', 'diff', 'list', 'status', 'checks'), 'issue': ('view', 'list', 'status'), 'repo': ('view',),
            'run': ('list', 'view'), 'release': ('list', 'view')}
-# Outside quotes: a redirection that only joins or drops a stream (2>&1, >/dev/null, &>/dev/null).
-HARMLESS_REDIRECT = re.compile(r'(?:\d|&)?>>?(?:&[\d-]|\s*/dev/null(?![\w/.]))')
-# shortcut: a glob that expands to an option-like file name (`find *` next to a file named -delete) and an alias or a
-# function of the user's shell are not followed, and PowerShell is always blocked; extend when a skill needs more.
+# Words in front of a program that run it in another way; blocked even as `env --version`.
+WRAPPERS = ('env', 'time', 'nice', 'nohup', 'sudo', 'doas', 'su', 'xargs', 'timeout', 'stdbuf', 'command', 'builtin',
+            'exec', 'eval', 'source', '.')
+SEPARATORS = (';', '&&', '||', '|', '|&', '&')
+# The redirections that only join or drop a stream (2>&1, >&2, 1>&2, >/dev/null, 2>/dev/null, &>/dev/null), as shlex
+# splits them: the operator and its target (a 1 or 2 in front is the stream).
+HARMLESS_REDIRECTS = (('>&', '1'), ('>&', '2'), ('>', '/dev/null'), ('&>', '/dev/null'))
+# shortcut: an operator inside quotes ('>' or ';') counts as one, which only blocks more; a glob that expands to an
+# option-like file name (`find *` next to a file named -delete) and an alias or a function of the user's shell are not
+# followed, and PowerShell is always blocked; extend when a skill needs more.
 
 
 @dataclass(frozen=True)
@@ -83,20 +94,27 @@ class Finding:
 
 
 def allowed_tools(frontmatter: list[str]) -> list[tuple[int, str]]:
-    """(line index, entry) of each Bash or PowerShell entry of allowed-tools, as a string or a YAML list."""
+    """(line index, entry) of each Bash or PowerShell entry of allowed-tools (the key quoted or not): a string, a folded
+    or literal scalar (> or |), a flow list over one or more lines, or a block list with blank and comment lines."""
     found = []
     for at, line in enumerate(frontmatter):
-        match = re.match(r'allowed-tools\s*:\s*(.*)$', line)
+        match = re.match(r"""(["']?)allowed-tools\1\s*:\s*(.*)$""", line)
         if not match:
             continue
-        values = [(at, match.group(1))]
+        values = [(at, match.group(2))]
+        first = re.sub(r'(?:^|\s)#.*', '', match.group(2)).strip()
         for later, item in enumerate(frontmatter[at + 1:], at + 1):
-            listed = re.match(r'\s*-\s*(.*)$', item)
-            if not listed:
-                break
-            values.append((later, listed.group(1)))
+            if first.startswith('['):   # a flow list: up to its closing ]
+                if ']' in values[-1][1]:
+                    break
+            elif first and first[0] not in '>|':
+                break   # a plain string ends on its line
+            elif item.strip() and not item.lstrip().startswith('#') and not re.match(r'\s+\S|-(?:\s|$)', item):
+                break   # the next key: a block list or scalar ends at the first unindented line that is not an item
+            values.append((later, item))
         for index, value in values:
-            for entry in re.findall(r'[A-Za-z_][\w:.-]*(?:\([^)]*\))?', value.strip('[]')):
+            value = re.sub(r'(?:^|\s)#.*', '', value)
+            for entry in re.findall(r'[A-Za-z_][\w:.-]*(?:\([^)]*\))?', value):
                 if re.match(r'(?:Bash|PowerShell)(?:\(|$)', entry):
                     found.append((index, entry))
     return found
@@ -139,12 +157,32 @@ def pack_files(root: Path) -> set[str] | None:
     return set(files) if isinstance(files, dict) else set()
 
 
+def command_body(text: str) -> str:
+    """A config/commands file without its frontmatter, as sync_agents.py puts it into the skill it generates."""
+    match = re.match(r'^---\n(.*?)\n---\n(.*)$', text, re.S) if text.startswith('---\n') else None
+    return (match.group(2) if match else text).strip()
+
+
+def generated_skill(text: str, command: Path) -> bool:
+    """Whether text is the SKILL.md sync_agents.py generates from command: a frontmatter of name, description and
+    disable-model-invocation only, then COMMAND_SKILL_LEAD and the command's body."""
+    match = re.match(r'^---\n(.*?)\n---\n\n(.*)$', text, re.S)
+    try:
+        body = command_body(command.read_text(encoding='utf-8', errors='replace'))
+    except OSError:
+        return False
+    return (match is not None and match.group(2) == COMMAND_SKILL_LEAD + body + '\n'
+            and all(line.split(':', 1)[0] in ('name', 'description', 'disable-model-invocation')
+                    for line in match.group(1).splitlines()))
+
+
 def findings(root: Path = ROOT) -> list[Finding]:
-    """Every load-time shell line and shell pre-approval in the skill and command trees of root. A skill sync generates
-    from config/commands is read there, not twice; .claude/skills is read once when it links to .agents/skills."""
+    """Every load-time shell line and shell pre-approval in the skill and command trees of root. A SKILL.md that sync
+    generated from config/commands is read there, not twice; .claude/skills is read once when it links to
+    .agents/skills."""
     root = Path(root)
     own = pack_files(root)
-    commands = {path.stem for path in (root / 'config/commands').glob('*.md')}
+    commands = {path.stem: path for path in (root / 'config/commands').glob('*.md')}
     seen: set[Path] = set()
     found = []
     for tree in TREES:
@@ -153,12 +191,15 @@ def findings(root: Path = ROOT) -> list[Finding]:
             resolved = path.resolve()
             rel = path.relative_to(root).as_posix()
             parts = path.relative_to(folder).parts
-            if resolved in seen or not path.is_file() or (tree != 'config/commands' and parts[0] in commands):
+            if resolved in seen or not path.is_file():
                 continue
             seen.add(resolved)
             try:
                 text = path.read_text(encoding='utf-8', errors='replace')
             except OSError:
+                continue
+            if (tree != 'config/commands' and len(parts) == 2 and parts[1] == 'SKILL.md' and parts[0] in commands
+                    and generated_skill(text, commands[parts[0]])):
                 continue
             for line, finding in scan(text):
                 found.append(Finding(rel, line, finding, own is None or rel in own))
@@ -171,10 +212,13 @@ def failures(root: Path = ROOT) -> list[Finding]:
 
 
 def blocked_option(words: list[str], options: tuple[str, ...]) -> bool:
-    """Whether a word is one of options, alone, as --option=value or (a short option) in a cluster such as -ro."""
+    """Whether a word is one of options: alone, as --option=value, as an abbreviation of a long option (--out, --out=x
+    for --output) or (a short option) in a cluster such as -ro."""
     for word in words:
+        key = word.split('=', 1)[0]
         for option in options:
-            if word == option or word.startswith(option + '=') or (option.startswith('--') and word.startswith(option)):
+            if key == option or (option.startswith('--') and len(key) > 2 and key.startswith('--')
+                                 and option.startswith(key)):
                 return True
             if len(option) == 2 and re.fullmatch(rf'-[A-Za-z]*{option[1]}\S*', word) and not word.startswith('--'):
                 return True
@@ -182,15 +226,15 @@ def blocked_option(words: list[str], options: tuple[str, ...]) -> bool:
 
 
 def read_only_words(words: list[str]) -> bool:
-    """Whether one simple command (wrappers left out) only reads."""
+    """Whether one simple command only reads."""
     name, rest = words[0], words[1:]
     if name in READ_ONLY:
         return not blocked_option(rest, READ_ONLY[name])
     if name == 'git':
         while rest and rest[0].startswith('-'):
-            if blocked_option(rest[:1], GIT_BLOCKED):
+            if blocked_option(rest[:1], GIT_GLOBAL_BLOCKED):
                 return False
-            rest = rest[2:] if rest[0] in ('-C', '--git-dir', '--work-tree') else rest[1:]
+            rest = rest[2:] if rest[0] in ('-C', '--git-dir', '--work-tree', '--namespace') else rest[1:]
         if not rest or rest[0] not in GIT_READ or blocked_option(rest, GIT_BLOCKED):
             return False
         words_allowed = GIT_READ[rest[0]]
@@ -199,27 +243,67 @@ def read_only_words(words: list[str]) -> bool:
         return (len(rest) >= 2 and rest[1] in GH_READ.get(rest[0], ())
                 and not blocked_option(rest[2:], ('--web', '-w')))
     # `node --version`: a program on PATH (no folder) asked only for its version
-    return '/' not in name and rest in (['--version'], ['-V'])
+    return '/' not in name and name not in WRAPPERS and rest in (['--version'], ['-V'])
+
+
+def simple_commands(command: str) -> list[list[str]]:
+    """The simple commands of a command line, split by one shlex tokenizer (newlines separate commands, # is a word):
+    ValueError with the reason for anything but words, separators and the harmless redirections."""
+    lexer = shlex.shlex(command.replace('\n', ';'), posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ''
+    try:
+        tokens = list(lexer)
+    except ValueError:   # an open quote or a trailing backslash
+        raise ValueError('the command cannot be parsed') from None
+    commands: list[list[str]] = []
+    words: list[str] = []
+    last = ''
+    at = 0
+    while at < len(tokens):
+        token = tokens[at]
+        if token and all(char in lexer.punctuation_chars for char in token):
+            if token in SEPARATORS:
+                if not words:
+                    raise ValueError('an empty command')
+                commands.append(words)
+                words, last = [], token
+            elif tuple(tokens[at:at + 2]) in HARMLESS_REDIRECTS:
+                if words and words[-1] in ('1', '2'):
+                    words.pop()   # the stream number of 2>&1, 1>&2, 2>/dev/null
+                at += 1
+            else:
+                raise ValueError(f'the operator `{token}` (only ;, &&, ||, |, & and the redirections 2>&1, >&2, '
+                                 '>/dev/null pass)')
+        else:
+            words.append(token)
+        at += 1
+    if words:
+        commands.append(words)
+    elif last not in ('', ';'):
+        raise ValueError('an empty command')
+    if not commands:
+        raise ValueError('empty command')
+    return commands
 
 
 def why_blocked(command: str, tool: str = 'Bash') -> str | None:
     """Why a load-time command does not run, or None when it only reads."""
     if tool != 'Bash':
         return f'{tool} commands are not checked for read-only use'
-    if not command.strip():
-        return 'empty command'
-    try:
-        shlex.split(command)
-    except ValueError:
-        return 'the command cannot be parsed'
-    bare = SHELL_NOISE.sub(lambda match: '' if match.group(1) else match.group(0), command)   # quoted strings out
-    if re.search(r'[`$]|<\(|>\(|/dev/(?:tcp|udp)/', command):
+    if re.search(r'[`$]|/dev/(?:tcp|udp)/', command):
         return 'a substitution, a variable or a network path'
-    if '>' in HARMLESS_REDIRECT.sub('', bare):
-        return 'a redirection that may write a file'
-    if re.search(r'(?:^|[\s;&|(])(?:sudo|doas|su)(?:\s|$)', bare) or re.search(r'(?:^|[\s;&|(])[A-Za-z_]\w*=', bare):
-        return 'sudo or a variable assignment in front of a program'
-    for words in simple_commands(command):
+    try:
+        commands = simple_commands(command)
+    except ValueError as error:
+        return str(error)
+    for words in commands:
+        if words[0] in WRAPPERS:
+            return f'`{words[0]}` runs another program'
+        if re.match(r'[A-Za-z_]\w*=', words[0]):
+            return 'a variable assignment in front of a program'
+        if any(re.search(r'\{[^{}]*(?:,|\.\.)[^{}]*\}', word) for word in words):
+            return 'a brace expansion'
         if not read_only_words(words):
             return f'`{shlex.join(words)}` is not on the read-only list'
     return None

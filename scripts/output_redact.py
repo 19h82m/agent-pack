@@ -8,9 +8,9 @@ to mask, or an image result: no output, so Claude reads the original. The comman
 values, and Claude Code's telemetry and transcript tooling may keep the original output; a secret of another shape
 stays.
 
-PreToolUse (matcher Edit|Write): asks before an edit would add the placeholder (more [REDACTED] marks in the new text
-than in the text it replaces, or in the file a Write replaces), since the model only saw the placeholder and would
-write it where the value belongs.
+PreToolUse (matcher Edit|Write|MultiEdit|NotebookEdit): asks before an edit would add the placeholder (more [REDACTED]
+and [REDACTED PRIVATE KEY] marks in the new text than in the text it replaces, or in the file a Write replaces), since
+the model only saw the placeholder and would write it where the value belongs.
 
 AGENT_PACK_REDACT_OUTPUT=0 in Claude Code's environment turns both off. On any error of its own the hook prints {} and
 exits 0: the output then reaches Claude unmasked.
@@ -31,8 +31,8 @@ sys.dont_write_bytecode = True
 from redact import KEY, redact  # noqa: E402 (after dont_write_bytecode)
 
 ROOT = Path(__file__).resolve().parents[1]
-PLACEHOLDER = '[REDACTED'   # redact() writes [REDACTED] and [REDACTED PRIVATE KEY]
 MARK = '[REDACTED]'
+PLACEHOLDERS = (MARK, '[REDACTED PRIVATE KEY]')   # what redact() writes
 # .env files that hold examples, not the project's values.
 TEMPLATES = ('.example', '.sample', '.template', '.dist', '.defaults')
 ASSIGNMENT = re.compile(r'^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*=\s*(.*?)\s*$')
@@ -42,7 +42,8 @@ ASSIGNMENT = re.compile(r'^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*=\s*(.*
 
 def env_values(root: Path) -> list[str]:
     """The secret values of root's .env* files, longest first: a value of a secret-looking name (KEY in redact.py) of 6
-    characters or more, and any value of 16 or more that mixes letters and digits without spaces (a token)."""
+    characters or more, and any value of 16 or more that mixes letters and digits without spaces, /, :, . or a leading
+    - (a token, not a URL, path, host name or flag)."""
     found: set[str] = set()
     for path in sorted(root.glob('.env*')):
         if not path.is_file() or path.name.endswith(TEMPLATES):
@@ -56,23 +57,33 @@ def env_values(root: Path) -> list[str]:
             if not match or line.lstrip().startswith('#'):
                 continue
             name, value = match.groups()
-            if len(value) >= 2 and value[0] == value[-1] and value[0] in '"\'':
-                value = value[1:-1]
+            if value[:1] in ('"', "'"):   # a quoted value ends at its closing quote; a comment may follow
+                close = value.find(value[0], 1)
+                value = value[1:close] if close > 0 else value[1:]
             elif ' #' in value:   # an unquoted value's trailing comment
                 value = value.split(' #', 1)[0].rstrip()
             secret_name = re.fullmatch(KEY, name, re.I) is not None
-            token = (len(value) >= 16 and not re.search(r'\s', value) and re.search(r'[A-Za-z]', value) is not None
-                     and re.search(r'\d', value) is not None)
+            token = (len(value) >= 16 and not re.search(r'[\s/:.]', value) and not value.startswith('-')
+                     and re.search(r'[A-Za-z]', value) is not None and re.search(r'\d', value) is not None)
             if (secret_name and len(value) >= 6) or token:
                 found.add(value)
     return sorted(found, key=len, reverse=True)
 
 
+def placeholders(text: str) -> int:
+    """How many redaction placeholders text holds."""
+    return sum(text.count(mark) for mark in PLACEHOLDERS)
+
+
 def masked(text: str, values: list[str]) -> str:
-    """text with credential shapes and the exact values masked."""
-    for value in values:
-        text = text.replace(value, MARK)
-    return redact(text)
+    """text with credential shapes masked first (a short value inside a token must not break its shape), then the exact
+    values in one pass, longest first, that leaves the placeholders redact() wrote as they are."""
+    text = redact(text)
+    if not values:
+        return text
+    marks = sorted(PLACEHOLDERS, key=len, reverse=True)
+    pattern = re.compile('|'.join(re.escape(value) for value in (*marks, *values)))
+    return pattern.sub(lambda match: match.group(0) if match.group(0) in PLACEHOLDERS else MARK, text)
 
 
 def after_bash(event: dict[str, Any], root: Path) -> dict[str, Any]:
@@ -87,8 +98,8 @@ def after_bash(event: dict[str, Any], root: Path) -> dict[str, Any]:
             updated[key] = masked(response[key], values)
     if updated == response:
         return {}
-    count = sum(str(updated.get(key, '')).count(PLACEHOLDER) - str(response.get(key, '')).count(PLACEHOLDER)
-                for key in ('stdout', 'stderr'))
+    count = max(1, sum(placeholders(str(updated.get(key, ''))) - placeholders(str(response.get(key, '')))
+                       for key in ('stdout', 'stderr')))
     note = (f'agent-pack output_redact.py masked {count} secret-like value(s) in this Bash output as [REDACTED] '
             '(best effort; the command ran with the real values). Do not write the placeholder into files; ask the '
             'user for a value you need.')
@@ -97,20 +108,28 @@ def after_bash(event: dict[str, Any], root: Path) -> dict[str, Any]:
 
 
 def before_edit(event: dict[str, Any]) -> dict[str, Any]:
-    """The PreToolUse result for Edit or Write: ask when the new text adds the placeholder, else {}."""
+    """The PreToolUse result for Edit, Write, MultiEdit or NotebookEdit: ask when the new text adds the placeholder,
+    else {}. A NotebookEdit counts the cell it replaces as empty."""
     given = event.get('tool_input')
-    if event.get('tool_name') not in ('Edit', 'Write') or not isinstance(given, dict):
+    if event.get('tool_name') not in ('Edit', 'Write', 'MultiEdit', 'NotebookEdit') or not isinstance(given, dict):
         return {}
-    path = str(given.get('file_path') or '')
+    path = str(given.get('file_path') or given.get('notebook_path') or '')
     if event['tool_name'] == 'Edit':
         new, old = given.get('new_string'), given.get('old_string')
+    elif event['tool_name'] == 'MultiEdit':
+        edits = given.get('edits')
+        edits = [edit for edit in edits if isinstance(edit, dict)] if isinstance(edits, list) else []
+        new = ''.join(edit['new_string'] for edit in edits if isinstance(edit.get('new_string'), str))
+        old = ''.join(edit['old_string'] for edit in edits if isinstance(edit.get('old_string'), str))
+    elif event['tool_name'] == 'NotebookEdit':
+        new, old = given.get('new_source'), ''
     else:
         new, old = given.get('content'), ''
         try:
             old = Path(path).read_text(encoding='utf-8', errors='replace') if path and Path(path).is_file() else ''
         except OSError:
             old = ''
-    if not isinstance(new, str) or new.count(PLACEHOLDER) <= (old.count(PLACEHOLDER) if isinstance(old, str) else 0):
+    if not isinstance(new, str) or placeholders(new) <= (placeholders(old) if isinstance(old, str) else 0):
         return {}
     reason = (f'The new text for {path or "this file"} adds the redaction placeholder [REDACTED]: output_redact.py '
               'masked a secret in earlier tool output, so this would write the placeholder where the real value '

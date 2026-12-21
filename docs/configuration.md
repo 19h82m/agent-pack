@@ -284,24 +284,32 @@ and SQL read from a file are not.
 ## Load-time shell in skills
 
 A skill or command runs an inline `` !`cmd` `` (at the start of a line or after whitespace) and every line of a
-```` ```! ```` block while it loads, before Claude reads it; PreToolUse hooks do not see these commands, and a Bash
-entry of the skill's `allowed-tools` pre-approves them. Two pack checks cover that path:
+```` ```! ```` block while it loads, before Claude reads it; PreToolUse hooks do not see these commands, and a Bash or
+PowerShell entry of the skill's `allowed-tools` pre-approves them. Two pack checks cover that path:
 
 - `scripts/skill_shell_guard.py --hook`, a Claude Code `PreSkillShellCommand` hook (matcher `Bash|PowerShell`), lets a
-  command run only when every simple command in it only reads: `cat`, `head`, `tail`, `ls`, `cd`, `echo`, `printf`,
-  `wc`, `grep`, `rg` (not `--pre`), `find` (not `-exec`, `-delete`, `-fprint`), `fd` (not `-x`), `sort` (not `-o`),
-  `jq`, `date` (not `-s`) and similar, read-only `git` subcommands (`status`, `log`, `diff`, `show`, `rev-parse`,
-  `ls-files`, `branch --show-current`, ...; not `-c` or `--output`), read-only `gh` (`pr view`, `pr diff`, `pr list`,
-  `issue view`, `repo view`, `run view`, ...) and `<program> --version`. It blocks (exit 2; the skill loads with
-  `[not run: blocked by hook: <reason>]` in the command's place) a redirection to a file, `$`, backticks and process
-  substitution, `sudo`, a `VAR=value` prefix, a program given by path, every other program, every PowerShell
-  command, and input it cannot read: when unsure, the guard holds. `AGENT_PACK_SKILL_SHELL_GUARD=0` turns it off. Only
+  command run only when every simple command in it only reads: `cat`, `head`, `tail`, `ls`, `cd`, `echo`, `printf`
+  (not `-v`), `wc`, `grep`, `rg` (not `--pre`), `find` (not `-exec`, `-delete`, `-fprint`), `fd` (not `-x`), `sort`
+  (not `-o` or `--compress-program`), `jq`, `date` (not `-s`) and similar, read-only `git` subcommands (`status`,
+  `log`, `diff`, `show`, `rev-parse`, `ls-files`, `branch --show-current`, ...; not the global `-p`, `--paginate`,
+  `-c`, `--config-env` or `--exec-path`, nor `--textconv`, `--filters`, `--ext-diff` or `--output`), read-only `gh`
+  (`pr view`, `pr diff`, `pr list`, `issue view`, `repo view`, `run view`, ...) and `<program> --version`. A blocked
+  long option also matches its abbreviations and `--option=value` (`--out=x` for `--output`). One shlex tokenizer
+  splits the command, so quotes and backslashes cannot hide a word from the check. It blocks (exit 2; the skill loads
+  with `[not run: blocked by hook: <reason>]` in the command's place) every redirection except `2>&1`, `>&2`, `1>&2`,
+  `>/dev/null`, `2>/dev/null` and `&>/dev/null` (also `<` input), a subshell, a brace expansion, `$`, backticks and
+  process substitution, a wrapper in front of a program (`env`, `time`, `nice`, `nohup`, `sudo`, `xargs`, `timeout`,
+  `command`, `exec`, `eval`, `source`, ...), a `VAR=value` word, a program given by path, every other program, every
+  PowerShell command, an empty command, and input it cannot read or parse: when unsure, the guard holds. `AGENT_PACK_SKILL_SHELL_GUARD=0` turns it off. Only
   Claude Code has this event; other clients run no load-time skill commands of this kind.
 - `doctor.py` and `sync_agents.py --check` list each load-time shell line and each Bash or PowerShell entry of
-  `allowed-tools` in `.agents/skills/**`, `.claude/skills/**` and `config/commands/**` (`python3 scripts/skill_shell_guard.py --lint`
-  prints the same list). In the pack's own skills (the files `config/agent-pack.lock.json` lists; in the pack checkout,
-  every file) a finding fails unless `PACK_ALLOWED` in `scripts/skill_shell_guard.py` names it; in the project's own
-  skills it is a doctor warning.
+  `allowed-tools` (a string, a quoted key, a folded or literal scalar, a flow list over several lines or a block list
+  with comments) in `.agents/skills/**`, `.claude/skills/**` and `config/commands/**` (`python3
+  scripts/skill_shell_guard.py --lint` prints the same list); the `SKILL.md` sync generates from a `config/commands`
+  file is read only there, every other file of that skill folder is read. In the pack's own skills (the files
+  `config/agent-pack.lock.json` lists; in the pack checkout, every file) a finding fails unless `PACK_ALLOWED` in
+  `scripts/skill_shell_guard.py` names it; in the project's own skills it is a warning (`skill shell (warning): ...`
+  in `sync_agents.py --check`, which keeps its exit status).
 
 The strict option is Claude Code's own setting `"disableSkillShellExecution": true` (in `.claude/settings.json`, or in
 managed settings where users cannot override it): no load-time command of user, project or plugin skills runs, each is
@@ -313,13 +321,17 @@ replaced with `[shell command execution disabled by policy]`. Bundled and manage
 credential shapes of `scripts/redact.py` (private keys, known token prefixes, `Authorization` and bearer headers,
 passwords in URLs, `PASSWORD=`, `api_key:` and similar assignments) and the exact values of the project's `.env*`
 files (not `.env.example`, `.sample`, `.template`, `.dist`, `.defaults`): a value of a secret-looking name of six
-characters or more, and any value of 16 or more that mixes letters and digits without spaces. The command's stdout and
-stderr come back as `updatedToolOutput` in the Bash tool's own shape (`stdout`, `stderr`, `interrupted`, `isImage` and
-any other field unchanged), with a note in `additionalContext` that says how many values became `[REDACTED]`. With
-nothing to mask, or an image result, the hook returns nothing and Claude reads the original.
+characters or more, and any value of 16 or more that mixes letters and digits without spaces, `/`, `:`, `.` or a
+leading `-` (so URLs, paths, host names and flags stay). A quoted value ends at its closing quote, so a trailing
+`# comment` is not part of it. Credential shapes are masked first, then the exact values in one pass that leaves the
+placeholders as they are. The command's stdout and stderr come back as `updatedToolOutput` in the Bash tool's own
+shape (`stdout`, `stderr`, `interrupted`, `isImage` and any other field unchanged), with a note in `additionalContext`
+that says how many values became `[REDACTED]`. With nothing to mask, or an image result, the hook returns nothing and
+Claude reads the original.
 
-Before Edit and Write (PreToolUse, matcher `Edit|Write`) the same script asks when the new text holds more
-`[REDACTED` marks than the text it replaces (Edit: `old_string`; Write: the file it overwrites): the model saw only the
+Before Edit, Write, MultiEdit and NotebookEdit (PreToolUse, matcher `Edit|Write|MultiEdit|NotebookEdit`) the same
+script asks when the new text holds more `[REDACTED]` and `[REDACTED PRIVATE KEY]` marks than the text it replaces
+(Edit: `old_string`; MultiEdit: every `old_string`; Write: the file it overwrites; NotebookEdit: none): the model saw only the
 placeholder and would write it where the value belongs.
 
 Limits: it is best effort and masks only these shapes and values; the command has already run with the real values;
@@ -346,7 +358,7 @@ project, not in Git).
 | `AGENT_PACK_MODEL_GUARD` | on | `0` turns off the subagent model guard |
 | `AGENT_PACK_IRREVERSIBLE_GUARD` | on | `0` in the client's environment turns off the irreversible-action gate; a `VAR=0` prefix in the command does not |
 | `AGENT_PACK_SKILL_SHELL_GUARD` | on | `0` in Claude Code's environment lets every load-time skill command run ([load-time shell](#load-time-shell-in-skills)) |
-| `AGENT_PACK_REDACT_OUTPUT` | on | `0` in Claude Code's environment turns off the masking of Bash output and the placeholder check before Edit and Write ([secrets in tool output](#secrets-in-tool-output)) |
+| `AGENT_PACK_REDACT_OUTPUT` | on | `0` in Claude Code's environment turns off the masking of Bash output and the placeholder check before Edit, Write, MultiEdit and NotebookEdit ([secrets in tool output](#secrets-in-tool-output)) |
 | `AGENT_PACK_NOTIFY` | on | `0` turns off the terminal bell when Claude Code waits for you (Linux) |
 | `AGENT_PACK_NOTIFY_SOUND` | on | `0` keeps the bell but drops the sound |
 | `AGENT_PACK_PRIVATE_WORDS` | `.private-words` | file of words `ci/check_public.py` refuses in a public repository |
