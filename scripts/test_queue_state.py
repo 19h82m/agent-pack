@@ -542,9 +542,36 @@ class AntiSpinTests(unittest.TestCase):
         queue_state.release_task(self.q, 'T-1', 'queued')
         queue_state.claim_task(self.q, 'T-1', 'A')
         queue_state.release_task(self.q, 'T-1', 'failed', signature='boom')
-        self.assertEqual(self.task()['status'], 'failed')
-        queue_state.release_task(self.q, 'T-1', 'queued')
         self.assertEqual(self.task()['status'], 'needs_decision')
+        queue_state.release_task(self.q, 'T-1', 'queued')
+        self.assertEqual(self.task()['status'], 'queued')
+
+    def test_two_identical_failed_releases_need_a_decision_at_once(self):
+        for _ in range(2):
+            queue_state.claim_task(self.q, 'T-1', 'A')
+            queue_state.release_task(self.q, 'T-1', 'failed', signature='boom')
+            if _ == 0:
+                self.assertEqual(self.task()['status'], 'failed')
+                queue_state.release_task(self.q, 'T-1', 'queued')
+        self.assertEqual(self.task()['status'], 'needs_decision')
+        self.assertIn('same failure twice: boom', self.task()['note'])
+
+    def test_signature_keeps_the_file_name_of_a_temp_path(self):
+        sig = queue_state.failure_signature
+        self.assertEqual(sig('PermissionError: /tmp/pytest-12/settings.json'), sig('PermissionError: /tmp/pytest-13/settings.json'))
+        self.assertNotEqual(sig('PermissionError: /tmp/pytest-12/settings.json'), sig('PermissionError: /tmp/pytest-13/database.sqlite'))
+
+    def test_signature_hex_ids(self):
+        sig = queue_state.failure_signature
+        self.assertEqual(sig('bad DEADBEEF'), sig('bad cafebabe'))
+        self.assertEqual(sig('bad ABC1234'), sig('bad 1234abc'))
+        self.assertEqual(sig('added facade'), 'added facade')
+
+    def test_negative_token_counts_are_ignored(self):
+        self.assertEqual(queue_state._tokens([{'fresh': -50, 'output': 7}, {'write': 3}]), 10)
+        self.assertEqual(queue_state._budget_note({'run_tokens': 5}, [{'fresh': -1}, {'task': 'x'}]),
+                         'token budget set but no usage recorded; not enforced')
+        self.assertIsNone(queue_state._budget_note({'run_tokens': 5}, [{'fresh': 1}]))
 
     def test_different_signatures_stay_claimable_within_the_start_limit(self):
         self.assertEqual(self.attempt('boom')['status'], 'queued')

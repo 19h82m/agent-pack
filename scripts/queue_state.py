@@ -61,10 +61,11 @@ MAX_FIXUP_ROUNDS = 2
 # same way twice in a row stops for the user's decision instead of a third attempt).
 BUDGET_KEYS = ('task_tokens', 'run_tokens')
 _SIGNATURE_STRIPS = (
-    (re.compile(r'(?:/tmp|/var/folders|/private/var|/dev/shm)/\S*'), '<tmp>'),
+    # Only the temp directory is replaced; the file name stays, so two different files do not collide.
+    (re.compile(r'(?:/tmp|/var/folders|/private/var|/dev/shm)/(?:\S*/)?'), '<tmp>/'),
     (re.compile(r'\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?'), '<time>'),
     (re.compile(r'\d{1,2}:\d{2}:\d{2}(?:\.\d+)?'), '<time>'),
-    (re.compile(r'\b0x[0-9a-fA-F]+\b|\b(?=[0-9a-f]*\d)[0-9a-f]{7,}\b'), '<hex>'),
+    (re.compile(r'\b0x[0-9a-fA-F]+\b|\b(?:(?=[0-9a-fA-F]*\d)[0-9a-fA-F]{7,}|[0-9a-fA-F]{8,})\b'), '<hex>'),
     (re.compile(r'\d+'), '<n>'),
 )
 VALID_AUTOSTART = ('off', 'clear', 'clear-and-held')
@@ -342,6 +343,8 @@ def token_budget(root: Path | None = None) -> dict[str, int]:
 
 def usage_rows(created: str = '') -> list[dict]:
     """The usage records of agent runs since the queue began (scripts/run_usage.py); empty when none is available."""
+    # shortcut: the ledger is shared by the repository and its records carry no queue run id, so the run total counts every
+    # agent run since the queue began, also those of a concurrent queue; filter by a run id once records carry one.
     try:
         import run_usage
         return [r for r in run_usage.read_records(ROOT) if str(r.get('at') or '') >= created]
@@ -351,7 +354,7 @@ def usage_rows(created: str = '') -> list[dict]:
 
 def _tokens(rows: Iterable[dict]) -> int:
     """New tokens (fresh input, cache writes, output); cache reads are not counted."""
-    return sum(r[k] for r in rows for k in ('fresh', 'write', 'output') if type(r.get(k)) is int)
+    return sum(r[k] for r in rows for k in ('fresh', 'write', 'output') if type(r.get(k)) is int and r[k] >= 0)
 
 
 def _stop_reason(data: dict, task: dict, budget: dict, rows: list[dict]) -> str | None:
@@ -368,7 +371,8 @@ def _stop_reason(data: dict, task: dict, budget: dict, rows: list[dict]) -> str 
 
 
 def _budget_note(budget: dict, rows: list[dict]) -> str | None:
-    return 'token budget set but no usage recorded; not enforced' if budget and not rows else None
+    usable = any(type(r.get(k)) is int and r[k] >= 0 for r in rows for k in ('fresh', 'write', 'output'))
+    return 'token budget set but no usage recorded; not enforced' if budget and not usable else None
 
 
 def _blockers(data: dict, task: dict, limit: int, taken_lines: Collection[str] | None = None,
@@ -643,7 +647,7 @@ def release_task(path: Path, task_id: str, status: str, note: str = '', signatur
             task['note'] = note
         if signature:
             task.setdefault('failures', []).append({'at': now_iso(), 'status': status, 'signature': signature})
-        if status == 'queued' and (repeated := repeated_failure(task)):
+        if (status == 'queued' or (status == 'failed' and signature)) and (repeated := repeated_failure(task)):
             set_status(task, 'needs_decision')
             task['note'] = f'same failure twice: {repeated}; go on (release --status queued, a new budget), skip or close it'
         write_queue(path, data)
