@@ -165,7 +165,8 @@ class CooldownTests(unittest.TestCase):
     def test_the_shown_diff_hides_quoted_and_yaml_credentials(self):
         secrets = {'"//registry.example/:_authToken"=abcDEF123456': 'abcDEF123456',
                    '//registry.example/:_authToken="abc def"': 'def',
-                   '_auth: "x y zSECRET"': 'zSECRET', '_password: hunter2pw': 'hunter2pw'}
+                   '_auth: "x y zSECRET"': 'zSECRET', '_password: hunter2pw': 'hunter2pw',
+                   '_auth: "abc \\" tailSECRET"': 'tailSECRET', "_authToken: 'it''s tailSECRET'": 'tailSECRET'}
         for line, secret in secrets.items():
             with self.subTest(line=line):
                 self.put(self.npmrc, line + '\n')

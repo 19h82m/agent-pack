@@ -123,7 +123,7 @@ def plan(home: Path, days: int) -> list[tuple[str, Path, str, str | None, str | 
 
 def _shown(text: str) -> str:
     """The diff goes to a terminal or a log: mask registry credentials in its context lines."""
-    return redact(re.sub(r'''(?i)(_auth\w*["']?\s*[=:]\s*)("[^"\n]*"|'[^'\n]*'|\S+)''', r'\1[REDACTED]', text))
+    return redact(re.sub(r'''(?i)(_auth\w*["']?\s*[=:]\s*)\S.*''', r'\1[REDACTED]', text))  # the rest of the line: escapes cannot leak
 
 
 def _write(path: Path, new: str) -> None:
