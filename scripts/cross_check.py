@@ -135,6 +135,7 @@ from cross_check_launch import (  # noqa: F401 - re-exported for `import cross_c
     tree_state,
 )
 from cross_check_prompts import (  # noqa: F401 - re-exported for `import cross_check as cc`
+    GUARD_MUTATION,
     access,
     fill,
     prompt,
@@ -186,9 +187,9 @@ from sync_backups import atomic_bytes
 
 
 def start(repo, config, task, name=None, max_rounds=None, with_changes=False, ref=None, efforts=None, now=None,
-          sleep=time.sleep, check=None):  # noqa: F811 - the param shadows check()
+          sleep=time.sleep, check=None, guards=False):  # noqa: F811 - the param shadows check()
     """Start a run; efforts maps an agent to its effort for this run, in place of the settings'. check: the task, level
-    and reason its usage records carry (check_fields)."""
+    and reason its usage records carry (check_fields). guards: the level asks for the guard check in every round."""
     if not task.strip():
         raise RunError('the task is empty')
     round_count = config['rounds'] if max_rounds is None else max_rounds
@@ -237,7 +238,8 @@ def start(repo, config, task, name=None, max_rounds=None, with_changes=False, re
               'reuse_sessions': config.get('reuse_sessions', True),
               **{a: config[a] for a in taking_part}, 'status': 'starting', 'pid': os.getpid(),
               'pid_started': process_started(os.getpid()),
-              **({'agy_versions': [version]} if version else {}), **({'check': check} if check else {})}
+              **({'agy_versions': [version]} if version else {}), **({'check': check} if check else {}),
+              **({'guards': True} if guards else {})}
     write_status(folder, status)
     print(f'cross-check {run}: {folder}', flush=True)
     for warning in warnings:
@@ -412,7 +414,7 @@ def level_plan(repo, args):
     """What --level, and --fixup of review, choose: {'step', 'rounds', 'model', 'next', 'left'}, or {} without them. step:
     the --step given, else the level's first (a fixup's own), else the default one when the project lacks it; model: the
     fallback subagent's; next: the options of the level's further reviews; left: how many fixup reviews a change gets;
-    keep: save the reviewer's session for its fixup (fixup.same_reviewer).
+    keep: save the reviewer's session for its fixup (fixup.same_reviewer); guards: the level asks for guard mutation.
     Refuses a level whose check is another command's and one that needs a reason and has none."""
     fixup = getattr(args, 'fixup', False)
     if fixup and not args.since:
@@ -445,7 +447,7 @@ def level_plan(repo, args):
     further = [] if args.step else [f'--step {step} --second <an agent that has not reviewed it> --fallback none'
                                     if lacks_step(repo, other) else f'--step {other}' for other in level['steps'][1:]]
     return {'step': step, 'rounds': level['rounds'], 'model': level['subagent_model'], 'next': further,
-            'keep': levels['fixup']['same_reviewer']}
+            'keep': levels['fixup']['same_reviewer'], 'guards': level['guard_mutation']}
 
 
 def comment_line(found, start=None, author=None, with_changes=False):
@@ -592,7 +594,7 @@ def review_package(config, worktree, start, sha):
 
 
 def review(repo, config, brief, output, ref=None, with_changes=False, now=None, author=None, start=None,
-           check=None, keep=False, earlier=None):  # noqa: F811 - the param shadows check()
+           check=None, keep=False, earlier=None, guards=False):  # noqa: F811 - the param shadows check()
     """One read-only answer to brief from the first agent of the step's chain (config['chain']) whose client is ready,
     in a temporary worktree of ref (HEAD, with the uncommitted changes of tracked files when with_changes), written to
     output; logs go to the folder <output stem>-logs next to it. An agent whose run ends on a trigger of fallback_on
@@ -602,7 +604,8 @@ def review(repo, config, brief, output, ref=None, with_changes=False, now=None, 
     temporary worktree in the answer become relative to the project root, since the worktree is removed. start: the commit
     the reviewed range begins at, and check (check_fields): both only for the usage record, whose id is 'record'. keep: save
     the session next to the logs, for a fixup's review. earlier (saved_review): this is that fixup's review, which first
-    continues that session with its model; when it gives no answer, the chain reviews in a new session."""
+    continues that session with its model; when it gives no answer, the chain reviews in a new session. guards: add the
+    guard-mutation instruction to the prompt."""
     if not brief.strip():
         raise RunError('the brief is empty')
     if with_changes and ref:
@@ -658,6 +661,7 @@ def review(repo, config, brief, output, ref=None, with_changes=False, now=None, 
             if went:
                 values['SINCE'] = went['sha']
             values['PACKAGE'] = package
+            values['GUARDS'] = f'\n\n{GUARD_MUTATION}' if guards else ''
             log = logs / f"{entry}{'-continued' if went else ''}.log"
             result, answer, used, changed = launch(repo, settings, entry, worktree, fill(
                 (TEMPLATES / ('review-fixup.md' if went else 'review.md')).read_text(), values), log,
@@ -835,7 +839,7 @@ def main(argv=None):
             try:
                 found = review(repo, config, brief, args.output, head if args.ref else None, args.with_changes,
                                author=args.author, start=(review_from or '').rpartition(' ')[2], check=check_fields(args),
-                               keep=plan.get('keep', False), earlier=earlier)
+                               keep=plan.get('keep', False), earlier=earlier, guards=plan.get('guards', False))
             except RunError as error:
                 if not plan:
                     raise
@@ -844,6 +848,9 @@ def main(argv=None):
             if not found['answered']:
                 print(f"review: no external agent of step {config['step']} answered; run the subagent {found['agent']}"
                       + (f" {on_model(plan['model'])}" if plan else ''))
+                if plan.get('guards'):
+                    print('review: the level asks for the guard check, so the subagent review must include it: '
+                          + GUARD_MUTATION)
                 if args.author == 'claude':   # every subagent runs in Claude Code
                     print(f"review: not independent: the subagent {found['agent']} runs in Claude Code, which wrote "
                           'the work; say so with its findings')
@@ -926,7 +933,8 @@ def main(argv=None):
             efforts = {a: getattr(args, f'{a}_effort') or (args.effort if a != 'opencode' and a in run_agents(config)
                                                            else None) for a in AGENTS}
             status = start(repo, config, task, args.name, plan.get('rounds') if args.rounds is None else args.rounds,
-                           args.with_changes, args.ref, efforts, check=check_fields(args))
+                           args.with_changes, args.ref, efforts, check=check_fields(args),
+                           guards=plan.get('guards', False))
         elif args.command == 'resume':
             status = resume(repo, config, args.run)
         elif args.command == 'status':
