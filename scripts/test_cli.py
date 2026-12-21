@@ -12,9 +12,9 @@ from unittest.mock import patch
 import bootstrap
 import check_memory
 import cli
+import dependency_cooldown
 import doctor
 import projects
-import dependency_cooldown
 import tidy
 
 

@@ -101,7 +101,7 @@ Run `agent-pack <command> --help` for options; an unknown or misspelt option exi
 | `check-memory` | Validate `docs/agent-memory/` metadata, statuses, index links, secret redaction and stale `Paths:`. |
 | `sync`, `preflight`, `worktrees` | Direct wrappers for `scripts/sync_agents.py`, `scripts/preflight.py` and `scripts/worktrees.py`. |
 | `tidy` | Fetch, then show merged worktrees and local branches ready to delete and whether `main` can fast-forward; asks per group in a terminal, never deletes without confirmation, and only lists remote branches. |
-| `cooldown` | Make npm, pnpm and uv skip package versions published in the last N days (`--days`, default 7), a guard against hijacked releases. Shows the diff for `~/.npmrc` (`min-release-age`), pnpm's global `config.yaml` (`minimumReleaseAge`, in minutes) and `~/.config/uv/uv.toml` (`exclude-newer`); writes only with `--apply`, keeps values you already set and every other line. |
+| `cooldown` | Make npm, pnpm and uv skip package versions published in the last N days (`--days`, default 7), a guard against hijacked releases. Shows the diff for `~/.npmrc` (`min-release-age`), pnpm's global `config.yaml` (`minimumReleaseAge`, in minutes) and `~/.config/uv/uv.toml` (`exclude-newer`); writes only with `--apply`, keeps values you already set and every other line, and leaves a file it cannot edit safely (invalid TOML, flow or indented YAML) untouched, printing the line to add by hand. |
 
 ### Clone-Based Install & Upgrade
 

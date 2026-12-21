@@ -20,6 +20,9 @@ class CooldownTests(unittest.TestCase):
         for var in ('XDG_CONFIG_HOME', 'PNPM_CONFIG_HOME'):
             os.environ.pop(var, None)
         self.addCleanup(patcher.stop)
+        platform = patch.object(dependency_cooldown.sys, 'platform', 'linux')
+        platform.start()
+        self.addCleanup(platform.stop)
         self.addCleanup(self.tmp.cleanup)
         self.npmrc = self.home / '.npmrc'
         self.pnpm = self.home / '.config/pnpm/config.yaml'
@@ -86,6 +89,93 @@ class CooldownTests(unittest.TestCase):
     def test_bad_days_is_rejected(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             dependency_cooldown.main(['--days', '0'])
+
+    def put(self, path, text):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(text, str):
+            text = text.encode()
+        path.write_bytes(text)
+
+    def test_quoted_keys_count_as_set(self):
+        self.put(self.npmrc, '"min-release-age" = 30\n')
+        self.put(self.pnpm, '"minimumReleaseAge": 60\n')
+        self.put(self.uv, '"exclude-newer" = "2 days"\n')
+        out = self.run_cli('--apply')
+        self.assertEqual(out.count('kept your own setting'), 3)
+        self.assertEqual(self.npmrc.read_text(), '"min-release-age" = 30\n')
+        self.assertEqual(self.pnpm.read_text(), '"minimumReleaseAge": 60\n')
+        self.assertEqual(self.uv.read_text(), '"exclude-newer" = "2 days"\n')
+
+    def test_uv_nested_exclude_newer_is_not_the_global_one(self):
+        self.put(self.uv, '[[index]]\nname = "x"\nexclude-newer = "1 day"\n\n[pip]\nexclude-newer = "3 days"\n')
+        self.run_cli('--apply')
+        text = self.uv.read_text()
+        self.assertTrue(text.startswith('exclude-newer = "7 days"\n\n[[index]]'))
+        self.assertEqual(text.count('exclude-newer'), 3)
+
+    def test_uv_that_does_not_parse_is_left_alone_with_the_line_to_add(self):
+        self.put(self.uv, 'a = = 1\n')
+        out = self.run_cli('--apply')
+        self.assertEqual(self.uv.read_text(), 'a = = 1\n')
+        self.assertIn('add this line by hand: exclude-newer = "7 days"', out)
+
+    def test_uv_insertion_that_would_break_the_file_is_not_written(self):
+        self.put(self.uv, 'x = [\n[1],\n]\n')
+        out = self.run_cli('--apply')
+        self.assertEqual(self.uv.read_text(), 'x = [\n[1],\n]\n')
+        self.assertIn('uv: left', out)
+
+    def test_pnpm_shapes_that_are_not_a_plain_block_mapping_are_left_alone(self):
+        for text in ('{storeDir: /s}\n', '  storeDir: /s\n', '- a\n', 'a: 1\n---\nb: 2\n'):
+            with self.subTest(text=text):
+                self.put(self.pnpm, text)
+                out = self.run_cli('--apply')
+                self.assertEqual(self.pnpm.read_text(), text)
+                self.assertIn('add this line by hand: minimumReleaseAge: 10080', out)
+
+    def test_pnpm_leading_document_marker_and_nested_lines_are_edited(self):
+        self.put(self.pnpm, '---\n# c\nstoreDir: /s\nlist:\n  - a\n')
+        self.run_cli('--apply')
+        self.assertEqual(self.pnpm.read_text(), '---\n# c\nstoreDir: /s\nlist:\n  - a\nminimumReleaseAge: 10080\n')
+
+    def test_crlf_and_mode_are_kept(self):
+        self.put(self.npmrc, b'registry=x\r\n')
+        self.npmrc.chmod(0o600)
+        self.run_cli('--apply')
+        self.assertEqual(self.npmrc.read_bytes(), b'registry=x\r\nmin-release-age=7\r\n')
+        self.assertEqual(self.npmrc.stat().st_mode & 0o777, 0o600)
+
+    def test_a_symlink_is_written_through_to_its_target(self):
+        real = self.home / 'dotfiles/npmrc'
+        self.put(real, 'registry=x\n')
+        self.npmrc.symlink_to(real)
+        self.run_cli('--apply')
+        self.assertTrue(self.npmrc.is_symlink())
+        self.assertEqual(real.read_text(), 'registry=x\nmin-release-age=7\n')
+
+    def test_the_shown_diff_hides_registry_tokens(self):
+        self.put(self.npmrc, '//registry.npmjs.org/:_authToken=abcDEF123456\n')
+        out = self.run_cli()
+        self.assertNotIn('abcDEF123456', out)
+        self.assertIn('_authToken=[REDACTED]', out)
+        self.run_cli('--apply')
+        self.assertIn('abcDEF123456', self.npmrc.read_text())
+
+    def test_pnpm_location_order_and_platforms(self):
+        home = self.home
+        with patch.object(dependency_cooldown.sys, 'platform', 'darwin'):
+            self.assertEqual(dependency_cooldown._pnpm_config(home), home / 'Library/Preferences/pnpm/config.yaml')
+            with patch.dict(os.environ, {'XDG_CONFIG_HOME': '/x'}):
+                self.assertEqual(dependency_cooldown._pnpm_config(home), Path('/x/pnpm/config.yaml'))
+        with patch.object(dependency_cooldown.sys, 'platform', 'linux'):
+            self.assertEqual(dependency_cooldown._pnpm_config(home), home / '.config/pnpm/config.yaml')
+            with patch.dict(os.environ, {'XDG_CONFIG_HOME': '/x', 'PNPM_CONFIG_HOME': '/p'}):
+                self.assertEqual(dependency_cooldown._pnpm_config(home), Path('/p/config.yaml'))
+
+    def test_an_abbreviated_apply_is_rejected(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            dependency_cooldown.main(['--app'])
+        self.assertFalse(self.npmrc.exists())
 
 
 if __name__ == '__main__':
