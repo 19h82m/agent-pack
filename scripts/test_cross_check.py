@@ -1470,6 +1470,19 @@ class LevelStartTests(CrossCheckTestCase):
                 self.assertEqual((status['rounds'], status['step'], status['check']['level']),
                                  (rounds, 'cross-check.second', args[1]))
 
+    def test_the_rounds_of_a_level_with_guard_mutation_carry_the_guard_check(self):
+        for args, asked in ((('--level', '5'), True), (('--level', '4', '--reason', 'a contract'), True), ((), False)):
+            with self.subTest(args=args):
+                before = len(self.calls())
+                self.assertEqual(self.main('--name', f'g{len(args)}', *args)[0], 0)
+                prompts = [call['stdin'] for call in self.calls()[before:]]
+                self.assertTrue(all(('Guard check, by reading only' in text) == asked for text in prompts), args)
+                self.assertTrue(prompts)
+        (self.repo / 'config/check-levels.json').write_text('{"levels": {"5": {"guard_mutation": false}}}')
+        before = len(self.calls())
+        self.assertEqual(self.main('--name', 'off', '--level', '5')[0], 0)
+        self.assertFalse(any('Guard check' in call['stdin'] for call in self.calls()[before:]))
+
     def test_a_review_level_and_a_missing_reason_are_refused(self):
         for args, message in ((('--level', '2'), 'level 2 is a review: use review --level 2'),
                               (('--level', '4'), 'level 4 needs --reason')):
@@ -2268,10 +2281,23 @@ class ReviewTests(CrossCheckTestCase):
         for level, asked in (('2', False), ('3', True)):
             with self.subTest(level=level):
                 self.assertEqual(self.main('--level', level)[0], 0)
-                self.assertEqual('Guard mutation:' in self.calls()[-1]['stdin'], asked)
+                stdin = self.calls()[-1]['stdin']
+                self.assertEqual('Guard check, by reading only' in stdin, asked)
+                self.assertNotIn('worktree of the checked commit', stdin)
         (self.repo / 'config/check-levels.json').write_text('{"levels": {"2": {"guard_mutation": true}}}')
         self.assertEqual(self.main('--level', '2')[0], 0)
-        self.assertIn('neutralise each guard', self.calls()[-1]['stdin'])
+        self.assertIn('name the test that would fail if that guard were removed', self.calls()[-1]['stdin'])
+
+    def test_the_text_of_the_guard_check_is_static(self):
+        for word in ('worktree', 'neutralise', 'rerun', 'restore'):
+            self.assertNotIn(word, ccp.GUARD_MUTATION)
+
+    def test_the_subagent_fallback_names_the_guard_check_when_the_level_asks(self):
+        for level, asked in (('2', False), ('3', True)):
+            with self.subTest(level=level):
+                code, out = self.main('--level', level)   # no config/agents.json: the chain is the subagent
+                self.assertEqual(code, cc.USE_SUBAGENT, out)
+                self.assertEqual(ccp.GUARD_MUTATION in out, asked)
 
     def test_a_level_that_is_no_review_is_refused(self):
         self.agents()

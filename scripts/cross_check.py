@@ -187,9 +187,9 @@ from sync_backups import atomic_bytes
 
 
 def start(repo, config, task, name=None, max_rounds=None, with_changes=False, ref=None, efforts=None, now=None,
-          sleep=time.sleep, check=None):  # noqa: F811 - the param shadows check()
+          sleep=time.sleep, check=None, guards=False):  # noqa: F811 - the param shadows check()
     """Start a run; efforts maps an agent to its effort for this run, in place of the settings'. check: the task, level
-    and reason its usage records carry (check_fields)."""
+    and reason its usage records carry (check_fields). guards: the level asks for the guard check in every round."""
     if not task.strip():
         raise RunError('the task is empty')
     round_count = config['rounds'] if max_rounds is None else max_rounds
@@ -238,7 +238,8 @@ def start(repo, config, task, name=None, max_rounds=None, with_changes=False, re
               'reuse_sessions': config.get('reuse_sessions', True),
               **{a: config[a] for a in taking_part}, 'status': 'starting', 'pid': os.getpid(),
               'pid_started': process_started(os.getpid()),
-              **({'agy_versions': [version]} if version else {}), **({'check': check} if check else {})}
+              **({'agy_versions': [version]} if version else {}), **({'check': check} if check else {}),
+              **({'guards': True} if guards else {})}
     write_status(folder, status)
     print(f'cross-check {run}: {folder}', flush=True)
     for warning in warnings:
@@ -847,6 +848,9 @@ def main(argv=None):
             if not found['answered']:
                 print(f"review: no external agent of step {config['step']} answered; run the subagent {found['agent']}"
                       + (f" {on_model(plan['model'])}" if plan else ''))
+                if plan.get('guards'):
+                    print('review: the level asks for the guard check, so the subagent review must include it: '
+                          + GUARD_MUTATION)
                 if args.author == 'claude':   # every subagent runs in Claude Code
                     print(f"review: not independent: the subagent {found['agent']} runs in Claude Code, which wrote "
                           'the work; say so with its findings')
@@ -929,7 +933,8 @@ def main(argv=None):
             efforts = {a: getattr(args, f'{a}_effort') or (args.effort if a != 'opencode' and a in run_agents(config)
                                                            else None) for a in AGENTS}
             status = start(repo, config, task, args.name, plan.get('rounds') if args.rounds is None else args.rounds,
-                           args.with_changes, args.ref, efforts, check=check_fields(args))
+                           args.with_changes, args.ref, efforts, check=check_fields(args),
+                           guards=plan.get('guards', False))
         elif args.command == 'resume':
             status = resume(repo, config, args.run)
         elif args.command == 'status':
