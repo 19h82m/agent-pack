@@ -752,7 +752,10 @@ class ExistingProjectTests(unittest.TestCase):
         (self.project / rel).write_text(generated + 'Edited.\n')
         state.write_text(listed)
         # An edited skill of a command the project deleted is a conflict too.
-        skill = next(path for path in json.loads(listed) if path.startswith('.agents/skills/'))
+        auto = json.loads((self.project / 'config/agent-pack.json').read_text())['invocation']['auto_commands']
+        # A deleted command that auto_commands names would fail the sync instead, so take one it does not name.
+        skill = next(path for path in json.loads(listed)
+                     if path.startswith('.agents/skills/') and path.split('/')[2] not in auto)
         command = 'config/commands/' + skill.split('/')[2] + '.md'
         (self.project / command).rename(self.project / 'command.bak')
         skill_text = (self.project / skill).read_text()
