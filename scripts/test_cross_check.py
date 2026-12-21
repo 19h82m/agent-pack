@@ -2310,6 +2310,17 @@ class ReviewTests(CrossCheckTestCase):
         self.assertNotIn('4.', out)
         self.assertNotIn('no ranked findings parsed', out)
 
+    def test_fixup_brief_quotes_the_whole_review_after_the_parsed_list(self):
+        # Steps inside a finding and text before its title do not survive parsing whole: the quote keeps them.
+        code, out = self.fixup_brief(previous=(
+            '## Fix before deploy\n\nEvidence paragraph before the title.\n\n'
+            '**1. Parser loses data**\n\n1. Reproduce the issue\n2. Apply the fix\n'))
+        self.assertEqual(code, 0, out)
+        self.assertIn('1. [fix before deploy] Parser loses data', out)
+        self.assertIn('The previous review in full (the source; the list above is parsed from it):', out)
+        for line in ('> Evidence paragraph before the title.', '> 1. Reproduce the issue', '> 2. Apply the fix'):
+            self.assertIn(line, out)
+
     def test_fixup_brief_loses_no_finding_of_a_mixed_format_review(self):
         code, out = self.fixup_brief(previous=(
             '## Blocking\n### 1. Parser loses data\n\nEvidence line.\n\nFix line.\n'

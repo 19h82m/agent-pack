@@ -447,8 +447,12 @@ def fixup_brief(repo, args):
         lines.append(f'Tier/level: {args.tier}')
     lines += ['', 'Fixup commits:', commits or '(none in the range)', '',
               'Findings of the previous review, verify each one is fixed and the fix opens nothing new:']
-    lines += ([f'{number}. {finding}' for number, finding in enumerate(findings, 1)] if findings else
-              ['(no ranked findings parsed; the previous review, quoted)', *('> ' + line for line in quoted.splitlines())])
+    # The parsed list is a summary: a step list inside a finding or text before its title may split or drop out, so
+    # the whole earlier answer always follows it as the source.
+    lines += ([f'{number}. {finding}' for number, finding in enumerate(findings, 1)] +
+              ['', 'The previous review in full (the source; the list above is parsed from it):'] if findings else
+              ['(no ranked findings parsed; the previous review, quoted)'])
+    lines += ['> ' + line for line in quoted.splitlines()]
     lines += ['', 'Already decided: <findings rejected or deferred in earlier reviews, or none>',
               'Standing decisions: <recorded decisions the fix applies, or none>']
     return '\n'.join(lines)
