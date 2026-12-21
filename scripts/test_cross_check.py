@@ -2255,6 +2255,95 @@ class ReviewTests(CrossCheckTestCase):
                              ('T-1', '2', 'ordinary logic', self.sha))
         self.assertIn(f"usage record: {answered['run']}; once its findings", out)
 
+    def test_the_usage_record_id_is_on_a_line_of_its_own(self):
+        self.agents()
+        code, out = self.main('--task', 'T-1')
+        self.assertEqual(code, 0, out)
+        run = self.run_records()[-1]['run']
+        self.assertIn(f'\nusage record id: {run}\n', out)
+
+    def fixup_brief(self, *args, previous=None):
+        (self.repo / 'a.txt').write_text('fix\n')
+        git(self.repo, 'add', '-A')
+        git(self.repo, 'commit', '-q', '-m', 'Fix the parser', '-m', 'Body line of the fix')
+        file = self.repo / 'prev.md'
+        file.write_text(previous if previous is not None else
+                        '<!-- review by codex -->\n# Review\n\n## Blocking\n1. **a.py:3** crashes on empty input\n'
+                        '2. **b.py:9** wrong sum\n\n## Fix before deploy\n- **c.py** missing test\n\n## Low\nNone\n')
+        out = io.StringIO()
+        with patch.object(cc, 'ROOT', self.repo), contextlib.redirect_stdout(out):
+            code = cc.main(['fixup-brief', '--previous', str(file), '--since', self.sha, *args])
+        return code, out.getvalue()
+
+    def test_fixup_brief_prints_the_range_commits_and_numbered_findings(self):
+        code, out = self.fixup_brief('--task', 'T-7', '--tier', 'low')
+        head = git(self.repo, 'rev-parse', 'HEAD')
+        self.assertEqual(code, 0, out)
+        self.assertIn(f'{self.sha}..{head}', out)
+        self.assertIn('of task T-7', out)
+        self.assertIn('Tier/level: low', out)
+        self.assertIn('Fix the parser', out)
+        self.assertIn('Body line of the fix', out)
+        self.assertIn('1. [blocking] **a.py:3** crashes on empty input', out)
+        self.assertIn('2. [blocking] **b.py:9** wrong sum', out)
+        self.assertIn('3. [fix before deploy] **c.py** missing test', out)
+        self.assertNotIn('4.', out)   # "None" under Low is no finding
+        self.assertIn('Standing decisions:', out)
+        self.assertNotIn('--base --since', out)
+        self.assertNotIn('--base', out.replace('without --base', ''))
+        self.assertIn('--since <sha>', out)
+
+    def test_fixup_brief_keeps_bold_numbered_items_with_their_bullets(self):
+        code, out = self.fixup_brief(previous=(
+            '<!-- review by codex -->\n\nReviewed the wave.\n\n## Fix before deploy\n\n'
+            '**1. Guard checks disappear during fixup reviews — confirmed**\n\n'
+            '- `scripts/cross_check.py:430` returns the plan without `guards`.\n\n'
+            '**Fix:** Preserve `guard_mutation`.\n\n'
+            '**2. Queue resumption bypasses the token budget — confirmed**\n\n- `queue_state.py:639` allows it.\n\n'
+            '## Low\n\n**3. The size budget excludes native config — confirmed**\n\nShould be narrower.\n'))
+        self.assertEqual(code, 0, out)
+        self.assertIn('1. [fix before deploy] Guard checks disappear during fixup reviews — confirmed\n', out)
+        self.assertIn('   - `scripts/cross_check.py:430` returns the plan without `guards`.\n   **Fix:** Preserve', out)
+        self.assertIn('2. [fix before deploy] Queue resumption bypasses the token budget — confirmed\n'
+                      '   - `queue_state.py:639` allows it.\n', out)
+        self.assertIn('3. [low] The size budget excludes native config — confirmed\n   Should be narrower.', out)
+        self.assertNotIn('4.', out)
+        self.assertNotIn('no ranked findings parsed', out)
+
+    def test_fixup_brief_quotes_the_whole_review_after_the_parsed_list(self):
+        # Steps inside a finding and text before its title do not survive parsing whole: the quote keeps them.
+        code, out = self.fixup_brief(previous=(
+            '## Fix before deploy\n\nEvidence paragraph before the title.\n\n'
+            '**1. Parser loses data**\n\n1. Reproduce the issue\n2. Apply the fix\n'))
+        self.assertEqual(code, 0, out)
+        self.assertIn('1. [fix before deploy] Parser loses data', out)
+        self.assertIn('The previous review in full (the source; the list above is parsed from it):', out)
+        for line in ('> Evidence paragraph before the title.', '> 1. Reproduce the issue', '> 2. Apply the fix'):
+            self.assertIn(line, out)
+
+    def test_fixup_brief_loses_no_finding_of_a_mixed_format_review(self):
+        code, out = self.fixup_brief(previous=(
+            '## Blocking\n### 1. Parser loses data\n\nEvidence line.\n\nFix line.\n'
+            '**2. Bold item**\n- bullet under it\n1. **Third** — text\n## Fix before deploy\n- **Fourth:** text\n'
+            '- Fifth\n## Low\nNone\n'))
+        self.assertEqual(code, 0, out)
+        self.assertIn('1. [blocking] 1. Parser loses data\n   Evidence line.\n   Fix line.\n', out)
+        self.assertIn('2. [blocking] Bold item\n   - bullet under it\n', out)
+        self.assertIn('3. [blocking] **Third** — text', out)
+        self.assertIn('4. [fix before deploy] **Fourth:** text', out)
+        self.assertIn('5. [fix before deploy] Fifth', out)
+        self.assertNotIn('6.', out)
+
+    def test_fixup_brief_keeps_the_text_of_a_ranked_section_without_items(self):
+        code, out = self.fixup_brief(previous='## Blocking\nThe loop never ends.\nIt hangs on empty input.\n## Low\nNone\n')
+        self.assertIn('1. [blocking] The loop never ends.\n   It hangs on empty input.', out)
+        self.assertNotIn('2.', out)
+
+    def test_fixup_brief_quotes_the_answer_when_no_ranked_finding_is_found(self):
+        code, out = self.fixup_brief(previous='The reviewer wrote prose only.\n')
+        self.assertEqual(code, 0, out)
+        self.assertIn('> The reviewer wrote prose only.', out)
+
     def refused(self, *args):
         with contextlib.redirect_stderr(io.StringIO()) as err:
             self.assertEqual(self.main(*args)[0], 1)

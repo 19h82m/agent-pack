@@ -388,6 +388,76 @@ def review_start(repo, ref=None, base=None, since=None):
     return None
 
 
+FINDING_SECTION = re.compile(r'^#{1,6}\s*(?:\d+[.)]\s*)?\**(blocking|fix before deploy|low)\b', re.I)
+FINDING_ITEM = re.compile(r'^(?:#{3,6}\s+|\s*(?:\d+[.)]\s+|\*\*\d+[.)]\s+))(.+)$')   # heading, numbered, bold numbered
+FINDING_BULLET = re.compile(r'^\s*[-*]\s+(.+)$')   # an item only where the section has no heading or numbered one
+FINDING_NONE = re.compile(r'(?:none|no findings?|n/a)\b', re.I)
+
+
+def previous_findings(text):
+    """(findings, quoted): the items of the ranked sections (blocking, fix before deploy, low) of an earlier review,
+    each headed by its rank and followed by its continuation lines (blank lines dropped); a ranked section with text
+    but no item is one finding; with none found, the whole answer quoted instead."""
+    text = re.sub(r'\A<!--.*?-->\s*', '', text, flags=re.S)
+    found, rank, items, strong, extra = [], None, [], False, []
+
+    def close():
+        nonlocal items, strong, extra
+        if rank and not items and extra:   # shortcut: a section of plain text becomes one finding; none other is split
+            items = [extra]
+        for item in items:
+            if not FINDING_NONE.match(item[0].strip('*_ .')):
+                found.append(f'[{rank}] ' + '\n   '.join(item))
+        items, strong, extra = [], False, []
+
+    for line in text.splitlines():
+        section = FINDING_SECTION.match(line)
+        if section or re.match(r'#{1,2}\s', line):   # a new section: close the one before
+            close()
+            rank = section.group(1).lower() if section else None
+            continue
+        if not rank or not line.strip():
+            continue
+        item = FINDING_ITEM.match(line)
+        bullet = None if item or strong else FINDING_BULLET.match(line)
+        if item or bullet:
+            strong = strong or bool(item)
+            title = (item or bullet).group(1).strip()
+            if item and line.lstrip().startswith('**'):   # **1. Title** rest: the bold markers go
+                title = re.sub(r'\*\*', '', title, count=1).strip()
+            items.append([title])
+        elif items:
+            items[-1].append(line.strip())
+        else:
+            extra.append(line.strip())
+    close()
+    return found, text.strip()
+
+
+def fixup_brief(repo, args):
+    """The skeleton of a fixup review brief: the range after --since (never --base), the fixup commits, the findings of
+    the earlier review to verify one by one, and the lines only the coordinator can fill."""
+    head = git(repo, 'rev-parse', '--verify', f'{args.ref or "HEAD"}^{{commit}}')
+    since = git(repo, 'rev-parse', '--verify', f'{args.since}^{{commit}}')
+    commits = git(repo, 'log', '--reverse', '--format=commit %h %s%n%b', f'{since}..{head}')
+    findings, quoted = previous_findings(Path(args.previous).read_text())
+    lines = [f"Fixup review{f' of task {args.task}' if args.task else ''}: defects in git diff {since}..{head} only "
+             '(run: review --fixup --since <sha>, without --base).']
+    if args.tier:
+        lines.append(f'Tier/level: {args.tier}')
+    lines += ['', 'Fixup commits:', commits or '(none in the range)', '',
+              'Findings of the previous review, verify each one is fixed and the fix opens nothing new:']
+    # The parsed list is a summary: a step list inside a finding or text before its title may split or drop out, so
+    # the whole earlier answer always follows it as the source.
+    lines += ([f'{number}. {finding}' for number, finding in enumerate(findings, 1)] +
+              ['', 'The previous review in full (the source; the list above is parsed from it):'] if findings else
+              ['(no ranked findings parsed; the previous review, quoted)'])
+    lines += ['> ' + line for line in quoted.splitlines()]
+    lines += ['', 'Already decided: <findings rejected or deferred in earlier reviews, or none>',
+              'Standing decisions: <recorded decisions the fix applies, or none>']
+    return '\n'.join(lines)
+
+
 def check_fields(args):
     """What --task, --level and --reason say about the checked work, for its usage records; only those given."""
     return {name: value for name, value in (('task', args.task), ('level', args.level), ('reason', args.reason))
@@ -775,6 +845,12 @@ def main(argv=None):
                                         'effort is a model variant: --opencode-effort; default: the settings)')
     for agent in AGENTS:
         begin.add_argument(f'--{agent}-effort', help=f'effort of {agent} for this run (overrides --effort)')
+    fix = sub.add_parser('fixup-brief', help='print the skeleton of a fixup review brief (use with review --fixup --since)')
+    fix.add_argument('--previous', required=True, help='the --output file of the earlier review')
+    fix.add_argument('--since', required=True, metavar='REF', help='the reviewed head the fixup starts after')
+    fix.add_argument('--ref', help='the fixup branch or commit (default HEAD)')
+    fix.add_argument('--task', help='the task the fixup belongs to')
+    fix.add_argument('--tier', help='the tier or check level line to show (e.g. "low", "level 2")')
     again = sub.add_parser('resume', help='continue a run from its last finished round')
     again.add_argument('run')
     show = sub.add_parser('status', help='where a run is (the newest without RUN)')
@@ -824,6 +900,9 @@ def main(argv=None):
     args = parser.parse_args(argv)
     repo = ROOT
     try:
+        if args.command == 'fixup-brief':
+            print(fixup_brief(repo, args))
+            return 0
         if args.command == 'review':
             plan = level_plan(repo, args)
             config = load_config(repo, args.second, args.fallback, plan.get('step', args.step), review=True)
@@ -876,6 +955,7 @@ def main(argv=None):
             if found.get('record'):
                 print(f"usage record: {found['record']}; once its findings are checked: python3 -B scripts/run_usage.py "
                       f"outcome {found['record']} --confirmed N --rejected N")
+                print(f"usage record id: {found['record']}")
             print('pr-comment: ' + comment_line(found, review_from, args.author, args.with_changes))
             print_next(args, plan)
             return 0
