@@ -294,17 +294,22 @@ PowerShell entry of the skill's `allowed-tools` pre-approves them. Two pack chec
   `log`, `diff`, `show`, `rev-parse`, `ls-files`, `branch --show-current`, ...; not the global `-p`, `--paginate`,
   `-c`, `--config-env` or `--exec-path`, nor `--textconv`, `--filters`, `--ext-diff` or `--output`), read-only `gh`
   (`pr view`, `pr diff`, `pr list`, `issue view`, `repo view`, `run view`, ...) and `<program> --version`. A blocked
-  long option also matches its abbreviations and `--option=value` (`--out=x` for `--output`). One shlex tokenizer
-  splits the command line by line (blank and comment-only lines are skipped; a `#` inside a word, a carriage return, an escaped newline and a quote that spans lines are blocked), so quotes and backslashes cannot hide a word from the check. It blocks (exit 2; the skill loads
-  with `[not run: blocked by hook: <reason>]` in the command's place) every redirection except `2>&1`, `>&2`, `1>&2`,
-  `>/dev/null`, `2>/dev/null` and `&>/dev/null` (also `<` input), a subshell, a brace expansion, `$`, backticks and
+  long option also matches its abbreviations and `--option=value` (`--out=x` for `--output`). Hard shell forms are
+  refused, not parsed, also inside quotes: a backslash, a `#` after a line's first non-blank character (a line that
+  starts with `#` is a comment and is skipped), a carriage return, and every `<` or `>` except the exact redirections
+  `2>&1`, `>&2`, `1>&2`, `>/dev/null`, `2>/dev/null` and `&>/dev/null` written after whitespace and followed by
+  whitespace, `;`, `|`, `&&` or the line end (so `10>/dev/null`, `2 >&1`, `ls>/dev/null` and `< file` input block).
+  One shlex tokenizer then splits the command line by line (blank lines are skipped; a quote that spans lines is
+  blocked). It blocks (exit 2; the skill loads with `[not run: blocked by hook: <reason>]` in the command's place) the
+  forms above, a subshell, a brace expansion, `$`, backticks and
   process substitution, a wrapper in front of a program (`env`, `time`, `nice`, `nohup`, `sudo`, `xargs`, `timeout`,
   `command`, `exec`, `eval`, `source`, ...), a `VAR=value` or `VAR+=value` word in front of a program, a program given by path, every other program, every
   PowerShell command, an empty command, and input it cannot read or parse: when unsure, the guard holds. `AGENT_PACK_SKILL_SHELL_GUARD=0` turns it off. Only
   Claude Code has this event; other clients run no load-time skill commands of this kind.
 - `doctor.py` and `sync_agents.py --check` list each load-time shell line and each Bash or PowerShell entry of
   `allowed-tools` (a string, a quoted key, a folded or literal scalar, a flow list over several lines or a block list
-  with comments) in `.agents/skills/**`, `.claude/skills/**` and `config/commands/**` (`python3
+  with comments; a flow list over several lines with a quote or a backslash is not parsed and is reported as
+  `allowed-tools could not be read safely; check it by hand`, which counts like a pre-approval) in `.agents/skills/**`, `.claude/skills/**` and `config/commands/**` (`python3
   scripts/skill_shell_guard.py --lint` prints the same list); the `SKILL.md` sync generates from a `config/commands`
   file is read only there, every other file of that skill folder is read. In the pack's own skills (the files
   `config/agent-pack.lock.json` lists; in the pack checkout, every file) a finding fails unless `PACK_ALLOWED` in

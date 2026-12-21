@@ -11,13 +11,14 @@ files the lock lists; in the pack checkout, which has no lock, every file) fails
 any other skill warns.
 
 Hook: Claude Code fires PreSkillShellCommand (matchers Bash, PowerShell) before a loading skill runs such a command;
-exit 2 blocks it and the skill loads with `[not run: blocked by hook: <reason>]` in its place. One shlex tokenizer
-splits the command into simple commands, and it passes only when every one is on the read-only list below: a wrapper
-(env, time, sudo, xargs, ...), a VAR=value word, a redirection other than 2>&1, >&2, 1>&2 and >/dev/null (also 2>, &>),
-a substitution, a variable, an unknown program and a PowerShell command are blocked, and so is input the hook cannot
-read or parse: when unsure, the guard holds. AGENT_PACK_SKILL_SHELL_GUARD=0 in Claude Code's environment turns it
-off. The strict option is "disableSkillShellExecution": true in Claude Code's settings, which runs no load-time command
-at all.
+exit 2 blocks it and the skill loads with `[not run: blocked by hook: <reason>]` in its place. Hard shell forms are
+refused, not parsed: a backslash, a # after a line's first non-blank character and a < or > other than the exact
+redirections 2>&1, >&2, 1>&2, >/dev/null, 2>/dev/null and &>/dev/null block. One shlex tokenizer then splits the command
+into simple commands, and it passes only when every one is on the read-only list below: a wrapper (env, time, sudo,
+xargs, ...), a VAR=value word, a substitution, a variable, an unknown program and a PowerShell command are blocked,
+and so is input the hook cannot read or parse: when unsure, the guard holds. AGENT_PACK_SKILL_SHELL_GUARD=0 in Claude
+Code's environment turns it off. The strict option is "disableSkillShellExecution": true in Claude Code's settings,
+which runs no load-time command at all.
 
 Usage:
   python3 scripts/skill_shell_guard.py --hook     # stdin: Claude Code's PreSkillShellCommand input
@@ -44,6 +45,9 @@ TREES = ('.agents/skills', '.claude/skills', 'config/commands')
 PACK_ALLOWED: tuple[str, ...] = ()
 INLINE = re.compile(r'(?:^|(?<=\s))!`([^`\n]+)`')
 FENCE = re.compile(r'^\s*(`{3,}|~{3,})!\s*$')
+UNREADABLE = 'allowed-tools could not be read safely; check it by hand'
+# A quote or a backslash: what the allowed-tools lint does not lex in a flow list over several lines.
+HARD_YAML = re.compile(r'["\'\\]')
 # The first line sync_agents.py writes after the frontmatter of a skill it generates from config/commands.
 COMMAND_SKILL_LEAD = "Use the user's task input as command arguments; interpret $ARGUMENTS as that input.\n\n"
 # Programs that only read, with the options that make them write or run another program. A long option also matches
@@ -70,14 +74,13 @@ GH_READ = {'pr': ('view', 'diff', 'list', 'status', 'checks'), 'issue': ('view',
 WRAPPERS = ('env', 'time', 'nice', 'nohup', 'sudo', 'doas', 'su', 'xargs', 'timeout', 'stdbuf', 'command', 'builtin',
             'exec', 'eval', 'source', '.')
 SEPARATORS = (';', '&&', '||', '|', '|&', '&')
-# The redirections that only join or drop a stream, as shlex splits them (the operator, its target): operator and target
-# map to the stream number that may stand in front of the operator ('' for none): 2>&1, >&2, 1>&2, >/dev/null,
-# 2>/dev/null, &>/dev/null.
-HARMLESS_REDIRECTS = {('>&', '1'): ('2',), ('>&', '2'): ('', '1'), ('>', '/dev/null'): ('', '2'),
-                      ('&>', '/dev/null'): ('',)}
-# shortcut: an operator inside quotes ('>' or ';') counts as one, which only blocks more; a glob that expands to an
-# option-like file name (`find *` next to a file named -delete) and an alias or a function of the user's shell are not
-# followed, and PowerShell is always blocked; extend when a skill needs more.
+# The redirections that only join or drop a stream, exactly as written: after whitespace, before whitespace, ;, |, &&
+# or the line end. The guard removes them from a line and blocks any < or > left (also one inside quotes).
+HARMLESS_REDIRECT = re.compile(r'(?<=\s)(?:2>&1|>&2|1>&2|>/dev/null|2>/dev/null|&>/dev/null)(?=\s|;|\||&&|$)')
+# shortcut: a backslash, a # after a line's start and a < or > outside these forms block even inside quotes, and an
+# operator inside quotes counts as one, which only blocks more; a glob that expands to an option-like file name
+# (`find *` next to a file named -delete) and an alias or a function of the user's shell are not followed, and
+# PowerShell is always blocked; extend when a skill needs more.
 
 
 @dataclass(frozen=True)
@@ -96,23 +99,19 @@ class Finding:
 
 
 def bracket_depth(text: str, depth: int = 0) -> int:
-    """depth after text, counting [ and ] outside quoted strings and # comments."""
-    quote = ''
+    """depth after text (a line without quotes or backslashes), counting [ and ] outside # comments."""
     for at, char in enumerate(text):
-        if quote:
-            quote = '' if char == quote else quote
-        elif char in '"\'':
-            quote = char
-        elif char == '#' and (at == 0 or text[at - 1].isspace()):
+        if char == '#' and (at == 0 or text[at - 1].isspace()):
             break
-        elif char in '[]':
+        if char in '[]':
             depth += 1 if char == '[' else -1
     return depth
 
 
 def allowed_tools(frontmatter: list[str]) -> list[tuple[int, str]]:
-    """(line index, entry) of each Bash or PowerShell entry of allowed-tools (the key quoted or not): a string, a folded
-    or literal scalar (> or |), a flow list over one or more lines, or a block list with blank and comment lines."""
+    """(line index, finding) of each Bash or PowerShell entry of allowed-tools (the key quoted or not): a string, a
+    folded or literal scalar (> or |), a flow list over one or more lines, or a block list with blank and comment lines.
+    A flow list over several lines with a quote or a backslash is not parsed: it is one UNREADABLE finding."""
     found = []
     for at, line in enumerate(frontmatter):
         match = re.match(r"""(["']?)allowed-tools\1\s*:\s*(.*)$""", line)
@@ -120,10 +119,23 @@ def allowed_tools(frontmatter: list[str]) -> list[tuple[int, str]]:
             continue
         values = [(at, match.group(2))]
         first = re.sub(r'(?:^|\s)#.*', '', match.group(2)).strip()
-        depth = bracket_depth(match.group(2))
+        depth = 0
+        if first.startswith('[') and HARD_YAML.search(match.group(2)):
+            # shortcut: quotes are not lexed; a quoted flow list counts as one line only when it ends in ] and the next
+            # line is not indented, else it is reported unread. Parse YAML quoting when a skill needs more.
+            follows = frontmatter[at + 1:at + 2]
+            if not first.endswith(']') or (follows and re.match(r'\s+\S', follows[0])):
+                found.append((at, UNREADABLE))
+                continue
+        elif first.startswith('['):
+            depth = bracket_depth(match.group(2))
         for later, item in enumerate(frontmatter[at + 1:], at + 1):
             if first.startswith('['):   # a flow list: up to its closing ]
                 if depth <= 0:
+                    break
+                if HARD_YAML.search(item):
+                    found.append((at, UNREADABLE))
+                    values = []
                     break
                 depth = bracket_depth(item, depth)
             elif first and first[0] not in '>|':
@@ -135,7 +147,7 @@ def allowed_tools(frontmatter: list[str]) -> list[tuple[int, str]]:
             value = re.sub(r'(?:^|\s)#.*', '', value)
             for entry in re.findall(r'[A-Za-z_][\w:.-]*(?:\([^)]*\))?', value):
                 if re.match(r'(?:Bash|PowerShell)(?:\(|$)', entry):
-                    found.append((index, entry))
+                    found.append((index, f'allowed-tools pre-approves {entry}'))
     return found
 
 
@@ -146,7 +158,7 @@ def scan(text: str) -> list[tuple[int, str]]:
     start = 0
     if lines[:1] == ['---']:
         end = next((at for at, line in enumerate(lines[1:], 1) if line == '---'), 0)
-        found += [(at + 2, f'allowed-tools pre-approves {entry}') for at, entry in allowed_tools(lines[1:end])]
+        found += [(at + 2, finding) for at, finding in allowed_tools(lines[1:end])]
         start = end + 1 if end else 0
     at = start
     while at < len(lines):
@@ -267,47 +279,42 @@ def read_only_words(words: list[str]) -> bool:
 
 
 def simple_commands(command: str) -> list[list[str]]:
-    """The simple commands of a command line, split by one shlex tokenizer per line (newlines separate commands; a
-    comment starts at a word's first character; blank and comment-only lines are skipped): ValueError with the reason
-    for anything but words, separators and the harmless redirections."""
+    """The simple commands of a command line, split by one shlex tokenizer per line (newlines separate commands; blank
+    lines and lines whose first non-blank character is # are skipped): ValueError with the reason for a backslash, any
+    other #, a < or > outside the harmless redirections and anything but words and separators."""
     if '\r' in command or re.search(r'\\\n', command):
         raise ValueError('a carriage return or an escaped newline')
+    if '\\' in command:
+        raise ValueError('a backslash')
     commands: list[list[str]] = []
     for line in command.split('\n'):
-        if re.search(r'[^\s;&|()<>]#', line):
-            raise ValueError('a # inside a word')
+        if line.lstrip().startswith('#'):
+            continue   # a comment line
+        if '#' in line:
+            raise ValueError('a # after the start of a line')
+        line = HARMLESS_REDIRECT.sub(' ', line)
+        if re.search('[<>]', line):
+            raise ValueError('a redirection other than 2>&1, >&2, 1>&2, >/dev/null, 2>/dev/null and &>/dev/null')
         lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
         lexer.whitespace_split = True
-        lexer.commenters = '#'
+        lexer.commenters = ''
         try:
             tokens = list(lexer)
-        except ValueError:   # an open quote (also one that spans lines) or a trailing backslash
+        except ValueError:   # an open quote (also one that spans lines)
             raise ValueError('the command cannot be parsed') from None
         words: list[str] = []
         last = ''
-        at = 0
-        while at < len(tokens):
-            token = tokens[at]
+        for token in tokens:
             if token and all(char in lexer.punctuation_chars for char in token):
                 if token in SEPARATORS:
                     if not words:
                         raise ValueError('an empty command')
                     commands.append(words)
                     words, last = [], token
-                elif tuple(tokens[at:at + 2]) in HARMLESS_REDIRECTS:
-                    streams = HARMLESS_REDIRECTS[tuple(tokens[at:at + 2])]
-                    front = words[-1] if words and re.fullmatch(r'\d', words[-1]) else ''
-                    if front not in streams:
-                        raise ValueError(f'the redirection `{front}{token}{tokens[at + 1]}`')
-                    if front:
-                        words.pop()   # the stream number of 2>&1, 1>&2, 2>/dev/null
-                    at += 1
                 else:
-                    raise ValueError(f'the operator `{token}` (only ;, &&, ||, |, & and the redirections 2>&1, >&2, '
-                                     '>/dev/null pass)')
+                    raise ValueError(f'the operator `{token}` (only ;, &&, ||, | and & pass)')
             else:
                 words.append(token)
-            at += 1
         if words:
             commands.append(words)
         elif last not in ('', ';'):

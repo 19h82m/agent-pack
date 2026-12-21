@@ -40,10 +40,18 @@ ASSIGNMENT = re.compile(r'^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*=\s*(.*
 # for updatedToolOutput (checked 2026-12-22); add them once their shapes are documented.
 
 
+def token(value: str) -> bool:
+    """Whether value looks like a token: 16 characters or more that mix letters and digits without spaces, /, :, . or a
+    leading - (not a URL, path, host name or flag)."""
+    return (len(value) >= 16 and not re.search(r'[\s/:.]', value) and not value.startswith('-')
+            and re.search(r'[A-Za-z]', value) is not None and re.search(r'\d', value) is not None)
+
+
 def env_values(root: Path) -> list[str]:
     """The secret values of root's .env* files, longest first: a value of a secret-looking name (KEY in redact.py) of 6
     characters or more, and any value of 16 or more that mixes letters and digits without spaces, /, :, . or a leading
-    - (a token, not a URL, path, host name or flag)."""
+    - (a token, not a URL, path, host name or flag). The decoded form of a double-quoted value with escapes is added
+    when it meets the same rule."""
     found: set[str] = set()
     for path in sorted(root.glob('.env*')):
         if not path.is_file() or path.name.endswith(TEMPLATES):
@@ -67,11 +75,7 @@ def env_values(root: Path) -> list[str]:
             elif ' #' in value:   # an unquoted value's trailing comment
                 value = value.split(' #', 1)[0].rstrip()
             secret_name = re.fullmatch(KEY, name, re.I) is not None
-            token = (len(value) >= 16 and not re.search(r'[\s/:.]', value) and not value.startswith('-')
-                     and re.search(r'[A-Za-z]', value) is not None and re.search(r'\d', value) is not None)
-            if (secret_name and len(value) >= 6) or token:
-                found.add(value)
-                found.update(candidates)
+            found.update(item for item in (value, *candidates) if (secret_name and len(item) >= 6) or token(item))
     return sorted(found, key=len, reverse=True)
 
 

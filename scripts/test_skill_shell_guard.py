@@ -70,14 +70,21 @@ class LintTests(unittest.TestCase):
         for front, lines in (('"allowed-tools": [Bash]', [2]), ("'allowed-tools': Read PowerShell", [2]),
                              ('allowed-tools: >\n  Read Bash', [3]), ('allowed-tools: |-\n  Read\n  Bash(ls)', [4]),
                              ('allowed-tools: [Read,\n  Bash]', [3]),
-                             ('allowed-tools: [\n  Read,\n\n  "Bash(git status *)"\n]\nname: x', [5]),
+                             ('allowed-tools: [\n  Read,\n\n  Bash(git status *)\n]\nname: x', [5]),
                              ('allowed-tools:\n  - Read\n\n  # shell next\n  - Bash\n- PowerShell\nname: x', [6, 7]),
                              ('allowed-tools: [Read, # ]\n  Bash]', [3]),
-                             ('allowed-tools: ["Read(foo[0])",\n  Bash]', [3]),
+                             ('allowed-tools: ["Bash"]', [2]), ("allowed-tools: [Read(foo'bar)]\nname: Bash", []),
                              ('allowed-tools: Read  # Bash is not listed\nname: Bash', []),
                              ('allowed-tools:\n  - Read\nname: x\nother:\n  - Bash', [])):
             with self.subTest(front):
                 self.assertEqual([line for line, _ in guard.scan(f'---\n{front}\n---\nBody\n')], lines)
+
+    def test_a_flow_list_over_several_lines_with_quotes_or_backslashes_is_reported_unread(self):
+        for front in ('allowed-tools: ["a\\"]",\n  Bash]', 'allowed-tools: ["Read(foo[0])",\n  Bash]',
+                      'allowed-tools: [\n  Read,\n  "Bash(git status *)"\n]\nname: x', 'allowed-tools: [Read,\n  Gr\\ep]',
+                      "allowed-tools: [Read(foo'bar)]\n  Bash]", 'allowed-tools: ["Read" # x]\n  Bash]'):
+            with self.subTest(front):
+                self.assertEqual(guard.scan(f'---\n{front}\n---\nBody\n'), [(2, guard.UNREADABLE)])
 
     def test_the_link_to_agents_skills_is_read_once(self):
         self.write('.agents/skills/demo/SKILL.md', '!`date`\n')
@@ -170,7 +177,7 @@ class HookTests(unittest.TestCase):
         for command in ('git status --short', 'git diff --stat HEAD~1', 'git -C sub log --oneline -5',
                         'gh pr diff --name-only', 'gh pr view --comments', 'node --version', 'date +%F',
                         'ls -la | head -5', 'cat README.md 2>/dev/null || true', 'git branch --show-current',
-                        'rg -n TODO scripts', "grep -c 'a > b' file", 'git status 2>&1', 'cd docs && ls',
+                        'rg -n TODO scripts', 'git status 2>&1', 'cd docs && ls',
                         'node --version\ngit status --short', 'find . -name "*.md"', 'git status', 'ls -la',
                         'git log --oneline -5', 'cat README.md | head -5', 'git diff 2>&1', 'gh pr view 1',
                         'git log -p -3', 'ls >&2', 'ls 1>&2', 'ls &>/dev/null', 'git status;', "jq '.a' f"):
@@ -212,9 +219,19 @@ class HookTests(unittest.TestCase):
             self.assertIsNotNone(guard.why_blocked(command), command)
 
     def test_lines_and_comments_pass(self):
-        for command in ('git status\n# note\ngit log --oneline -3', '# first\n\ngit status  # why', 'echo A=B',
-                        'echo ok 2>&1\nls >&2'):
+        for command in ('git status\n# note\ngit log --oneline -3', '# first\n\ngit status', 'echo A=B',
+                        'echo ok 2>&1\nls >&2', '# comment#more\ngit status', '  # indented\ngit status',
+                        'git diff 2>&1', 'git status >/dev/null', 'ls 2>/dev/null | head -5', 'ls 2>&1; ls',
+                        'ls 2>&1 && ls', 'ls >/dev/null|head'):
             self.assertIsNone(guard.why_blocked(command), command)
+
+    def test_hard_shell_forms_are_refused(self):
+        # A backslash, a # after a line's start and every < or > but the exact harmless redirections block, also inside
+        # quotes (accepted false blocks).
+        for command in ('echo a\\ #; rm x', 'echo 10>/dev/null', 'echo 2 >&1', 'echo 10>&2', 'echo a#b; rm x',
+                        'echo a\\;b', "echo 'a\\b'", 'git status  # why', "echo '#'", "grep -c 'a > b' file",
+                        'ls 2>&1>x', 'ls >/dev/nullx', 'ls 2>/dev/null&', 'ls<x', 'ls 2>&1& rm x', 'ls>/dev/null'):
+            self.assertIsNotNone(guard.why_blocked(command), command)
 
     def test_powershell_is_blocked(self):
         code, _, err = self.run_hook(self.event('Get-ChildItem', tool='PowerShell'))

@@ -95,6 +95,10 @@ class BashOutputTests(RedactTestCase):
         result, _ = self.run_hook(bash('a abcde"sensitive-tail b abcde\\"sensitive-tail'))
         self.assertEqual(result['hookSpecificOutput']['updatedToolOutput']['stdout'], 'a [REDACTED] b [REDACTED]')
 
+    def test_a_decoded_value_meets_the_same_length_rule(self):
+        (self.root / '.env').write_text('PASSWORD="\\"\\"\\""\nBUILD_ID="a1b2c3d4e5f6g7\\""\nSECRET="abcd\\"efg"\n')
+        self.assertEqual(hook.env_values(self.root), ['a1b2c3d4e5f6g7\\"', 'abcd\\"efg', 'abcd"efg', '\\"\\"\\"'])
+
     def test_urls_paths_hosts_and_flags_are_not_tokens(self):
         (self.root / '.env').write_text('APP_URL=http://localhost:3000/api\nREDIS_URL=redis://localhost:6379/0\n'
                                         'POSTGRES_HOST=db-prod-01.internal\nPROJECT_DIR=/home/user/proj2026\n'
