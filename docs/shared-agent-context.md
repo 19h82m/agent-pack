@@ -804,7 +804,7 @@ arbiter). `session_guard.py transfer-request N --reason TEXT` stores the request
 the guard hook of every client (Claude Code, Codex, OpenCode) shows it to the holder at its next edit or shell call, and
 again every 5 minutes until it answers; Claude Code may also send it with SendMessage, which is only a hint, since the
 file is the record. The holder answers `transfer-answer N yes|no --reason TEXT`. A yes needs a worktree without
-uncommitted changes, checked in the folder the holder holds (commit first, or save a `git diff` of it and pass `--patch PATH`, which must apply in reverse there; the requester is told) and moves the
+uncommitted changes, checked in the folder the holder holds (commit first, or save `git diff HEAD --binary --no-renames > FILE` of it and pass `--patch PATH`: the patch must apply in reverse there and list the same files and line counts as `git diff HEAD`, and an untracked file is committed or added with `git add -N` first; the requester is told). The folder is the worktree where the holder's branch is checked out now, also after a `git worktree move`; when none is found, the answer is refused and moves the
 claim to the requester in one step; the holder stops, and the requester continues from the holder's branch. After a no the
 requester may `transfer-appeal N --reason TEXT` once; the answer to the appeal is final, and a third round (a second
 appeal or a new request from the same requester, also after another session asked meanwhile) is refused, and a new session of the holder (`claim N` again) keeps the request. Only the holder answers and only the requester appeals; one

@@ -851,6 +851,89 @@ class GuardTests(unittest.TestCase):
                     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                         self.assertEqual(sg.main(['transfer-request', '5', '--reason', 'me']), replaced)
 
+    def test_a_final_no_to_one_requester_does_not_bar_it_after_a_new_holder(self):
+        one, two = self.asked()
+        three = self.worktree('feat/three')
+        self.transfer(one, 'answer', '5', 'no', '--reason', 'busy')
+        self.transfer(two, 'appeal', '5', '--reason', 'a')
+        self.assertEqual(self.transfer(one, 'answer', '5', 'no', '--reason', 'still busy')[0], 0)   # final
+        self.assertEqual(self.transfer(three, 'request', '5', '--reason', 'me too')[0], 0)
+        self.assertEqual(self.transfer(one, 'answer', '5', 'yes', '--reason', 'ok')[0], 0)
+        self.assertEqual(self.transfer(two, 'request', '5', '--reason', 'now of you')[0], 0)   # a fresh request to the new holder
+
+    def test_an_ended_claim_takes_its_negotiations_with_it_and_a_live_one_keeps_them(self):
+        one, two = self.asked()
+        common = sg.repository(one)[1]
+        who = {'session': '', 'pid': None, 'start': None}
+        again = lambda: sg.claim(['5'], one, common, 'feat/one', who, self.settings, sg.base_of(one))
+        self.assertEqual(again(), {})   # a renewal of a live claim
+        self.assertEqual(sg.read_state(common)[1]['transfers']['5']['state'], 'asked')
+        later = time.time() + self.settings['claim_hours'] * 3600 + 5
+        with patch.object(sg.time, 'time', lambda: later):
+            self.assertEqual(again(), {})   # a claim of the same branch after it ended
+        self.assertNotIn('5', sg.read_state(common)[1]['transfers'])
+        self.assertEqual(self.transfer(two, 'request', '5', '--reason', 'anew')[0], 0)
+
+    def test_the_holder_is_looked_up_by_its_branch_when_its_worktree_moved(self):
+        one, two = self.asked()
+        common = sg.repository(one)[1]
+        pid = self.procs['a'].pid
+        with sg.state(common) as data:   # the holder is a live session, so it also holds from another folder
+            for item in (data['claims']['5'], data['transfers']['5']['holder']):
+                item.update(pid=pid, start=sg.started(pid))
+        moved = one.with_name('moved-one')
+        self.git('worktree', 'move', str(one), str(moved))
+        (moved / 'one.py').write_text('dirty\n')
+        with patch.object(sg, 'claude_above', lambda: pid), patch.object(sg.Path, 'cwd', lambda: self.repo):
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(sg.main(['transfer-answer', '5', 'yes', '--reason', 'ok']), 1)   # the clean main checkout
+            self.assertIn('one.py', err.getvalue())
+            self.git('checkout', '-q', '.', at=moved)
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(sg.main(['transfer-answer', '5', 'yes', '--reason', 'ok']), 0)
+        self.git('worktree', 'remove', '--force', str(moved))   # nowhere to be looked at: refused
+        with sg.state(common) as data:
+            data['transfers']['5'].update(state='asked', at=time.time(), told={})
+            data['claims'][ '5'] = {**data['transfers']['5']['holder'], 'at': time.time()}
+        self.assertEqual(sg.held_in(self.repo, data['claims']['5']), None)
+
+    def test_numbers_that_do_not_fit_a_float_are_dropped_from_the_state(self):
+        one, two = self.asked()
+        common = sg.repository(one)[1]
+        path = common / sg.STATE
+        for bad in (10**400, float('nan'), float('inf'), True, '1'):
+            with self.subTest(bad=bad):
+                saved = json.loads(path.read_text())
+                saved['transfers']['5'].update(at=time.time(), told={'holder': bad, 'requester': 1.5})
+                path.write_text(json.dumps(saved))
+                self.assertEqual(sg.read_state(common)[1]['transfers']['5']['told'], {'requester': 1.5})
+                saved['transfers']['5']['at'] = bad
+                path.write_text(json.dumps(saved))
+                self.assertNotIn('5', sg.read_state(common)[1]['transfers'])
+                sg.live_transfers(one, common, self.settings)
+
+    def test_a_patch_must_hold_all_changes_of_tracked_files_and_no_untracked_file_is_left(self):
+        one, two = self.asked()
+        (one / 'one.py').write_text('changed\n')
+        (one / 'two.py').write_text('changed\n')
+        answer = lambda path: self.transfer(one, 'answer', '5', 'yes', '--reason', 'ok', '--patch', str(path))
+        part = Path(self.tmp.name) / 'part.patch'
+        part.write_text(self.git('diff', 'one.py', at=one))
+        code, text = answer(part)
+        self.assertEqual((code, 'not a patch of this worktree' in text), (1, True))
+        self.git('add', 'one.py', at=one)   # staged: `git diff` alone leaves it out
+        plain = Path(self.tmp.name) / 'plain.patch'
+        plain.write_text(self.git('diff', at=one))
+        self.assertEqual(answer(plain)[0], 1)
+        full = Path(self.tmp.name) / 'full.patch'
+        full.write_text(self.git('diff', 'HEAD', '--binary', '--no-renames', at=one))
+        (one / 'new.py').write_text('new\n')
+        code, text = answer(full)
+        self.assertEqual((code, 'new.py' in text, 'add -N' in text), (1, True, True))
+        self.git('add', '-N', 'new.py', at=one)
+        full.write_text(self.git('diff', 'HEAD', '--binary', '--no-renames', at=one))
+        self.assertEqual(answer(full)[0], 0)
+
     def test_invalid_settings_are_named(self):
         self.assertEqual(sg.guard_settings({}), sg.DEFAULTS)
         for own in (1, {'on': True}, {'same_folder': 'yes'}, {'same_file': 'block'}, {'idle_minutes': 0},

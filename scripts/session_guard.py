@@ -39,6 +39,7 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import json
+import math
 import os
 import re
 import shlex
@@ -230,6 +231,16 @@ def alive(holder: dict[str, Any]) -> bool:
 
 # The state file
 
+def finite(value: Any) -> bool:
+    """A number (not a bool) that is a finite float: a hand-edited state file may hold 10**400 or NaN."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except OverflowError:
+        return False
+
+
 def read_state(common: Path) -> tuple[str, dict[str, Any]]:
     """(text, state) of the file, which is always replaced as a whole; ('', an empty state) when it cannot be read."""
     try:
@@ -247,12 +258,12 @@ def read_state(common: Path) -> tuple[str, dict[str, Any]]:
     data['transfers'] = {number: item for number, item in (transfers if isinstance(transfers, dict) else {}).items()
                          if ISSUE.fullmatch(number) and isinstance(item, dict) and item.get('state') in STATES
                          and isinstance(item.get('requester'), dict) and isinstance(item.get('holder'), dict)
-                         and isinstance(item.get('history'), list) and isinstance(item.get('at'), (int, float))
+                         and isinstance(item.get('history'), list) and finite(item.get('at'))
                          and all(isinstance(entry, dict) for entry in item['history'])}
     for item in data['transfers'].values():
         told, barred = item.get('told'), item.get('barred')
         item['told'] = {role: float(at) for role, at in (told if isinstance(told, dict) else {}).items()
-                        if isinstance(at, (int, float)) and not isinstance(at, bool)}
+                        if finite(at)}
         item['barred'] = [entry for entry in (barred if isinstance(barred, list) else []) if isinstance(entry, dict)]
     return text, data
 
@@ -282,6 +293,33 @@ def state(common: Path) -> Iterator[dict[str, Any]]:
 def uncommitted(top: Path) -> list[str] | None:
     found = git(top, 'status', '--porcelain')
     return None if found is None else [line[3:] for line in found.splitlines()]
+
+
+def untracked(top: Path) -> list[str] | None:
+    found = git(top, 'status', '--porcelain')
+    return None if found is None else [line[3:] for line in found.splitlines() if line.startswith('??')]
+
+
+PATCH_COMMAND = 'git diff HEAD --binary --no-renames'   # staged and unstaged changes of tracked files, in one patch
+
+
+def held_in(top: Path, claim_: dict[str, Any]) -> Path | None:
+    """The folder where the holder works now: the worktree its branch is checked out in (it may have moved since the
+    claim), else None; a claim without a branch has the folder it recorded, or top."""
+    if branch := claim_.get('branch'):
+        return next((Path(str(item['worktree'])) for item in worktrees_of(top)
+                     if item.get('branch') == f'refs/heads/{branch}' and Path(str(item['worktree'])).is_dir()), None)
+    folder = Path(str(claim_.get('folder') or top))
+    return folder if folder.is_dir() else top
+
+
+def incomplete_patch(folder: Path, patch: str) -> bool:
+    """patch does not undo all the changes of the tracked files in folder (staged and unstaged, against HEAD): it does not
+    apply in reverse, or it lists other files and line counts than `git diff HEAD` does."""
+    if git(folder, 'apply', '--check', '--reverse', patch) is None:
+        return True
+    saved, now = git(folder, 'apply', '--numstat', patch), git(folder, 'diff', 'HEAD', '--no-renames', '--numstat')
+    return saved is None or now is None or set(saved.splitlines()) != set(now.splitlines())
 
 
 def ago(then: float) -> str:
@@ -572,14 +610,17 @@ def claim(numbers: list[str], top: Path, common: Path, branch: str, mine: dict[s
     for _ in range(5):
         with state(common) as data:
             seen = {number: data['claims'].get(number) for number in numbers}
+        ended = {number for number, other in seen.items() if other and claim_ended(top, other, base, found)}
         taken = {number: other for number, other in seen.items()
-                 if other and not claims_it(other, branch, mine) and not claim_ended(top, other, base, found)}
+                 if other and number not in ended and not claims_it(other, branch, mine)}
         free = [number for number in numbers if number not in taken]
         if not free or taken and not partly:
             return taken
         with state(common) as data:
             if all(data['claims'].get(number) in (None, seen[number]) for number in free):
                 for number in free:
+                    if number in ended:
+                        data['transfers'].pop(number, None)   # the old negotiations ended with their claim
                     data['claims'][number] = {**mine, 'branch': branch, 'folder': str(top), 'at': time.time(),
                                               'merged_tip': merged_tip}
                     if (asked := data['transfers'].get(number)) and asked['state'] != 'granted' and branch \
@@ -713,7 +754,7 @@ def transfer_text(number: str, transfer: dict[str, Any], role: str | None, found
         return (f"#{number}: {side(transfer['requester'])} asks you to hand this issue over.\n{history_text(transfer)}\n"
                 f'Answer: python3 -B scripts/session_guard.py transfer-answer {number} yes|no --reason TEXT.{final} '
                 'A yes gives the claim to them, and needs a worktree without uncommitted changes: commit first, or save a '
-                'patch and pass --patch PATH. A no keeps it. A subagent does not answer: its parent session does.' + after)
+                f'patch ({PATCH_COMMAND} > FILE; untracked files committed or added with git add -N) and pass --patch PATH. A no keeps it. A subagent does not answer: its parent session does.' + after)
     if role == 'requester':
         if timed_out(transfer, found, now):
             return to_the_user(number, transfer, f'nobody answered within {minutes} min.')
@@ -810,10 +851,14 @@ def transfer_command(action: str, number: str, answer: str, reason: str, patch: 
         dirty: list[str] | None = []
         tip, merged_tip, bad_patch = '', None, False
         if action == 'answer' and answer == 'yes' and transfer and holds and transfer['state'] in PENDING:
-            where_held = Path(str(claim_.get('folder') or top))   # the holder may answer from another worktree
-            where_held = where_held if where_held.is_dir() else top
-            bad_patch = bool(patch) and git(where_held, 'apply', '--check', '--reverse', os.path.abspath(patch)) is None
-            dirty = [] if patch else uncommitted(where_held)
+            where_held = held_in(top, claim_)
+            if where_held is None:
+                dirty = None
+            elif patch:
+                bad_patch = incomplete_patch(where_held, os.path.abspath(patch))
+                dirty = untracked(where_held)
+            else:
+                dirty = uncommitted(where_held)
             tip = (git(top, 'rev-parse', '--verify', '-q', f"refs/heads/{transfer['requester'].get('branch')}") or '').strip()
             merged_tip = tip if tip and merged(top, tip, base) else None
         with state(common) as data:
@@ -864,16 +909,19 @@ def transfer_command(action: str, number: str, answer: str, reason: str, patch: 
                 print(f"answered no to #{number}" + ('; this is the final answer.' if final else '; the requester may appeal once.'))
                 return 0
             if bad_patch:
-                return refuse(f'{patch} is not a patch of this worktree: save it with `git diff > FILE` in {side(claim_)}.')
+                return refuse(f'{patch} is not a patch of this worktree (it must hold all its changes): save it with `{PATCH_COMMAND} > FILE` in '
+                              f'{side(claim_)} after the last change.')
             if dirty is None or dirty:
                 return refuse(f"#{number}: handing it over needs a worktree without uncommitted changes"
                               + (f": {', '.join(dirty[:5])}" if dirty else ' (Git did not answer)')
-                              + '. Commit them, or save a patch (git diff > FILE) and pass --patch FILE, then answer again.')
+                              + (f'. A patch holds no untracked file: commit it, or `git add -N` it and save the patch again with '
+                                 f'`{PATCH_COMMAND} > FILE`.' if patch and dirty else
+                                 f'. Commit them, or save a patch ({PATCH_COMMAND} > FILE) and pass --patch FILE, then answer again.'))
             wanted = transfer['requester']
             data['claims'][number] = {**{key: item for key, item in wanted.items() if key not in ('branch', 'folder')},
                                       'branch': wanted.get('branch'), 'folder': wanted.get('folder'), 'at': now,
                                       'merged_tip': merged_tip}
-            transfer.update(state='granted', at=now, told={})
+            transfer.update(state='granted', at=now, told={}, barred=[])
             if patch:
                 transfer['patch'] = os.path.abspath(patch)
             transfer['history'].append(entry)
