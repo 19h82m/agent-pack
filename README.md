@@ -504,7 +504,7 @@ Dates use an exclusive end for report periods. Use dates relevant to your projec
 | `config/parallel.json` | Queue and wave concurrency, task risk, checks, retries, model tiers, worktree setup and publication policy. |
 | `config/check-levels.json` | Risk-dependent check level, review requirements, decision owner and fixup policy. |
 | `config/ci-checks.json` | Preflight commands, PR base, CI workflow, timeout and review policy. |
-| `scripts/size_budget.py` | Optional code-size budget for a `config/ci-checks.json` check: `--max-lines N` fails when the branch adds more counted lines than that, unless a commit has a `Size-Budget: <reason>` trailer. |
+| `scripts/size_budget.py` | Optional code-size budget for a `config/ci-checks.json` check: `--max-lines N` fails when the branch adds more counted lines than that, unless a commit has a `Size-Budget: <reason>` trailer; exits 2 when git fails. |
 | `config/tracker.json` | GitHub/GitLab tracker selection and issue-creation behavior. |
 | `config/usage.json` | Usage prices and reporting settings. |
 

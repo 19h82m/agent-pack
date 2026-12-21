@@ -72,6 +72,35 @@ class SizeBudgetTests(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn('0 counted lines', out)
 
+    def test_name_patterns_match_basename_only(self):
+        for rel in ('test_helpers/parser.py', 'pkg/test_helpers/parser.py'):
+            self.write(rel, self.lines(4))
+        self.commit('prod')
+        self.assertIn('8 counted lines', self.run_main('--max-lines', '100')[1])
+
+    def test_directory_and_name_exclusions(self):
+        for rel in ('tests/x.py', 'a/tests/x.py', '__tests__/x.js', 'src/__tests__/x.js', 'foo_test.go', 'README.md'):
+            self.write(rel, self.lines(9))
+        self.commit('noise')
+        self.assertIn('0 counted lines', self.run_main('--max-lines', '100')[1])
+
+    def test_failing_git_exits_2_with_error(self):
+        self.write('a.py', self.lines(3))
+        self.commit('a')
+        real = sb.git
+
+        def fail(root, *args):
+            done = real(root, *args)
+            if args[0] == 'diff':
+                return subprocess.CompletedProcess(args, 128, '', 'fatal: bad object')
+            return done
+        sb.git = fail
+        self.addCleanup(setattr, sb, 'git', real)
+        code, out, err = self.run_main('--max-lines', '10')
+        self.assertEqual(code, 2)
+        self.assertIn('bad object', err)
+        self.assertEqual(out, '')
+
     def test_extra_exclude(self):
         self.write('gen/a.py', self.lines(20))
         self.commit('gen')
