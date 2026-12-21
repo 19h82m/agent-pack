@@ -58,7 +58,7 @@ def jsonl(path, rows):
 def issue(number, title, body, updated, state="open", pull=None):
     row = {"number": number, "title": title, "body": body, "state": state, "user": {"login": "ana"},
            "created_at": "2026-12-01T10:00:00Z", "updated_at": updated,
-           "html_url": f"https://github.com/example/proj/issues/{number}"}
+           "html_url": f"https://github.com/example/demo/issues/{number}"}
     return {**row, "pull_request": pull} if pull is not None else row
 
 
@@ -66,7 +66,7 @@ class SearchIndexTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         base = Path(self.tmp.name)
-        self.project, self.cache, self.data = base / "work/proj", base / "cache", base / "gh"
+        self.project, self.cache, self.data = base / "work/demo", base / "cache", base / "gh"
         self.claude, self.codex, bin_dir = base / "claude", base / "codex", base / "bin"
         for folder in (self.project, self.data, bin_dir):
             folder.mkdir(parents=True)
@@ -80,7 +80,7 @@ class SearchIndexTests(unittest.TestCase):
                     "GIT_AUTHOR_NAME": "A", "GIT_AUTHOR_EMAIL": "a@example.com", "GIT_COMMITTER_NAME": "A",
                     "GIT_COMMITTER_EMAIL": "a@example.com"}
         self.git("init", "-q", "-b", "main")
-        self.git("remote", "add", "origin", "https://github.com/example/proj.git")
+        self.git("remote", "add", "origin", "https://github.com/example/demo.git")
         memory = self.project / "docs/agent-memory"
         (memory / "sessions").mkdir(parents=True)
         (memory / "cache-policy.md").write_text("# Cache policy\n\nStatus: approved\nUpdated: 2026-12-02\n\n"
@@ -111,11 +111,11 @@ class SearchIndexTests(unittest.TestCase):
             issue(7, "Refresh cache rotation", "Rotate the cache daily.", "2026-12-06T10:00:00Z"),
             issue(8, "Billing export", f"Mentions rotation once; api_key={SECRET}", "2026-12-07T10:00:00Z",
                   state="closed", pull={"merged_at": "2026-12-07T10:00:00Z"})])
-        self.serve("issues_comments", [{"id": 51, "issue_url": "https://api.github.com/repos/example/proj/issues/7",
+        self.serve("issues_comments", [{"id": 51, "issue_url": "https://api.github.com/repos/example/demo/issues/7",
                                         "body": "The gateway timeout again", "user": {"login": "bo"},
                                         "created_at": "2026-12-06T11:00:00Z", "updated_at": "2026-12-06T11:00:00Z",
-                                        "html_url": "https://github.com/example/proj/issues/7#issuecomment-51"}])
-        self.serve("pulls_comments", [{"id": 61, "pull_request_url": "https://api.github.com/repos/example/proj/pulls/8",
+                                        "html_url": "https://github.com/example/demo/issues/7#issuecomment-51"}])
+        self.serve("pulls_comments", [{"id": 61, "pull_request_url": "https://api.github.com/repos/example/demo/pulls/8",
                                        "path": "scripts/cache.py", "body": "Inline nit on the export",
                                        "user": {"login": "cy"}, "created_at": "2026-12-07T11:00:00Z",
                                        "updated_at": "2026-12-07T11:00:00Z", "html_url": "u61"}])
@@ -248,14 +248,14 @@ class SearchIndexTests(unittest.TestCase):
         self.assertNotIn("#8", dupes.split("\n# ")[0])
 
     def test_worktrees_share_the_main_checkout_index(self):
-        tree = Path(self.tmp.name) / "work/proj-tree"
+        tree = Path(self.tmp.name) / "work/demo-tree"
         self.git("worktree", "add", "-q", str(tree))
         self.run_tool("index", "--local", root=tree)
         self.assertEqual(len(list(self.cache.glob("agent-pack/*/index.db"))), 1)
         self.assertIn(re.sub(r"[^A-Za-z0-9]", "-", str(self.project.resolve())), str(self.db()))
 
     def test_gitlab_issues_merge_requests_and_notes(self):
-        self.git("remote", "set-url", "origin", "https://gitlab.com/example/proj.git")
+        self.git("remote", "set-url", "origin", "https://gitlab.com/example/demo.git")
         gl = lambda iid, title, state, updated: {"iid": iid, "title": title, "description": "", "state": state,
                                                  "author": {"username": "ana"}, "created_at": updated,
                                                  "updated_at": updated, "web_url": f"https://gitlab.com/x/{iid}"}
