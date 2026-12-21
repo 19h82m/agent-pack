@@ -1,0 +1,249 @@
+#!/usr/bin/env python3
+"""Claude Code Stop hook for context.transition auto_clear: clear the conversation and continue by itself in tmux.
+
+Claude Code has no hook output that clears the context or submits a prompt (hooks reference, checked 2026-12-22), so
+the pack types into the terminal. Once clear_handoff.py --arm has armed a fresh handoff marker, the Stop hook (end of
+the turn) checks the guards and starts a detached sender. The sender types /clear, waits (with a deadline) until the
+SessionStart clear hook of clear_handoff.py has claimed the marker, then types Continue. Each refused guard prints one
+line (systemMessage; tmux display-message from the sender) and leaves the manual workflow: run /clear, then send Continue.
+
+Guards: AGENT_PACK_AUTO_CLEAR is not 0; inside tmux (TMUX and TMUX_PANE); the pane runs this Claude Code process in the
+foreground; the turn has ended and the prompt line is empty, so typed text is never mixed with the user's; the marker is
+fresh (clear_handoff.TTL, 30 minutes) and not yet cleared; no work in flight. Other clients keep the manual workflow.
+
+Usage:
+  python3 scripts/auto_clear.py --hook     # Stop hook, stdin: the hook's JSON input; always prints one JSON object
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import Any
+
+sys.dont_write_bytecode = True
+from clear_handoff import TTL, active_work, location  # noqa: E402
+from context_watch import auto_clear  # noqa: E402
+from session_guard import repository  # noqa: E402
+from session_work import ancestors, parent_map  # noqa: E402
+
+CONTINUE = 'Continue'
+IDLE_WAIT = 20.0    # seconds the sender waits for the turn to end and the prompt to be empty
+CLAIM_WAIT = 60.0   # seconds the sender waits for the SessionStart clear hook to claim the marker
+START_DELAY = 1.0   # seconds between the Stop hook and the first look at the pane
+POLL = 0.3
+KEY_GAP = 0.3       # seconds between the typed text and Enter (the slash menu needs a moment)
+LOCK_STALE = 300.0  # a sender lock older than this is left over from a killed sender
+PROMPT = re.compile(r'^[\s│|]*[>❯›]\s?(.*?)[\s│|]*$')
+BUSY = 'esc to interrupt'
+SCREEN_LINES = 12   # the prompt and its footer are in the last lines of the pane
+
+Sleep = Callable[[float], None]
+Clock = Callable[[], float]
+
+
+def tmux(*args: str) -> str:
+    """Output of a tmux command; raises OSError (no tmux), subprocess.SubprocessError or ValueError (tmux failed)."""
+    done = subprocess.run(['tmux', *args], capture_output=True, text=True, timeout=5)
+    if done.returncode != 0:
+        raise ValueError(f'tmux {args[0]} failed: {done.stderr.strip() or done.returncode}')
+    return done.stdout
+
+
+def command_name(pid: int) -> str:
+    return subprocess.run(['ps', '-o', 'comm=', '-p', str(pid)], capture_output=True, text=True,
+                          timeout=5).stdout.strip().rsplit('/', 1)[-1]
+
+
+def environment_refusal(env: Mapping[str, str]) -> str | None:
+    if env.get('AGENT_PACK_AUTO_CLEAR') == '0':
+        return 'AGENT_PACK_AUTO_CLEAR=0'
+    if not env.get('TMUX') or not env.get('TMUX_PANE'):
+        return 'not inside tmux'
+    return None
+
+
+def marker_refusal(marker: Path, session: str, now: float) -> str | None:
+    """Why the armed marker of this session cannot be used (None when it is fresh and not cleared yet)."""
+    try:
+        data = json.loads(marker.read_text())
+        armed, cleared, owner = float(data['armed_at']), bool(data['cleared']), data['session']
+    except (OSError, ValueError, KeyError, TypeError):
+        return 'no armed handoff marker'
+    if owner != session or cleared:
+        return 'the handoff marker belongs to another conversation or is already used'
+    if not 0 <= now - armed <= TTL:
+        return f'the handoff marker is older than {TTL // 60} minutes'
+    return None
+
+
+def screen_refusal(text: str) -> str | None:
+    """Why the captured pane is not at an empty, idle Claude Code prompt (None when it is)."""
+    lines = [line for line in text.splitlines() if line.strip()][-SCREEN_LINES:]
+    if any(BUSY in line.lower() for line in lines):
+        return 'the turn is still running'
+    for line in reversed(lines):
+        found = PROMPT.match(line)
+        if found:
+            return 'the prompt line is not empty' if found[1].strip() else None
+    return 'the prompt line was not found'
+
+
+def pane_refusal(pane: str, pid: int, screen: bool = True) -> str | None:
+    """Why the pane is not an idle, empty Claude Code prompt of process pid (screen=False: only who runs in it; the
+    Stop hook fires before the screen settles, so the sender looks at the screen)."""
+    try:
+        pane_pid = int(tmux('display-message', '-p', '-t', pane, '#{pane_pid}').strip())
+        foreground = tmux('display-message', '-p', '-t', pane, '#{pane_current_command}').strip()
+        parents = parent_map()
+        if parents is None:
+            return 'the process list is unavailable here'
+        if pane_pid not in ancestors(parents, pid):
+            return 'this Claude Code process does not run in the pane'
+        name = command_name(pid)
+        if not name or foreground.rsplit('/', 1)[-1][:15] != name[:15]:  # ps cuts the name at 15 characters
+            return f'the pane runs {foreground or "another program"}, not Claude Code, in the foreground'
+        return screen_refusal(tmux('capture-pane', '-p', '-t', pane)) if screen else None
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        return f'tmux is not usable ({error})'
+
+
+def type_line(pane: str, text: str, sleep: Sleep = time.sleep) -> None:
+    tmux('send-keys', '-t', pane, '-l', text)
+    sleep(KEY_GAP)
+    tmux('send-keys', '-t', pane, 'Enter')
+
+
+def tell(pane: str, message: str) -> None:
+    try:
+        tmux('display-message', '-t', pane, message)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+
+
+def wait_for(check: Callable[[], str | None], limit: float, sleep: Sleep, clock: Clock) -> str | None:
+    """None once check() has no refusal, else the last refusal when limit seconds have passed."""
+    end = clock() + limit
+    while True:
+        reason = check()
+        if reason is None or clock() >= end:
+            return reason
+        sleep(POLL)
+
+
+def send(pane: str, pid: int, marker: Path, session: str, sleep: Sleep = time.sleep,
+         clock: Clock = time.monotonic, wall: Clock = time.time) -> int:
+    """Type /clear, wait for the marker to be claimed, type Continue. Every wait ends at a deadline; a failure is
+    shown in the pane and leaves the manual workflow."""
+    fallback = 'run /clear, then send Continue yourself'
+    sleep(START_DELAY)
+    reason = wait_for(lambda: pane_refusal(pane, pid) or marker_refusal(marker, session, wall()), IDLE_WAIT, sleep, clock)
+    if reason:
+        tell(pane, f'auto_clear: {reason}; {fallback}')
+        return 1
+    try:
+        type_line(pane, '/clear', sleep)
+        end = clock() + CLAIM_WAIT
+        while marker.exists():  # the SessionStart clear hook claims it by moving it away
+            if clock() >= end:
+                tell(pane, f'auto_clear: /clear was typed but the handoff was not loaded in {CLAIM_WAIT:.0f} s; '
+                           'send Continue yourself')
+                return 1
+            sleep(POLL)
+        sleep(START_DELAY)
+        reason = wait_for(lambda: pane_refusal(pane, pid), IDLE_WAIT, sleep, clock)
+        if reason:
+            tell(pane, f'auto_clear: {reason}; send Continue yourself')
+            return 1
+        type_line(pane, CONTINUE, sleep)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        tell(pane, f'auto_clear: {error}; {fallback}')
+        return 1
+    return 0
+
+
+def acquire(marker: Path, now: float) -> Path | None:
+    """The sender lock next to the marker, or None when a sender already runs (Stop fires again at every turn end)."""
+    lock = marker.with_name(marker.name + '.sending')
+    try:
+        if now - lock.stat().st_mtime > LOCK_STALE:
+            lock.unlink(missing_ok=True)
+    except OSError:
+        pass
+    try:
+        os.close(os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    except FileExistsError:
+        return None
+    return lock
+
+
+def spawn(pane: str, pid: int, marker: Path, session: str, lock: Path) -> None:
+    subprocess.Popen([sys.executable, '-B', str(Path(__file__).resolve()), '--send', '--pane', pane, '--pid', str(pid),
+                      '--marker', str(marker), '--session', session, '--lock', str(lock)],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True, close_fds=True)
+
+
+def hook(event: object, env: Mapping[str, str] | None = None, now: float | None = None,
+         start: Callable[[str, int, Path, str, Path], None] = spawn) -> dict[str, Any]:
+    """The Stop hook's output: {} when there is nothing to do, else a systemMessage with the outcome."""
+    env = os.environ if env is None else env
+    now = time.time() if now is None else now
+    if not isinstance(event, dict) or event.get('hook_event_name') != 'Stop':
+        return {}
+    session, cwd = event.get('session_id'), event.get('cwd')
+    if not isinstance(session, str) or not session or not isinstance(cwd, str) or not cwd:
+        return {}
+    found = repository(Path(cwd))
+    if not found or not auto_clear(found[0].resolve()):
+        return {}
+    try:
+        root, marker, pid = location(Path(cwd))
+    except ValueError:
+        return {}
+    if not marker.is_file():
+        return {}  # nothing armed: the normal case at almost every turn end
+    reason = (environment_refusal(env) or marker_refusal(marker, session, now)
+              or (f'work in flight: {busy}' if (busy := active_work(pid, session)) else None)
+              or pane_refusal(env['TMUX_PANE'], pid, screen=False))
+    if reason:
+        return {'systemMessage': f'auto_clear: {reason}; run /clear, then send Continue'}
+    lock = acquire(marker, now)
+    if lock is None:
+        return {}
+    start(env['TMUX_PANE'], pid, marker, session, lock)
+    return {'systemMessage': f'auto_clear: clearing this conversation in tmux pane {env["TMUX_PANE"]} '
+                             'and sending Continue'}
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--hook', action='store_true')
+    mode.add_argument('--send', action='store_true', help='internal: the detached sender')
+    for name in ('pane', 'pid', 'marker', 'session', 'lock'):
+        parser.add_argument(f'--{name}')
+    args = parser.parse_args()
+    if args.hook:
+        try:
+            output = hook(json.load(sys.stdin))
+        except Exception:  # a hook must never block the agent
+            output = {}
+        print(json.dumps(output))
+        return 0
+    if not all((args.pane, args.pid, args.marker, args.session, args.lock)):
+        parser.error('--send requires --pane, --pid, --marker, --session and --lock')
+    try:
+        return send(args.pane, int(args.pid), Path(args.marker), args.session)
+    finally:
+        Path(args.lock).unlink(missing_ok=True)
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

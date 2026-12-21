@@ -74,6 +74,15 @@ class ClearHandoffTests(unittest.TestCase):
         self.assertNotIn('Work in flight', loaded)
         self.assertEqual(self.start(), {})
 
+    def test_arm_tells_the_agent_whether_the_stop_hook_clears(self):
+        manual = clear.arm(self.root, self.name)
+        self.assertIn('Run /clear, then send Continue', manual)
+        with patch.object(clear, 'auto_clear', return_value=True):
+            automatic = clear.arm(self.root, self.name)
+        self.assertIn('auto_clear', automatic)
+        self.assertIn('end this turn', automatic)
+        self.assertEqual(json.loads(self.marker.read_text())['cleared'], False)
+
     def test_wrong_session_cannot_approve_the_transition(self):
         clear.arm(self.root, self.name)
         self.end(session='unrelated')

@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-from context_watch import missing_clear_hooks, transition  # noqa: E402
+from context_watch import auto_clear, missing_clear_hooks, transition  # noqa: E402
 from new_session import in_flight  # noqa: E402
 from redact import redact  # noqa: E402
 from session_guard import claude_above, repository, started  # noqa: E402
@@ -90,6 +90,9 @@ def arm(cwd: Path, name: str) -> str:
     data = {'session': session, 'path': str(path.relative_to(root)), 'digest': fingerprint(path),
             'armed_at': time.time(), 'cleared': False}
     atomic_bytes(marker, json.dumps(data).encode(), 0o600)
+    if auto_clear(root):
+        return (f'Handoff armed for /clear: {data["path"]}. context.transition is auto_clear: end this turn and the '
+                'Stop hook clears and continues in tmux; when it reports a refusal, run /clear, then send Continue.')
     return f'Handoff armed for /clear: {data["path"]}. Run /clear, then send Continue.'
 
 

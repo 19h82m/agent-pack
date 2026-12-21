@@ -31,7 +31,7 @@ TYPESCRIPT = 'typescript@5.8.3'
 # are read for their types but not reported (--follow-imports=silent), since most scripts are not annotated yet.
 MYPY = 'mypy@2.4.1'
 MYPY_ARGS = ('--python-version', '3.11', '--follow-imports=silent', '--check-untyped-defs', '--disallow-untyped-defs')
-TYPED = ('scripts/bootstrap_claude_memory.py', 'scripts/check_levels.py', 'scripts/check_memory.py', 'scripts/clients.py',
+TYPED = ('scripts/auto_clear.py', 'scripts/bootstrap_claude_memory.py', 'scripts/check_levels.py', 'scripts/check_memory.py', 'scripts/clients.py',
          'scripts/cross_check_config.py', 'scripts/dependency_cooldown.py', 'scripts/irreversible_guard.py', 'scripts/new_session.py', 'scripts/preflight.py', 'scripts/queue_state.py', 'scripts/queue_workflow.py', 'scripts/review_coverage.py', 'scripts/review_package.py',
          'scripts/run_progress.py', 'scripts/run_usage.py', 'scripts/session_guard.py', 'scripts/session_work.py', 'scripts/sessions.py', 'scripts/size_budget.py', 'scripts/statusline.py', 'scripts/tidy.py', 'scripts/worktrees.py')
 # Scripts mypy does not check yet: a new script goes to TYPED or here, and test_local_ci fails until it does (#250).

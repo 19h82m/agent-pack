@@ -75,6 +75,33 @@ class ContextWatchTests(unittest.TestCase):
         self.assertIn("clear_handoff.py --arm", second)
         self.assertNotIn("new_session.py", second)
 
+    def test_transition_modes_unset_clear_new_session_auto_clear_manual(self):
+        config = self.dir / "config/agent-pack.json"
+        for written, shown, auto in ((None, "new_session", False), ("clear", "clear", False),
+                                     ("new_session", "new_session", False), ("auto_clear", "clear", True),
+                                     ("manual", "manual", False)):
+            with self.subTest(transition=written):
+                config.write_text(json.dumps({"context": {} if written is None else {"transition": written}}))
+                self.assertEqual(context_watch.transition(self.dir), shown)
+                self.assertIs(context_watch.auto_clear(self.dir), auto)
+        config.write_text(json.dumps({"context": {"transition": "sideways"}}))
+        self.assertEqual(context_watch.transition(self.dir), "manual")
+        self.assertFalse(context_watch.auto_clear(self.dir))
+
+    def test_auto_clear_second_mark_tells_the_agent_to_end_the_turn(self):
+        config = self.dir / "config/agent-pack.json"
+        texts = {}
+        for mode in ("clear", "auto_clear"):
+            config.write_text(json.dumps({"context": {"transition": mode}}))
+            self.session = f"s-{mode}"
+            self.write(reply(180_000))
+            texts[mode] = context_watch.context(self.event())
+            self.assertIn("clear_handoff.py --arm", texts[mode])
+        self.assertIn("tell the user to run /clear and then send Continue", texts["clear"])
+        self.assertNotIn("clears itself", texts["clear"])
+        self.assertIn("clears itself when this turn ends", texts["auto_clear"])
+        self.assertIn("refused", texts["auto_clear"])
+
     def test_other_clients_use_main_thresholds_and_keep_headless_run_out(self):
         (self.dir / "config/agent-pack.json").write_text(json.dumps({"context": {"transition": "clear"}}))
 
