@@ -17,7 +17,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, TypedDict, cast
+from typing import Any, TextIO, TypedDict, cast
 
 from bootstrap_claude_memory import claude_projects_dir, project_slug
 from redact import redact
@@ -673,6 +673,20 @@ def tracker_kind(root: Path) -> tuple[str, str]:
     return "none", "origin is neither GitHub nor GitLab; set kind in " + TRACKER
 
 
+def tracker_json(root: Path, cmd: list[str]) -> Any:
+    """The JSON a gh or glab command prints. Raises RuntimeError when the tool is missing, fails or prints no JSON."""
+    try:
+        result = subprocess.run(cmd, cwd=root, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise RuntimeError(f"{cmd[0]}: {error}") from None
+    if result.returncode:
+        raise RuntimeError(f"{cmd[0]} failed: {(result.stderr or result.stdout).strip().splitlines()[-1:] or ['exit ' + str(result.returncode)]}")
+    try:
+        return json.loads(result.stdout or "[]")
+    except ValueError:
+        raise RuntimeError(f"{cmd[0]}: output is not JSON") from None
+
+
 def tracker_issues(root: Path, kind: str, closed_since: str | None = None) -> list[dict[str, Any]]:
     """Open issues, or those closed on or after closed_since (YYYY-MM-DD), as dicts with number, title, labels, date
     (updated, or closed) and url. Raises RuntimeError when the tool is missing or fails."""
@@ -682,16 +696,7 @@ def tracker_issues(root: Path, kind: str, closed_since: str | None = None) -> li
         cmd += ["--search", f"closed:>={closed_since}"] if closed_since else []
     else:
         cmd = ["glab", "issue", "list", "--output", "json", "--per-page", "100"] + (["--closed"] if closed_since else [])
-    try:
-        result = subprocess.run(cmd, cwd=root, capture_output=True, text=True, timeout=60)
-    except (OSError, subprocess.TimeoutExpired) as error:
-        raise RuntimeError(f"{cmd[0]}: {error}") from None
-    if result.returncode:
-        raise RuntimeError(f"{cmd[0]} failed: {(result.stderr or result.stdout).strip().splitlines()[-1:] or ['exit ' + str(result.returncode)]}")
-    try:
-        rows = json.loads(result.stdout or "[]")
-    except ValueError:
-        raise RuntimeError(f"{cmd[0]}: output is not JSON") from None
+    rows = tracker_json(root, cmd)
     issues: list[dict[str, Any]] = []
     for row in rows:
         item: dict[str, Any]
@@ -710,22 +715,31 @@ def tracker_issues(root: Path, kind: str, closed_since: str | None = None) -> li
     return sorted(issues, key=lambda i: i["number"] or 0)
 
 
-def print_issues(root: Path, closed_since: str | None, raw: bool) -> int:
-    """The tracker's open issues (or those closed since a date), one per line, with # lines naming the source, so a
+def read_tracker(root: Path, closed_since: str | None, out: TextIO | None = None) -> tuple[str, str, list[dict[str, Any]]] | int:
+    """(kind, why, issues) of the tracker, or the exit code after a # line on out (stdout) said why nothing was read, so a
     missing source is not mistaken for no issues."""
+    out = out or sys.stdout
     try:
         kind, why = tracker_kind(root)
     except ValueError as error:
-        print(f"# Incomplete: {error}")
+        print(f"# Incomplete: {error}", file=out)
         return 1
     if kind == "none":
-        print(f"# Tracker: none ({why}); issues not read.")
+        print(f"# Tracker: none ({why}); issues not read.", file=out)
         return 0
     try:
-        issues = tracker_issues(root, kind, closed_since)
+        return kind, why, tracker_issues(root, kind, closed_since)
     except RuntimeError as error:
-        print(f"# Tracker: {kind} ({why}).\n# Incomplete: {error}; issues not read.")
+        print(f"# Tracker: {kind} ({why}).\n# Incomplete: {error}; issues not read.", file=out)
         return 1
+
+
+def print_issues(root: Path, closed_since: str | None, raw: bool) -> int:
+    """The tracker's open issues (or those closed since a date), one per line, with # lines naming the source."""
+    got = read_tracker(root, closed_since)
+    if isinstance(got, int):
+        return got
+    kind, why, issues = got
     try:
         from session_guard import active_claims  # here: only this command needs it
 
@@ -741,6 +755,283 @@ def print_issues(root: Path, closed_since: str | None, raw: bool) -> int:
         print(line if raw else redact(line))
     state = f"issues closed since {closed_since}" if closed_since else "open issues"
     print(f"# Tracker: {kind} ({why}); {len(issues)} {state}.")
+    return 0
+
+
+# Issue progress: where the work on each open issue stands, from Git and the tracker.
+
+# #N that is not inside a word, a URL or a path (abc#12, .../pull/5#12) and not the start of a longer number (#2 vs #25).
+MENTION = re.compile(r"(?<![\w/&#])#(\d{1,7})(?!\w)")
+CLOSING = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+#(\d{1,7})(?!\w)", re.I)
+# A line that points at an issue without finishing it ("Refs #12", "See #12", "Part of #12").
+REFERENCE_LINE = re.compile(r"^\W*(?:refs?|see(?: also)?|related(?: to)?|relates to|part of|follow-?ups? (?:of|to)|re)\b", re.I)
+
+
+def mentions(text: str, references: bool = True) -> set[str]:
+    """The issue numbers a commit message or body names, without leading zeros. references=False skips the lines that
+    only refer to an issue (Refs, See, Related, Part of), so they do not close it."""
+    found: set[str] = set()
+    for line in text.splitlines():
+        if references or not REFERENCE_LINE.match(line):
+            found.update(str(int(number)) for number in MENTION.findall(line))
+    return found
+
+
+def closing_numbers(body: str, commits: list[str]) -> set[str]:
+    """The issues a pull request closes: those its description names with a closing keyword (Closes #N) and those its
+    commits name (not on a Refs line)."""
+    found = {str(int(number)) for number in CLOSING.findall(body)}
+    for message in commits:
+        found |= mentions(message, references=False)
+    return found
+
+
+def checks_state(rollup: list[dict[str, Any]] | None) -> str:
+    """green, failing, pending or no checks, from a GitHub statusCheckRollup (check runs and commit statuses)."""
+    if not rollup:
+        return "no checks"
+    failing = pending = False
+    for row in rollup:
+        result = (row.get("conclusion") or row.get("state") or "").upper()
+        if (row.get("status") or "COMPLETED").upper() != "COMPLETED" or result in ("", "PENDING", "EXPECTED"):
+            pending = True
+        elif result in ("FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"):
+            failing = True
+    return "failing" if failing else "pending" if pending else "green"
+
+
+def pipeline_state(status: str | None) -> str:
+    """The state of checks for a GitLab pipeline status."""
+    if not status:
+        return "checks unknown"
+    if status in ("success", "skipped"):
+        return "green"
+    return "failing" if status in ("failed", "canceled", "cancelled") else "pending"
+
+
+def default_branch(root: Path) -> str:
+    """The repository's default branch from origin/HEAD, else main."""
+    head, _ = _git_out(root, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
+    return head.split("/", 1)[1] if head and "/" in head else "main"
+
+
+def resolve_base(root: Path, base: str | None) -> tuple[str, str | None]:
+    """(name, ref) of the branch the work is expected to reach: --base, else the project's pr_base, else the default
+    branch. A name that is given is looked up as it is first; otherwise origin/<name> comes first, since that is
+    what the pull request sees. ref is None when no such branch exists."""
+    name = base
+    if not name:
+        try:
+            from preflight import resolved_pr_base  # here: only this command needs it
+
+            name = resolved_pr_base(root)
+        except (ImportError, OSError, ValueError):
+            name = None
+        name = name or default_branch(root)
+    for ref in ([name, f"origin/{name}"] if base else [f"origin/{name}", name]):
+        if _git_out(root, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")[0]:
+            return name, ref
+    return name, None
+
+
+def branch_names(refs: str) -> set[str]:
+    """Branch names (local, and remote without the remote's name) of refs/heads/X and refs/remotes/R/X lines."""
+    names = set()
+    for ref in refs.split():
+        name = ref.removeprefix("refs/heads/") if ref.startswith("refs/heads/") else ref.removeprefix("refs/remotes/").partition("/")[2]
+        if name and name != "HEAD":
+            names.add(name)
+    return names
+
+
+Evidence = tuple[dict[str, set[str]], dict[str, set[str]], dict[str, set[str]]]  # (in base, merged into, working on)
+
+
+def git_progress(root: Path, base_ref: str, wanted: set[str]) -> Evidence:
+    """For the issue numbers in wanted, three maps from an issue to a set. In base: base_ref, when a commit in base
+    names the issue. Merged: the branches other than base that a commit naming it came into by a merge (the commit
+    is in the branch but not on its first-parent line, or is a merge commit itself). Working: the other branches with
+    a commit naming it on their own line, or with its number in their name (session_guard.branch_issues) and commits
+    that base lacks. A fast-forward or squash merge is not seen as a merge. Raises RuntimeError when Git fails."""
+    from session_guard import branch_issues  # here: only this command needs it
+
+    log, error = _git_out(root, "log", "--branches", "--remotes", "--format=%H%x1f%P%x1f%B%x1e")
+    base, error2 = _git_out(root, "rev-list", base_ref)
+    if log is None or base is None:
+        raise RuntimeError(f"git: {error or error2}")
+    in_base_commits = set(base.split())
+    in_base: dict[str, set[str]] = {}
+    commits: dict[str, tuple[bool, set[str]]] = {}  # sha -> (is a merge commit, wanted issues it names)
+    for record in log.split("\x1e"):
+        sha, _, rest = record.strip().partition("\x1f")
+        parents, _, message = rest.partition("\x1f")
+        if not sha or not (named := mentions(message) & wanted):
+            continue
+        if sha in in_base_commits:
+            for number in named:
+                in_base.setdefault(number, set()).add(base_ref)
+        else:
+            commits[sha] = (len(parents.split()) > 1, named)
+    merged: dict[str, set[str]] = {}
+    working: dict[str, set[str]] = {}
+    first_parent: dict[str, set[str]] = {}
+    for sha, (is_merge, named) in commits.items():
+        refs, _ = _git_out(root, "for-each-ref", "--contains", sha, "--format=%(refname)", "refs/heads", "refs/remotes")
+        for name in sorted(branch_names(refs or "")):
+            if name not in first_parent:
+                line, _ = _git_out(root, "rev-list", "--first-parent", name, "--not", base_ref)
+                first_parent[name] = set((line or "").split())
+            for number in named:
+                (working if sha in first_parent[name] and not is_merge else merged).setdefault(number, set()).add(name)
+    refs, _ = _git_out(root, "for-each-ref", "--no-merged", base_ref, "--format=%(refname)", "refs/heads", "refs/remotes")
+    for name in sorted(branch_names(refs or "")):
+        for number in branch_issues(name):
+            if number in wanted:
+                working.setdefault(number, set()).add(name)
+    return in_base, merged, working
+
+
+def commit_texts(rows: list[dict[str, Any]] | None) -> list[str]:
+    return [f"{row.get('messageHeadline', '')}\n{row.get('messageBody', '')}" for row in rows or []]
+
+
+def open_pull_requests(root: Path, kind: str) -> list[dict[str, Any]]:
+    """Open pull requests (GitLab: merge requests) as dicts with number, base, closes (the issue numbers it closes) and
+    checks. GitLab: only the description and the head pipeline are read. Raises RuntimeError when the tool fails."""
+    found: list[dict[str, Any]] = []
+    if kind == "github":
+        fields = "number,body,baseRefName,statusCheckRollup,commits"
+        for row in tracker_json(root, ["gh", "pr", "list", "--state", "open", "--limit", "100", "--json", fields]):
+            found.append({"number": row.get("number"), "base": row.get("baseRefName", ""),
+                          "checks": checks_state(row.get("statusCheckRollup")),
+                          "closes": closing_numbers(row.get("body") or "", commit_texts(row.get("commits")))})
+    else:
+        for row in tracker_json(root, ["glab", "mr", "list", "--output", "json", "--per-page", "100"]):
+            pipeline = row.get("head_pipeline") or row.get("pipeline") or {}
+            found.append({"number": row.get("iid"), "base": row.get("target_branch", ""),
+                          "checks": pipeline_state(pipeline.get("status")),
+                          "closes": closing_numbers(row.get("description") or "", [])})
+    return sorted(found, key=lambda pr: pr["number"] or 0)
+
+
+def pull_request(root: Path, kind: str, number: int) -> dict[str, Any]:
+    """One pull request as a dict with number, state (lower case), base and closes. Raises RuntimeError."""
+    if kind == "github":
+        row = tracker_json(root, ["gh", "pr", "view", str(number), "--json", "number,state,baseRefName,body,commits"])
+        return {"number": number, "state": str(row.get("state", "")).lower(), "base": row.get("baseRefName", ""),
+                "closes": closing_numbers(row.get("body") or "", commit_texts(row.get("commits")))}
+    row = tracker_json(root, ["glab", "mr", "view", str(number), "--output", "json"])
+    log = tracker_json(root, ["glab", "api", f"projects/:id/merge_requests/{number}/commits"])
+    return {"number": number, "state": str(row.get("state", "")).lower(), "base": row.get("target_branch", ""),
+            "closes": closing_numbers(row.get("description") or "", [f"{c.get('title', '')}\n{c.get('message', '')}" for c in log])}
+
+
+def progress_state(number: str, prs: list[dict[str, Any]], evidence: Evidence, claims: dict[str, dict[str, Any]], base: str) -> str:
+    """One state for an open issue; the first that applies: an open PR that closes it, a merge into a branch other than
+    base, work on a branch or a claim, a commit in base while the issue is still open, else not started."""
+    in_base, merged, working = evidence
+    if opened := [pr for pr in prs if number in pr["closes"]]:
+        return "; ".join(f"PR #{pr['number']} open ({pr['checks']})" for pr in opened)
+    if number in merged:
+        return f"merged into {', '.join(sorted(merged[number]))}, not in {base}"
+    branches = set(working.get(number, ()))
+    if claim := claims.get(number):
+        branches.add(claim.get("branch") or "claimed, no branch yet")
+    if branches:
+        return f"in progress ({', '.join(sorted(branches))})"
+    return f"merged into {base}, issue still open" if number in in_base else "not started"
+
+
+def print_progress(root: Path, closed_since: str | None, base: str | None, raw: bool) -> int:
+    """issues --progress: each open issue (with --closed-since: each closed one, as closed) with its state; # lines name
+    the tracker, the base and anything that could not be read, so a missing source is not mistaken for no work."""
+    got = read_tracker(root, closed_since)
+    if isinstance(got, int):
+        return got
+    kind, why, issues = got
+    name, ref = resolve_base(root, base)
+    problems: list[str] = []
+    states = {str(issue["number"]): "closed" for issue in issues}
+    if not closed_since:
+        prs: list[dict[str, Any]] = []
+        evidence: Evidence = ({}, {}, {})
+        claims: dict[str, dict[str, Any]] = {}
+        try:
+            prs = open_pull_requests(root, kind)
+        except RuntimeError as error:
+            problems.append(f"open pull requests not read ({error})")
+        if ref is None:
+            problems.append(f"base branch {name} not found, so commits were not read")
+        else:
+            try:
+                evidence = git_progress(root, ref, set(states))
+            except (RuntimeError, ImportError) as error:
+                problems.append(f"commits and branches not read ({error})")
+        try:
+            from session_guard import active_claims  # here: only this command needs it
+
+            claims = active_claims(root)
+        except (ImportError, OSError, ValueError):
+            problems.append("claims not read")
+        states = {number: progress_state(number, prs, evidence, claims, name) for number in states}
+    for issue in issues:
+        labels = f" [{', '.join(issue['labels'])}]" if issue["labels"] else ""
+        line = f"#{issue['number']} {issue['title']}{labels} · {states[str(issue['number'])]} · {issue['url']}"
+        print(line if raw else redact(line))
+    for problem in problems:
+        print(f"# Incomplete: {problem}.")
+    what = f"issues closed since {closed_since}" if closed_since else "open issues"
+    print(f"# Tracker: {kind} ({why}); {len(issues)} {what}; progress against {name}.")
+    return 1 if problems else 0
+
+
+def print_closes(root: Path, base: str | None, head: str) -> int:
+    """issues --closes: a `Closes #N` line, in number order, for each open issue that the commits base..head name (not
+    on Refs lines), for a PR description. The # lines go to stderr so that stdout can be pasted as it is."""
+    got = read_tracker(root, None, sys.stderr)
+    if isinstance(got, int):
+        return got
+    kind, why, issues = got
+    name, ref = resolve_base(root, base)
+    if ref is None:
+        print(f"# Incomplete: base branch {name} not found; no commits read.", file=sys.stderr)
+        return 1
+    log, error = _git_out(root, "log", f"{ref}..{head}", "--format=%B%x1e")
+    if log is None:
+        print(f"# Incomplete: git log {name}..{head}: {error}", file=sys.stderr)
+        return 1
+    named: set[str] = set()
+    for message in log.split("\x1e"):
+        named |= mentions(message, references=False)
+    wanted = sorted((issue for issue in issues if str(issue["number"]) in named), key=lambda issue: issue["number"])
+    for issue in wanted:
+        print(f"Closes #{issue['number']}")
+    print(f"# Tracker: {kind} ({why}); {len(wanted)} of {len(issues)} open issues are named by {name}..{head}.", file=sys.stderr)
+    return 0
+
+
+def print_check_closed(root: Path, number: int, raw: bool) -> int:
+    """issues --check-closed N: after pull request N merged, the issues it names or closes that are still open."""
+    got = read_tracker(root, None)
+    if isinstance(got, int):
+        return got
+    kind, why, issues = got
+    try:
+        pr = pull_request(root, kind, number)
+    except RuntimeError as error:
+        print(f"# Tracker: {kind} ({why}).\n# Incomplete: pull request #{number} not read ({error}).")
+        return 1
+    if pr["state"] != "merged":
+        print(f"# Tracker: {kind} ({why}); PR #{number} is {pr['state'] or 'in an unknown state'}, not merged: nothing to check yet.")
+        return 1
+    hint = ""
+    if pr["base"] and pr["base"] != default_branch(root):
+        hint = f" ({kind} closes issues only for a merge into the default branch, {default_branch(root)})"
+    left = sorted((issue for issue in issues if str(issue["number"]) in pr["closes"]), key=lambda issue: issue["number"])
+    for issue in left:
+        line = f"#{issue['number']} {issue['title']} · still open after PR #{number} merged into {pr['base']}{hint} · {issue['url']}"
+        print(line if raw else redact(line))
+    print(f"# Tracker: {kind} ({why}); PR #{number} merged into {pr['base']}: {len(pr['closes'])} issues named, {len(left)} still open.")
     return 0
 
 
@@ -821,6 +1112,16 @@ def main() -> int:
     issues_parser = commands.add_parser("issues", help="the open issues of the project's GitHub or GitLab tracker")
     issues_parser.add_argument("--closed-since", metavar="YYYY-MM-DD",
                                help="instead, the issues closed on or after this date")
+    mode = issues_parser.add_mutually_exclusive_group()
+    mode.add_argument("--progress", action="store_true",
+                      help="add each issue's state from Git and the tracker (with --closed-since: closed)")
+    mode.add_argument("--closes", action="store_true",
+                      help="print a Closes #N line for each open issue that the commits BASE..REF name, for a PR description")
+    mode.add_argument("--check-closed", type=int, metavar="PR",
+                      help="after the merge of PR: the issues it names that are still open")
+    issues_parser.add_argument("--base", metavar="BRANCH",
+                               help="with --progress or --closes: the branch the work must reach (default: pr_base, else the default branch)")
+    issues_parser.add_argument("--ref", metavar="REF", help="with --closes: the end of the range BASE..REF (default HEAD)")
     resume_parser = commands.add_parser("resume", help="print the Resume text of the newest or a named handoff")
     resume_parser.add_argument("file", nargs="?", help="handoff file name in docs/agent-memory/sessions/ or a path")
     facts_parser = commands.add_parser("handoff-facts", help="print deterministic Git facts and today's handoffs for /ap-handoff")
@@ -860,6 +1161,18 @@ def main() -> int:
     if args.command == "issues":
         if args.closed_since and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", args.closed_since):
             parser.error("--closed-since must be YYYY-MM-DD")
+        if args.closed_since and (args.closes or args.check_closed is not None):
+            parser.error("--closed-since goes with --progress or alone")
+        if args.base and not (args.progress or args.closes):
+            parser.error("--base goes with --progress or --closes")
+        if args.ref and not args.closes:
+            parser.error("--ref goes with --closes")
+        if args.progress:
+            return print_progress(args.root.absolute(), args.closed_since, args.base, args.raw)
+        if args.closes:
+            return print_closes(args.root.absolute(), args.base, args.ref or "HEAD")
+        if args.check_closed is not None:
+            return print_check_closed(args.root.absolute(), args.check_closed, args.raw)
         return print_issues(args.root.absolute(), args.closed_since, args.raw)
     if args.command == "stats":
         if args.client not in ("all", "claude"):

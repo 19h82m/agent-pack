@@ -572,7 +572,19 @@ commit, title, Goal, the items of Open, Unverified, Done and Decisions (None. is
 [--closed-since YYYY-MM-DD] prints the tracker's open issues (or those closed on or after the date) through `gh` or
 `glab`, one line each with number, title, labels, date and URL, masked like the rest, and ends with a `# Tracker:` line
 naming the source; no origin remote, an unknown host, kind none, or a failing or logged-out tool is said in that line
-(`Incomplete:`, exit 1), never shown as no issues. /ap-whats-left builds on handoffs and issues, and /ap-one-by-one records dropped items and items closed on the user's word under a handoff's Decisions
+(`Incomplete:`, exit 1), never shown as no issues. `issues --progress [--base BRANCH]` adds one state per open issue
+from Git and the tracker, in this order: `PR #N open (green|failing|pending|no checks)` (an open PR whose description
+says `Closes #N` or whose commits name it), `merged into <branch>, not in <base>` (a commit naming it came into
+another branch by a merge commit), `in progress (<branches>)` (a commit on a branch's own line, a branch whose name
+starts with the number as in the claim rule, or an active claim), `merged into <base>, issue still open`, else
+`not started`; with `--closed-since` the closed issues show `closed`. `#N` inside a word or URL does not count and
+`#2` is not `#25`. The base is `--base`, else `pr_base` of `config/ci-checks.json` or `config/parallel.json`, else the
+default branch of `origin`, else `main`; `origin/<base>` is read when it exists. A fast-forward or squash merge is
+not seen as a merge, and GitLab merge requests are read from their description and pipeline only.
+`issues --closes [--base BRANCH] [--ref REF]` prints `Closes #N` for each open issue that the commits `BASE..REF`
+(default `HEAD`) name, sorted, for a PR description (a `Refs`, `See` or `Part of` line does not count; the `#` lines
+go to stderr), and `issues --check-closed PR` lists, after the merge, the issues the PR names or closes that are
+still open. /ap-whats-left builds on handoffs and issues, and /ap-one-by-one records dropped items and items closed on the user's word under a handoff's Decisions
 so that /ap-whats-left stops reporting them. It keeps typed and pasted user text (including HTML/XML), slash commands, !
 commands and assistant text, the questions, options and answers of Claude Code's AskUserQuestion (Claude Code may store
 the message text before a tool call only as a short thinking summary, so the question can be all that is left of it),
