@@ -934,6 +934,50 @@ class GuardTests(unittest.TestCase):
         full.write_text(self.git('diff', 'HEAD', '--binary', '--no-renames', at=one))
         self.assertEqual(answer(full)[0], 0)
 
+    def test_a_patch_of_an_intermediate_state_or_without_a_staged_change_that_was_undone_is_refused(self):
+        one, two = self.asked()
+        answer = lambda path: self.transfer(one, 'answer', '5', 'yes', '--reason', 'ok', '--patch', str(path))
+        (one / 'one.py').write_text('second\n')
+        self.git('add', 'one.py', at=one)
+        (one / 'one.py').write_text('third\n')
+        later = Path(self.tmp.name) / 'later.patch'
+        later.write_text(self.git('diff', at=one))   # second to third: the same files and line counts as HEAD to third
+        code, text = answer(later)
+        self.assertEqual((code, 'not a patch of this worktree' in text), (1, True))
+        full = Path(self.tmp.name) / 'full.patch'
+        full.write_text(self.git('diff', 'HEAD', '--binary', '--no-renames', at=one))
+        self.assertEqual(answer(full)[0], 0)
+
+    def test_a_staged_change_undone_in_the_work_tree_is_refused_with_a_patch(self):
+        one, two = self.asked()
+        answer = lambda path: self.transfer(one, 'answer', '5', 'yes', '--reason', 'ok', '--patch', str(path))
+        original = (one / 'one.py').read_text()
+        (one / 'one.py').write_text('staged\n')
+        self.git('add', 'one.py', at=one)
+        (one / 'one.py').write_text(original)   # `git diff HEAD` shows nothing of it
+        (one / 'two.py').write_text('changed\n')
+        patch_file = Path(self.tmp.name) / 'two.patch'
+        patch_file.write_text(self.git('diff', 'HEAD', '--binary', '--no-renames', at=one))
+        self.assertIn('two.py', patch_file.read_text())
+        self.assertNotIn('one.py', patch_file.read_text())
+        self.assertEqual(answer(patch_file)[0], 1)
+        self.git('reset', '-q', 'one.py', at=one)
+        self.assertEqual(answer(patch_file)[0], 0)
+
+    def test_an_edit_after_the_claim_ended_drops_its_negotiations_and_one_on_a_live_claim_keeps_them(self):
+        one, two = self.asked()
+        common = sg.repository(one)[1]
+        who = {'session': '', 'pid': None, 'start': None}
+        edit = lambda: sg.claims_of_edit(one, common, who, self.settings)
+        edit()
+        self.assertEqual(sg.read_state(common)[1]['transfers']['5']['state'], 'asked')
+        later = time.time() + self.settings['claim_hours'] * 3600 + 5
+        with patch.object(sg.time, 'time', lambda: later):
+            edit()
+        self.assertNotIn('5', sg.read_state(common)[1]['transfers'])
+        self.assertEqual(sg.read_state(common)[1]['claims']['5']['at'], later)   # the claim itself is renewed
+        self.assertEqual(self.transfer(two, 'request', '5', '--reason', 'anew')[0], 0)
+
     def test_invalid_settings_are_named(self):
         self.assertEqual(sg.guard_settings({}), sg.DEFAULTS)
         for own in (1, {'on': True}, {'same_folder': 'yes'}, {'same_file': 'block'}, {'idle_minutes': 0},

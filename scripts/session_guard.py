@@ -314,12 +314,17 @@ def held_in(top: Path, claim_: dict[str, Any]) -> Path | None:
 
 
 def incomplete_patch(folder: Path, patch: str) -> bool:
-    """patch does not undo all the changes of the tracked files in folder (staged and unstaged, against HEAD): it does not
-    apply in reverse, or it lists other files and line counts than `git diff HEAD` does."""
-    if git(folder, 'apply', '--check', '--reverse', patch) is None:
+    """patch is not what `git diff HEAD --binary --no-renames` gives in folder now (up to the last newline), or a change
+    is staged that the work tree has undone: `git diff HEAD` does not show it, so no patch can hold it."""
+    def names(*args: str) -> set[str]:
+        return set((git(folder, 'diff', *args, '--name-only', '-z', '--no-renames') or '').split('\0'))
+
+    now = git(folder, 'diff', 'HEAD', '--binary', '--no-renames')
+    try:
+        saved = Path(patch).read_text(errors='replace')
+    except OSError:
         return True
-    saved, now = git(folder, 'apply', '--numstat', patch), git(folder, 'diff', 'HEAD', '--no-renames', '--numstat')
-    return saved is None or now is None or set(saved.splitlines()) != set(now.splitlines())
+    return now is None or now.rstrip('\n') != saved.rstrip('\n') or bool(names('--cached') - names('HEAD'))
 
 
 def ago(then: float) -> str:
@@ -636,8 +641,15 @@ def claims_of_edit(top: Path, common: Path, mine: dict[str, Any], found: dict[st
     branch, key = (git(top, 'branch', '--show-current') or '').strip(), files_key(mine)
     now = time.time()
     with state(common) as data:
+        asked = {number: dict(item) for number, item in data['claims'].items()
+                 if branch and item.get('branch') == branch and number in data['transfers']}
+    base = base_of(top)
+    ended = {number: item for number, item in asked.items() if claim_ended(top, item, base, found)}
+    with state(common) as data:
         own = [number for number, item in data['claims'].items() if branch and item.get('branch') == branch]
         for number in own:
+            if ended.get(number) == data['claims'][number]:
+                data['transfers'].pop(number, None)   # the old negotiations ended with their claim
             data['claims'][number]['at'] = now
         told = data['files'].get(key, {})
     wanted = [number for number in branch_issues(branch) if number not in own]
