@@ -267,7 +267,9 @@ user. Everything else passes without a word. A project's file may name only the 
 takes the value of `templates/guard.json`. An invalid file counts as absent, with one stderr line, and doctor warns
 about it. Wrappers (`sudo -u x`, `env -i`, `nice -n 10`, `command --`), `sh -c` strings, `docker exec` and
 `kubectl exec ... --` commands, redirections and comment lines are read through; variables, `eval` of built strings
-and SQL read from a file are not.
+and SQL read from a file are not. `scripts/test_guard_vectors.json` holds the probe commands of the guard's reviews
+(command, expected classes, source); `scripts/test_irreversible_guard.py` runs every one, so a new bypass found in a
+review becomes a vector there.
 
 | Key | Default | Meaning |
 |---|---|---|
