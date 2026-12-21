@@ -15,7 +15,7 @@ LEVELS = ('0', '1', '2', '3', '4', '5')
 CHECKS = ('none', 'review', 'cross-check')
 # The keys of a level the template leaves out where they say nothing.
 OPTIONAL: dict[str, Any] = {'steps': [], 'subagent_model': None, 'rounds': 0, 'needs_reason': False}
-LEVEL_KEYS = ('check', 'for', 'decides', 'merge', *OPTIONAL)
+LEVEL_KEYS = ('check', 'for', 'decides', 'merge', 'guard_mutation', *OPTIONAL)
 FIXUP_KEYS = ('step', 'subagent_model', 'max_rounds', 'same_reviewer')
 
 
@@ -52,6 +52,8 @@ def level_errors(name: str, level: dict[str, Any]) -> list[str]:
         errors.append('rounds must be a whole number from 0')
     if not isinstance(level['needs_reason'], bool):
         errors.append('needs_reason must be true or false')
+    if not isinstance(level['guard_mutation'], bool):
+        errors.append('guard_mutation must be true or false')
     if level['decides'] not in ('agent', 'user'):
         errors.append('decides must be agent or user')
     if level['merge'] not in ('project', 'user'):

@@ -2263,6 +2263,16 @@ class ReviewTests(CrossCheckTestCase):
         self.assertEqual(self.run_records()[-1]['step'], 'parallel.review-2')
         self.assertNotIn('also a review', out)
 
+    def test_only_a_level_with_guard_mutation_asks_for_it(self):
+        self.agents()
+        for level, asked in (('2', False), ('3', True)):
+            with self.subTest(level=level):
+                self.assertEqual(self.main('--level', level)[0], 0)
+                self.assertEqual('Guard mutation:' in self.calls()[-1]['stdin'], asked)
+        (self.repo / 'config/check-levels.json').write_text('{"levels": {"2": {"guard_mutation": true}}}')
+        self.assertEqual(self.main('--level', '2')[0], 0)
+        self.assertIn('neutralise each guard', self.calls()[-1]['stdin'])
+
     def test_a_level_that_is_no_review_is_refused(self):
         self.agents()
         self.assertIn('level 0 is no check', self.refused('--level', '0'))

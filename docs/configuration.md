@@ -239,6 +239,7 @@ it changes; a level whose `check` it changes takes no other run settings (`steps
 | `subagent_model` | `1` `sonnet`, else null | the model of the `ap-reviewer` subagent when no external agent answers; null: its own |
 | `rounds` | `4` 0, `5` 2 | cross-check rounds after round 0 |
 | `needs_reason` | `4` true, else false | the command refuses the level without `--reason` |
+| `guard_mutation` | `3`, `4`, `5` true, else false | true: the review prompt at the level asks the reviewer to neutralise each guard the diff adds, in a throwaway worktree, and report guards no test catches (`review --level N`; a cross-check's rounds do not carry it yet) |
 | `decides` | `5` `user`, else `agent` | who chooses the level |
 | `merge` | `5` `user`, else `project` | `user`: the merge always waits for the user; `project`: the project's rules |
 | `fixup` | `step` `parallel.review-low`, `subagent_model` `sonnet`, `max_rounds` 2, `same_reviewer` false | the review of a fixup's own diff (`review --fixup --since <reviewed head>`) at every level; after `max_rounds` of them per change the user decides |

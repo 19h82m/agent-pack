@@ -1,12 +1,12 @@
 {
   "wait_minutes": 30,
   "levels": {
-    "0": {"check": "none", "for": "docs, texts: tests and the diff", "decides": "agent", "merge": "project"},
-    "1": {"check": "review", "for": "style, layout, small changes, a release range", "steps": ["parallel.review-low"], "subagent_model": "sonnet", "decides": "agent", "merge": "project"},
-    "2": {"check": "review", "for": "ordinary logic", "steps": ["queue.task-review"], "subagent_model": null, "decides": "agent", "merge": "project"},
-    "3": {"check": "review", "for": "money formulas, permissions, optimizers", "steps": ["queue.task-review", "parallel.review-2"], "subagent_model": null, "decides": "agent", "merge": "project"},
-    "4": {"check": "cross-check", "for": "an error tests would hardly show, a contract between several parts, level 3 reviews that disagree", "steps": ["cross-check.second"], "rounds": 0, "needs_reason": true, "decides": "agent", "merge": "project"},
-    "5": {"check": "cross-check", "for": "a hard-to-reverse migration, a disputed design", "steps": ["cross-check.second"], "rounds": 2, "decides": "user", "merge": "user"}
+    "0": {"check": "none", "for": "docs, texts: tests and the diff", "guard_mutation": false, "decides": "agent", "merge": "project"},
+    "1": {"check": "review", "for": "style, layout, small changes, a release range", "steps": ["parallel.review-low"], "subagent_model": "sonnet", "guard_mutation": false, "decides": "agent", "merge": "project"},
+    "2": {"check": "review", "for": "ordinary logic", "steps": ["queue.task-review"], "subagent_model": null, "guard_mutation": false, "decides": "agent", "merge": "project"},
+    "3": {"check": "review", "for": "money formulas, permissions, optimizers", "steps": ["queue.task-review", "parallel.review-2"], "subagent_model": null, "guard_mutation": true, "decides": "agent", "merge": "project"},
+    "4": {"check": "cross-check", "for": "an error tests would hardly show, a contract between several parts, level 3 reviews that disagree", "steps": ["cross-check.second"], "rounds": 0, "needs_reason": true, "guard_mutation": true, "decides": "agent", "merge": "project"},
+    "5": {"check": "cross-check", "for": "a hard-to-reverse migration, a disputed design", "steps": ["cross-check.second"], "rounds": 2, "guard_mutation": true, "decides": "user", "merge": "user"}
   },
   "fixup": {"step": "parallel.review-low", "subagent_model": "sonnet", "max_rounds": 2, "same_reviewer": false}
 }

@@ -34,6 +34,7 @@ class CheckLevelsTests(unittest.TestCase):
         self.assertEqual([len(levels[n]['steps']) for n in '123'], [1, 1, 2])
         self.assertEqual((levels['4']['rounds'], levels['5']['rounds']), (0, 2))
         self.assertEqual([n for n in cl.LEVELS if levels[n]['needs_reason']], ['4'])
+        self.assertEqual([n for n in cl.LEVELS if levels[n]['guard_mutation']], ['3', '4', '5'])
         self.assertEqual([n for n in cl.LEVELS if 'user' in (levels[n]['decides'], levels[n]['merge'])], ['5'])
         self.assertEqual((found['wait_minutes'], found['fixup']['max_rounds']), (30, 2))
         self.assertIs(found['fixup']['same_reviewer'], False)
@@ -44,6 +45,11 @@ class CheckLevelsTests(unittest.TestCase):
         self.assertEqual(found['fixup']['step'], 'parallel.review-low')
         self.assertEqual((found['levels']['2']['subagent_model'], found['levels']['2']['steps']),
                          ('haiku', ['queue.task-review']))
+
+    def test_a_file_without_guard_mutation_takes_the_templates(self):
+        levels = self.load(levels={'3': {'for': 'own'}, '1': {'guard_mutation': True}})['levels']
+        self.assertEqual((levels['3']['guard_mutation'], levels['2']['guard_mutation'], levels['1']['guard_mutation']),
+                         (True, False, True))
 
     def test_another_check_takes_no_steps_or_rounds_from_the_template(self):
         with self.assertRaisesRegex(ValueError, r'levels\.5: a review needs steps'):
@@ -61,6 +67,7 @@ class CheckLevelsTests(unittest.TestCase):
                 ({'levels': {'4': {'steps': ['a', 'b']}}}, 'exactly one step'),
                 ({'levels': {'4': {'rounds': '0'}}}, 'rounds must be'),
                 ({'levels': {'4': {'needs_reason': 1}}}, 'needs_reason must be'),
+                ({'levels': {'3': {'guard_mutation': 'yes'}}}, 'guard_mutation must be'),
                 ({'levels': {'5': {'decides': 'nobody'}}}, 'decides must be'),
                 ({'levels': {'5': {'merge': 'never'}}}, 'merge must be'),
                 ({'levels': {'1': {'for': ''}}}, 'for must say'),

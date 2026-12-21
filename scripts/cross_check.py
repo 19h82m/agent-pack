@@ -135,6 +135,7 @@ from cross_check_launch import (  # noqa: F401 - re-exported for `import cross_c
     tree_state,
 )
 from cross_check_prompts import (  # noqa: F401 - re-exported for `import cross_check as cc`
+    GUARD_MUTATION,
     access,
     fill,
     prompt,
@@ -412,7 +413,7 @@ def level_plan(repo, args):
     """What --level, and --fixup of review, choose: {'step', 'rounds', 'model', 'next', 'left'}, or {} without them. step:
     the --step given, else the level's first (a fixup's own), else the default one when the project lacks it; model: the
     fallback subagent's; next: the options of the level's further reviews; left: how many fixup reviews a change gets;
-    keep: save the reviewer's session for its fixup (fixup.same_reviewer).
+    keep: save the reviewer's session for its fixup (fixup.same_reviewer); guards: the level asks for guard mutation.
     Refuses a level whose check is another command's and one that needs a reason and has none."""
     fixup = getattr(args, 'fixup', False)
     if fixup and not args.since:
@@ -445,7 +446,7 @@ def level_plan(repo, args):
     further = [] if args.step else [f'--step {step} --second <an agent that has not reviewed it> --fallback none'
                                     if lacks_step(repo, other) else f'--step {other}' for other in level['steps'][1:]]
     return {'step': step, 'rounds': level['rounds'], 'model': level['subagent_model'], 'next': further,
-            'keep': levels['fixup']['same_reviewer']}
+            'keep': levels['fixup']['same_reviewer'], 'guards': level['guard_mutation']}
 
 
 def comment_line(found, start=None, author=None, with_changes=False):
@@ -592,7 +593,7 @@ def review_package(config, worktree, start, sha):
 
 
 def review(repo, config, brief, output, ref=None, with_changes=False, now=None, author=None, start=None,
-           check=None, keep=False, earlier=None):  # noqa: F811 - the param shadows check()
+           check=None, keep=False, earlier=None, guards=False):  # noqa: F811 - the param shadows check()
     """One read-only answer to brief from the first agent of the step's chain (config['chain']) whose client is ready,
     in a temporary worktree of ref (HEAD, with the uncommitted changes of tracked files when with_changes), written to
     output; logs go to the folder <output stem>-logs next to it. An agent whose run ends on a trigger of fallback_on
@@ -602,7 +603,8 @@ def review(repo, config, brief, output, ref=None, with_changes=False, now=None, 
     temporary worktree in the answer become relative to the project root, since the worktree is removed. start: the commit
     the reviewed range begins at, and check (check_fields): both only for the usage record, whose id is 'record'. keep: save
     the session next to the logs, for a fixup's review. earlier (saved_review): this is that fixup's review, which first
-    continues that session with its model; when it gives no answer, the chain reviews in a new session."""
+    continues that session with its model; when it gives no answer, the chain reviews in a new session. guards: add the
+    guard-mutation instruction to the prompt."""
     if not brief.strip():
         raise RunError('the brief is empty')
     if with_changes and ref:
@@ -658,6 +660,7 @@ def review(repo, config, brief, output, ref=None, with_changes=False, now=None, 
             if went:
                 values['SINCE'] = went['sha']
             values['PACKAGE'] = package
+            values['GUARDS'] = f'\n\n{GUARD_MUTATION}' if guards else ''
             log = logs / f"{entry}{'-continued' if went else ''}.log"
             result, answer, used, changed = launch(repo, settings, entry, worktree, fill(
                 (TEMPLATES / ('review-fixup.md' if went else 'review.md')).read_text(), values), log,
@@ -835,7 +838,7 @@ def main(argv=None):
             try:
                 found = review(repo, config, brief, args.output, head if args.ref else None, args.with_changes,
                                author=args.author, start=(review_from or '').rpartition(' ')[2], check=check_fields(args),
-                               keep=plan.get('keep', False), earlier=earlier)
+                               keep=plan.get('keep', False), earlier=earlier, guards=plan.get('guards', False))
             except RunError as error:
                 if not plan:
                     raise

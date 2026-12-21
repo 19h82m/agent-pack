@@ -12,6 +12,15 @@ from cross_check_status import result_name
 # Prompts
 
 
+# The instruction of a review at a level whose guard_mutation is true (config/check-levels.json).
+GUARD_MUTATION = (
+    'Guard mutation: in a throwaway worktree of the checked commit (never the project folder), neutralise each guard the '
+    'diff adds (a condition, validation, early return, raised error, permission check) one at a time, rerun the tests '
+    'that cover it and restore it. Report every guard whose neutralisation leaves those tests green as a finding, with a '
+    'proposed test shown to fail for the right reason with the guard neutralised. Keep to the time of the review and say '
+    'which guards you skipped.')
+
+
 def access(worktree, agent='antigravity'):
     """What an agent started outside the worktree must know to read it: Antigravity has only read_file, OpenCode also
     searches and lists, both by absolute paths."""
