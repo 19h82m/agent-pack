@@ -60,10 +60,9 @@ PUNCTUATION = '();<>|&\n'
 DRY_RUN = re.compile(r'--dry-run(?:=(\w+))?')
 # Outside quotes: a comment line and the fd of a redirection that touches its operator (2>&1; `123 >log` keeps 123).
 SHELL_NOISE = re.compile(r'''('[^']*'|"(?:\\.|[^"\\])*")|^[ \t]*\#.*$|(?<![^\s;&|()])\d+(?=[<>])''', re.M)
-# A string literal, a quoted identifier, a dollar-quoted literal, a block comment and a line comment of SQL: what they
-# hold is no statement.
-SQL_NOISE = re.compile(r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"|`[^`]*`|\$([A-Za-z_]\w*|)\$.*?\$\1\$|/\*.*?\*/|--[^\n]*",
-                       re.S)
+# A string literal, a quoted identifier, a block comment and a line comment of SQL: what they hold is no statement. A
+# dollar-quoted literal stays: it may be an executable body (`DO $$ ... $$`, CREATE FUNCTION).
+SQL_NOISE = re.compile(r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"|`[^`]*`|/\*.*?\*/|--[^\n]*", re.S)
 GIT_TIMEOUT = 3
 # shortcut: a shell parser stays incomplete: variables, $(...) words as programs, eval of built strings, `env -S`,
 # `docker compose exec`, a trailing `# comment` (its words stay arguments) and SQL read from a file (`psql -f`,
@@ -107,24 +106,30 @@ def settings(root: Path) -> dict[str, Any]:
         return load(None)
 
 
+def skip_options(words: list[str], takes: set[str], dash: bool = False) -> list[str]:
+    """words without the leading options; takes are the options with a value in the next word (also last in a cluster
+    such as -iu); a lone `-` counts as an option only with dash."""
+    while words and words[0].startswith('-') and (words[0] != '-' or dash):
+        option, words = words[0], words[1:]
+        if option == '--':
+            break
+        if option.startswith('--'):
+            if option in takes:
+                words = words[1:]
+            continue
+        for at, letter in enumerate(option[1:], 2):   # a cluster such as -Eu: a value option takes the rest
+            if f'-{letter}' in takes:
+                words = words[1:] if at == len(option) else words
+                break
+    return words
+
+
 def unwrapped(words: list[str]) -> list[str]:
     """words without the wrappers in front (with their options) and VAR=value."""
     while words:
         name = os.path.basename(words[0])
         if name in WRAPPERS:
-            takes, words = WRAPPER_ARGS.get(name, set()), words[1:]
-            while words and words[0].startswith('-') and words[0] != '-':
-                option, words = words[0], words[1:]
-                if option == '--':
-                    break
-                if option.startswith('--'):
-                    if option in takes:
-                        words = words[1:]
-                    continue
-                for at, letter in enumerate(option[1:], 2):   # a cluster such as -Eu: a value option takes the rest
-                    if f'-{letter}' in takes:
-                        words = words[1:] if at == len(option) else words
-                        break
+            words = skip_options(words[1:], WRAPPER_ARGS.get(name, set()), dash=name == 'env')   # env - : no environment
         elif re.fullmatch(r'\w+=.*', words[0], re.S):
             words = words[1:]
         else:
@@ -137,14 +142,10 @@ def exec_target(words: list[str]) -> list[str]:
     name = os.path.basename(words[0])
     if name in ('docker', 'podman'):
         rest = words[1:]
-        while rest and rest[0].startswith('-'):
-            rest = rest[2 if rest[0] in CONTAINER_ARGS else 1:]
+        rest = skip_options(rest, CONTAINER_ARGS, dash=True)
         if rest[:1] != ['exec']:
             return []
-        rest = rest[1:]
-        while rest and rest[0].startswith('-'):
-            rest = rest[2 if rest[0] in EXEC_ARGS else 1:]
-        return rest[1:]
+        return skip_options(rest[1:], EXEC_ARGS, dash=True)[1:]
     if name == 'kubectl' and 'exec' in words and '--' in words:
         return words[words.index('--') + 1:]
     return []
@@ -260,26 +261,32 @@ def push_classes(words: list[str], cwd: Path, found: dict[str, Any]) -> list[str
 def runs_prefix(words: list[str], entry: str) -> bool:
     """True when words run the command of a config entry such as `kubectl apply`: the same program, then the entry's
     other words as its leading subcommand words, with only options and their values in between (`kubectl --context
-    prod apply`; a known value option consumes the next word), so `cargo test publish` passes. A --dry-run option
-    passes too."""
+    prod apply`), so `cargo test publish` passes. A word after a known value option is read both ways, as the option's
+    value and as a subcommand word (`npm -s publish`): either match holds. A --dry-run option passes too."""
     wanted = entry.split()
     if os.path.basename(words[0]) != wanted[0]:
         return False
-    rest = wanted[1:]
-    previous, skip = words[0], False
-    for word in words[1:]:
-        if not rest:
-            break
-        if skip:
-            skip = False
-        elif word == rest[0]:
-            rest = rest[1:]
+    # States (position in words, entry words matched); the word in front of a position is the previous one.
+    todo, seen = [(1, 0)], set()
+    while todo:
+        at, done = todo.pop()
+        if (at, done) in seen:
+            continue
+        seen.add((at, done))
+        if done == len(wanted) - 1:
+            return not dry_run(words)
+        if at >= len(words):
+            continue
+        word, previous = words[at], words[at - 1]
+        if word == wanted[done + 1]:
+            todo.append((at + 1, done + 1))
         elif word.startswith('-'):
-            skip = word in VALUE_OPTIONS
-        elif not (previous.startswith('-') and '=' not in previous):
-            return False   # another subcommand or a positional argument
-        previous = word
-    return not rest and not dry_run(words)
+            todo.append((at + 1, done))
+            if word in VALUE_OPTIONS and at + 1 < len(words):
+                todo.append((at + 2, done))   # the next word as the option's value
+        elif previous.startswith('-') and '=' not in previous:
+            todo.append((at + 1, done))   # the value of an option
+    return False
 
 
 def dry_run(words: list[str]) -> bool:
@@ -290,22 +297,32 @@ def dry_run(words: list[str]) -> bool:
     for previous, word in zip(words, words[1:], strict=False):
         if word == '--':
             break
-        if (match := DRY_RUN.fullmatch(word)) and (DRY_RUN.fullmatch(previous) or not previous.startswith('-')):
-            result = match.group(1) in (None, 'client', 'server', 'true', '1', 'yes')
+        if match := DRY_RUN.fullmatch(word):
+            if match.group(1) not in (None, 'client', 'server', 'true', '1', 'yes'):
+                result = False   # a later disabling value clears an earlier exemption, whatever comes before it
+            elif DRY_RUN.fullmatch(previous) or not previous.startswith('-'):
+                result = True
     return result
 
 
 def sql_classes(pieces: list[str], found: dict[str, Any]) -> list[str]:
     """'destructive SQL' when a piece of SQL drops or truncates, or deletes without a WHERE in the same statement;
-    string literals, quoted identifiers and comments do not count, and `--option=` or a short `-c` in front of a word is
-    left out."""
+    string literals, quoted identifiers and comments do not count, and `--option=` or a short-flag cluster such as `-c`
+    or `-NBe` in front of a word is left out (every length of the cluster is tried: `-NBeDROP` holds its SQL too)."""
     for piece in pieces:
-        text = SQL_NOISE.sub(' ', re.sub(r'^(?:--?[\w-]+=|-[A-Za-z](?=\S))', '', piece))
-        if any(re.search(pattern, text, re.I) for pattern in found['destructive_sql']) or any(
-                (hit := re.search(pattern, statement, re.I)) and not re.search(r'\bWHERE\b', statement[hit.end():], re.I)
-                for statement in text.split(';') for pattern in found['sql_without_where']):
-            return ['destructive SQL']
+        piece = re.sub(r'^--?[\w-]+=', '', piece)
+        cluster = re.match(r'-[A-Za-z]+', piece)
+        for text in [piece] + ([piece[k:] for k in range(2, cluster.end() + 1)] if cluster else []):
+            if sql_hit(SQL_NOISE.sub(' ', text), found):
+                return ['destructive SQL']
     return []
+
+
+def sql_hit(text: str, found: dict[str, Any]) -> bool:
+    """Whether the SQL text has a destructive statement."""
+    return (any(re.search(pattern, text, re.I) for pattern in found['destructive_sql']) or any(
+                (hit := re.search(pattern, statement, re.I)) and not re.search(r'\bWHERE\b', statement[hit.end():], re.I)
+                for statement in text.split(';') for pattern in found['sql_without_where']))
 
 
 def classes_of(command: str, cwd: Path, found: dict[str, Any]) -> list[str]:

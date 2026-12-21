@@ -163,9 +163,24 @@ class IrreversibleGuardTests(unittest.TestCase):
         self.assertIsNone(self.held('git push origin feature-x 3>log'))
 
     def test_review_round_two_read_only_forms_pass(self):
-        for command in ("psql -c 'SELECT $$DROP TABLE users$$'", "psql -c 'SELECT $t$DELETE FROM users$t$'",
-                        'kubectl --context apply get pods', 'kubectl apply --dry-run=none --dry-run=client -f m.yaml',
+        for command in ('kubectl apply --dry-run=none --dry-run=client -f m.yaml',
                         'git push origin feature-x 2>&1', 'git push origin feature-x 2>log'):
+            self.assertIsNone(self.held(command), command)
+
+    def test_review_round_three_forms_are_held(self):
+        sql = 'destructive SQL'
+        for command, name in (('npm -s publish', 'publish'), ('kubectl --context apply get pods', 'deploy'),
+                              ('psql -c \'DO $$ BEGIN DROP TABLE users; END $$;\'', sql),
+                              ("psql -c 'SELECT $$DROP TABLE users$$'", sql),
+                              ('kubectl apply --dry-run=client --validate=false --dry-run=none -f m.yaml', 'deploy'),
+                              ('npm publish --dry-run --quiet --dry-run=false', 'publish'),
+                              ('docker exec -iu postgres db psql -c "DROP TABLE users"', sql),
+                              ('docker exec -itw /app db npm publish', 'publish'),
+                              ("mysql -NBe'DROP TABLE users'", sql), ("psql -c'DROP TABLE users'", sql),
+                              ('env - git push origin main', 'push to the default branch')):
+            self.assert_held(command, name)
+        for command in ('npm --prefix x help', 'kubectl --context prod get pods', 'psql -c "SELECT 1"',
+                        'docker exec -iu postgres db ls'):
             self.assertIsNone(self.held(command), command)
 
     def test_gh_release_changes_are_held_but_comments_pass(self):
