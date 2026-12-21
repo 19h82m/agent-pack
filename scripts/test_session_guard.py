@@ -845,7 +845,7 @@ class GuardTests(unittest.TestCase):
             at = data['transfers']['5']['at']
         saved = (common / sg.STATE).read_text()
         for seconds, replaced in ((1799, 1), (1800, 0), (1801, 0)):   # a no that waits for an appeal for as long
-            with self.subTest(declined_for=seconds), patch.object(sg.time, 'time', lambda: at + seconds):
+            with self.subTest(declined_for=seconds), patch.object(sg.time, 'time', lambda seconds=seconds: at + seconds):
                 (common / sg.STATE).write_text(saved)
                 with patch.object(sg, 'claude_above', lambda: None), patch.object(sg.Path, 'cwd', lambda: three):
                     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
