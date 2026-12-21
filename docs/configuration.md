@@ -17,7 +17,7 @@ The detailed behaviour stays in the linked pages; this page is the map. After an
 | `config/usage.json` | project | the usage record of each agent run: on or off, what counts as a large output, how input is sorted by source | [below](#configusagejson) |
 | `config/check-levels.json` | project | the check levels 0-5 of a change: which review or cross-check each runs, who decides it, and the lighter review of a fixup | [below](#configcheck-levelsjson) |
 | `config/guard.json` | project | what the irreversible-action gate holds for a person: pushes to the default branch, force pushes, publish, deploy, outbound messages, destructive SQL | [below](#configguardjson) |
-| `.claude/settings.json` | project | Claude Code hooks (sync, notify, context watch, model guard, irreversible-action gate, skill shell guard) and permissions | [shared context](shared-agent-context.md) |
+| `.claude/settings.json` | project | Claude Code hooks (sync, notify, context watch, model guard, irreversible-action gate, skill shell guard, output redaction) and permissions | [shared context](shared-agent-context.md) |
 | `config/subagents/*.md`, `config/commands/` | pack | the shipped subagent prompts and shared commands; replaced on upgrade | a project's own prompt goes inline (`prompt`) or in a file outside `config/subagents/` |
 | `config/agent-pack.version`, `config/agent-pack.lock.json` | pack, bootstrap | the pack version and the installed files | not settings |
 
@@ -307,6 +307,28 @@ The strict option is Claude Code's own setting `"disableSkillShellExecution": tr
 managed settings where users cannot override it): no load-time command of user, project or plugin skills runs, each is
 replaced with `[shell command execution disabled by policy]`. Bundled and managed skills are not affected.
 
+## Secrets in tool output
+
+`scripts/output_redact.py --hook` runs in Claude Code after every Bash call (PostToolUse, matcher `Bash`). It masks the
+credential shapes of `scripts/redact.py` (private keys, known token prefixes, `Authorization` and bearer headers,
+passwords in URLs, `PASSWORD=`, `api_key:` and similar assignments) and the exact values of the project's `.env*`
+files (not `.env.example`, `.sample`, `.template`, `.dist`, `.defaults`): a value of a secret-looking name of six
+characters or more, and any value of 16 or more that mixes letters and digits without spaces. The command's stdout and
+stderr come back as `updatedToolOutput` in the Bash tool's own shape (`stdout`, `stderr`, `interrupted`, `isImage` and
+any other field unchanged), with a note in `additionalContext` that says how many values became `[REDACTED]`. With
+nothing to mask, or an image result, the hook returns nothing and Claude reads the original.
+
+Before Edit and Write (PreToolUse, matcher `Edit|Write`) the same script asks when the new text holds more
+`[REDACTED` marks than the text it replaces (Edit: `old_string`; Write: the file it overwrites): the model saw only the
+placeholder and would write it where the value belongs.
+
+Limits: it is best effort and masks only these shapes and values; the command has already run with the real values;
+Claude Code's telemetry and logs may keep the original output; only Bash is covered, since the hooks reference
+documents no output shape for Read, Grep or other tools; shapes such as `token_count = 5` are masked too (accepted
+false positives). `.env*` files are read from the checkout that holds the script (in a worktree, the worktree's). On
+an error of its own the hook prints `{}` and the output passes unmasked. `AGENT_PACK_REDACT_OUTPUT=0` turns both
+hooks off.
+
 ## Environment variables
 
 Set them in the shell or in the `env` of `~/.claude/settings.json` (all projects) or `.claude/settings.local.json` (one
@@ -324,6 +346,7 @@ project, not in Git).
 | `AGENT_PACK_MODEL_GUARD` | on | `0` turns off the subagent model guard |
 | `AGENT_PACK_IRREVERSIBLE_GUARD` | on | `0` in the client's environment turns off the irreversible-action gate; a `VAR=0` prefix in the command does not |
 | `AGENT_PACK_SKILL_SHELL_GUARD` | on | `0` in Claude Code's environment lets every load-time skill command run ([load-time shell](#load-time-shell-in-skills)) |
+| `AGENT_PACK_REDACT_OUTPUT` | on | `0` in Claude Code's environment turns off the masking of Bash output and the placeholder check before Edit and Write ([secrets in tool output](#secrets-in-tool-output)) |
 | `AGENT_PACK_NOTIFY` | on | `0` turns off the terminal bell when Claude Code waits for you (Linux) |
 | `AGENT_PACK_NOTIFY_SOUND` | on | `0` keeps the bell but drops the sound |
 | `AGENT_PACK_PRIVATE_WORDS` | `.private-words` | file of words `ci/check_public.py` refuses in a public repository |

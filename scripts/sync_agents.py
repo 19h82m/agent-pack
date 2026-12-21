@@ -78,7 +78,7 @@ CODEX_HOOKS = {"hooks": {
 # the variable or the path is not one.
 PACK_CLAUDE_HOOK = re.compile(r'\s*python3 "\$\{CLAUDE_PROJECT_DIR\}/scripts/(?:sync_agents|context_watch|clear_handoff'
                               r'|bootstrap_claude_memory|note_context|session_guard|agent_model_guard|irreversible_guard|skill_shell_guard'
-                              r'|notify|run_usage)\.py"(?:\s|$)')
+                              r'|output_redact|notify|run_usage)\.py"(?:\s|$)')
 
 
 def commands(value):

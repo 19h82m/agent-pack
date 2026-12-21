@@ -309,7 +309,7 @@ preview and apply list what such a kept file still lacks or still refers to (MAN
 and .env.* (git check-ignore on .env and a made-up .env.* name inside Git, so tracked templates such as !.env.local are
 fine; exact lines outside), a Claude PostToolUse command with scripts/sync_agents.py --hook, a SessionStart command with
 scripts/bootstrap_claude_memory.py --hook, PreToolUse commands with scripts/note_context.py --hook and
-scripts/agent_model_guard.py --hook, a PreToolUse command with scripts/irreversible_guard.py --hook (matcher Bash), a PreSkillShellCommand command with scripts/skill_shell_guard.py --hook (covering Bash and PowerShell), PreToolUse (covering Edit, Write, MultiEdit, NotebookEdit and Bash) and SessionStart commands with scripts/session_guard.py --hook, a SubagentStop command with scripts/run_usage.py --hook, PreToolUse,
+scripts/agent_model_guard.py --hook, a PreToolUse command with scripts/irreversible_guard.py --hook (matcher Bash), a PreSkillShellCommand command with scripts/skill_shell_guard.py --hook (covering Bash and PowerShell), a PostToolUse command (covering Bash) and a PreToolUse command (covering Edit and Write) with scripts/output_redact.py --hook, PreToolUse (covering Edit, Write, MultiEdit, NotebookEdit and Bash) and SessionStart commands with scripts/session_guard.py --hook, a SubagentStop command with scripts/run_usage.py --hook, PreToolUse,
 Notification and Stop commands with scripts/notify.py --hook, PostToolUse and UserPromptSubmit commands with
 scripts/context_watch.py --hook, Claude hooks that still run .cursor/hooks scripts, a pack rule duplicated by a project
 rule of the same name, pack Python files that no exclude pattern of the pre-commit config matches while it runs ruff,

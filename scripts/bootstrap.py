@@ -81,6 +81,9 @@ HOOKS = (('.claude/settings.json', 'PostToolUse', 'scripts/sync_agents.py',
           'python3 "${CLAUDE_PROJECT_DIR}/scripts/irreversible_guard.py" --hook'),
          ('.claude/settings.json', 'PreSkillShellCommand', 'scripts/skill_shell_guard.py',
           'python3 "${CLAUDE_PROJECT_DIR}/scripts/skill_shell_guard.py" --hook'),
+         *(('.claude/settings.json', event, 'scripts/output_redact.py',
+            'python3 "${CLAUDE_PROJECT_DIR}/scripts/output_redact.py" --hook')
+           for event in ('PostToolUse', 'PreToolUse')),
          ('.claude/settings.json', 'SubagentStop', 'scripts/run_usage.py',
           'python3 "${CLAUDE_PROJECT_DIR}/scripts/run_usage.py" --hook'),
          *(('.claude/settings.json', event, 'scripts/notify.py', 'python3 "${CLAUDE_PROJECT_DIR}/scripts/notify.py" --hook')
@@ -92,7 +95,9 @@ GUARD_TOOLS = (*EDITS, 'Bash')
 # The guards whose matcher must give every one of these tools, by hook event and script.
 GUARD_HOOK_TOOLS = {('PreToolUse', 'scripts/session_guard.py'): GUARD_TOOLS,
                     ('PreToolUse', 'scripts/irreversible_guard.py'): ('Bash',),
-                    ('PreSkillShellCommand', 'scripts/skill_shell_guard.py'): ('Bash', 'PowerShell')}
+                    ('PreSkillShellCommand', 'scripts/skill_shell_guard.py'): ('Bash', 'PowerShell'),
+                    ('PostToolUse', 'scripts/output_redact.py'): ('Bash',),
+                    ('PreToolUse', 'scripts/output_redact.py'): ('Edit', 'Write')}
 LEGACY_HOOKS = ('sync_claude_rules.py', '.cursor/hooks/bootstrap_claude_memory.py')
 IGNORED = ('__pycache__', '*.pyc', '.env', '.env.*', '*.local.*')
 
