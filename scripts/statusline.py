@@ -21,13 +21,14 @@ GREEN, YELLOW, RED, RESET = "\033[32m", "\033[33m", "\033[31m", "\033[0m"
 SEP = " · "
 
 
-def number(value):
+def number(value: object) -> float | None:
     """A finite number, or None (bool, strings and null are not numbers)."""
-    ok = isinstance(value, (int, float)) and not isinstance(value, bool) and value == value
-    return value if ok and abs(value) != float("inf") else None
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value == value and abs(value) != float("inf"):
+        return value
+    return None
 
 
-def context_part(window, marks):
+def context_part(window: dict[str, object], marks: list[int]) -> str:
     percent = number(window.get("used_percentage"))
     if percent is None:
         return "ctx ?"
@@ -35,7 +36,7 @@ def context_part(window, marks):
     return f"{color}ctx {int(percent)}% (handoff {marks[0]}){RESET}"
 
 
-def cache_part(cache, now):
+def cache_part(cache: dict[str, object], now: float) -> str:
     if not cache.get("warm"):
         ttl = cache.get("ttl")
         return f"cache {ttl} cold" if isinstance(ttl, str) and ttl else "cache cold"
@@ -47,7 +48,7 @@ def cache_part(cache, now):
     return text
 
 
-def render(data, now=None):
+def render(data: object, now: float | None = None) -> str:
     data = data if isinstance(data, dict) else {}
     window = data.get("context_window")
     cache = data.get("prompt_cache")
@@ -60,7 +61,7 @@ def render(data, now=None):
     return SEP.join(parts)
 
 
-def main():
+def main() -> int:
     try:
         data = json.loads(sys.stdin.read())
         print(render(data))

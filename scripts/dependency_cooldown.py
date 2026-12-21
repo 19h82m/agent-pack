@@ -102,7 +102,7 @@ def plan(home: Path, days: int) -> list[tuple[str, Path, str, str | None, str | 
         ('pnpm', _pnpm_config(home), _pnpm),
         ('uv', _xdg_config(home) / 'uv/uv.toml', _uv),
     ]
-    out = []
+    out: list[tuple[str, Path, str, str | None, str | None]] = []
     for name, path, edit in specs:
         if path.exists() and not path.is_file():
             out.append((name, path, '', None, 'it is not a regular file'))
