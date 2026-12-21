@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import auto_clear as ac
 
+
 def ruled(text=''):
     return f'─────\n❯\u00a0{text}\n─────\n  ⏵⏵ auto mode on\n'
 

@@ -159,11 +159,11 @@ def work_in_flight(pid: int, session: str) -> str | None:
     """clear_handoff.active_work as the Stop hook runs it. The scan leaves out the caller's ancestors, and this
     detached sender is not below Claude Code, so for the call it counts as the Claude Code process itself."""
     real = os.getpid
-    setattr(os, 'getpid', lambda: pid)  # shortcut: patches os for one single-threaded call; give session_work a pid argument
+    os.getpid = lambda: pid  # type: ignore[method-assign]  # shortcut: patches os for one single-threaded call; give session_work a pid argument
     try:
         return active_work(pid, session)  # type: ignore[no-any-return]
     finally:
-        setattr(os, 'getpid', real)
+        os.getpid = real  # type: ignore[method-assign]
 
 
 def tell(pane: str, message: str) -> None:
