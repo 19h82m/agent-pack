@@ -440,7 +440,7 @@ python3 -B scripts/search_index.py dupes "TITLE"      # issues and PRs with a si
 python3 -B scripts/search_index.py index [--rebuild] [--local]   # sync every source; find, related and dupes sync first anyway
 ```
 
-The index is a derived cache in `~/.cache/agent-pack/<project>/index.db` (SQLite FTS5, mode 600, outside Git, shared by the project's worktrees), never a source of truth: a status used for a merge or close is checked on the tracker. Every text is masked by `scripts/redact.py` before it is stored; only user and assistant text of sessions is indexed, not tool input or output. Each query first syncs incrementally (the tracker by its last `updated` time, files by size and mtime, Git from the last indexed commit); when the tracker is unreachable it answers from the index and says how old it is. Linux only; `--no-sync` answers without syncing.
+The index is a derived cache in `~/.cache/agent-pack/<project>-<hash>/index.db` (SQLite FTS5, mode 600, outside Git, shared by the project's worktrees), never a source of truth: a status used for a merge or close is checked on the tracker. Every text is masked by `scripts/redact.py` before it is stored; only user and assistant text of sessions is indexed, not tool input or output. Each query first syncs incrementally (the tracker by its last `updated` time, files by size and mtime, Git from the last indexed commit); when the tracker is unreachable it answers from the index and says how old it is. Linux only; `--no-sync` answers without syncing.
 
 ---
 

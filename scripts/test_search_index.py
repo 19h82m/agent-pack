@@ -194,6 +194,36 @@ class SearchIndexTests(unittest.TestCase):
         self.assertNotIn(b"secret-tool-input", raw)
         self.assertIn("[REDACTED]", self.run_tool("find", "gateway proxy", "--no-sync"))
 
+    def test_a_token_in_a_file_name_is_masked_in_links_and_sources(self):
+        (self.project / f"notes-{SECRET}.txt").write_text("x")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "Add a badly named file")
+        self.run_tool("index", "--local")
+        raw = b"".join(p.read_bytes() for p in self.db().parent.iterdir() if p.is_file())
+        self.assertNotIn(SECRET.encode(), raw)
+
+    def test_an_unreadable_session_keeps_its_documents_and_is_read_again(self):
+        self.run_tool("index", "--local")
+        with self.transcript.open("a") as stream:
+            stream.write("\n")
+        self.transcript.chmod(0)
+        try:
+            out = self.run_tool("index", "--local")
+            self.assertIn("session files 0 read again", out)
+            self.assertIn("# Incomplete: 1 unreadable", out)
+            self.assertIn("claude session aaaa1111", self.run_tool("find", "gateway", "--kind", "session", "--no-sync"))
+            self.assertIn("# Incomplete: 1 unreadable", self.run_tool("index", "--local"))  # not cached as read
+        finally:
+            self.transcript.chmod(0o600)
+        self.assertIn("session files 1 read again", self.run_tool("index", "--local"))
+
+    def test_a_graphql_error_fails_the_tracker_sync_and_keeps_its_watermarks(self):
+        (self.data / "reviews.json").write_text(json.dumps({"errors": [{"message": "rate limited"}]}))
+        out = self.run_tool("index", code=1)
+        self.assertIn("Tracker unreachable (gh api graphql:", out)
+        self.assertIn("rate limited", out)
+        self.assertIn("# 0 threads match", self.run_tool("find", "rotation", "--kind", "issue", "--no-sync"))
+
     def test_sync_is_incremental_for_every_source(self):
         self.run_tool("index")
         self.assertIn("handoffs and notes 0 read again; commits 0 read again; session files 0 read again",
@@ -252,7 +282,11 @@ class SearchIndexTests(unittest.TestCase):
         self.git("worktree", "add", "-q", str(tree))
         self.run_tool("index", "--local", root=tree)
         self.assertEqual(len(list(self.cache.glob("agent-pack/*/index.db"))), 1)
-        self.assertIn(re.sub(r"[^A-Za-z0-9]", "-", str(self.project.resolve())), str(self.db()))
+        self.assertIn(re.sub(r"[^A-Za-z0-9]", "-", str(self.project.resolve())) + "-", str(self.db()))
+        other = Path(self.tmp.name) / "work-demo"  # the same slug as work/demo without the hash
+        other.mkdir()
+        self.run_tool("index", "--local", root=other)
+        self.assertEqual(len(list(self.cache.glob("agent-pack/*/index.db"))), 2)
 
     def test_gitlab_issues_merge_requests_and_notes(self):
         self.git("remote", "set-url", "origin", "https://gitlab.com/example/demo.git")
@@ -271,9 +305,12 @@ class SearchIndexTests(unittest.TestCase):
         self.assertIn("!4 pr merged", found)
         self.assertIn("#3 issue open · comment by bo", self.run_tool("find", "deploy", "--no-sync"))
         self.assertIn("# 0 threads match", self.run_tool("find", "description", "--kind", "comment", "--no-sync"))
+        self.serve("gl_issues", [gl(3, "Queue stalls", "opened", "2026-12-08T10:00:00Z")])
+        self.serve("gl_issues_3_notes", [])  # the note was deleted
         self.run_tool("index")
+        self.assertIn("# 0 threads match", self.run_tool("find", "deploy", "--no-sync"))
         issue_calls = [c for c in self.calls() if any(a.startswith("projects/:id/issues?") for a in c)]
-        self.assertIn("&updated_after=2026-12-06T10:00:00Z", issue_calls[-1][-1])
+        self.assertIn("&updated_after=2026-12-06T10:00:00Z", issue_calls[1][-1])
 
     def test_bad_arguments_are_refused(self):
         self.run_tool("find", "x", "--kind", "wiki", code=2)

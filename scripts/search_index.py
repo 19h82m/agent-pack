@@ -8,6 +8,9 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import fcntl
+import functools
+import hashlib
 import json
 import os
 import re
@@ -15,7 +18,7 @@ import sqlite3
 import subprocess
 import sys
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -69,7 +72,20 @@ def main_root(root: Path) -> Path:
 
 def index_path(root: Path) -> Path:
     cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
-    return cache / "agent-pack" / project_slug(root.resolve()) / "index.db"
+    # The slug is lossy (/a/b-c and /a/b/c give the same one); a hash of the path keeps projects apart.
+    real = str(root.resolve())
+    return cache / "agent-pack" / f"{project_slug(Path(real))}-{hashlib.sha256(real.encode()).hexdigest()[:8]}" / "index.db"
+
+
+@contextlib.contextmanager
+def locked(root: Path) -> Iterator[None]:
+    """One process at a time per index: creation, rebuild and sync must not interleave (worktrees share it)."""
+    path = index_path(root).with_name("index.lock")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.chmod(0o700)
+    with path.open("a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
 
 
 def connect(root: Path, rebuild: bool = False) -> sqlite3.Connection:
@@ -119,7 +135,7 @@ def links_of(doc: Doc) -> set[str]:
     found |= {"file:" + path.removeprefix("./") for path in PATH_REF.findall(text)}
     found |= {"file:" + path for path in doc.get("files", [])}
     found.discard(doc["thread"])
-    return found
+    return {redact(target) for target in found}
 
 
 def put(con: sqlite3.Connection, doc: Doc) -> None:
@@ -127,9 +143,8 @@ def put(con: sqlite3.Connection, doc: Doc) -> None:
     row = {"part": 0, "title": "", "body": "", "state": "", "author": "", "created": "", "updated": "", "url": "",
            "source": "", **{k: v for k, v in doc.items() if k != "files"}}
     row.setdefault("thread", row["ref"])
-    for key in ("title", "body", "author", "url"):
+    for key in ("ref", "thread", "title", "body", "state", "author", "created", "updated", "url", "source"):
         row[key] = redact(str(row[key] or ""))
-    row["state"], row["created"], row["updated"] = (str(row[k] or "") for k in ("state", "created", "updated"))
     doc_id = con.execute(
         "insert into docs (kind, ref, part, thread, title, body, state, author, created, updated, url, source)"
         " values (:kind, :ref, :part, :thread, :title, :body, :state, :author, :created, :updated, :url, :source)"
@@ -218,18 +233,24 @@ def sync_github(con: sqlite3.Connection, root: Path, timeout: int) -> int:
     key, cursor = "github:reviews", ""
     since = state_value(con, key)
     seen = since
+    # shortcut: reviews(first: 100) per PR, not paginated; upgrade trigger: a PR with more than 100 reviews.
     while True:
         args = ["graphql", "-F", "owner={owner}", "-F", "repo={repo}", "-f", f"query={REVIEWS_QUERY}"]
         page = api(root, "gh", args + (["-f", f"cursor={cursor}"] if cursor else []), timeout)
-        pulls = ((((page or [{}])[0].get("data") or {}).get("repository") or {}).get("pullRequests") or {})
+        if not page or not isinstance(page[0], dict) or page[0].get("errors") or not page[0].get("data"):
+            raise RuntimeError(f"gh api graphql: {str((page or [{}])[0].get('errors') or 'no data')[:200]}")
+        pulls = ((page[0]["data"].get("repository") or {}).get("pullRequests") or {})
         nodes = pulls.get("nodes") or []
         for pr in nodes:
             if since and str(pr.get("updatedAt") or "") < since:
                 break
             seen = max(seen, str(pr.get("updatedAt") or ""))
             for review in (pr.get("reviews") or {}).get("nodes") or []:
-                if (review.get("body") or "").strip():
-                    thread = f"#{pr.get('number')}"
+                thread = f"#{pr.get('number')}"
+                if not (review.get("body") or "").strip():  # a body cleared since the last sync
+                    con.execute("delete from docs where kind = 'review' and ref = ?",
+                                (f"{thread}:r{review.get('databaseId')}",))
+                else:
                     put(con, {"kind": "review", "ref": f"{thread}:r{review.get('databaseId')}", "thread": thread,
                               "body": review.get("body"), "state": "", "author": (review.get("author") or {}).get("login"),
                               "created": review.get("submittedAt"), "updated": review.get("submittedAt"),
@@ -263,6 +284,7 @@ def sync_gitlab(con: sqlite3.Connection, root: Path, timeout: int) -> int:
                       "state": state, "author": (r.get("author") or {}).get("username"), "created": r.get("created_at"),
                       "updated": r.get("updated_at"), "url": r.get("web_url")})
             notes = api(root, "glab", ["--paginate", f"projects/:id/{endpoint}/{r.get('iid')}/notes?per_page=100"], timeout)
+            con.execute("delete from docs where kind = 'comment' and thread = ?", (thread,))  # deleted notes go too
             for n in notes:
                 if not n.get("system"):
                     put(con, {"kind": "comment", "ref": f"{thread}:c{n.get('id')}", "thread": thread,
@@ -329,16 +351,23 @@ class Files:
         self.changed = 0
 
     def stale(self, path: Path, sig: str) -> bool:
-        self.seen.add(str(path))
-        return self.known.get(str(path)) != sig
+        self.seen.add(redact(str(path)))
+        return self.known.get(redact(str(path))) != sig
 
-    def replace(self, path: Path, sig: str, docs: Iterable[Doc]) -> None:
+    def replace(self, path: Path, sig: str, docs: Callable[[], Iterable[Doc]]) -> None:
+        """Replace the documents of path, unless reading it failed: then the old ones and old signature stay, so the
+        next sync tries again and still reports it."""
+        unreadable = len(sessions.STATUS["unreadable"])
+        rows = list(docs())
+        if len(sessions.STATUS["unreadable"]) > unreadable:
+            return
+        key = redact(str(path))
         with self.con:
-            self.con.execute("delete from docs where source = ?", (str(path),))
-            for doc in docs:
-                put(self.con, {**doc, "source": str(path)})
+            self.con.execute("delete from docs where source = ?", (key,))
+            for doc in rows:
+                put(self.con, {**doc, "source": key})
             self.con.execute("insert into files values (?, ?, ?) on conflict (path) do update set sig = excluded.sig,"
-                             " family = excluded.family", (str(path), self.family, sig))
+                             " family = excluded.family", (key, self.family, sig))
         self.changed += 1
 
     def drop_unseen(self) -> None:
@@ -357,6 +386,10 @@ def session_docs(session: sessions.Session | None) -> Iterator[Doc]:
                "created": stamp}
 
 
+def file_docs(reader: Callable[[Path, Path], sessions.Session | None], path: Path, root: Path) -> Iterator[Doc]:
+    return session_docs(reader(path, root))
+
+
 def sync_sessions(con: sqlite3.Connection, root: Path) -> int:
     """Re-read each changed session file of the four clients; unchanged files are skipped by size and mtime."""
     # shortcut: a changed transcript is read again whole, not from its last byte offset; upgrade trigger: a sync of
@@ -364,19 +397,27 @@ def sync_sessions(con: sqlite3.Connection, root: Path) -> int:
     files = Files(con, "session")
     for path in sorted(f for folder in sessions.claude_folders(root) for f in folder.glob("*.jsonl")):
         if files.stale(path, sig := signature(path)):
-            files.replace(path, sig, session_docs(sessions.claude_session(path, root)))
+            files.replace(path, sig, functools.partial(file_docs, sessions.claude_session, path, root))
     for path in sessions.codex_paths():
         if files.stale(path, sig := signature(path)):
-            files.replace(path, sig, session_docs(sessions.codex_session(path, root)))
+            files.replace(path, sig, functools.partial(file_docs, sessions.codex_session, path, root))
     db = sessions.opencode_db()
     if db.is_file() and files.stale(db, sig := signature(db, db.with_name(db.name + "-wal"))):
-        files.replace(db, sig, (doc for s in sessions.opencode_sessions(root) for doc in session_docs(s)))
+        files.replace(db, sig, lambda: (doc for s in sessions.opencode_sessions(root) for doc in session_docs(s)))
     home = sessions.antigravity_home()
     history = home / "history.jsonl"
     if history.is_file() and files.stale(history, sig := signature(history, home / "cache/conversation_metadata.json")):
-        files.replace(history, sig, (doc for s in sessions.antigravity_sessions(root) for doc in session_docs(s)))
+        files.replace(history, sig, lambda: (doc for s in sessions.antigravity_sessions(root) for doc in session_docs(s)))
     files.drop_unseen()
     return files.changed
+
+
+def memory_docs(document: sessions.Session, root: Path) -> list[Doc]:
+    stamp, role = (document.messages or [("", "", "")])[0][:2]
+    path = document.path
+    return [{"kind": document.client, "ref": document.id, "title": document.title, "created": stamp,
+             "body": "\n".join(text for _, _, text in document.messages), "state": role if document.client == "note" else "",
+             "url": str(path.relative_to(root)) if path.is_relative_to(root) else str(path)}]
 
 
 def sync_memory(con: sqlite3.Connection, root: Path) -> int:
@@ -384,11 +425,7 @@ def sync_memory(con: sqlite3.Connection, root: Path) -> int:
     files = Files(con, "memory")
     for document in sessions.memory_documents(root):
         if files.stale(document.path, sig := signature(document.path)):
-            stamp, role = (document.messages or [("", "", "")])[0][:2]
-            files.replace(document.path, sig, [{
-                "kind": document.client, "ref": document.id, "title": document.title, "created": stamp,
-                "body": "\n".join(text for _, _, text in document.messages), "state": role if document.client == "note" else "",
-                "url": str(document.path.relative_to(root)) if document.path.is_relative_to(root) else str(document.path)}])
+            files.replace(document.path, sig, functools.partial(memory_docs, document, root))
     files.drop_unseen()
     return files.changed
 
@@ -409,7 +446,10 @@ def sync_commits(con: sqlite3.Connection, root: Path) -> int:
     if last == head:
         return 0
     span = [f"{last}..{head}"] if last and git(root, "merge-base", "--is-ancestor", last, head) is not None else [head]
-    log = git(root, "log", "--format=%x1e%H%x1f%an%x1f%aI%x1f%s%x1f%b%x1f", "--name-only", *span) or ""
+    log = git(root, "log", "--format=%x1e%H%x1f%an%x1f%aI%x1f%s%x1f%b%x1f", "--name-only", *span)
+    if log is None:  # keep the indexed commits and the watermark; the next sync tries again
+        print("search_index: git log failed; commits not synced", file=sys.stderr)
+        return 0
     with con:
         if len(span) == 1 and span[0] == head:
             con.execute("delete from docs where kind = 'commit'")
@@ -516,7 +556,7 @@ def search(con: sqlite3.Connection, query: str, kinds: list[str], state: str | N
         params.append(since)
     sql = ("select d.*, bm25(docs_fts, 5.0, 1.0) as rank, snippet(docs_fts, 1, '[', ']', '…', 16) as snip"
            " from docs_fts join docs d on d.id = docs_fts.rowid where docs_fts match ?"
-           + "".join(" and " + f for f in filters) + " order by rank limit 5000")
+           + "".join(" and " + f for f in filters) + f" order by rank limit {MATCH_LIMIT}")
     for joiner, how in (("AND", "all words"), ("OR", "any word")):
         text = fts_query(query, joiner, column)
         if not text:
@@ -525,6 +565,9 @@ def search(con: sqlite3.Connection, query: str, kinds: list[str], state: str | N
         if rows:
             return rows, how
     return [], "no match"
+
+
+MATCH_LIMIT = 5000
 
 
 def best_per_thread(rows: list[sqlite3.Row]) -> list[sqlite3.Row]:
@@ -575,7 +618,8 @@ def cmd_find(con: sqlite3.Connection, root: Path, args: argparse.Namespace) -> i
     for row in threads[:args.limit]:
         print_row(con, row, row["snip"])
     shown = min(len(threads), args.limit)
-    print(f"# {len(threads)} threads match ({how}, {len(rows)} documents); showing {shown}, best first.")
+    many = "the best " if len(rows) >= MATCH_LIMIT else ""
+    print(f"# {len(threads)} threads match ({how}, {many}{len(rows)} documents); showing {shown}, best first.")
     footer(con, root, tracker)
     return 0
 
@@ -652,7 +696,7 @@ def main() -> int:
     os.umask(0o077)  # the database, its -wal and -shm files and the folder are the user's only
     root = main_root(args.root.absolute())
     try:
-        with contextlib.closing(connect(root, getattr(args, "rebuild", False))) as con:
+        with locked(root), contextlib.closing(connect(root, getattr(args, "rebuild", False))) as con:
             handler = {"index": cmd_index, "find": cmd_find, "related": cmd_related, "dupes": cmd_dupes}[args.command]
             return handler(con, root, args)
     except sqlite3.OperationalError as error:

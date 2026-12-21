@@ -596,9 +596,10 @@ ASCII letters and digits replaced by -.
 scripts/search_index.py (issue #254, user decisions 2026-12-22) keeps one local search index per project so an agent
 answers "has this been discussed, decided or filed?" with one call instead of a search per source. It is a derived
 cache, never a source of truth: SQLite FTS5 (standard library) in XDG_CACHE_HOME or ~/.cache, at
-agent-pack/<slug>/index.db, where slug is the main checkout's path with every character other than ASCII letters and
-digits replaced by -, so all worktrees of a project share it (their sessions run below the main checkout); the folder
-is mode 700 and the files 600 (umask 077), and deleting it or `index --rebuild` loses nothing. Linux only, with no sync
+agent-pack/<slug>-<hash>/index.db, where slug is the main checkout's path with every character other than ASCII letters
+and digits replaced by - and hash the first 8 hex digits of its SHA-256 (the slug alone is lossy), so all worktrees of a project share it (their sessions run below the main checkout); the folder
+is mode 700 and the files 600 (umask 077), and deleting it or `index --rebuild` loses nothing. A lock file beside it lets one process at a time create, rebuild
+or sync it; a second query waits. Linux only, with no sync
 between machines. It indexes issues and PRs with their comments, inline review comments and review bodies (GitHub
 through `gh api`: REST issues, issues/comments and pulls/comments with since=, review bodies through GraphQL by PR
 update time; GitLab through `glab api`: issues (#N) and merge requests (!N) with updated_after= and their non-system
@@ -606,10 +607,15 @@ notes, one call per updated item), the notes and handoffs of docs/agent-memory, 
 checkout's HEAD with the files they touch, and the user and assistant text of Claude Code, Codex, OpenCode and
 Antigravity sessions through the readers of scripts/sessions.py (the same filtering: no tool input or output, no
 thinking, no injected context; Antigravity: prompts only; Codex and OpenCode subagent threads are left out). Every
-title, body, author and URL passes scripts/redact.py before it is stored. Sync is incremental: tracker endpoints from
+stored text (refs, titles, bodies, states, authors, dates, URLs, source paths and link targets) passes scripts/redact.py
+first. Sync is incremental: tracker endpoints from
 the newest updated time seen, session files, notes, handoffs and the OpenCode database by size and mtime (a changed
-file is read again whole and its documents replaced; a file that is gone takes its documents with it), commits from
-the last indexed HEAD (all of HEAD's history again when that commit is no longer an ancestor). find QUERY matches all
+file is read again whole and its documents replaced; a file that is gone takes its documents with it; a file that could not be read keeps its old documents and is tried
+again), commits from
+the last indexed HEAD (all of HEAD's history again when that commit is no longer an ancestor; a failed git log changes nothing). A tracker
+sync is one transaction, so a failed call (or a GraphQL error) keeps every watermark. GitLab notes of an updated item
+replace its old ones and a cleared GitHub review body removes that review, but a deleted GitHub comment stays until
+`index --rebuild`, since the since= endpoints do not report deletions; review bodies are read up to 100 per PR. find QUERY matches all
 words, else any of them (words of four or more letters also match longer forms; "quoted phrases" stay phrases), ranks
 by bm25 with a title hit worth five body hits, prints one line per thread (an issue or PR with its comments and
 reviews, a session, a note, a handoff or a commit) with kind, state, date, title, a snippet and its URL, path or
