@@ -159,6 +159,20 @@ class ExistingProjectTests(unittest.TestCase):
         path.write_text(json.dumps(settings))
         self.assertIn('--hook and matcher Bash', gaps()[0])
 
+    def test_skill_shell_guard_requires_the_bash_and_powershell_matchers(self):
+        path = self.project / '.claude/settings.json'
+        settings = json.loads((self.source / '.claude/settings.json').read_text())
+        guard = settings['hooks']['PreSkillShellCommand'][0]
+        gaps = lambda: [gap for gap in bootstrap.integration_gaps(self.source, self.project) if 'skill_shell_guard' in gap]
+        for matcher, wanted in (('Bash', 1), ('PowerShell', 1), ('Bash|PowerShell', 0), ('*', 0)):
+            guard['matcher'] = matcher
+            path.write_text(json.dumps(settings))
+            self.assertEqual(len(gaps()), wanted, matcher)
+        del settings['hooks']['PreSkillShellCommand']
+        path.write_text(json.dumps(settings))
+        self.assertEqual(gaps(), ['.claude/settings.json: add a PreSkillShellCommand hook with command python3 '
+                                  '"${CLAUDE_PROJECT_DIR}/scripts/skill_shell_guard.py" --hook and matcher Bash|PowerShell'])
+
     def test_manual_merge_asks_for_the_staged_scan_in_the_memory_hook(self):
         precommit = self.project / '.pre-commit-config.yaml'
         gaps = lambda: [g for g in bootstrap.integration_gaps(self.source, self.project) if g.startswith('.pre-commit')]
@@ -186,6 +200,9 @@ class ExistingProjectTests(unittest.TestCase):
                     '.claude/settings.json: add a SessionStart hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/session_guard.py" --hook',
                     '.claude/settings.json: add a PreToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/agent_model_guard.py" --hook',
                     '.claude/settings.json: add a PreToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/irreversible_guard.py" --hook and matcher Bash',
+                    '.claude/settings.json: add a PreSkillShellCommand hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/skill_shell_guard.py" --hook and matcher Bash|PowerShell',
+                    '.claude/settings.json: add a PostToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/output_redact.py" --hook and matcher Bash',
+                    '.claude/settings.json: add a PreToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/output_redact.py" --hook and matcher Edit|Write|MultiEdit|NotebookEdit',
                     '.claude/settings.json: add a SubagentStop hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/run_usage.py" --hook and "async": true',
                     '.claude/settings.json: add a PreToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/notify.py" --hook',
                     '.claude/settings.json: add a Notification hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/notify.py" --hook',
@@ -195,9 +212,9 @@ class ExistingProjectTests(unittest.TestCase):
                     '.pre-commit-config.yaml (optional): add the sync-agent-pack and check-agent-memory hooks']
         self.assertEqual(bootstrap.integration_gaps(self.source, self.project), expected)
         _, preview = self.run_bootstrap(preview=True)
-        self.assertIn('MANUAL MERGE (20):', preview)
+        self.assertIn('MANUAL MERGE (23):', preview)
         _, applied = self.run_bootstrap()
-        self.assertIn('MANUAL MERGE (20):', applied)
+        self.assertIn('MANUAL MERGE (23):', applied)
         self.assertFalse((self.project / '.cursor').exists())
 
     def test_git_patterns_count_and_new_projects_have_no_gaps(self):

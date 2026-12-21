@@ -17,7 +17,7 @@ The detailed behaviour stays in the linked pages; this page is the map. After an
 | `config/usage.json` | project | the usage record of each agent run: on or off, what counts as a large output, how input is sorted by source | [below](#configusagejson) |
 | `config/check-levels.json` | project | the check levels 0-5 of a change: which review or cross-check each runs, who decides it, and the lighter review of a fixup | [below](#configcheck-levelsjson) |
 | `config/guard.json` | project | what the irreversible-action gate holds for a person: pushes to the default branch, force pushes, publish, deploy, outbound messages, destructive SQL | [below](#configguardjson) |
-| `.claude/settings.json` | project | Claude Code hooks (sync, notify, context watch, model guard, irreversible-action gate) and permissions | [shared context](shared-agent-context.md) |
+| `.claude/settings.json` | project | Claude Code hooks (sync, notify, context watch, model guard, irreversible-action gate, skill shell guard, output redaction) and permissions | [shared context](shared-agent-context.md) |
 | `config/subagents/*.md`, `config/commands/` | pack | the shipped subagent prompts and shared commands; replaced on upgrade | a project's own prompt goes inline (`prompt`) or in a file outside `config/subagents/` |
 | `config/agent-pack.version`, `config/agent-pack.lock.json` | pack, bootstrap | the pack version and the installed files | not settings |
 
@@ -281,6 +281,71 @@ and SQL read from a file are not.
 | `destructive_sql` | `\bDROP\s+[A-Z]`, `\bTRUNCATE\b` | regular expressions (any case) held in a word, a simple command or a here-document of such a line, outside SQL string literals and comments |
 | `sql_without_where` | `\bDELETE\s+FROM\b` | regular expressions held when no `WHERE` follows in the same statement (up to `;`, within one word, simple command or here-document) |
 
+## Load-time shell in skills
+
+A skill or command runs an inline `` !`cmd` `` (at the start of a line or after whitespace) and every line of a
+```` ```! ```` block while it loads, before Claude reads it; PreToolUse hooks do not see these commands, and a Bash or
+PowerShell entry of the skill's `allowed-tools` pre-approves them. Two pack checks cover that path:
+
+- `scripts/skill_shell_guard.py --hook`, a Claude Code `PreSkillShellCommand` hook (matcher `Bash|PowerShell`), lets a
+  command run only when every simple command in it only reads: `cat`, `head`, `tail`, `ls`, `cd`, `echo`, `printf`
+  (not `-v`), `wc`, `grep`, `rg` (not `--pre`), `find` (not `-exec`, `-delete`, `-fprint`), `fd` (not `-x`), `sort`
+  (not `-o` or `--compress-program`), `jq`, `date` (not `-s`) and similar, read-only `git` subcommands (`status`,
+  `log`, `diff`, `show`, `rev-parse`, `ls-files`, `branch --show-current`, ...; not the global `-p`, `--paginate`,
+  `-c`, `--config-env` or `--exec-path`, nor `--textconv`, `--filters`, `--ext-diff` or `--output`), read-only `gh`
+  (`pr view`, `pr diff`, `pr list`, `issue view`, `repo view`, `run view`, ...) and `<program> --version`. A blocked
+  long option also matches its abbreviations and `--option=value` (`--out=x` for `--output`). Hard shell forms are
+  refused, not parsed, also inside quotes: a backslash, a `#` after a line's first non-blank character (a line that
+  starts with `#` is a comment and is skipped), a carriage return, any control character or blank other than space, tab and newline (a form feed, a non-breaking space or a zero-width character), and every `<` or `>` except the exact redirections
+  `2>&1`, `>&2`, `1>&2`, `>/dev/null`, `2>/dev/null` and `&>/dev/null` written after whitespace and followed by
+  whitespace, `;`, `|`, `&&` or the line end (so `10>/dev/null`, `2 >&1`, `ls>/dev/null` and `< file` input block).
+  One shlex tokenizer then splits the command line by line (blank lines are skipped; a quote that spans lines is
+  blocked). It blocks (exit 2; the skill loads with `[not run: blocked by hook: <reason>]` in the command's place) the
+  forms above, a subshell, a brace expansion, `$`, backticks and
+  process substitution, a wrapper in front of a program (`env`, `time`, `nice`, `nohup`, `sudo`, `xargs`, `timeout`,
+  `command`, `exec`, `eval`, `source`, ...), a `VAR=value` or `VAR+=value` word in front of a program, a program given by path, every other program, every
+  PowerShell command, an empty command, and input it cannot read or parse: when unsure, the guard holds. `AGENT_PACK_SKILL_SHELL_GUARD=0` turns it off. Only
+  Claude Code has this event; other clients run no load-time skill commands of this kind.
+- `doctor.py` and `sync_agents.py --check` list each load-time shell line and each Bash or PowerShell entry of
+  `allowed-tools` (a string, a quoted key, a folded or literal scalar, a flow list over several lines or a block list
+  with comments; a flow list over several lines with a quote or a backslash is not parsed and is reported as
+  `allowed-tools could not be read safely; check it by hand`, which counts like a pre-approval) in `.agents/skills/**`, `.claude/skills/**` and `config/commands/**` (`python3
+  scripts/skill_shell_guard.py --lint` prints the same list); the `SKILL.md` sync generates from a `config/commands`
+  file is read only there, every other file of that skill folder is read. In the pack's own skills (the files
+  `config/agent-pack.lock.json` lists; in the pack checkout, every file) a finding fails unless `PACK_ALLOWED` in
+  `scripts/skill_shell_guard.py` names it; in the project's own skills it is a warning (`skill shell (warning): ...`
+  in `sync_agents.py --check`, which keeps its exit status).
+
+The strict option is Claude Code's own setting `"disableSkillShellExecution": true` (in `.claude/settings.json`, or in
+managed settings where users cannot override it): no load-time command of user, project or plugin skills runs, each is
+replaced with `[shell command execution disabled by policy]`. Bundled and managed skills are not affected.
+
+## Secrets in tool output
+
+`scripts/output_redact.py --hook` runs in Claude Code after every Bash call (PostToolUse, matcher `Bash`). It masks the
+credential shapes of `scripts/redact.py` (private keys, known token prefixes, `Authorization` and bearer headers,
+passwords in URLs, `PASSWORD=`, `api_key:` and similar assignments) and the exact values of the project's `.env*`
+files (not `.env.example`, `.sample`, `.template`, `.dist`, `.defaults`): a value of a secret-looking name of six
+characters or more, and any value of 16 or more that mixes letters and digits without spaces, `/`, `:`, `.` or a
+leading `-` (so URLs, paths, host names and flags stay). A quoted value ends at its closing quote, so a trailing
+`# comment` is not part of it. Credential shapes are masked first, then the exact values in one pass that leaves the
+placeholders as they are. The command's stdout and stderr come back as `updatedToolOutput` in the Bash tool's own
+shape (`stdout`, `stderr`, `interrupted`, `isImage` and any other field unchanged), with a note in `additionalContext`
+that says how many values became `[REDACTED]`. With nothing to mask, or an image result, the hook returns nothing and
+Claude reads the original.
+
+Before Edit, Write, MultiEdit and NotebookEdit (PreToolUse, matcher `Edit|Write|MultiEdit|NotebookEdit`) the same
+script asks when the new text holds more `[REDACTED]` and `[REDACTED PRIVATE KEY]` marks than the text it replaces
+(Edit: `old_string`; MultiEdit: every `old_string`; Write: the file it overwrites; NotebookEdit: none): the model saw only the
+placeholder and would write it where the value belongs.
+
+Limits: it is best effort and masks only these shapes and values; the command has already run with the real values;
+Claude Code's telemetry and logs may keep the original output; only Bash is covered, since the hooks reference
+documents no output shape for Read, Grep or other tools; shapes such as `token_count = 5` are masked too (accepted
+false positives). `.env*` files are read from the checkout that holds the script (in a worktree, the worktree's). On
+an error of its own the hook prints `{}` and the output passes unmasked. `AGENT_PACK_REDACT_OUTPUT=0` turns both
+hooks off.
+
 ## Environment variables
 
 Set them in the shell or in the `env` of `~/.claude/settings.json` (all projects) or `.claude/settings.local.json` (one
@@ -297,6 +362,8 @@ project, not in Git).
 | `AGENT_PACK_SESSION_GUARD` | on | `0` turns off the hook that keeps parallel sessions apart |
 | `AGENT_PACK_MODEL_GUARD` | on | `0` turns off the subagent model guard |
 | `AGENT_PACK_IRREVERSIBLE_GUARD` | on | `0` in the client's environment turns off the irreversible-action gate; a `VAR=0` prefix in the command does not |
+| `AGENT_PACK_SKILL_SHELL_GUARD` | on | `0` in Claude Code's environment lets every load-time skill command run ([load-time shell](#load-time-shell-in-skills)) |
+| `AGENT_PACK_REDACT_OUTPUT` | on | `0` in Claude Code's environment turns off the masking of Bash output and the placeholder check before Edit, Write, MultiEdit and NotebookEdit ([secrets in tool output](#secrets-in-tool-output)) |
 | `AGENT_PACK_NOTIFY` | on | `0` turns off the terminal bell when Claude Code waits for you (Linux) |
 | `AGENT_PACK_NOTIFY_SOUND` | on | `0` keeps the bell but drops the sound |
 | `AGENT_PACK_PRIVATE_WORDS` | `.private-words` | file of words `ci/check_public.py` refuses in a public repository |

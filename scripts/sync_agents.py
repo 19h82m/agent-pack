@@ -21,6 +21,7 @@ sys.dont_write_bytecode = True
 from check_memory import scoped_notes  # noqa: E402
 from context_watch import context_settings  # noqa: E402
 from session_guard import guard_automatic_sync, guard_settings  # noqa: E402
+from skill_shell_guard import COMMAND_SKILL_LEAD, PACK_ALLOWED, findings as skill_shell_findings  # noqa: E402
 from sync_backups import BACKUPS, apply_with_backup, check_parents, prune, rollback as restore_backup  # noqa: E402
 
 START = "<!-- BEGIN SHARED AGENT RULES -->"
@@ -76,7 +77,8 @@ CODEX_HOOKS = {"hooks": {
 # settings write it, python3 "${CLAUDE_PROJECT_DIR}/scripts/<script>.py" ...; a project's own hook that merely mentions
 # the variable or the path is not one.
 PACK_CLAUDE_HOOK = re.compile(r'\s*python3 "\$\{CLAUDE_PROJECT_DIR\}/scripts/(?:sync_agents|context_watch|clear_handoff'
-                              r'|bootstrap_claude_memory|note_context|session_guard|agent_model_guard|irreversible_guard|notify|run_usage)\.py"(?:\s|$)')
+                              r'|bootstrap_claude_memory|note_context|session_guard|agent_model_guard|irreversible_guard|skill_shell_guard'
+                              r'|output_redact|notify|run_usage)\.py"(?:\s|$)')
 
 
 def commands(value):
@@ -498,7 +500,7 @@ def desired(root, pack=None, kept=()):
         files[f".agents/skills/{name}/SKILL.md"] = (
             "---\nname: " + name + "\ndescription: " + json.dumps(description) + "\n"
             + ("disable-model-invocation: true\n" if manual else "") + "---\n\n"
-            + "Use the user's task input as command arguments; interpret $ARGUMENTS as that input.\n\n" + body.strip() + "\n")
+            + COMMAND_SKILL_LEAD + body.strip() + "\n")
         files[f".agents/skills/{name}/agents/openai.yaml"] = ("policy:\n  allow_implicit_invocation: "
                                                               + ("false" if manual else "true") + "\n")
         commands[name] = {"description": description, "template": body.strip()}
@@ -836,7 +838,17 @@ def main():
                 print(("restored: " if args.rollback else "out of sync: " if args.check else "synced: ") + path)
             if changes and args.check:
                 print("run python3 scripts/sync_agents.py to update them", file=sys.stderr)
-        return int(bool(changes) and (args.check or args.fail_on_change))
+        found = skill_shell_findings(ROOT) if args.check and not args.hook else []
+        # The pack's own skills run no load-time shell unless PACK_ALLOWED names the line; the project's own warn.
+        shell = [finding for finding in found if finding.own and finding.key not in PACK_ALLOWED]
+        for finding in shell:
+            print(f"skill shell: {finding}")
+        for finding in (finding for finding in found if not finding.own):
+            print(f"skill shell (warning): {finding}")
+        if shell:
+            print("remove the load-time shell lines or name them in PACK_ALLOWED of scripts/skill_shell_guard.py",
+                  file=sys.stderr)
+        return int((bool(changes) or bool(shell)) and (args.check or args.fail_on_change))
     except (ValueError, OSError, TypeError) as error:
         print(f"agent sync: {error}", file=sys.stderr)
         hook_error = str(error)
