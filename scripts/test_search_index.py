@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from search_index import fts_query, json_values
+from search_index import file_key, fts_query, json_values
 
 SCRIPT = Path(__file__).with_name("search_index.py")
 SECRET = "ghp_" + "b" * 36
@@ -223,6 +223,8 @@ class SearchIndexTests(unittest.TestCase):
         self.assertIn("Tracker unreachable (gh api graphql:", out)
         self.assertIn("rate limited", out)
         self.assertIn("# 0 threads match", self.run_tool("find", "rotation", "--kind", "issue", "--no-sync"))
+        (self.data / "reviews.json").write_text("null")
+        self.assertIn("Tracker unreachable (gh api graphql: no data)", self.run_tool("index", code=1))
 
     def test_sync_is_incremental_for_every_source(self):
         self.run_tool("index")
@@ -316,6 +318,10 @@ class SearchIndexTests(unittest.TestCase):
         self.run_tool("find", "x", "--kind", "wiki", code=2)
         self.run_tool("find", "x", "--since", "12/01", code=2)
         self.run_tool("find", "x", "--limit", "0", code=2)
+
+    def test_paths_that_mask_alike_keep_their_own_file_key(self):
+        self.assertNotEqual(file_key(Path(f"/x/{SECRET}.jsonl")), file_key(Path("/x/ghp_" + "c" * 36 + ".jsonl")))
+        self.assertNotIn("ghp_", file_key(Path(f"/x/{SECRET}.jsonl")))
 
     def test_json_values_reads_back_to_back_pages(self):
         self.assertEqual(list(json_values('[{"a": 1}]\n[]\n[{"a": 2}, {"a": 3}]\n')), [{"a": 1}, {"a": 2}, {"a": 3}])

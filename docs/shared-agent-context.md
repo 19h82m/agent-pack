@@ -607,8 +607,8 @@ notes, one call per updated item), the notes and handoffs of docs/agent-memory, 
 checkout's HEAD with the files they touch, and the user and assistant text of Claude Code, Codex, OpenCode and
 Antigravity sessions through the readers of scripts/sessions.py (the same filtering: no tool input or output, no
 thinking, no injected context; Antigravity: prompts only; Codex and OpenCode subagent threads are left out). Every
-stored text (refs, titles, bodies, states, authors, dates, URLs, source paths and link targets) passes scripts/redact.py
-first. Sync is incremental: tracker endpoints from
+stored text (refs, titles, bodies, states, authors, dates, URLs and link targets) passes scripts/redact.py
+first, and a source file is kept as a SHA-256 of its path. Sync is incremental: tracker endpoints from
 the newest updated time seen, session files, notes, handoffs and the OpenCode database by size and mtime (a changed
 file is read again whole and its documents replaced; a file that is gone takes its documents with it; a file that could not be read keeps its old documents and is tried
 again), commits from

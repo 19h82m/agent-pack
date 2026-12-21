@@ -237,8 +237,9 @@ def sync_github(con: sqlite3.Connection, root: Path, timeout: int) -> int:
     while True:
         args = ["graphql", "-F", "owner={owner}", "-F", "repo={repo}", "-f", f"query={REVIEWS_QUERY}"]
         page = api(root, "gh", args + (["-f", f"cursor={cursor}"] if cursor else []), timeout)
-        if not page or not isinstance(page[0], dict) or page[0].get("errors") or not page[0].get("data"):
-            raise RuntimeError(f"gh api graphql: {str((page or [{}])[0].get('errors') or 'no data')[:200]}")
+        first = page[0] if page and isinstance(page[0], dict) else {}
+        if first.get("errors") or not isinstance(first.get("data"), dict):
+            raise RuntimeError(f"gh api graphql: {str(first.get('errors') or 'no data')[:200]}")
         pulls = ((page[0]["data"].get("repository") or {}).get("pullRequests") or {})
         nodes = pulls.get("nodes") or []
         for pr in nodes:
@@ -340,6 +341,12 @@ def signature(*paths: Path) -> str:
     return ",".join(parts)
 
 
+def file_key(path: Path) -> str:
+    """A file's identity in the index: a hash, so the stored value holds no path text (a path may hold a token) and
+    two paths that mask alike stay apart."""
+    return "sha256:" + hashlib.sha256(str(path).encode("utf-8", "surrogateescape")).hexdigest()
+
+
 class Files:
     """Signatures of the files a family of documents came from, so only changed files are read again and documents of
     files that are gone are dropped."""
@@ -351,8 +358,8 @@ class Files:
         self.changed = 0
 
     def stale(self, path: Path, sig: str) -> bool:
-        self.seen.add(redact(str(path)))
-        return self.known.get(redact(str(path))) != sig
+        self.seen.add(file_key(path))
+        return self.known.get(file_key(path)) != sig
 
     def replace(self, path: Path, sig: str, docs: Callable[[], Iterable[Doc]]) -> None:
         """Replace the documents of path, unless reading it failed: then the old ones and old signature stay, so the
@@ -361,7 +368,7 @@ class Files:
         rows = list(docs())
         if len(sessions.STATUS["unreadable"]) > unreadable:
             return
-        key = redact(str(path))
+        key = file_key(path)
         with self.con:
             self.con.execute("delete from docs where source = ?", (key,))
             for doc in rows:
