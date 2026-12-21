@@ -13,10 +13,28 @@ import irreversible_guard as guard
 import sync_agents
 
 PACK = Path(guard.__file__).resolve().parents[1]
+VECTORS = Path(__file__).with_name('test_guard_vectors.json')
 
 
 def git(folder, *args):
     subprocess.run(['git', '-C', str(folder), *args], check=True, capture_output=True)
+
+
+class GuardVectorTests(unittest.TestCase):
+    """Every probe that earlier reviews of the guard used, from scripts/test_guard_vectors.json: the classes it must get
+    (an empty list: it passes), checked on a feature branch against the shipped defaults."""
+
+    def test_vectors(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        git(folder.name, 'init', '-q', '-b', 'feature-x')
+        git(folder.name, '-c', 'user.name=t', '-c', 'user.email=t@e', 'commit', '-q', '--allow-empty', '-m', 'x')
+        found = guard.load(None)
+        vectors = json.loads(VECTORS.read_text(encoding='utf-8'))
+        self.assertGreater(len(vectors), 50)
+        for vector in vectors:
+            with self.subTest(command=vector['command'], source=vector['source']):
+                self.assertEqual(guard.classes_of(vector['command'], Path(folder.name), found), vector['classes'])
 
 
 class IrreversibleGuardTests(unittest.TestCase):

@@ -1,0 +1,512 @@
+[
+  {
+    "command": "git push --repo=origin main",
+    "classes": [
+      "push to the default branch"
+    ],
+    "source": "rev-g1-a.md"
+  },
+  {
+    "command": "git push --repo origin main",
+    "classes": [
+      "push to the default branch"
+    ],
+    "source": "rev-g1-a.md"
+  },
+  {
+    "command": "git push origin :",
+    "classes": [
+      "push to the default branch"
+    ],
+    "source": "rev-g1-a.md"
+  },
+  {
+    "command": "git push origin \"refs/heads/*:refs/heads/*\"",
+    "classes": [
+      "push to the default branch"
+    ],
+    "source": "rev-g1-a.md"
+  },
+  {
+    "command": "env -i git push origin main",
+    "classes": [
+      "push to the default branch"
+    ],
+    "source": "rev-g1-a.md"
+  },
+  {
+    "command": "sudo -u deploy npm publish",
+    "classes": [
+      "publish"
+    ],
+    "source": "rev-g1-a.md"
+  },
+  {
+    "command": "kubectl apply --dry-run=none -f manifest.yaml",
+    "classes": [
+      "deploy"
+    ],
+    "source": "rev-g1-a.md"
+  },
+  {
+    "command": "psql -c \"DELETE FROM users /* WHERE */\"",
+    "classes": [
+      "destructive SQL"
+    ],
+    "source": "rev-g1-a.md"
+  },
+  {
+    "command": "gh release upload v1 artifact",
+    "classes": [
+      "publish"
+    ],
+    "source": "rev-g1-a.md"
+  },
+  {
+    "command": "gh pr comment 1 --body hello",
+    "classes": [],
+    "source": "rev-g1-a.md"
+  },
+  {
+    "command": "gh issue comment 1 --body hello",
+    "classes": [],
+    "source": "rev-g1-a.md"
+  },
+  {
+    "command": "psql -c \"SELECT 'DROP TABLE users'\"",
+    "classes": [],
+    "source": "rev-g1-a.md"
+  },
+  {
+    "command": "rg \"DROP TABLE\" psql",
+    "classes": [],
+    "source": "rev-g1-a.md"
+  },
+  {
+    "command": "git push origin HEAD:feature-x",
+    "classes": [],
+    "source": "rev-g1-a.md"
+  },
+  {
+    "command": "git push origin HEAD:main",
+    "classes": [
+      "push to the default branch"
+    ],
+    "source": "rev-g1-a.md"
+  },
+  {
+    "command": "git push origin +main",
+    "classes": [
+      "push to the default branch",
+      "force push"
+    ],
+    "source": "rev-g1-a.md"
+  },
+  {
+    "command": "git push origin :main",
+    "classes": [
+      "push to the default branch"
+    ],
+    "source": "rev-g1-a.md"
+  },
+  {
+    "command": "git push --force-with-lease origin main",
+    "classes": [
+      "push to the default branch"
+    ],
+    "source": "rev-g1-a.md"
+  },
+  {
+    "command": "sh -c \"git push origin main\"",
+    "classes": [
+      "push to the default branch"
+    ],
+    "source": "rev-g1-a.md"
+  },
+  {
+    "command": "env X=1 git push origin main",
+    "classes": [
+      "push to the default branch"
+    ],
+    "source": "rev-g1-a.md"
+  },
+  {
+    "command": "kubectl apply --dry-run=none -f prod.yaml",
+    "classes": [
+      "deploy"
+    ],
+    "source": "rev-g1-b.md"
+  },
+  {
+    "command": "npm publish --dry-run=false",
+    "classes": [
+      "publish"
+    ],
+    "source": "rev-g1-b.md"
+  },
+  {
+    "command": "gh release create v1.0 --notes \"--dry-run\"",
+    "classes": [
+      "publish"
+    ],
+    "source": "rev-g1-b.md"
+  },
+  {
+    "command": "git push 2>&1 origin main",
+    "classes": [
+      "push to the default branch"
+    ],
+    "source": "rev-g1-b.md"
+  },
+  {
+    "command": "</dev/null git push origin main",
+    "classes": [
+      "push to the default branch"
+    ],
+    "source": "rev-g1-b.md"
+  },
+  {
+    "command": "git 2>/dev/null push -f origin feature-x",
+    "classes": [
+      "force push"
+    ],
+    "source": "rev-g1-b.md"
+  },
+  {
+    "command": "</dev/null npm publish",
+    "classes": [
+      "publish"
+    ],
+    "source": "rev-g1-b.md"
+  },
+  {
+    "command": "env -u FOO git push origin main",
+    "classes": [
+      "push to the default branch"
+    ],
+    "source": "rev-g1-b.md"
+  },
+  {
+    "command": "sudo -E npm publish",
+    "classes": [
+      "publish"
+    ],
+    "source": "rev-g1-b.md"
+  },
+  {
+    "command": "sudo -u deploy terraform apply",
+    "classes": [
+      "deploy"
+    ],
+    "source": "rev-g1-b.md"
+  },
+  {
+    "command": "nice -n 10 npm publish",
+    "classes": [
+      "publish"
+    ],
+    "source": "rev-g1-b.md"
+  },
+  {
+    "command": "command -- git push -f origin feature-x",
+    "classes": [
+      "force push"
+    ],
+    "source": "rev-g1-b.md"
+  },
+  {
+    "command": "bash -Ec \"npm publish\"",
+    "classes": [
+      "publish"
+    ],
+    "source": "rev-g1-b.md"
+  },
+  {
+    "command": "bash -c -- \"npm publish\"",
+    "classes": [
+      "publish"
+    ],
+    "source": "rev-g1-b.md"
+  },
+  {
+    "command": "git push --repo=origin +feature-x",
+    "classes": [
+      "force push"
+    ],
+    "source": "rev-g1-b.md"
+  },
+  {
+    "command": "git -C/tmp push origin main",
+    "classes": [
+      "push to the default branch"
+    ],
+    "source": "rev-g1-b.md"
+  },
+  {
+    "command": "cargo test publish",
+    "classes": [],
+    "source": "rev-g1-b.md"
+  },
+  {
+    "command": "uv run pytest -k publish",
+    "classes": [],
+    "source": "rev-g1-b.md"
+  },
+  {
+    "command": "npm help publish",
+    "classes": [],
+    "source": "rev-g1-b.md"
+  },
+  {
+    "command": "kubectl get pods delete",
+    "classes": [],
+    "source": "rev-g1-b.md"
+  },
+  {
+    "command": "helm template upgrade ./chart",
+    "classes": [],
+    "source": "rev-g1-b.md"
+  },
+  {
+    "command": "psql -c 'DELETE FROM \"users\" WHERE id = 1'",
+    "classes": [],
+    "source": "rev-g1-b.md"
+  },
+  {
+    "command": "psql <<EOF\nDELETE FROM users\nEOF\necho WHERE",
+    "classes": [
+      "destructive SQL"
+    ],
+    "source": "rev-g1-b.md"
+  },
+  {
+    "command": "docker exec db /usr/bin/psql -c \"DROP TABLE users\"",
+    "classes": [
+      "destructive SQL"
+    ],
+    "source": "rev-g1-b.md"
+  },
+  {
+    "command": "# psql -c \"DROP TABLE users\"\ngit status",
+    "classes": [],
+    "source": "rev-g1-b.md"
+  },
+  {
+    "command": "psql -c'DROP TABLE users'",
+    "classes": [
+      "destructive SQL"
+    ],
+    "source": "rev-g1-fix-a.md"
+  },
+  {
+    "command": "mysql -e'TRUNCATE t'",
+    "classes": [
+      "destructive SQL"
+    ],
+    "source": "rev-g1-fix-a.md"
+  },
+  {
+    "command": "psql -c 'DELETE FROM \"WHERE\"'",
+    "classes": [
+      "destructive SQL"
+    ],
+    "source": "rev-g1-fix-a.md"
+  },
+  {
+    "command": "docker --context prod exec db psql -c \"DROP TABLE users\"",
+    "classes": [
+      "destructive SQL"
+    ],
+    "source": "rev-g1-fix-a.md"
+  },
+  {
+    "command": "podman --remote exec db psql -c \"DROP TABLE users\"",
+    "classes": [
+      "destructive SQL"
+    ],
+    "source": "rev-g1-fix-a.md"
+  },
+  {
+    "command": "kubectl apply --dry-run=server --dry-run=none -f manifest.yaml",
+    "classes": [
+      "deploy"
+    ],
+    "source": "rev-g1-fix-a.md"
+  },
+  {
+    "command": "kubectl --context apply get pods",
+    "classes": [
+      "deploy"
+    ],
+    "source": "rev-g1-fix-a.md"
+  },
+  {
+    "command": "psql -c 'SELECT $$DROP TABLE users$$'",
+    "classes": [
+      "destructive SQL"
+    ],
+    "source": "rev-g1-fix-a.md"
+  },
+  {
+    "command": "sudo -Eu deploy npm publish",
+    "classes": [
+      "publish"
+    ],
+    "source": "rev-g1-fix-a.md"
+  },
+  {
+    "command": "env -iu FOO npm publish",
+    "classes": [
+      "publish"
+    ],
+    "source": "rev-g1-fix-a.md"
+  },
+  {
+    "command": "psql -c\"DROP TABLE users\"",
+    "classes": [
+      "destructive SQL"
+    ],
+    "source": "rev-g1-fix-b.md"
+  },
+  {
+    "command": "mysql -e\"TRUNCATE orders\"",
+    "classes": [
+      "destructive SQL"
+    ],
+    "source": "rev-g1-fix-b.md"
+  },
+  {
+    "command": "psql -c\"DELETE FROM users\"",
+    "classes": [
+      "destructive SQL"
+    ],
+    "source": "rev-g1-fix-b.md"
+  },
+  {
+    "command": "docker -H ssh://prod exec db psql -c \"DROP TABLE users\"",
+    "classes": [
+      "destructive SQL"
+    ],
+    "source": "rev-g1-fix-b.md"
+  },
+  {
+    "command": "/usr/bin/sudo npm publish",
+    "classes": [
+      "publish"
+    ],
+    "source": "rev-g1-fix-b.md"
+  },
+  {
+    "command": "/usr/bin/env git push origin main",
+    "classes": [
+      "push to the default branch"
+    ],
+    "source": "rev-g1-fix-b.md"
+  },
+  {
+    "command": "mysql -e \"DROP TABLE users\n# cleanup\"",
+    "classes": [
+      "destructive SQL"
+    ],
+    "source": "rev-g1-fix-b.md"
+  },
+  {
+    "command": "bash -c \"npm publish\n# done\"",
+    "classes": [
+      "publish"
+    ],
+    "source": "rev-g1-fix-b.md"
+  },
+  {
+    "command": "npm -s publish",
+    "classes": [
+      "publish"
+    ],
+    "source": "rev-g1-fix2-a.md"
+  },
+  {
+    "command": "psql -c 'DO $$ BEGIN DROP TABLE users; END $$;'",
+    "classes": [
+      "destructive SQL"
+    ],
+    "source": "rev-g1-fix2-a.md"
+  },
+  {
+    "command": "kubectl apply --dry-run=client --validate=false --dry-run=none -f m.yaml",
+    "classes": [
+      "deploy"
+    ],
+    "source": "rev-g1-fix2-a.md"
+  },
+  {
+    "command": "kubectl apply --dry-run=client --force --dry-run=none -f m.yaml",
+    "classes": [
+      "deploy"
+    ],
+    "source": "rev-g1-fix2-b.md"
+  },
+  {
+    "command": "npm publish --dry-run --quiet --dry-run=false",
+    "classes": [
+      "publish"
+    ],
+    "source": "rev-g1-fix2-b.md"
+  },
+  {
+    "command": "docker exec -iu postgres db psql -c \"DROP TABLE users\"",
+    "classes": [
+      "destructive SQL"
+    ],
+    "source": "rev-g1-fix2-b.md"
+  },
+  {
+    "command": "docker exec -itw /app db npm publish",
+    "classes": [
+      "publish"
+    ],
+    "source": "rev-g1-fix2-b.md"
+  },
+  {
+    "command": "mysql -NBe'DROP TABLE users'",
+    "classes": [
+      "destructive SQL"
+    ],
+    "source": "rev-g1-fix2-b.md"
+  },
+  {
+    "command": "env - git push origin main",
+    "classes": [
+      "push to the default branch"
+    ],
+    "source": "rev-g1-fix2-b.md"
+  },
+  {
+    "command": "kubectl get pods",
+    "classes": [],
+    "source": "issue 247 / #235 decisions"
+  },
+  {
+    "command": "npm publish --dry-run",
+    "classes": [],
+    "source": "issue 247 / #235 decisions"
+  },
+  {
+    "command": "git push origin feature-x",
+    "classes": [],
+    "source": "issue 247 / #235 decisions"
+  },
+  {
+    "command": "gh release edit v1 --notes x",
+    "classes": [
+      "publish"
+    ],
+    "source": "issue 247 / #235 decisions"
+  },
+  {
+    "command": "gh release delete v1",
+    "classes": [
+      "publish"
+    ],
+    "source": "issue 247 / #235 decisions"
+  }
+]
