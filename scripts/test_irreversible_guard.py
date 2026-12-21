@@ -139,6 +139,35 @@ class IrreversibleGuardTests(unittest.TestCase):
                         'sudo -u postgres psql -c "DROP TABLE users"', 'echo DELETE FROM users | psql'):
             self.assert_held(command, 'destructive SQL')
 
+    def test_review_round_two_forms_are_held(self):
+        sql = 'destructive SQL'
+        for command, name in (("psql -c'DROP TABLE users'", sql), ("mysql -e'TRUNCATE t'", sql),
+                              ('psql -c"DELETE FROM users"', sql), ('psql -c \'DELETE FROM "WHERE"\'', sql),
+                              ('psql -c \'DELETE FROM `WHERE`\'', sql),
+                              ('docker --context prod exec db psql -c "DROP TABLE users"', sql),
+                              ('docker -H ssh://prod exec db psql -c "DROP TABLE users"', sql),
+                              ('podman --remote exec db psql -c "DROP TABLE users"', sql),
+                              ('mysql -e "DROP TABLE users\n# cleanup"', sql),
+                              ('bash -c "npm publish\n# done"', 'publish'),
+                              ('kubectl apply --dry-run=server --dry-run=none -f m.yaml', 'deploy'),
+                              ('kubectl --context prod apply -f m.yaml', 'deploy'),
+                              ('sudo -Eu deploy npm publish', 'publish'), ('env -iu FOO npm publish', 'publish'),
+                              ('/usr/bin/sudo npm publish', 'publish'),
+                              ('/usr/bin/env git push origin main', 'push to the default branch')):
+            self.assert_held(command, name)
+
+    def test_a_number_word_before_a_redirection_is_no_fd(self):
+        (self.root / 'config').mkdir()
+        (self.root / 'config/guard.json').write_text('{"default_branches": ["123"]}', encoding='utf-8')
+        self.assert_held('git push origin 123 >log', 'push to the default branch')
+        self.assertIsNone(self.held('git push origin feature-x 3>log'))
+
+    def test_review_round_two_read_only_forms_pass(self):
+        for command in ("psql -c 'SELECT $$DROP TABLE users$$'", "psql -c 'SELECT $t$DELETE FROM users$t$'",
+                        'kubectl --context apply get pods', 'kubectl apply --dry-run=none --dry-run=client -f m.yaml',
+                        'git push origin feature-x 2>&1', 'git push origin feature-x 2>log'):
+            self.assertIsNone(self.held(command), command)
+
     def test_gh_release_changes_are_held_but_comments_pass(self):
         for command in ('gh release upload v1 dist/app.tgz', 'gh release edit v1 --draft=false', 'gh release delete v1 -y'):
             self.assert_held(command, 'publish')

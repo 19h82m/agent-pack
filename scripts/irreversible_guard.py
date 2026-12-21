@@ -47,13 +47,23 @@ WRAPPER_ARGS = {'sudo': {'-u', '-g', '-C', '-D', '-h', '-p', '-r', '-t', '-T', '
                 'env': {'-u', '--unset', '-C', '--chdir'}, 'nice': {'-n', '--adjustment'},
                 'time': {'-f', '--format', '-o', '--output'}, 'exec': {'-a'}}
 SHELLS = {'sh', 'bash', 'zsh', 'dash', 'ksh'}
+# Global options of docker and podman (in front of `exec`) and of the prefix programs that take a value in the next word.
+CONTAINER_ARGS = {'--context', '-c', '-H', '--host', '--config', '-l', '--log-level', '--connection', '--url',
+                  '--identity', '--root', '--runroot', '--cgroup-manager'}
+VALUE_OPTIONS = {'--context', '--namespace', '-n', '--cluster', '--user', '--kubeconfig', '--kube-context', '-s',
+                 '--server', '--token', '--as', '--as-group', '--repo', '-R', '--prefix', '--registry', '-w',
+                 '--workspace', '--otp', '--manifest-path', '-p', '--package', '-C', '--chdir'}
 EXEC_ARGS = {'-e', '--env', '--env-file', '-u', '--user', '-w', '--workdir', '--detach-keys'}
 GIT_OPTION_ARGS = {'-C', '-c', '--git-dir', '--work-tree', '--namespace'}
 PUSH_OPTION_ARGS = {'-o', '--push-option', '--receive-pack', '--exec'}
 PUNCTUATION = '();<>|&\n'
-DRY_RUN = re.compile(r'--dry-run(=(client|server|true|1|yes))?')
-# A string literal, a block comment and a line comment of SQL: what they hold is no statement.
-SQL_NOISE = re.compile(r"'(?:[^']|'')*'|/\*.*?\*/|--[^\n]*", re.S)
+DRY_RUN = re.compile(r'--dry-run(?:=(\w+))?')
+# Outside quotes: a comment line and the fd of a redirection that touches its operator (2>&1; `123 >log` keeps 123).
+SHELL_NOISE = re.compile(r'''('[^']*'|"(?:\\.|[^"\\])*")|^[ \t]*\#.*$|(?<![^\s;&|()])\d+(?=[<>])''', re.M)
+# A string literal, a quoted identifier, a dollar-quoted literal, a block comment and a line comment of SQL: what they
+# hold is no statement.
+SQL_NOISE = re.compile(r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"|`[^`]*`|\$([A-Za-z_]\w*|)\$.*?\$\1\$|/\*.*?\*/|--[^\n]*",
+                       re.S)
 GIT_TIMEOUT = 3
 # shortcut: a shell parser stays incomplete: variables, $(...) words as programs, eval of built strings, `env -S`,
 # `docker compose exec`, a trailing `# comment` (its words stay arguments) and SQL read from a file (`psql -f`,
@@ -100,14 +110,21 @@ def settings(root: Path) -> dict[str, Any]:
 def unwrapped(words: list[str]) -> list[str]:
     """words without the wrappers in front (with their options) and VAR=value."""
     while words:
-        if words[0] in WRAPPERS:
-            takes, words = WRAPPER_ARGS.get(words[0], set()), words[1:]
+        name = os.path.basename(words[0])
+        if name in WRAPPERS:
+            takes, words = WRAPPER_ARGS.get(name, set()), words[1:]
             while words and words[0].startswith('-') and words[0] != '-':
                 option, words = words[0], words[1:]
                 if option == '--':
                     break
-                if option in takes:
-                    words = words[1:]
+                if option.startswith('--'):
+                    if option in takes:
+                        words = words[1:]
+                    continue
+                for at, letter in enumerate(option[1:], 2):   # a cluster such as -Eu: a value option takes the rest
+                    if f'-{letter}' in takes:
+                        words = words[1:] if at == len(option) else words
+                        break
         elif re.fullmatch(r'\w+=.*', words[0], re.S):
             words = words[1:]
         else:
@@ -118,8 +135,13 @@ def unwrapped(words: list[str]) -> list[str]:
 def exec_target(words: list[str]) -> list[str]:
     """The words a `docker exec [options] <container> ...` or `kubectl exec ... -- ...` runs inside, else []."""
     name = os.path.basename(words[0])
-    if name in ('docker', 'podman') and words[1:2] == ['exec']:
-        rest = words[2:]
+    if name in ('docker', 'podman'):
+        rest = words[1:]
+        while rest and rest[0].startswith('-'):
+            rest = rest[2 if rest[0] in CONTAINER_ARGS else 1:]
+        if rest[:1] != ['exec']:
+            return []
+        rest = rest[1:]
         while rest and rest[0].startswith('-'):
             rest = rest[2 if rest[0] in EXEC_ARGS else 1:]
         return rest[1:]
@@ -132,7 +154,7 @@ def simple_commands(text: str, depth: int = 0) -> list[list[str]]:
     """The words of each simple command in a shell line, wrappers and VAR=value in front left out; the strings of
     `sh -c` and `eval` and the command of `docker exec`/`kubectl exec` are split too. Redirections and comment lines
     are no command words; a here-string's word stays, as the input an SQL client reads."""
-    text = re.sub(r'(?m)^[ \t]*#.*$', '', HEREDOC.sub(r'\3', text))
+    text = SHELL_NOISE.sub(lambda match: match.group(1) or '', HEREDOC.sub(r'\3', text))
     lexer = shlex.shlex(text, posix=True, punctuation_chars=PUNCTUATION)
     lexer.whitespace, lexer.whitespace_split, lexer.commenters = ' \t\r', True, ''
     runs: list[list[str]] = [[]]
@@ -145,8 +167,6 @@ def simple_commands(text: str, depth: int = 0) -> list[list[str]]:
                 target = False
                 continue
             redirect = bool(set(word) & set('<>'))
-            if redirect and runs[-1] and runs[-1][-1].isdigit():
-                runs[-1].pop()   # the fd of 2>&1: shlex splits it off as a word of its own
             if not redirect or set(word) - set('<>&'):
                 runs.append([])
             target = redirect and word != '<<<'
@@ -240,38 +260,47 @@ def push_classes(words: list[str], cwd: Path, found: dict[str, Any]) -> list[str
 def runs_prefix(words: list[str], entry: str) -> bool:
     """True when words run the command of a config entry such as `kubectl apply`: the same program, then the entry's
     other words as its leading subcommand words, with only options and their values in between (`kubectl --context
-    prod apply`), so `cargo test publish` passes. A --dry-run option passes too."""
+    prod apply`; a known value option consumes the next word), so `cargo test publish` passes. A --dry-run option
+    passes too."""
     wanted = entry.split()
     if os.path.basename(words[0]) != wanted[0]:
         return False
     rest = wanted[1:]
-    for previous, word in zip(words, words[1:], strict=False):
+    previous, skip = words[0], False
+    for word in words[1:]:
         if not rest:
             break
-        if word == rest[0]:
+        if skip:
+            skip = False
+        elif word == rest[0]:
             rest = rest[1:]
-        elif not word.startswith('-') and not (previous.startswith('-') and '=' not in previous):
+        elif word.startswith('-'):
+            skip = word in VALUE_OPTIONS
+        elif not (previous.startswith('-') and '=' not in previous):
             return False   # another subcommand or a positional argument
+        previous = word
     return not rest and not dry_run(words)
 
 
 def dry_run(words: list[str]) -> bool:
-    """Whether a --dry-run option (alone or =client, server, true, 1, yes) comes before any `--`."""
+    """Whether the last --dry-run option (alone or =client, server, true, 1, yes) before any `--` is a real one."""
     # shortcut: an option counts only after a word that is no option, so `--notes --dry-run` (a value) is held and so is
     # `--verbose --dry-run`; add a per-program table of value options when such false holds show up
+    result = False
     for previous, word in zip(words, words[1:], strict=False):
         if word == '--':
-            return False
-        if DRY_RUN.fullmatch(word) and not previous.startswith('-'):
-            return True
-    return False
+            break
+        if (match := DRY_RUN.fullmatch(word)) and (DRY_RUN.fullmatch(previous) or not previous.startswith('-')):
+            result = match.group(1) in (None, 'client', 'server', 'true', '1', 'yes')
+    return result
 
 
 def sql_classes(pieces: list[str], found: dict[str, Any]) -> list[str]:
     """'destructive SQL' when a piece of SQL drops or truncates, or deletes without a WHERE in the same statement;
-    string literals and comments do not count, and `--option=` in front of a word is left out."""
+    string literals, quoted identifiers and comments do not count, and `--option=` or a short `-c` in front of a word is
+    left out."""
     for piece in pieces:
-        text = SQL_NOISE.sub(' ', re.sub(r'^--?[\w-]+=', '', piece))
+        text = SQL_NOISE.sub(' ', re.sub(r'^(?:--?[\w-]+=|-[A-Za-z](?=\S))', '', piece))
         if any(re.search(pattern, text, re.I) for pattern in found['destructive_sql']) or any(
                 (hit := re.search(pattern, statement, re.I)) and not re.search(r'\bWHERE\b', statement[hit.end():], re.I)
                 for statement in text.split(';') for pattern in found['sql_without_where']):
