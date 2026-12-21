@@ -249,6 +249,11 @@ def read_state(common: Path) -> tuple[str, dict[str, Any]]:
                          and isinstance(item.get('requester'), dict) and isinstance(item.get('holder'), dict)
                          and isinstance(item.get('history'), list) and isinstance(item.get('at'), (int, float))
                          and all(isinstance(entry, dict) for entry in item['history'])}
+    for item in data['transfers'].values():
+        told, barred = item.get('told'), item.get('barred')
+        item['told'] = {role: float(at) for role, at in (told if isinstance(told, dict) else {}).items()
+                        if isinstance(at, (int, float)) and not isinstance(at, bool)}
+        item['barred'] = [entry for entry in (barred if isinstance(barred, list) else []) if isinstance(entry, dict)]
     return text, data
 
 
@@ -577,6 +582,9 @@ def claim(numbers: list[str], top: Path, common: Path, branch: str, mine: dict[s
                 for number in free:
                     data['claims'][number] = {**mine, 'branch': branch, 'folder': str(top), 'at': time.time(),
                                               'merged_tip': merged_tip}
+                    if (asked := data['transfers'].get(number)) and asked['state'] != 'granted' and branch \
+                            and asked['holder'].get('branch') == branch:   # the same holder in a new session
+                        asked['holder'].update({key: data['claims'][number].get(key) for key in ('pid', 'start', 'thread', 'folder')})
                 return taken
     raise RuntimeError('the claims keep changing')
 
@@ -679,11 +687,14 @@ def fresh(claim_: dict[str, Any], transfer: dict[str, Any]) -> bool:
     if transfer['state'] == 'granted':
         wanted = transfer['requester']
         return claims_it(claim_, str(wanted.get('branch') or ''), wanted)
-    return all(claim_.get(key) == transfer['holder'].get(key) for key in ('branch', 'pid', 'start', 'thread'))
+    holder = transfer['holder']   # the same branch is the same holder, also in a new session of it (claim N again)
+    if claim_.get('branch') and holder.get('branch'):
+        return claim_['branch'] == holder['branch']
+    return all(claim_.get(key) == holder.get(key) for key in ('branch', 'pid', 'start', 'thread'))
 
 
 def timed_out(transfer: dict[str, Any], found: dict[str, Any], now: float) -> bool:
-    return transfer['state'] in PENDING and now - float(transfer['at']) > found['transfer_answer_minutes'] * 60
+    return transfer['state'] in PENDING and now - float(transfer['at']) >= found['transfer_answer_minutes'] * 60
 
 
 def to_the_user(number: str, transfer: dict[str, Any], why: str) -> str:
@@ -753,12 +764,12 @@ def transfer_notes(folder: Path, event: dict[str, Any]) -> str | None:
             since = float(last.get(role) or 0)
             if since < float(transfer['at']) or role == 'holder' and transfer['state'] in PENDING and now - since > TOLD_AGAIN:
                 said.append(text)
-                told.append((number, role))
+                told.append((number, role, transfer['state'], transfer['at']))
     if told:
         with state(common) as data:
-            for number, role in told:
-                if number in data['transfers']:
-                    data['transfers'][number].setdefault('told', {})[role] = now
+            for number, role, state_, at in told:   # not a record that changed since it was read
+                if (item := data['transfers'].get(number)) and (item['state'], item['at']) == (state_, at):
+                    item['told'][role] = now
     return '\n\n'.join(said) or None
 
 
@@ -793,13 +804,16 @@ def transfer_command(action: str, number: str, answer: str, reason: str, patch: 
         if claim_ is None or claim_ended(top, claim_, base, found):
             return refuse(f'#{number} is not claimed (or its claim ended): claim it yourself with `claim {number}`.')
         transfer = stored if stored and fresh(claim_, stored) else None   # else made to a holder that is gone
-        holds, asked = claims_it(claim_, branch, mine), bool(transfer) and claims_it(transfer['requester'], branch, mine)
+        holds, asked = claims_it(claim_, branch, mine), transfer is not None and claims_it(transfer['requester'], branch, mine)
         now = time.time()
         entry = {'by': 'holder' if holds else 'requester', 'what': action if action != 'answer' else answer, 'reason': reason, 'at': now}
         dirty: list[str] | None = []
-        tip, merged_tip = '', None
+        tip, merged_tip, bad_patch = '', None, False
         if action == 'answer' and answer == 'yes' and transfer and holds and transfer['state'] in PENDING:
-            dirty = [] if patch else uncommitted(top)
+            where_held = Path(str(claim_.get('folder') or top))   # the holder may answer from another worktree
+            where_held = where_held if where_held.is_dir() else top
+            bad_patch = bool(patch) and git(where_held, 'apply', '--check', '--reverse', os.path.abspath(patch)) is None
+            dirty = [] if patch else uncommitted(where_held)
             tip = (git(top, 'rev-parse', '--verify', '-q', f"refs/heads/{transfer['requester'].get('branch')}") or '').strip()
             merged_tip = tip if tip and merged(top, tip, base) else None
         with state(common) as data:
@@ -810,14 +824,17 @@ def transfer_command(action: str, number: str, answer: str, reason: str, patch: 
             if action == 'request':
                 if holds:
                     return refuse(f'you hold #{number} yourself.')
+                if transfer and any(claims_it(old, branch, mine) for old in transfer['barred']):
+                    return refuse(f'#{number}: the answer to you was final; there is no further round.')
                 if transfer and asked:
                     return refuse(f"#{number}: you asked already ({transfer['state']}); "
                                   + ('use transfer-appeal once.' if transfer['state'] == 'declined' else
                                      'wait for the answer.' if transfer['state'] in PENDING else 'the answer is final.'))
                 if transfer and (transfer['state'] in PENDING or transfer['state'] == 'declined'
-                                 and now - float(transfer['at']) <= found['transfer_answer_minutes'] * 60):
+                                 and now - float(transfer['at']) < found['transfer_answer_minutes'] * 60):
                     return refuse(f'#{number}: another session asked already; leave it, or ask the user.')
-                data['transfers'][number] = {'state': 'asked', 'at': now, 'history': [entry], 'told': {},
+                barred = [*transfer['barred'], *([transfer['requester']] if transfer['state'] == 'final' else [])] if transfer else []
+                data['transfers'][number] = {'state': 'asked', 'at': now, 'history': [entry], 'told': {}, 'barred': barred,
                                              'requester': {**mine, 'branch': branch, 'folder': str(top)},
                                              'holder': {key: claim_.get(key) for key in ('branch', 'pid', 'start', 'thread', 'folder')}}
                 print(f"asked {side(claim_)} to hand #{number} over. Its guard hook shows the request at its next tool call. "
@@ -846,6 +863,8 @@ def transfer_command(action: str, number: str, answer: str, reason: str, patch: 
                 transfer['history'].append(entry)
                 print(f"answered no to #{number}" + ('; this is the final answer.' if final else '; the requester may appeal once.'))
                 return 0
+            if bad_patch:
+                return refuse(f'{patch} is not a patch of this worktree: save it with `git diff > FILE` in {side(claim_)}.')
             if dirty is None or dirty:
                 return refuse(f"#{number}: handing it over needs a worktree without uncommitted changes"
                               + (f": {', '.join(dirty[:5])}" if dirty else ' (Git did not answer)')
@@ -1049,13 +1068,13 @@ def hook(event: dict[str, Any]) -> dict[str, Any]:
             said.append('Other live sessions work in this repository; do not edit in their folders, use a worktree of your own:\n' + held)
         if claimed := claims_text(folder):
             said.append('Issues that other branches have; do not start on them:\n' + claimed)
-        with contextlib.suppress(OSError, RuntimeError, subprocess.SubprocessError):
+        with contextlib.suppress(Exception):   # what is said above counts more
             if asked := transfer_notes(folder, event):
                 said.append(asked)
         return {'hookSpecificOutput': {'hookEventName': name, 'additionalContext': '\n\n'.join(said)}} if said else {}
     refused, text = before_tool(event)
     if not refused:
-        with contextlib.suppress(OSError, RuntimeError, subprocess.SubprocessError):
+        with contextlib.suppress(Exception):   # the claims and files above count more
             text = '\n\n'.join(filter(None, [text, transfer_notes(Path(str(event.get('cwd') or ROOT)), event)])) or None
     if not text:
         return {}

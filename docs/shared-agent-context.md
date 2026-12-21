@@ -804,10 +804,10 @@ arbiter). `session_guard.py transfer-request N --reason TEXT` stores the request
 the guard hook of every client (Claude Code, Codex, OpenCode) shows it to the holder at its next edit or shell call, and
 again every 5 minutes until it answers; Claude Code may also send it with SendMessage, which is only a hint, since the
 file is the record. The holder answers `transfer-answer N yes|no --reason TEXT`. A yes needs a worktree without
-uncommitted changes (commit first, or save a patch and pass `--patch PATH`, which the requester is told) and moves the
+uncommitted changes, checked in the folder the holder holds (commit first, or save a `git diff` of it and pass `--patch PATH`, which must apply in reverse there; the requester is told) and moves the
 claim to the requester in one step; the holder stops, and the requester continues from the holder's branch. After a no the
 requester may `transfer-appeal N --reason TEXT` once; the answer to the appeal is final, and a third round (a second
-appeal or a new request from the same requester) is refused. Only the holder answers and only the requester appeals; one
+appeal or a new request from the same requester, also after another session asked meanwhile) is refused, and a new session of the holder (`claim N` again) keeps the request. Only the holder answers and only the requester appeals; one
 request is open per issue. The reasons are one line of up to 500 characters. Nothing is granted by itself: when the holder
 does not answer within `sessions.transfer_answer_minutes`, or says a final no while the requester still has priority, the
 requester asks the user one question that gives both reasons (`status` lists the open requests; the user may `unclaim N`).

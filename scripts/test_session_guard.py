@@ -650,6 +650,10 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn('one.py', text)
         self.assertEqual(self.transfer(one, 'answer', '5', 'yes', '--reason', 'ok', '--patch', str(one / 'none.patch'))[0], 1)
+        other = Path(self.tmp.name) / 'other.txt'
+        other.write_text('not a patch\n')
+        code, text = self.transfer(one, 'answer', '5', 'yes', '--reason', 'ok', '--patch', str(other))
+        self.assertEqual((code, 'not a patch of this worktree' in text), (1, True))
         patch_file = Path(self.tmp.name) / 'work.patch'
         patch_file.write_text(self.git('diff', at=one))
         self.assertEqual(self.transfer(one, 'answer', '5', 'yes', '--reason', 'ok', '--patch', str(patch_file))[0], 0)
@@ -759,6 +763,93 @@ class GuardTests(unittest.TestCase):
         self.assertNotIn('Requests', self.claim(two, 'status')[1])
         self.assertEqual(self.claim(two, 'claim', '5')[0], 0)
         self.assertEqual(self.transfer(one, 'request', '5', '--reason', 'back')[0], 0)   # a new holder, a new request
+
+    def test_a_requester_whose_answer_was_final_stays_refused_while_another_asks(self):
+        one, two = self.asked()
+        three = self.worktree('feat/three')
+        self.transfer(one, 'answer', '5', 'no', '--reason', 'busy')
+        self.transfer(two, 'appeal', '5', '--reason', 'priority')
+        self.transfer(one, 'answer', '5', 'no', '--reason', 'busy still')
+        self.assertEqual(self.transfer(three, 'request', '5', '--reason', 'me')[0], 0)   # a final no replaces nothing for others
+        code, text = self.transfer(two, 'request', '5', '--reason', 'again')
+        self.assertEqual((code, 'final' in text), (1, True))
+        self.transfer(one, 'answer', '5', 'no', '--reason', 'no for C')
+        self.transfer(three, 'appeal', '5', '--reason', 'p')
+        self.transfer(one, 'answer', '5', 'no', '--reason', 'final for C')
+        self.assertEqual(self.transfer(two, 'request', '5', '--reason', 'again')[0], 1)   # still B after C's rounds
+
+    def test_a_new_session_of_the_holder_keeps_the_request(self):
+        one, two = self.asked()
+        self.transfer(one, 'answer', '5', 'no', '--reason', 'busy')
+        common = sg.repository(one)[1]
+        with sg.state(common) as data:   # the holder's session ended: its claim is made again by a new one
+            data['claims']['5'].update(pid=4242, start='new')
+        self.assertEqual(self.claim(one, 'claim', '5')[0], 0)
+        self.assertEqual(self.transfer(two, 'request', '5', '--reason', 'again')[0], 1)
+        self.assertEqual(self.transfer(two, 'appeal', '5', '--reason', 'priority')[0], 0)   # not a new start
+        with sg.state(common) as data:
+            self.assertEqual(data['transfers']['5']['holder']['pid'], data['claims']['5']['pid'])
+
+    def test_a_malformed_request_keeps_the_warnings_of_the_call(self):
+        one, two = self.asked()
+        common = sg.repository(one)[1]
+        with sg.state(common) as data:
+            data['transfers']['5']['told'] = {'holder': 'invalid'}
+        (self.side / 'one.py').write_text('side\n')
+        decision, text = self.edit('a', self.repo / 'one.py')
+        self.assertIn('- one.py: side', text)
+        with sg.state(common) as data:
+            self.assertEqual(data['transfers']['5']['told'], {})
+        (self.side / 'new.py').write_text('1\n')
+        with patch.object(sg, 'transfer_notes', side_effect=TypeError):   # whatever goes wrong there, the rest is said
+            self.assertIn('- new.py: side', self.edit('a', self.repo / 'new.py')[1])
+
+    def test_a_request_answered_meanwhile_is_not_marked_as_told(self):
+        one, two = self.asked()
+        common = sg.repository(one)[1]
+        real = sg.live_transfers
+
+        def answered_meanwhile(*args):
+            found = real(*args)
+            self.transfer(one, 'answer', '5', 'no', '--reason', 'busy')
+            return found
+
+        with patch.object(sg, 'live_transfers', answered_meanwhile):
+            self.assertIn('asks you to hand this issue over', self.hook_in(one))
+        with sg.state(common) as data:
+            self.assertEqual(data['transfers']['5']['state'], 'declined')
+            self.assertEqual(data['transfers']['5']['told'], {})
+
+    def test_the_holder_answers_for_the_folder_it_holds_and_not_for_the_one_it_stands_in(self):
+        one, two = self.asked()
+        (one / 'one.py').write_text('dirty\n')
+        other = self.worktree('feat/other')
+        with patch.object(sg, 'claude_above', lambda: self.procs['a'].pid), patch.object(sg.Path, 'cwd', lambda: other):
+            with sg.state(sg.repository(one)[1]) as data:
+                data['claims']['5'].update(pid=self.procs['a'].pid, start=sg.started(self.procs['a'].pid))
+                data['transfers']['5']['holder'].update(pid=self.procs['a'].pid, start=data['claims']['5']['start'])
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(sg.main(['transfer-answer', '5', 'yes', '--reason', 'ok']), 1)
+        self.assertIn('one.py', err.getvalue())
+
+    def test_the_time_for_an_answer_ends_at_the_minute(self):
+        found = {'transfer_answer_minutes': 30}
+        for seconds, ended in ((1799, False), (1800, True), (1801, True)):
+            with self.subTest(seconds=seconds):
+                self.assertEqual(sg.timed_out({'state': 'asked', 'at': 1000.0}, found, 1000.0 + seconds), ended)
+        one, two = self.asked()
+        three = self.worktree('feat/three')
+        self.transfer(one, 'answer', '5', 'no', '--reason', 'busy')
+        common = sg.repository(one)[1]
+        with sg.state(common) as data:
+            at = data['transfers']['5']['at']
+        saved = (common / sg.STATE).read_text()
+        for seconds, replaced in ((1799, 1), (1800, 0), (1801, 0)):   # a no that waits for an appeal for as long
+            with self.subTest(declined_for=seconds), patch.object(sg.time, 'time', lambda: at + seconds):
+                (common / sg.STATE).write_text(saved)
+                with patch.object(sg, 'claude_above', lambda: None), patch.object(sg.Path, 'cwd', lambda: three):
+                    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                        self.assertEqual(sg.main(['transfer-request', '5', '--reason', 'me']), replaced)
 
     def test_invalid_settings_are_named(self):
         self.assertEqual(sg.guard_settings({}), sg.DEFAULTS)
