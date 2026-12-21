@@ -97,6 +97,14 @@ The marker expires after 30 minutes. Re-arm if the saved file changes or if a re
 
 The watch uses the last recorded request's fresh input, cache reads, cache writes and output tokens. Use `/ap-usage` to compare per-request context bands and account for cache rebuilding, then compare end-to-end spend and quality on completed tasks before tuning this reference or the percentages. Treat provider quota and cumulative token spend as separate measurements.
 
+### Statusline (opt-in)
+
+`scripts/statusline.py` is a Claude Code statusline that shows context use against the `handoff_at_percent` marks (`AGENT_PACK_HANDOFF_AT` counts too) and the prompt-cache state, for example `ctx 37% (handoff 40) · cache 1h warm, 42m left · hit 91%`. Green below the first mark, yellow from it, red from the second. The cache part needs Claude Code 2.1.251 or later and is left out before that. Nothing installs it; add it to `.claude/settings.local.json` (or `.claude/settings.json`) yourself:
+
+```json
+{"statusLine": {"type": "command", "command": "python3 \"${CLAUDE_PROJECT_DIR}/scripts/statusline.py\""}}
+```
+
 ## config/agents.json
 
 | Key | Default | Meaning |
