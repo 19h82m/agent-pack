@@ -12,6 +12,7 @@ from unittest.mock import patch
 import bootstrap
 import check_memory
 import cli
+import dependency_cooldown
 import doctor
 import projects
 import tidy
@@ -63,6 +64,11 @@ class CliTests(unittest.TestCase):
         with patch.object(tidy, 'main', return_value=0) as run:
             self.assertEqual(cli.main(['tidy', '--dry-run']), 0)
         self.assertEqual(run.call_args.args[0], ['--dry-run'])
+
+    def test_cooldown_passes_its_options(self):
+        with patch.object(dependency_cooldown, 'main', return_value=0) as run:
+            self.assertEqual(cli.main(['cooldown', '--days', '3']), 0)
+        self.assertEqual(run.call_args.args[0], ['--days', '3'])
 
     @unittest.skipUnless(shutil.which('uv'), 'uv builds the wheel that uvx installs')
     def test_the_built_wheel_inits_a_project_and_doctor_knows_its_config(self):

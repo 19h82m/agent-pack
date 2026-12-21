@@ -35,6 +35,7 @@ py-modules = [
   "cross_check_runner",
   "cross_check_status",
   "cross_check_worktree",
+  "dependency_cooldown",
   "doctor",
   "local_ci",
   "new_session",

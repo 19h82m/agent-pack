@@ -75,7 +75,12 @@ def private_dirs(path):
     return path
 
 
-def atomic_bytes(path, data, mode):
+def atomic_bytes(path, data, mode=None):
+    """Replace path atomically; mode None means a new file as the user's umask allows (0666 minus umask)."""
+    if mode is None:
+        mask = os.umask(0)
+        os.umask(mask)
+        mode = 0o666 & ~mask
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, name = tempfile.mkstemp(dir=path.parent)
     try:
