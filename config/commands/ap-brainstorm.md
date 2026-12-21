@@ -23,10 +23,10 @@ Offer 2 or 3 approaches, each with how it works, trade-offs (cost, risk, size, w
 
 ## 4. Draft the design doc
 
-Show a short doc (about one screen) and nothing more: **Goal**, **Chosen approach**, **Scope** and **Non-goals**, **Open questions** (what the user has not decided; never a guess), **Done when** (observable criteria). Ask once for approval: approve, change (the user names the changes; show the changed lines) or drop. One approval ends the dialog; do not ask again for each section.
+Show a short doc (about one screen) and nothing more: **Goal**, **Chosen approach**, **Scope** and **Non-goals**, **Open questions** (what the user has not decided; never a guess), **Done when** (observable criteria). Ask once for approval: approve, change (the user names the changes; show the changed lines) or drop. One approval ends the dialog; do not ask again for each section. On drop, the command ends: report the doc as dropped, hand nothing off and write nothing. On change, show the changed lines and ask again (still one approval for the doc as a whole).
 
 ## 5. Hand off
 
 - The approved doc stays in the conversation. Write it to `docs/specs/<YYYY-MM-DD>-<topic>.md` (in English) only when the user asks for a file; do not commit it unless asked.
-- Then hand the approved doc to the shared `ap-tasks-from-notes` command as its input (the doc as pasted text, or its file path). It turns the doc into tasks; nothing is created before the user confirms its draft.
+- Only after approve, hand the approved doc to the shared `ap-tasks-from-notes` command as its input (the doc as pasted text, or its file path). It turns the doc into tasks; nothing is created before the user confirms its draft.
 - End with the doc's state (approved, changed, dropped) and the open questions still waiting. Do not start the implementation.
