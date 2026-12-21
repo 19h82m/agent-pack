@@ -87,7 +87,8 @@ HOOKS = (('.claude/settings.json', 'PostToolUse', 'scripts/sync_agents.py',
             'python3 "${CLAUDE_PROJECT_DIR}/scripts/context_watch.py" --hook')
            for event in ('PostToolUse', 'UserPromptSubmit')))
 GUARD_TOOLS = (*EDITS, 'Bash')
-GUARD_MATCHER = '|'.join(GUARD_TOOLS)
+# The guards a PreToolUse matcher must give every one of these tools.
+GUARD_HOOK_TOOLS = {'scripts/session_guard.py': GUARD_TOOLS, 'scripts/irreversible_guard.py': ('Bash',)}
 LEGACY_HOOKS = ('sync_claude_rules.py', '.cursor/hooks/bootstrap_claude_memory.py')
 IGNORED = ('__pycache__', '*.pyc', '.env', '.env.*', '*.local.*')
 
@@ -291,11 +292,12 @@ def cross_check_reports(root):
     return (found if isinstance(found, str) and found.strip() else 'reports/cross-check').strip().rstrip('/')
 
 
-def guard_hook_covers(groups):
-    """Whether the session guard runs for every editing tool and Bash, even with separate matcher groups."""
+def guard_hook_covers(groups, script, tools):
+    """Whether a guard script runs for every one of tools (the session guard: every editing tool and Bash), even with
+    separate matcher groups."""
     covered = set()
     for group in groups if isinstance(groups, list) else []:
-        if not isinstance(group, dict) or not any('scripts/session_guard.py' in command and '--hook' in command
+        if not isinstance(group, dict) or not any(script in command and '--hook' in command
                                                   for command in commands(group.get('hooks', []))):
             continue
         matcher = group.get('matcher', '')
@@ -303,10 +305,10 @@ def guard_hook_covers(groups):
             if matcher in ('', '*'):
                 return True
             try:
-                covered.update(tool for tool in GUARD_TOOLS if re.fullmatch(matcher, tool))
+                covered.update(tool for tool in tools if re.fullmatch(matcher, tool))
             except re.error:
                 continue
-    return covered == set(GUARD_TOOLS)
+    return covered == set(tools)
 
 
 def integration_gaps(source, root):
@@ -346,13 +348,13 @@ def integration_gaps(source, root):
             groups = json.loads(path.read_text()).get('hooks', {}).get(event, [])
         except (ValueError, AttributeError):
             groups = []
-        is_guard = event == 'PreToolUse' and script == 'scripts/session_guard.py'
-        present = (guard_hook_covers(groups) if is_guard else
+        tools = GUARD_HOOK_TOOLS.get(script) if event == 'PreToolUse' else None
+        present = (guard_hook_covers(groups, script, tools) if tools else
                    any(script in command and '--hook' in command for command in commands(groups)))
         if not present:
             extra = ' and "async": true' if event == 'SubagentStop' else ''  # it waits for the transcript
-            if is_guard:
-                extra = f' and matcher {GUARD_MATCHER}'
+            if tools:
+                extra = f" and matcher {'|'.join(tools)}"
             gaps.append(f'{rel}: add a {event} hook with command {wanted}{extra}')
     settings = pack_destination(root, '.claude/settings.json')
     try:

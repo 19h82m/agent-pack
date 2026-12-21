@@ -146,6 +146,19 @@ class ExistingProjectTests(unittest.TestCase):
         path.write_text(json.dumps(settings))
         self.assertFalse(any('session_guard.py' in gap for gap in bootstrap.integration_gaps(self.source, self.project)))
 
+    def test_irreversible_guard_requires_the_bash_matcher(self):
+        path = self.project / '.claude/settings.json'
+        settings = json.loads((self.source / '.claude/settings.json').read_text())
+        guard = next(group for group in settings['hooks']['PreToolUse'] if 'scripts/irreversible_guard.py' in str(group))
+        gaps = lambda: [gap for gap in bootstrap.integration_gaps(self.source, self.project) if 'irreversible_guard' in gap]
+        for matcher, wanted in (('Edit', 1), ('Bash', 0), ('*', 0), ('Bash|Edit', 0)):
+            guard['matcher'] = matcher
+            path.write_text(json.dumps(settings))
+            self.assertEqual(len(gaps()), wanted, matcher)
+        guard['matcher'] = 'Edit'
+        path.write_text(json.dumps(settings))
+        self.assertIn('--hook and matcher Bash', gaps()[0])
+
     def test_manual_merge_asks_for_the_staged_scan_in_the_memory_hook(self):
         precommit = self.project / '.pre-commit-config.yaml'
         gaps = lambda: [g for g in bootstrap.integration_gaps(self.source, self.project) if g.startswith('.pre-commit')]
@@ -172,7 +185,7 @@ class ExistingProjectTests(unittest.TestCase):
                     '.claude/settings.json: add a PreToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/session_guard.py" --hook and matcher Edit|Write|MultiEdit|NotebookEdit|Bash',
                     '.claude/settings.json: add a SessionStart hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/session_guard.py" --hook',
                     '.claude/settings.json: add a PreToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/agent_model_guard.py" --hook',
-                    '.claude/settings.json: add a PreToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/irreversible_guard.py" --hook',
+                    '.claude/settings.json: add a PreToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/irreversible_guard.py" --hook and matcher Bash',
                     '.claude/settings.json: add a SubagentStop hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/run_usage.py" --hook and "async": true',
                     '.claude/settings.json: add a PreToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/notify.py" --hook',
                     '.claude/settings.json: add a Notification hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/notify.py" --hook',

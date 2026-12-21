@@ -252,19 +252,22 @@ Antigravity `run_command`) and holds a command that matches one of these classes
 (`ask`, which reaches the prompt in auto mode and under allow rules), Antigravity asks every time (`force_ask`), and
 Codex and OpenCode, whose hooks cannot ask, refuse it with a reason that tells the agent to hand the command to the
 user. Everything else passes without a word. A project's file may name only the keys it changes; a key it leaves out
-takes the value of `templates/guard.json`. An invalid file counts as absent, with one stderr line.
+takes the value of `templates/guard.json`. An invalid file counts as absent, with one stderr line, and doctor warns
+about it. Wrappers (`sudo -u x`, `env -i`, `nice -n 10`, `command --`), `sh -c` strings, `docker exec` and
+`kubectl exec ... --` commands, redirections and comment lines are read through; variables, `eval` of built strings
+and SQL read from a file are not.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `push_to_default_branch` | true | hold `git push` to a branch of `default_branches` or the remote's HEAD branch, and a push without a refspec from such a branch, `--all` and `--mirror` |
+| `push_to_default_branch` | true | hold `git push` to a branch of `default_branches` or the remote's HEAD branch, and a push without a refspec from such a branch, `--all`, `--mirror`, `:` (matching) and a wildcard refspec; `--repo` names the remote |
 | `default_branches` | `main`, `master` | the branches a push to which is held, besides the remote's HEAD |
 | `force_push` | true | hold `git push --force`, `-f` and `+refspec`; `--force-with-lease` to another branch passes |
-| `publish` | `npm publish`, `pnpm publish`, `yarn publish`, `twine upload`, `uv publish`, `gh release create`, `cargo publish` | commands held as publish: the program, then the other words among its arguments in order; a call with `--dry-run` passes |
+| `publish` | `npm publish`, `pnpm publish`, `yarn publish`, `twine upload`, `uv publish`, `gh release create`, `gh release upload`, `gh release edit`, `gh release delete`, `cargo publish` | commands held as publish: the program, then the other words as its leading subcommand words, with only options and their values in between (`kubectl --context prod apply`, not `cargo test publish`); a `--dry-run` option (alone or `=client`, `server`, `true`, `1`, `yes`) before any `--` passes |
 | `deploy` | `kubectl apply`, `kubectl delete`, `terraform apply`, `terraform destroy`, `helm upgrade`, `helm install` | commands held as deploy, matched like `publish` |
 | `outbound` | `sendmail`, `msmtp` | commands held as outbound messages, matched like `publish` |
-| `sql_clients` | `psql`, `mysql`, `mariadb`, `sqlite3`, `sqlcmd`, `duckdb`, `clickhouse-client` | the SQL is checked only in a command line that runs one of them, so a commit message about `DROP TABLE` passes |
-| `destructive_sql` | `\bDROP\s+[A-Z]`, `\bTRUNCATE\b` | regular expressions (any case) held anywhere in such a line |
-| `sql_without_where` | `\bDELETE\s+FROM\b` | regular expressions held when no `WHERE` follows in the same statement (up to `;` or a quote) |
+| `sql_clients` | `psql`, `mysql`, `mariadb`, `sqlite3`, `sqlcmd`, `duckdb`, `clickhouse-client` | the SQL is checked only in a command line that runs one of them as a program (also under a wrapper or `docker exec`), so a commit message about `DROP TABLE` or `rg psql` passes |
+| `destructive_sql` | `\bDROP\s+[A-Z]`, `\bTRUNCATE\b` | regular expressions (any case) held in a word, a simple command or a here-document of such a line, outside SQL string literals and comments |
+| `sql_without_where` | `\bDELETE\s+FROM\b` | regular expressions held when no `WHERE` follows in the same statement (up to `;`, within one word, simple command or here-document) |
 
 ## Environment variables
 

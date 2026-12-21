@@ -97,6 +97,64 @@ class IrreversibleGuardTests(unittest.TestCase):
                         'terraform plan', 'helm list', 'gh release view v1', 'npm test', 'echo "git push origin main"'):
             self.assertIsNone(self.held(command), command)
 
+    def test_push_destinations_in_other_forms_are_held(self):
+        for command, name in (('git push --repo=origin main', 'push to the default branch'),
+                              ('git push --repo origin main', 'push to the default branch'),
+                              ('git push --repo=origin +feature', 'force push'),
+                              ('git push origin :', 'push to the default branch'),
+                              ('git push origin "refs/heads/*:refs/heads/*"', 'push to the default branch'),
+                              (f'git -C{self.repo} push origin main', 'push to the default branch')):
+            self.assert_held(command, name)
+
+    def test_redirections_do_not_hide_a_command(self):
+        for command, name in (('git push 2>&1 origin main', 'push to the default branch'),
+                              ('</dev/null git push origin main', 'push to the default branch'),
+                              ('git 2>/dev/null push -f origin x', 'force push'),
+                              ('npm publish &>/dev/null', 'publish'), ('git push origin main >>log', 'push to the default branch'),
+                              ('psql <<< "DROP TABLE users"', 'destructive SQL')):
+            self.assert_held(command, name)
+        self.assertIsNone(self.held('git push origin feature-x 2>&1 | tee log'))
+
+    def test_wrapper_options_and_shell_flags_are_skipped(self):
+        for command, name in (('env -i git push origin main', 'push to the default branch'),
+                              ('env -u FOO git push origin main', 'push to the default branch'),
+                              ('sudo -u deploy npm publish', 'publish'), ('sudo -E npm publish', 'publish'),
+                              ('nice -n 10 npm publish', 'publish'), ('command -- git push -f origin x', 'force push'),
+                              ('bash -Ec "npm publish"', 'publish'), ('bash -c -- "npm publish"', 'publish')):
+            self.assert_held(command, name)
+
+    def test_only_a_real_dry_run_option_passes(self):
+        for command, name in (('kubectl apply --dry-run=none -f m.yaml', 'deploy'),
+                              ('npm publish --dry-run=false', 'publish'),
+                              ('gh release create v1 --notes "--dry-run"', 'publish'),
+                              ('npm publish -- --dry-run', 'publish')):
+            self.assert_held(command, name)
+        for command in ('npm publish --dry-run', 'kubectl apply --dry-run=server -f m.yaml', 'helm upgrade app ./c --dry-run'):
+            self.assertIsNone(self.held(command), command)
+
+    def test_sql_tricks_are_held(self):
+        for command in ('psql -c "DELETE FROM users /* WHERE */"', 'psql -c "DELETE FROM users -- WHERE id = 1"',
+                        'docker exec db /usr/bin/psql -c "DROP TABLE users"', 'kubectl exec db -- psql -c "TRUNCATE t"',
+                        'psql <<EOF\nDELETE FROM users\nEOF\necho WHERE', 'psql --command="DROP TABLE users"',
+                        'sudo -u postgres psql -c "DROP TABLE users"', 'echo DELETE FROM users | psql'):
+            self.assert_held(command, 'destructive SQL')
+
+    def test_gh_release_changes_are_held_but_comments_pass(self):
+        for command in ('gh release upload v1 dist/app.tgz', 'gh release edit v1 --draft=false', 'gh release delete v1 -y'):
+            self.assert_held(command, 'publish')
+        for command in ('gh pr comment 1 --body x', 'gh issue comment 2 --body x'):
+            self.assertIsNone(self.held(command), command)
+
+    def test_subcommand_words_elsewhere_and_sql_outside_a_client_pass(self):
+        for command in ('cargo test publish', 'uv run pytest -k publish', 'npm help publish', 'kubectl get pods delete',
+                        'helm template upgrade ./chart', 'psql -c "SELECT \'DROP TABLE users\'"', 'rg "DROP TABLE" psql',
+                        'psql -c \'DELETE FROM "users" WHERE id = 1\'', '# psql -c "DROP TABLE users"\ngit status',
+                        'git log --grep push', 'echo "npm publish"', 'git push origin HEAD:feature-x'):
+            self.assertIsNone(self.held(command), command)
+        for command, name in (('kubectl --context prod apply -f m.yaml', 'deploy'), ('kubectl -n x apply -f m.yaml', 'deploy'),
+                              ('gh --repo o/r release create v1', 'publish')):
+            self.assert_held(command, name)
+
     def test_the_project_config_changes_the_classes(self):
         (self.root / 'config').mkdir()
         (self.root / 'config/guard.json').write_text(json.dumps(

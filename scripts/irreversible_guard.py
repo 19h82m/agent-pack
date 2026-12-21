@@ -40,13 +40,24 @@ FLAGS = ('push_to_default_branch', 'force_push')
 LISTS = ('default_branches', 'publish', 'deploy', 'outbound', 'sql_clients', 'destructive_sql', 'sql_without_where')
 REGEXES = ('destructive_sql', 'sql_without_where')
 COMMANDS = {'publish': 'publish', 'deploy': 'deploy', 'outbound': 'outbound message'}
-# Words in front of the program that do not change what runs.
+# Words in front of the program that do not change what runs, with their options that take a value.
 WRAPPERS = {'sudo', 'env', 'command', 'exec', 'time', 'nohup', 'nice', 'builtin', '!', '{', 'if', 'then', 'else', 'elif',
             'while', 'until', 'do'}
+WRAPPER_ARGS = {'sudo': {'-u', '-g', '-C', '-D', '-h', '-p', '-r', '-t', '-T', '-U', '--user', '--group', '--chdir'},
+                'env': {'-u', '--unset', '-C', '--chdir'}, 'nice': {'-n', '--adjustment'},
+                'time': {'-f', '--format', '-o', '--output'}, 'exec': {'-a'}}
 SHELLS = {'sh', 'bash', 'zsh', 'dash', 'ksh'}
+EXEC_ARGS = {'-e', '--env', '--env-file', '-u', '--user', '-w', '--workdir', '--detach-keys'}
 GIT_OPTION_ARGS = {'-C', '-c', '--git-dir', '--work-tree', '--namespace'}
-PUSH_OPTION_ARGS = {'-o', '--push-option', '--repo', '--receive-pack', '--exec'}
+PUSH_OPTION_ARGS = {'-o', '--push-option', '--receive-pack', '--exec'}
+PUNCTUATION = '();<>|&\n'
+DRY_RUN = re.compile(r'--dry-run(=(client|server|true|1|yes))?')
+# A string literal, a block comment and a line comment of SQL: what they hold is no statement.
+SQL_NOISE = re.compile(r"'(?:[^']|'')*'|/\*.*?\*/|--[^\n]*", re.S)
 GIT_TIMEOUT = 3
+# shortcut: a shell parser stays incomplete: variables, $(...) words as programs, eval of built strings, `env -S`,
+# `docker compose exec`, a trailing `# comment` (its words stay arguments) and SQL read from a file (`psql -f`,
+# `< dump.sql`) are not followed; extend the parser when a missed or a false hold shows up in use.
 
 
 def load(root: Path | None = ROOT) -> dict[str, Any]:
@@ -86,33 +97,77 @@ def settings(root: Path) -> dict[str, Any]:
         return load(None)
 
 
+def unwrapped(words: list[str]) -> list[str]:
+    """words without the wrappers in front (with their options) and VAR=value."""
+    while words:
+        if words[0] in WRAPPERS:
+            takes, words = WRAPPER_ARGS.get(words[0], set()), words[1:]
+            while words and words[0].startswith('-') and words[0] != '-':
+                option, words = words[0], words[1:]
+                if option == '--':
+                    break
+                if option in takes:
+                    words = words[1:]
+        elif re.fullmatch(r'\w+=.*', words[0], re.S):
+            words = words[1:]
+        else:
+            break
+    return words
+
+
+def exec_target(words: list[str]) -> list[str]:
+    """The words a `docker exec [options] <container> ...` or `kubectl exec ... -- ...` runs inside, else []."""
+    name = os.path.basename(words[0])
+    if name in ('docker', 'podman') and words[1:2] == ['exec']:
+        rest = words[2:]
+        while rest and rest[0].startswith('-'):
+            rest = rest[2 if rest[0] in EXEC_ARGS else 1:]
+        return rest[1:]
+    if name == 'kubectl' and 'exec' in words and '--' in words:
+        return words[words.index('--') + 1:]
+    return []
+
+
 def simple_commands(text: str, depth: int = 0) -> list[list[str]]:
     """The words of each simple command in a shell line, wrappers and VAR=value in front left out; the strings of
-    `sh -c` and `eval` are split too."""
-    lexer = shlex.shlex(HEREDOC.sub(r'\3', text), posix=True, punctuation_chars='();<>|&\n')
+    `sh -c` and `eval` and the command of `docker exec`/`kubectl exec` are split too. Redirections and comment lines
+    are no command words; a here-string's word stays, as the input an SQL client reads."""
+    text = re.sub(r'(?m)^[ \t]*#.*$', '', HEREDOC.sub(r'\3', text))
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=PUNCTUATION)
     lexer.whitespace, lexer.whitespace_split, lexer.commenters = ' \t\r', True, ''
     runs: list[list[str]] = [[]]
+    target = False   # the next word is a redirection's file or fd
     try:
         for word in lexer:
-            if word and set(word) <= set('();<>|&\n'):
+            if not (word and set(word) <= set(PUNCTUATION)):
+                if not target:
+                    runs[-1].append(word)
+                target = False
+                continue
+            redirect = bool(set(word) & set('<>'))
+            if redirect and runs[-1] and runs[-1][-1].isdigit():
+                runs[-1].pop()   # the fd of 2>&1: shlex splits it off as a word of its own
+            if not redirect or set(word) - set('<>&'):
                 runs.append([])
-            else:
-                runs[-1].append(word)
+            target = redirect and word != '<<<'
     except ValueError:   # an open quote: what came before it still counts
         pass
     found = []
     for words in runs:
-        while words and (words[0] in WRAPPERS or re.fullmatch(r'\w+=.*', words[0], re.S)):
-            words = words[1:]
+        words = unwrapped(words)
         if not words:
             continue
         found.append(words)
         inner = None
         if os.path.basename(words[0]) in SHELLS:
-            flags = [i for i, word in enumerate(words[1:], 1) if re.fullmatch(r'-[a-z]*c[a-z]*', word)]
-            inner = words[flags[0] + 1] if flags and flags[0] + 1 < len(words) else None
+            flags = [i for i, word in enumerate(words[1:], 1) if re.fullmatch(r'-[a-zA-Z]*c[a-zA-Z]*', word)]
+            rest = words[flags[0] + 1:] if flags else []
+            rest = rest[1:] if rest[:1] == ['--'] else rest
+            inner = rest[0] if rest else None
         elif words[0] == 'eval':
             inner = ' '.join(words[1:])
+        elif inside := exec_target(words):
+            inner = shlex.join(inside)
         if inner and depth < 3:
             found += simple_commands(inner, depth + 1)
     return found
@@ -132,35 +187,44 @@ def push_classes(words: list[str], cwd: Path, found: dict[str, Any]) -> list[str
     while rest and rest[0].startswith('-'):
         if rest[0] == '-C' and len(rest) > 1:
             at = at / os.path.expanduser(rest[1])
+        elif rest[0].startswith('-C'):   # -C/path
+            at = at / os.path.expanduser(rest[0][2:])
         rest = rest[2 if rest[0] in GIT_OPTION_ARGS else 1:]
     if rest[:1] != ['push']:
         return []
-    options, positional, args = [], [], iter(rest[1:])
+    options, positional, repo, args = [], [], None, iter(rest[1:])
     for arg in args:
         if arg == '--':
             positional += list(args)
+        elif arg == '--repo' or arg.startswith('--repo='):
+            repo = arg[len('--repo='):] if '=' in arg else next(args, 'origin')
         elif arg.startswith('-'):
             options.append(arg)
             if arg in PUSH_OPTION_ARGS:
                 next(args, None)
         else:
             positional.append(arg)
+    # With --repo git still reads a first word as the remote; counting every word as a refspec holds either reading.
+    remote, refspecs = (repo, positional) if repo else (positional[0] if positional else 'origin', positional[1:])
     classes = []
     forced = any(option == '--force' or re.fullmatch(r'-[a-zA-Z]*f[a-zA-Z]*', option) for option in options)
-    if found['force_push'] and (forced or any(spec.startswith('+') for spec in positional[1:])):
+    if found['force_push'] and (forced or any(spec.startswith('+') for spec in refspecs)):
         classes.append('force push')
     if not found['push_to_default_branch']:
         return classes
-    remote = positional[0] if positional else 'origin'
     defaults = set(found['default_branches'])
     if head := git(at, 'symbolic-ref', '--short', f'refs/remotes/{remote}/HEAD'):
         defaults.add(head.removeprefix(f'{remote}/'))
     if {'--all', '--branches', '--mirror'} & set(options):
         targets = set(defaults)
-    elif positional[1:]:
+    elif refspecs:
         targets = set()
-        for spec in positional[1:]:
-            target = spec.lstrip('+').rpartition(':')[2] or spec.lstrip('+')
+        for spec in refspecs:
+            spec = spec.lstrip('+')
+            if spec == ':' or '*' in spec:   # the matching branches or a wildcard: it may reach the default branch
+                targets |= defaults
+                continue
+            target = spec.rpartition(':')[2] or spec
             if target in ('HEAD', '@'):
                 target = git(at, 'symbolic-ref', '--short', '-q', 'HEAD') or ''
             targets.add(target.removeprefix('refs/heads/'))
@@ -174,21 +238,44 @@ def push_classes(words: list[str], cwd: Path, found: dict[str, Any]) -> list[str
 
 
 def runs_prefix(words: list[str], entry: str) -> bool:
-    """True when words run the command of a config entry such as `kubectl apply`: the same program, and the entry's
-    other words among its arguments, in order. A --dry-run call passes."""
+    """True when words run the command of a config entry such as `kubectl apply`: the same program, then the entry's
+    other words as its leading subcommand words, with only options and their values in between (`kubectl --context
+    prod apply`), so `cargo test publish` passes. A --dry-run option passes too."""
     wanted = entry.split()
-    if os.path.basename(words[0]) != wanted[0] or any(word.startswith('--dry-run') for word in words):
+    if os.path.basename(words[0]) != wanted[0]:
         return False
-    args = iter(words[1:])
-    return all(word in args for word in wanted[1:])
+    rest = wanted[1:]
+    for previous, word in zip(words, words[1:], strict=False):
+        if not rest:
+            break
+        if word == rest[0]:
+            rest = rest[1:]
+        elif not word.startswith('-') and not (previous.startswith('-') and '=' not in previous):
+            return False   # another subcommand or a positional argument
+    return not rest and not dry_run(words)
 
 
-def sql_classes(text: str, found: dict[str, Any]) -> list[str]:
-    statements = re.split(r'[;"\']', text)
-    if any(re.search(pattern, text, re.I) for pattern in found['destructive_sql']) or any(
-            (hit := re.search(pattern, statement, re.I)) and not re.search(r'\bWHERE\b', statement[hit.end():], re.I)
-            for statement in statements for pattern in found['sql_without_where']):
-        return ['destructive SQL']
+def dry_run(words: list[str]) -> bool:
+    """Whether a --dry-run option (alone or =client, server, true, 1, yes) comes before any `--`."""
+    # shortcut: an option counts only after a word that is no option, so `--notes --dry-run` (a value) is held and so is
+    # `--verbose --dry-run`; add a per-program table of value options when such false holds show up
+    for previous, word in zip(words, words[1:], strict=False):
+        if word == '--':
+            return False
+        if DRY_RUN.fullmatch(word) and not previous.startswith('-'):
+            return True
+    return False
+
+
+def sql_classes(pieces: list[str], found: dict[str, Any]) -> list[str]:
+    """'destructive SQL' when a piece of SQL drops or truncates, or deletes without a WHERE in the same statement;
+    string literals and comments do not count, and `--option=` in front of a word is left out."""
+    for piece in pieces:
+        text = SQL_NOISE.sub(' ', re.sub(r'^--?[\w-]+=', '', piece))
+        if any(re.search(pattern, text, re.I) for pattern in found['destructive_sql']) or any(
+                (hit := re.search(pattern, statement, re.I)) and not re.search(r'\bWHERE\b', statement[hit.end():], re.I)
+                for statement in text.split(';') for pattern in found['sql_without_where']):
+            return ['destructive SQL']
     return []
 
 
@@ -206,8 +293,12 @@ def classes_of(command: str, cwd: Path, found: dict[str, Any]) -> list[str]:
         for key, name in COMMANDS.items():
             if any(runs_prefix(words, entry) for entry in found[key]):
                 classes.append(name)
-    if any(os.path.basename(words[0]) in found['sql_clients'] or set(found['sql_clients']) & set(words) for words in runs):
-        classes += sql_classes(command, found)
+    if any(os.path.basename(words[0]) in found['sql_clients'] for words in runs):
+        # The SQL: each word, each simple command (`echo DROP TABLE t | psql`) and each here-document body; a statement
+        # never spans two of them.
+        bodies = [match.group(0).split('\n', 1)[1].rsplit('\n', 1)[0] for match in HEREDOC.finditer(command)]
+        classes += sql_classes([word for words in runs for word in words] + [' '.join(words) for words in runs] + bodies,
+                               found)
     return list(dict.fromkeys(classes))
 
 
