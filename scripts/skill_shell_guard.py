@@ -31,6 +31,7 @@ import os
 import re
 import shlex
 import sys
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -48,6 +49,7 @@ FENCE = re.compile(r'^\s*(`{3,}|~{3,})!\s*$')
 UNREADABLE = 'allowed-tools could not be read safely; check it by hand'
 # A quote or a backslash: what the allowed-tools lint does not lex in a flow list over several lines.
 HARD_YAML = re.compile(r'["\'\\]')
+TOP_KEY = r'''["']?[A-Za-z_][\w.-]*["']?\s*:'''
 # The first line sync_agents.py writes after the frontmatter of a skill it generates from config/commands.
 COMMAND_SKILL_LEAD = "Use the user's task input as command arguments; interpret $ARGUMENTS as that input.\n\n"
 # Programs that only read, with the options that make them write or run another program. A long option also matches
@@ -74,9 +76,9 @@ GH_READ = {'pr': ('view', 'diff', 'list', 'status', 'checks'), 'issue': ('view',
 WRAPPERS = ('env', 'time', 'nice', 'nohup', 'sudo', 'doas', 'su', 'xargs', 'timeout', 'stdbuf', 'command', 'builtin',
             'exec', 'eval', 'source', '.')
 SEPARATORS = (';', '&&', '||', '|', '|&', '&')
-# The redirections that only join or drop a stream, exactly as written: after whitespace, before whitespace, ;, |, &&
+# The redirections that only join or drop a stream, exactly as written: after a space or tab, before a space or tab, ;, |, &&
 # or the line end. The guard removes them from a line and blocks any < or > left (also one inside quotes).
-HARMLESS_REDIRECT = re.compile(r'(?<=\s)(?:2>&1|>&2|1>&2|>/dev/null|2>/dev/null|&>/dev/null)(?=\s|;|\||&&|$)')
+HARMLESS_REDIRECT = re.compile(r'(?<=[ \t])(?:2>&1|>&2|1>&2|>/dev/null|2>/dev/null|&>/dev/null)(?=[ \t]|;|\||&&|$)')
 # shortcut: a backslash, a # after a line's start and a < or > outside these forms block even inside quotes, and an
 # operator inside quotes counts as one, which only blocks more; a glob that expands to an option-like file name
 # (`find *` next to a file named -delete) and an alias or a function of the user's shell are not followed, and
@@ -122,9 +124,11 @@ def allowed_tools(frontmatter: list[str]) -> list[tuple[int, str]]:
         depth = 0
         if first.startswith('[') and HARD_YAML.search(match.group(2)):
             # shortcut: quotes are not lexed; a quoted flow list counts as one line only when it ends in ] and the next
-            # line is not indented, else it is reported unread. Parse YAML quoting when a skill needs more.
-            follows = frontmatter[at + 1:at + 2]
-            if not first.endswith(']') or (follows and re.match(r'\s+\S', follows[0])):
+            # line that is not blank or a comment is absent or a new top-level key, else it is reported unread. Parse
+            # YAML quoting when a skill needs more.
+            follows = next((item for item in frontmatter[at + 1:]
+                            if item.strip() and not item.lstrip().startswith('#')), None)
+            if not first.endswith(']') or (follows is not None and not re.match(TOP_KEY, follows)):
                 found.append((at, UNREADABLE))
                 continue
         elif first.startswith('['):
@@ -286,9 +290,12 @@ def simple_commands(command: str) -> list[list[str]]:
         raise ValueError('a carriage return or an escaped newline')
     if '\\' in command:
         raise ValueError('a backslash')
+    for char in command:
+        if char not in ' \t\n' and (unicodedata.category(char) in ('Cc', 'Cf') or char.isspace()):
+            raise ValueError(f'a control character or a blank other than space, tab and newline (U+{ord(char):04X})')
     commands: list[list[str]] = []
     for line in command.split('\n'):
-        if line.lstrip().startswith('#'):
+        if line.lstrip(' \t').startswith('#'):
             continue   # a comment line
         if '#' in line:
             raise ValueError('a # after the start of a line')

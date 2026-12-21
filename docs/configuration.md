@@ -296,7 +296,7 @@ PowerShell entry of the skill's `allowed-tools` pre-approves them. Two pack chec
   (`pr view`, `pr diff`, `pr list`, `issue view`, `repo view`, `run view`, ...) and `<program> --version`. A blocked
   long option also matches its abbreviations and `--option=value` (`--out=x` for `--output`). Hard shell forms are
   refused, not parsed, also inside quotes: a backslash, a `#` after a line's first non-blank character (a line that
-  starts with `#` is a comment and is skipped), a carriage return, and every `<` or `>` except the exact redirections
+  starts with `#` is a comment and is skipped), a carriage return, any control character or blank other than space, tab and newline (a form feed, a non-breaking space or a zero-width character), and every `<` or `>` except the exact redirections
   `2>&1`, `>&2`, `1>&2`, `>/dev/null`, `2>/dev/null` and `&>/dev/null` written after whitespace and followed by
   whitespace, `;`, `|`, `&&` or the line end (so `10>/dev/null`, `2 >&1`, `ls>/dev/null` and `< file` input block).
   One shlex tokenizer then splits the command line by line (blank lines are skipped; a quote that spans lines is

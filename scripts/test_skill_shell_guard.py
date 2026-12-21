@@ -82,7 +82,8 @@ class LintTests(unittest.TestCase):
     def test_a_flow_list_over_several_lines_with_quotes_or_backslashes_is_reported_unread(self):
         for front in ('allowed-tools: ["a\\"]",\n  Bash]', 'allowed-tools: ["Read(foo[0])",\n  Bash]',
                       'allowed-tools: [\n  Read,\n  "Bash(git status *)"\n]\nname: x', 'allowed-tools: [Read,\n  Gr\\ep]',
-                      "allowed-tools: [Read(foo'bar)]\n  Bash]", 'allowed-tools: ["Read" # x]\n  Bash]'):
+                      "allowed-tools: [Read(foo'bar)]\n  Bash]", 'allowed-tools: ["Read" # x]\n  Bash]',
+                      'allowed-tools: ["Read]\n\n  ", Bash]', 'allowed-tools: ["Read]\n", Bash]'):
             with self.subTest(front):
                 self.assertEqual(guard.scan(f'---\n{front}\n---\nBody\n'), [(2, guard.UNREADABLE)])
 
@@ -222,7 +223,7 @@ class HookTests(unittest.TestCase):
         for command in ('git status\n# note\ngit log --oneline -3', '# first\n\ngit status', 'echo A=B',
                         'echo ok 2>&1\nls >&2', '# comment#more\ngit status', '  # indented\ngit status',
                         'git diff 2>&1', 'git status >/dev/null', 'ls 2>/dev/null | head -5', 'ls 2>&1; ls',
-                        'ls 2>&1 && ls', 'ls >/dev/null|head'):
+                        'ls 2>&1 && ls', 'ls >/dev/null|head', 'echo 1 >/dev/null'):
             self.assertIsNone(guard.why_blocked(command), command)
 
     def test_hard_shell_forms_are_refused(self):
@@ -232,6 +233,12 @@ class HookTests(unittest.TestCase):
                         'echo a\\;b', "echo 'a\\b'", 'git status  # why', "echo '#'", "grep -c 'a > b' file",
                         'ls 2>&1>x', 'ls >/dev/nullx', 'ls 2>/dev/null&', 'ls<x', 'ls 2>&1& rm x', 'ls>/dev/null'):
             self.assertIsNotNone(guard.why_blocked(command), command)
+
+    def test_non_ascii_blanks_and_control_characters_are_refused(self):
+        for command in ('git status\n\x0b# comment; rm x', '\u00a0#; rm -rf /\ngit status', '\x0c#; rm x',
+                        'echo >/dev/null\u00a0file', 'ls >/dev/null\u00a0', 'echo a\u200b; rm x', 'ls\u2028rm x',
+                        'echo a\x00b'):
+            self.assertIsNotNone(guard.why_blocked(command), repr(command))
 
     def test_powershell_is_blocked(self):
         code, _, err = self.run_hook(self.event('Get-ChildItem', tool='PowerShell'))
