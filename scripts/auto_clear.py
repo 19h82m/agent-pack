@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any
 
 sys.dont_write_bytecode = True
-from clear_handoff import TTL, active_work, location  # noqa: E402
+from clear_handoff import TTL, active_work, loaded_path, location  # noqa: E402
 from context_watch import auto_clear  # noqa: E402
 from session_guard import repository  # noqa: E402
 from session_work import ancestors, parent_map  # noqa: E402
@@ -38,9 +38,14 @@ IDLE_WAIT = 20.0    # seconds the sender waits for the turn to end and the promp
 CLAIM_WAIT = 60.0   # seconds the sender waits for the SessionStart clear hook to claim the marker
 START_DELAY = 1.0   # seconds between the Stop hook and the first look at the pane
 POLL = 0.3
-KEY_GAP = 0.3       # seconds between the typed text and Enter (the slash menu needs a moment)
+KEY_GAP = 0.3       # seconds between looks at the pane while the typed text appears in the prompt
+TYPE_LOOKS = 6      # looks (KEY_GAP apart) before the typed text counts as missing from the prompt
+ACK_GRACE = 5.0     # seconds the marker may be gone before the ack file must exist
 LOCK_STALE = 300.0  # a sender lock older than this is left over from a killed sender
-PROMPT = re.compile(r'^[\s│|]*[>❯›]\s?(.*?)[\s│|]*$')
+# The prompt glyph, at most one separator space (tmux keeps a no-break space), then the input: any other character,
+# including | or │, is the user's. A boxed prompt (│ > │) is not recognised, so it is refused as not found.
+PROMPT = re.compile(r'^\s*[>❯›][ \u00a0]?(.*)$')
+RULE = '─'
 BUSY = 'esc to interrupt'
 SCREEN_LINES = 12   # the prompt and its footer are in the last lines of the pane
 
@@ -83,16 +88,35 @@ def marker_refusal(marker: Path, session: str, now: float) -> str | None:
     return None
 
 
+def screen_lines(text: str) -> list[str]:
+    return [line for line in text.splitlines() if line.strip()][-SCREEN_LINES:]
+
+
+def prompt_text(text: str) -> str | None:
+    """The input after the prompt glyph of a captured pane ('' when empty), None when no prompt line is on the screen.
+    A slash menu below the prompt may repeat the glyph: the line under a rule wins, else the last one."""
+    lines = screen_lines(text)
+    found = [(index, match) for index, line in enumerate(lines) if (match := PROMPT.match(line))]
+    ruled = [match for index, match in found if index and lines[index - 1].lstrip().startswith(RULE)]
+    chosen = ruled[0] if ruled else (found[-1][1] if found else None)
+    return chosen[1] if chosen else None
+
+
 def screen_refusal(text: str) -> str | None:
     """Why the captured pane is not at an empty, idle Claude Code prompt (None when it is)."""
-    lines = [line for line in text.splitlines() if line.strip()][-SCREEN_LINES:]
-    if any(BUSY in line.lower() for line in lines):
+    if any(BUSY in line.lower() for line in screen_lines(text)):
         return 'the turn is still running'
-    for line in reversed(lines):
-        found = PROMPT.match(line)
-        if found:
-            return 'the prompt line is not empty' if found[1].strip() else None
-    return 'the prompt line was not found'
+    typed = prompt_text(text)
+    if typed is None:
+        return 'the prompt line was not found'
+    return 'the prompt line is not empty' if typed else None
+
+
+def process_groups(pid: int) -> tuple[str, str]:
+    """(process group, foreground process group of its terminal) of pid, as ps prints them."""
+    fields = subprocess.run(['ps', '-o', 'pgid=,tpgid=', '-p', str(pid)], capture_output=True, text=True,
+                            timeout=5).stdout.split()
+    return (fields[0], fields[1]) if len(fields) == 2 else ('', '')
 
 
 def pane_refusal(pane: str, pid: int, screen: bool = True) -> str | None:
@@ -109,15 +133,37 @@ def pane_refusal(pane: str, pid: int, screen: bool = True) -> str | None:
         name = command_name(pid)
         if not name or foreground.rsplit('/', 1)[-1][:15] != name[:15]:  # ps cuts the name at 15 characters
             return f'the pane runs {foreground or "another program"}, not Claude Code, in the foreground'
+        group, foreground_group = process_groups(pid)
+        if not group or group != foreground_group:
+            return 'Claude Code is not the foreground process group of its terminal'
         return screen_refusal(tmux('capture-pane', '-p', '-t', pane)) if screen else None
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         return f'tmux is not usable ({error})'
 
 
-def type_line(pane: str, text: str, sleep: Sleep = time.sleep) -> None:
+def type_line(pane: str, text: str, sleep: Sleep = time.sleep) -> str | None:
+    """Type text and press Enter only when the prompt shows exactly text; else clear the line (C-u) and say why."""
     tmux('send-keys', '-t', pane, '-l', text)
-    sleep(KEY_GAP)
-    tmux('send-keys', '-t', pane, 'Enter')
+    shown: str | None = None
+    for _ in range(TYPE_LOOKS):
+        sleep(KEY_GAP)
+        shown = prompt_text(tmux('capture-pane', '-p', '-t', pane))
+        if shown is not None and shown.rstrip(' \u00a0') == text:
+            tmux('send-keys', '-t', pane, 'Enter')
+            return None
+    tmux('send-keys', '-t', pane, 'C-u')
+    return f'the prompt shows {shown!r} instead of {text!r}'
+
+
+def work_in_flight(pid: int, session: str) -> str | None:
+    """clear_handoff.active_work as the Stop hook runs it. The scan leaves out the caller's ancestors, and this
+    detached sender is not below Claude Code, so for the call it counts as the Claude Code process itself."""
+    real = os.getpid
+    setattr(os, 'getpid', lambda: pid)  # shortcut: patches os for one single-threaded call; give session_work a pid argument
+    try:
+        return active_work(pid, session)  # type: ignore[no-any-return]
+    finally:
+        setattr(os, 'getpid', real)
 
 
 def tell(pane: str, message: str) -> None:
@@ -148,11 +194,20 @@ def send(pane: str, pid: int, marker: Path, session: str, sleep: Sleep = time.sl
         tell(pane, f'auto_clear: {reason}; {fallback}')
         return 1
     try:
-        type_line(pane, '/clear', sleep)
-        end = clock() + CLAIM_WAIT
-        while marker.exists():  # the SessionStart clear hook claims it by moving it away
-            if clock() >= end:
-                tell(pane, f'auto_clear: /clear was typed but the handoff was not loaded in {CLAIM_WAIT:.0f} s; '
+        if busy := work_in_flight(pid, session):
+            tell(pane, f'auto_clear: work in flight or unknown: {busy}; {fallback}')
+            return 1
+        loaded = loaded_path(marker)
+        loaded.unlink(missing_ok=True)
+        if reason := type_line(pane, '/clear', sleep):
+            tell(pane, f'auto_clear: {reason}; {fallback}')
+            return 1
+        end, gone = clock() + CLAIM_WAIT, None
+        while not loaded.exists():  # the SessionStart clear hook writes it after it has returned the handoff
+            gone = (gone if gone is not None else clock()) if not marker.exists() else None
+            if clock() >= end or (gone is not None and clock() - gone >= ACK_GRACE):
+                tell(pane, 'auto_clear: /clear was typed but the handoff was not loaded '
+                           f'({"the marker vanished" if gone is not None else f"no ack in {CLAIM_WAIT:.0f} s"}); '
                            'send Continue yourself')
                 return 1
             sleep(POLL)
@@ -161,7 +216,10 @@ def send(pane: str, pid: int, marker: Path, session: str, sleep: Sleep = time.sl
         if reason:
             tell(pane, f'auto_clear: {reason}; send Continue yourself')
             return 1
-        type_line(pane, CONTINUE, sleep)
+        if reason := type_line(pane, CONTINUE, sleep):
+            tell(pane, f'auto_clear: {reason}; send Continue yourself')
+            return 1
+        loaded.unlink(missing_ok=True)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         tell(pane, f'auto_clear: {error}; {fallback}')
         return 1

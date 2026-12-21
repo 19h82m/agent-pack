@@ -1,6 +1,8 @@
 """The Claude Code clear handoff is tied to one process, checkout and conversation transition."""
+import io
 import json
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -77,11 +79,53 @@ class ClearHandoffTests(unittest.TestCase):
     def test_arm_tells_the_agent_whether_the_stop_hook_clears(self):
         manual = clear.arm(self.root, self.name)
         self.assertIn('Run /clear, then send Continue', manual)
+        settings = self.root / '.claude/settings.json'
+        settings.parent.mkdir()
+        hook = {'type': 'command', 'command': 'python3 "${CLAUDE_PROJECT_DIR}/scripts/auto_clear.py" --hook'}
         with patch.object(clear, 'auto_clear', return_value=True):
-            automatic = clear.arm(self.root, self.name)
-        self.assertIn('auto_clear', automatic)
-        self.assertIn('end this turn', automatic)
+            for stop, expected in (None, False), ([{'hooks': [{**hook, 'async': True}]}], False), \
+                    ([{'hooks': [{'type': 'command', 'command': 'make lint'}]}], False), ([{'hooks': [hook]}], True):
+                with self.subTest(stop=stop):
+                    settings.write_text(json.dumps({'hooks': {'Stop': stop} if stop else {}}))
+                    reply = clear.arm(self.root, self.name)
+                    self.assertEqual('end this turn' in reply and 'auto_clear' in reply, expected)
+                    if not expected:
+                        self.assertIn('Run /clear, then send Continue', reply)
         self.assertEqual(json.loads(self.marker.read_text())['cleared'], False)
+
+    def test_session_start_writes_the_ack_only_after_loading_and_arm_clears_an_old_one(self):
+        loaded = clear.loaded_path(self.marker)
+        clear.arm(self.root, self.name)
+        self.end()
+        output, ack = clear.hook_with_ack({'hook_event_name': 'SessionStart', 'cwd': str(self.root),
+                                           'session_id': 'new', 'source': 'clear'})
+        self.assertIn('additionalContext', output['hookSpecificOutput'])
+        self.assertEqual(ack, loaded)
+        self.assertFalse(loaded.exists())  # main() writes it after printing the output
+        self.assertEqual(clear.hook_with_ack({'hook_event_name': 'SessionStart', 'cwd': str(self.root),
+                                              'session_id': 'new', 'source': 'clear'}), ({}, None))
+        loaded.write_text('loaded')
+        clear.arm(self.root, self.name)
+        self.assertFalse(loaded.exists())
+        # a refused start (marker not cleared, so nothing is loaded) has no ack
+        self.assertEqual(clear.hook_with_ack({'hook_event_name': 'SessionStart', 'cwd': str(self.root),
+                                              'session_id': 'new', 'source': 'clear'}), ({}, None))
+
+    def test_main_writes_the_ack_after_printing_the_loaded_context_only(self):
+        clear.arm(self.root, self.name)
+        self.end()
+        loaded = clear.loaded_path(self.marker)
+        event = json.dumps({'hook_event_name': 'SessionStart', 'cwd': str(self.root), 'session_id': 'new', 'source': 'clear'})
+        order = []
+        with patch.object(sys, 'argv', ['clear_handoff.py', '--hook']), patch.object(sys, 'stdin', io.StringIO(event)), \
+                patch('builtins.print', side_effect=lambda *a, **k: order.append(('print', loaded.exists()))), \
+                patch.object(clear, 'atomic_bytes', side_effect=lambda *a: order.append(('ack', a[0]))):
+            self.assertEqual(clear.main(), 0)
+        self.assertEqual(order, [('print', False), ('ack', loaded)])
+        with patch.object(sys, 'argv', ['clear_handoff.py', '--hook']), patch.object(sys, 'stdin', io.StringIO(event)), \
+                patch('builtins.print'), patch.object(clear, 'atomic_bytes') as write:
+            clear.main()  # the marker is gone: nothing was loaded, so no ack
+        write.assert_not_called()
 
     def test_wrong_session_cannot_approve_the_transition(self):
         clear.arm(self.root, self.name)

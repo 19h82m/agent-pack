@@ -8,26 +8,40 @@ from unittest.mock import patch
 
 import auto_clear as ac
 
-EMPTY = '╭──────╮\n│ >    │\n╰──────╯\n  ? for shortcuts\n'
-TYPED = '╭──────╮\n│ > ls │\n╰──────╯\n  ? for shortcuts\n'
-RULED = '─────\n❯ \n─────\n  ? for shortcuts\n'
-BUSY = '✻ Working… (12s · esc to interrupt)\n╭──────╮\n│ >    │\n╰──────╯\n'
+def ruled(text=''):
+    return f'─────\n❯\u00a0{text}\n─────\n  ⏵⏵ auto mode on\n'
+
+
+EMPTY = ruled()
+TYPED = ruled('ls')
+RULED = '─────\n❯\n─────\n  ? for shortcuts\n'  # tmux trimmed a plain trailing space
+BUSY = '✻ Working… (12s · esc to interrupt)\n' + ruled()
+REAL_WORK_IN_FLIGHT = ac.work_in_flight
 IN_TMUX = {'TMUX': '/tmp/tmux-1/default,1,0', 'TMUX_PANE': '%3'}
 
 
 class FakeTmux:
-    """Answers tmux calls from a table and records the typed keys."""
+    """Answers tmux calls from a table, shows what is typed in the prompt and records the keys."""
 
-    def __init__(self, screen=EMPTY, pane_pid='100', command='claude', fail=False):
-        self.screen, self.pane_pid, self.command, self.fail = screen, pane_pid, command, fail
+    def __init__(self, screen=None, pane_pid='100', command='claude', fail=False, mangle=''):
+        self.fixed, self.pane_pid, self.command, self.fail, self.mangle = screen, pane_pid, command, fail, mangle
+        self.line = ''
         self.keys = []
         self.messages = []
+
+    @property
+    def screen(self):
+        return ruled(self.line) if self.fixed is None else self.fixed
 
     def __call__(self, *args):
         if self.fail:
             raise ValueError('tmux send-keys failed: no server')
         if args[0] == 'send-keys':
             self.keys.append(args[-1])
+            if '-l' in args:
+                self.line += args[-1] + self.mangle
+            else:
+                self.line = ''  # Enter submits and C-u clears
             return ''
         if args[0] == 'display-message' and '-p' not in args:
             self.messages.append(args[-1])
@@ -39,7 +53,7 @@ class FakeTmux:
         raise AssertionError(args)
 
     def typed(self):
-        return [key for key in self.keys if key != 'Enter']
+        return [key for key in self.keys if key not in ('Enter', 'C-u')]
 
 
 class Clock:
@@ -54,7 +68,7 @@ class Clock:
 
 
 class ScreenTests(unittest.TestCase):
-    def test_empty_prompt_in_both_layouts_is_accepted(self):
+    def test_empty_prompt_is_accepted(self):
         for screen in (EMPTY, RULED):
             self.assertIsNone(ac.screen_refusal(screen))
 
@@ -62,6 +76,18 @@ class ScreenTests(unittest.TestCase):
         self.assertEqual(ac.screen_refusal(TYPED), 'the prompt line is not empty')
         self.assertEqual(ac.screen_refusal(BUSY), 'the turn is still running')
         self.assertEqual(ac.screen_refusal('$ ls\nfile\n'), 'the prompt line was not found')
+
+    def test_pipes_borders_and_blanks_are_the_users_input(self):
+        for line in ('❯ |', '❯ │', '❯   ', '❯ \u00a0 ', '❯ │ │', '❯ x |'):
+            with self.subTest(line=line):
+                self.assertEqual(ac.screen_refusal(f'─────\n{line}\n─────\n'), 'the prompt line is not empty')
+        for boxed in ('╭──────╮\n│ >    │\n╰──────╯\n', '│ > │\n', '│ > ls │\n'):
+            with self.subTest(boxed=boxed):
+                self.assertEqual(ac.screen_refusal(boxed), 'the prompt line was not found')
+
+    def test_a_slash_menu_below_the_prompt_does_not_hide_the_typed_text(self):
+        screen = '─────\n❯ /clear\n─────\n  ❯ /clear  Clear conversation\n    /compact  Compact\n'
+        self.assertEqual(ac.prompt_text(screen), '/clear')
 
 
 class GuardTests(unittest.TestCase):
@@ -94,7 +120,8 @@ class GuardTests(unittest.TestCase):
 
     def test_pane_guards(self):
         with patch.object(ac, 'parent_map', return_value={7: 100, 100: 1}), \
-                patch.object(ac, 'command_name', return_value='claude'):
+                patch.object(ac, 'command_name', return_value='claude'), \
+                patch.object(ac, 'process_groups', return_value=('7', '7')):
             for fake, expected in ((FakeTmux(), None),
                                    (FakeTmux(command='bash'), 'not Claude Code'),
                                    (FakeTmux(pane_pid='55'), 'does not run in the pane'),
@@ -108,6 +135,10 @@ class GuardTests(unittest.TestCase):
                         self.assertIn(expected, reason)
             with patch.object(ac, 'tmux', FakeTmux(screen=TYPED)):
                 self.assertIsNone(ac.pane_refusal('%3', 7, screen=False))
+            for groups in (('7', '9'), ('', '')):  # stopped or in the background: another group owns the terminal
+                with self.subTest(groups=groups), patch.object(ac, 'tmux', FakeTmux()), \
+                        patch.object(ac, 'process_groups', return_value=groups):
+                    self.assertIn('not the foreground process group', ac.pane_refusal('%3', 7))
         with patch.object(ac, 'parent_map', return_value=None), patch.object(ac, 'tmux', FakeTmux()):
             self.assertIn('unavailable', ac.pane_refusal('%3', 7))
 
@@ -200,11 +231,14 @@ class SendTests(unittest.TestCase):
         self.clock = Clock()
         self.fake = FakeTmux()
         for mocked in (patch.object(ac, 'tmux', self.fake),
-                       patch.object(ac, 'pane_refusal', side_effect=self.pane_refusal)):
+                       patch.object(ac, 'pane_refusal', side_effect=self.pane_refusal),
+                       patch.object(ac, 'work_in_flight', side_effect=lambda pid, session: self.busy)):
             mocked.start()
             self.addCleanup(mocked.stop)
         self.screen_refusal = None
-        self.claim_after = 3  # polls of the marker before the SessionStart hook claims it
+        self.busy = None
+        self.ack = True  # the SessionStart clear hook writes the ack after it loaded the handoff
+        self.claim_after = 3  # polls after Enter of /clear before the SessionStart hook claims the marker
         self.polls = 0
 
     def pane_refusal(self, pane, pid, screen=True):
@@ -212,10 +246,12 @@ class SendTests(unittest.TestCase):
 
     def sleep(self, seconds):
         self.clock.sleep(seconds)
-        if self.fake.typed()[-1:] == ['/clear']:
+        if self.fake.keys[-2:] == ['/clear', 'Enter']:
             self.polls += 1
             if self.polls >= self.claim_after:
                 self.marker.unlink(missing_ok=True)
+                if self.ack:
+                    ac.loaded_path(self.marker).write_text('loaded')
 
     def run_send(self):
         return ac.send('%3', 7, self.marker, 'old', self.sleep, self.clock, lambda: 1500.0)
@@ -240,20 +276,54 @@ class SendTests(unittest.TestCase):
         self.assertEqual(self.fake.keys, [])
         self.assertIn('older than 30 minutes', self.fake.messages[0])
 
-    def test_an_unclaimed_marker_ends_at_the_deadline_without_continue(self):
+    def test_a_vanished_marker_without_the_ack_is_a_failure_not_a_claim(self):
+        self.ack = False  # SessionEnd or SessionStart dropped the marker on a refusal
+        self.assertEqual(self.run_send(), 1)
+        self.assertEqual(self.fake.typed(), ['/clear'])
+        self.assertLess(self.clock.now, ac.START_DELAY + ac.CLAIM_WAIT)
+        self.assertIn('the marker vanished', self.fake.messages[0])
+        self.assertIn('send Continue yourself', self.fake.messages[0])
+
+    def test_a_marker_that_stays_and_no_ack_end_at_the_deadline_without_continue(self):
         self.claim_after = 10 ** 9
         self.assertEqual(self.run_send(), 1)
         self.assertEqual(self.fake.typed(), ['/clear'])
         self.assertLess(self.clock.now, ac.START_DELAY + ac.CLAIM_WAIT + 2)
-        self.assertIn('send Continue yourself', self.fake.messages[0])
+        self.assertIn('no ack in 60 s', self.fake.messages[0])
 
-    def test_a_prompt_that_stays_busy_after_the_clear_does_not_get_continue(self):
-        def late(pane, pid, screen=True):
-            return 'the turn is still running' if self.fake.typed() else None
-        with patch.object(ac, 'pane_refusal', side_effect=late):
-            self.assertEqual(self.run_send(), 1)
+    def test_an_old_ack_does_not_count(self):
+        ac.loaded_path(self.marker).write_text('loaded')  # left over from an earlier transition
+        self.claim_after = 10 ** 9
+        self.assertEqual(self.run_send(), 1)
         self.assertEqual(self.fake.typed(), ['/clear'])
-        self.assertIn('send Continue yourself', self.fake.messages[0])
+
+    def test_work_in_flight_or_unknown_aborts_before_clear(self):
+        self.busy = 'Claude Code background shell abc'
+        self.assertEqual(self.run_send(), 1)
+        self.assertEqual(self.fake.keys, [])
+        self.assertIn('work in flight or unknown: Claude Code background shell abc', self.fake.messages[0])
+
+    def test_text_that_does_not_reach_the_prompt_is_cleared_not_submitted(self):
+        self.fake.mangle = '!'  # something else was typed in between
+        self.assertEqual(self.run_send(), 1)
+        self.assertEqual(self.fake.keys, ['/clear', 'C-u'])
+        self.assertIn("the prompt shows '/clear!' instead of '/clear'", self.fake.messages[0])
+
+    def test_continue_that_does_not_reach_the_prompt_is_cleared_not_submitted(self):
+        def mangle_continue(sleep_seconds):
+            self.sleep(sleep_seconds)
+            if self.fake.keys[-2:] == ['/clear', 'Enter']:
+                self.fake.mangle = '?'
+        self.assertEqual(ac.send('%3', 7, self.marker, 'old', mangle_continue, self.clock, lambda: 1500.0), 1)
+        self.assertEqual(self.fake.keys, ['/clear', 'Enter', 'Continue', 'C-u'])
+
+    def test_the_work_scan_counts_the_sender_as_claude_code(self):
+        seen = []
+        with patch.object(ac, 'work_in_flight', REAL_WORK_IN_FLIGHT), \
+                patch.object(ac, 'active_work', side_effect=lambda pid, session: seen.append(ac.os.getpid()) or None):
+            self.assertIsNone(ac.work_in_flight(4242, 'old'))
+        self.assertEqual(seen, [4242])
+        self.assertNotEqual(ac.os.getpid(), 4242)
 
     def test_a_tmux_failure_while_typing_is_reported(self):
         def broken(*args):
