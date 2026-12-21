@@ -7,6 +7,10 @@ the turn) checks the guards and starts a detached sender. The sender types /clea
 SessionStart clear hook of clear_handoff.py has claimed the marker, then types Continue. Each refused guard prints one
 line (systemMessage; tmux display-message from the sender) and leaves the manual workflow: run /clear, then send Continue.
 
+Residual risk: the sender has no exclusive ownership of the terminal. A key the user types in the 0.3-2 s between the
+typed text and Enter can mix into the line. Nothing is erased (no C-u): when the prompt then differs from the typed text,
+or a guard refuses right before Enter, no further key is sent, the text stays in the prompt and a tmux message says so.
+
 Guards: AGENT_PACK_AUTO_CLEAR is not 0; inside tmux (TMUX and TMUX_PANE); the pane runs this Claude Code process in the
 foreground; the turn has ended and the prompt line is empty, so typed text is never mixed with the user's; the marker is
 fresh (clear_handoff.TTL, 30 minutes) and not yet cleared; no work in flight. Other clients keep the manual workflow.
@@ -39,6 +43,7 @@ CLAIM_WAIT = 60.0   # seconds the sender waits for the SessionStart clear hook t
 START_DELAY = 1.0   # seconds between the Stop hook and the first look at the pane
 POLL = 0.3
 KEY_GAP = 0.3       # seconds between looks at the pane while the typed text appears in the prompt
+TTL_MARGIN = 60.0   # the marker must still be fresh this long after the checks, so it is fresh when /clear is submitted
 TYPE_LOOKS = 6      # looks (KEY_GAP apart) before the typed text counts as missing from the prompt
 ACK_GRACE = 5.0     # seconds the marker may be gone before the ack file must exist
 LOCK_STALE = 300.0  # a sender lock older than this is left over from a killed sender
@@ -94,12 +99,17 @@ def screen_lines(text: str) -> list[str]:
 
 def prompt_text(text: str) -> str | None:
     """The input after the prompt glyph of a captured pane ('' when empty), None when no prompt line is on the screen.
-    A slash menu below the prompt may repeat the glyph: the line under a rule wins, else the last one."""
+    A slash menu below the prompt may repeat the glyph: a line under a rule wins; of several ruled lines only one with a
+    rule below it too counts (none or several: None); with no ruled line the last one is used."""
     lines = screen_lines(text)
     found = [(index, match) for index, line in enumerate(lines) if (match := PROMPT.match(line))]
-    ruled = [match for index, match in found if index and lines[index - 1].lstrip().startswith(RULE)]
-    chosen = ruled[0] if ruled else (found[-1][1] if found else None)
-    return chosen[1] if chosen else None
+    ruled = [(index, match) for index, match in found if index and lines[index - 1].lstrip().startswith(RULE)]
+    if len(ruled) > 1:
+        ruled = [(index, match) for index, match in ruled
+                 if index + 1 < len(lines) and lines[index + 1].lstrip().startswith(RULE)]
+        return ruled[0][1][1] if len(ruled) == 1 else None
+    chosen = ruled[0] if ruled else (found[-1] if found else None)
+    return chosen[1][1] if chosen else None
 
 
 def screen_refusal(text: str) -> str | None:
@@ -141,18 +151,20 @@ def pane_refusal(pane: str, pid: int, screen: bool = True) -> str | None:
         return f'tmux is not usable ({error})'
 
 
-def type_line(pane: str, text: str, sleep: Sleep = time.sleep) -> str | None:
-    """Type text and press Enter only when the prompt shows exactly text; else clear the line (C-u) and say why."""
+def type_line(pane: str, text: str, sleep: Sleep = time.sleep, guard: Callable[[], str | None] = lambda: None) -> str | None:
+    """Type text and press Enter only when the prompt shows text (trailing spaces ignored) and guard() has no refusal.
+    Otherwise send no further key (nothing is erased: no C-u, no Enter), leave the text in the prompt and say why."""
     tmux('send-keys', '-t', pane, '-l', text)
     shown: str | None = None
     for _ in range(TYPE_LOOKS):
         sleep(KEY_GAP)
         shown = prompt_text(tmux('capture-pane', '-p', '-t', pane))
         if shown is not None and shown.rstrip(' \u00a0') == text:
+            if reason := guard():
+                return f'{reason}; the typed text was left in the prompt'
             tmux('send-keys', '-t', pane, 'Enter')
             return None
-    tmux('send-keys', '-t', pane, 'C-u')
-    return f'the prompt shows {shown!r} instead of {text!r}'
+    return f'the prompt shows {shown!r} instead of {text!r}; the typed text was left in the prompt'
 
 
 def tell(pane: str, message: str) -> None:
@@ -177,6 +189,10 @@ def send(pane: str, pid: int, marker: Path, session: str, sleep: Sleep = time.sl
     """Type /clear, wait for the marker to be claimed, type Continue. Every wait ends at a deadline; a failure is
     shown in the pane and leaves the manual workflow."""
     fallback = 'run /clear, then send Continue yourself'
+
+    def guard() -> str | None:  # the last look at who owns the terminal, right before Enter
+        return pane_refusal(pane, pid, screen=False)
+
     sleep(START_DELAY)
     reason = wait_for(lambda: pane_refusal(pane, pid) or marker_refusal(marker, session, wall()), IDLE_WAIT, sleep, clock)
     if reason:
@@ -187,9 +203,12 @@ def send(pane: str, pid: int, marker: Path, session: str, sleep: Sleep = time.sl
         if busy := active_work(pid, session, own_pid=pid):
             tell(pane, f'auto_clear: work in flight or unknown: {busy}; {fallback}')
             return 1
+        if reason := marker_refusal(marker, session, wall() + TTL_MARGIN):  # still fresh when /clear is submitted
+            tell(pane, f'auto_clear: {reason}; {fallback}')
+            return 1
         loaded = loaded_path(marker)
         loaded.unlink(missing_ok=True)
-        if reason := type_line(pane, '/clear', sleep):
+        if reason := type_line(pane, '/clear', sleep, guard):
             tell(pane, f'auto_clear: {reason}; {fallback}')
             return 1
         end, gone = clock() + CLAIM_WAIT, None
@@ -206,7 +225,7 @@ def send(pane: str, pid: int, marker: Path, session: str, sleep: Sleep = time.sl
         if reason:
             tell(pane, f'auto_clear: {reason}; send Continue yourself')
             return 1
-        if reason := type_line(pane, CONTINUE, sleep):
+        if reason := type_line(pane, CONTINUE, sleep, guard):
             tell(pane, f'auto_clear: {reason}; send Continue yourself')
             return 1
         loaded.unlink(missing_ok=True)

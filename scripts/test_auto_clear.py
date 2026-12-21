@@ -85,6 +85,17 @@ class ScreenTests(unittest.TestCase):
             with self.subTest(boxed=boxed):
                 self.assertEqual(ac.screen_refusal(boxed), 'the prompt line was not found')
 
+    def test_an_earlier_empty_ruled_prompt_does_not_hide_the_boxed_one_with_text(self):
+        old = '─────\n❯\u00a0\n  history line\n'
+        boxed = '─────\n❯\u00a0ls\n─────\n  ? for shortcuts\n'
+        self.assertEqual(ac.prompt_text(old + boxed), 'ls')
+        self.assertEqual(ac.screen_refusal(old + boxed), 'the prompt line is not empty')
+
+    def test_several_boxed_prompts_are_refused_as_not_found(self):
+        screen = '─────\n❯\u00a0\n─────\n─────\n❯\u00a0ls\n─────\n'
+        self.assertIsNone(ac.prompt_text(screen))
+        self.assertEqual(ac.screen_refusal(screen), 'the prompt line was not found')
+
     def test_a_slash_menu_below_the_prompt_does_not_hide_the_typed_text(self):
         screen = '─────\n❯ /clear\n─────\n  ❯ /clear  Clear conversation\n    /compact  Compact\n'
         self.assertEqual(ac.prompt_text(screen), '/clear')
@@ -308,19 +319,51 @@ class SendTests(unittest.TestCase):
         self.assertEqual(self.fake.keys, [])
         self.assertIn('work in flight or unknown: Claude Code background shell abc', self.fake.messages[0])
 
-    def test_text_that_does_not_reach_the_prompt_is_cleared_not_submitted(self):
+    def test_text_that_does_not_reach_the_prompt_is_left_alone_not_erased(self):
         self.fake.mangle = '!'  # something else was typed in between
         self.assertEqual(self.run_send(), 1)
-        self.assertEqual(self.fake.keys, ['/clear', 'C-u'])
+        self.assertEqual(self.fake.keys, ['/clear'])  # no Enter, never C-u
         self.assertIn("the prompt shows '/clear!' instead of '/clear'", self.fake.messages[0])
+        self.assertIn('the typed text was left in the prompt', self.fake.messages[0])
 
-    def test_continue_that_does_not_reach_the_prompt_is_cleared_not_submitted(self):
+    def test_continue_that_does_not_reach_the_prompt_is_left_alone_not_erased(self):
         def mangle_continue(sleep_seconds):
             self.sleep(sleep_seconds)
             if self.fake.keys[-2:] == ['/clear', 'Enter']:
                 self.fake.mangle = '?'
         self.assertEqual(ac.send('%3', 7, self.marker, 'old', mangle_continue, self.clock, lambda: 1500.0), 1)
-        self.assertEqual(self.fake.keys, ['/clear', 'Enter', 'Continue', 'C-u'])
+        self.assertEqual(self.fake.keys, ['/clear', 'Enter', 'Continue'])
+        self.assertNotIn('C-u', self.fake.keys)
+
+    def test_a_guard_refusal_right_before_enter_sends_no_enter(self):
+        for phase, keys in (('/clear', ['/clear']), (ac.CONTINUE, ['/clear', 'Enter', 'Continue'])):
+            with self.subTest(phase=phase):
+                self.fake.keys.clear()
+                self.fake.messages.clear()
+                self.fake.line = ''
+                self.polls = 0
+                self.marker.write_text(json.dumps({'session': 'old', 'armed_at': 1000.0, 'cleared': False}))
+                self.guards = 0
+                ac.loaded_path(self.marker).unlink(missing_ok=True)
+
+                def pane_refusal(pane, pid, screen=True, phase=phase):
+                    if screen:
+                        return None
+                    self.guards += 1
+                    return 'Claude Code is not the foreground process group of its terminal' \
+                        if self.guards == (1 if phase == '/clear' else 2) else None
+                with patch.object(ac, 'pane_refusal', side_effect=pane_refusal):
+                    self.assertEqual(self.run_send(), 1)
+                self.assertEqual(self.fake.keys, keys)
+                self.assertIn('not the foreground process group', self.fake.messages[0])
+                self.assertIn('the typed text was left in the prompt', self.fake.messages[0])
+
+    def test_a_marker_that_would_expire_before_enter_is_refused_with_nothing_typed(self):
+        wall = lambda: 1000.0 + ac.TTL - ac.TTL_MARGIN / 2  # fresh now, older than TTL a minute later
+        self.assertEqual(ac.send('%3', 7, self.marker, 'old', self.sleep, self.clock, wall), 1)
+        self.assertEqual(self.fake.keys, [])
+        self.assertIn('older than 30 minutes', self.fake.messages[0])
+        self.assertIn('run /clear, then send Continue yourself', self.fake.messages[0])
 
     def test_the_work_scan_counts_the_sender_as_claude_code(self):
         self.assertEqual(self.run_send(), 0)

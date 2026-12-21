@@ -101,6 +101,7 @@ class ContextWatchTests(unittest.TestCase):
         self.assertNotIn("clears itself", texts["clear"])
         self.assertIn("clears itself when this turn ends", texts["auto_clear"])
         self.assertIn("refused", texts["auto_clear"])
+        self.assertIn("If it says to run /clear, tell the user to run /clear and then send Continue", texts["auto_clear"])
 
     def test_other_clients_use_main_thresholds_and_keep_headless_run_out(self):
         (self.dir / "config/agent-pack.json").write_text(json.dumps({"context": {"transition": "clear"}}))

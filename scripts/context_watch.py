@@ -407,9 +407,11 @@ def main_context(event, client, session, tokens):
                     "Skip printing Resume unless arming fails.")
         if auto_clear(ROOT):
             return (text + "verify /tasks, then run python3 -B scripts/clear_handoff.py --arm <handoff file>. "
-                    "If armed, say in one line that the session clears itself when this turn ends (context.transition "
-                    "auto_clear, tmux only) and end the turn at once; if a later Stop hook line says auto_clear "
-                    "refused, tell the user to run /clear and then send Continue. Skip printing the Resume text. "
+                    "Follow the message the script prints. If it says the Stop hook clears and continues in tmux, say "
+                    "in one line that the session clears itself when this turn ends (context.transition auto_clear, "
+                    "tmux only) and end the turn at once. If it says to run /clear, tell the user to run /clear and "
+                    "then send Continue. If a later Stop hook line says auto_clear refused, tell the user the same. "
+                    "Skip printing the Resume text. "
                     "If arming fails, give the named handoff and Resume fallback.")
         return (text + "verify /tasks, then run python3 -B scripts/clear_handoff.py --arm <handoff file>. "
                 "If armed, tell the user to run /clear and then send Continue. Skip printing the Resume text. "
