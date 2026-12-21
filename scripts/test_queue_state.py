@@ -563,10 +563,13 @@ class AntiSpinTests(unittest.TestCase):
 
     def test_signature_ignores_generated_temp_names(self):
         sig = queue_state.failure_signature
-        self.assertEqual(sig("PermissionError: '/tmp/tmpzqmxkrtc'"), sig("PermissionError: '/tmp/tmpwjnspgkv'"))
+        self.assertEqual(sig("PermissionError: '/tmp/tmpzq3xkrtc'"), sig("PermissionError: '/tmp/tmpwjns_gkv'"))
         self.assertEqual(sig('error: /tmp/pytest-of-bob/pytest-3/test_a0/tmpab12_cd9.json'),
                          sig('error: /tmp/pytest-of-bob/pytest-4/test_b0/tmpxy98_zz1.json'))
         self.assertNotEqual(sig('PermissionError: /tmp/tmpzqmxkrtc/settings.json'), sig('PermissionError: /tmp/tmpzqmxkrtc/database.sqlite'))
+        for a, b in (('tmpconfig.json', 'tmpbackup.json'), ('tmpmanifest.json', 'tmpmetadata.json'), ('tmpmanifest.json', 'tmpreleases.json')):
+            with self.subTest(a=a, b=b):  # ordinary names that start with tmp are kept
+                self.assertNotEqual(sig(f'PermissionError: /tmp/{a}'), sig(f'PermissionError: /tmp/{b}'))
 
     def test_signature_hex_ids(self):
         sig = queue_state.failure_signature

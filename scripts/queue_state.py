@@ -63,8 +63,10 @@ BUDGET_KEYS = ('task_tokens', 'run_tokens')
 _SIGNATURE_STRIPS = (
     # Only the temp directory is replaced; the file name stays, so two different files do not collide.
     (re.compile(r'(?:/tmp|/var/folders|/private/var|/dev/shm)/(?:\S*/)?'), '<tmp>/'),
-    # A generated name (tempfile's tmp + random characters) is no meaningful file name: it differs on every run.
-    (re.compile(r'(?<=<tmp>/)tmp[a-z0-9_]{6,12}\b'), '<tmp>'),
+    # A generated name (tempfile's tmp + 8 random characters, at least one a digit or _) differs on every run. An
+    # all-letter name stays, so tmpmanifest.json and tmpmetadata.json do not collide; a random all-letter name (about
+    # 6%) only misses the repeat check, and the task then stops at max_task_starts.
+    (re.compile(r'(?<=<tmp>/)tmp(?=[a-z]{0,7}[0-9_])[a-z0-9_]{8}\b'), '<tmp>'),
     (re.compile(r'\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?'), '<time>'),
     (re.compile(r'\d{1,2}:\d{2}:\d{2}(?:\.\d+)?'), '<time>'),
     (re.compile(r'\b0x[0-9a-fA-F]+\b|\b(?:(?=[0-9a-fA-F]*\d)[0-9a-fA-F]{7,}|[0-9a-fA-F]{8,})\b'), '<hex>'),
