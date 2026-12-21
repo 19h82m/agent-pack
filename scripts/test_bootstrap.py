@@ -172,6 +172,7 @@ class ExistingProjectTests(unittest.TestCase):
                     '.claude/settings.json: add a PreToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/session_guard.py" --hook and matcher Edit|Write|MultiEdit|NotebookEdit|Bash',
                     '.claude/settings.json: add a SessionStart hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/session_guard.py" --hook',
                     '.claude/settings.json: add a PreToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/agent_model_guard.py" --hook',
+                    '.claude/settings.json: add a PreToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/irreversible_guard.py" --hook',
                     '.claude/settings.json: add a SubagentStop hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/run_usage.py" --hook and "async": true',
                     '.claude/settings.json: add a PreToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/notify.py" --hook',
                     '.claude/settings.json: add a Notification hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/notify.py" --hook',
@@ -181,9 +182,9 @@ class ExistingProjectTests(unittest.TestCase):
                     '.pre-commit-config.yaml (optional): add the sync-agent-pack and check-agent-memory hooks']
         self.assertEqual(bootstrap.integration_gaps(self.source, self.project), expected)
         _, preview = self.run_bootstrap(preview=True)
-        self.assertIn('MANUAL MERGE (19):', preview)
+        self.assertIn('MANUAL MERGE (20):', preview)
         _, applied = self.run_bootstrap()
-        self.assertIn('MANUAL MERGE (19):', applied)
+        self.assertIn('MANUAL MERGE (20):', applied)
         self.assertFalse((self.project / '.cursor').exists())
 
     def test_git_patterns_count_and_new_projects_have_no_gaps(self):

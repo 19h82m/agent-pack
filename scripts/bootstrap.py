@@ -41,14 +41,14 @@ PACK_FILES = ('.claude/settings.json', 'config/agent-pack.json', 'docs/shared-ag
               'docs/agent-memory/README.md', 'docs/agent-memory/CONTRACT.md', '.github/workflows/agent-pack.yml',
               'config/agent-pack.version', 'config/cross-check.json',
               'config/parallel.json', 'config/agents.json', 'config/ci-checks.json', 'config/tracker.json',
-              'config/usage.json', 'config/check-levels.json', 'docs/cross-check.md', 'docs/configuration.md', '.opencode/plugins/agent-pack-context/index.ts',
-              '.opencode/plugins/agent-pack-session-guard/index.ts',
+              'config/usage.json', 'config/check-levels.json', 'config/guard.json', 'docs/cross-check.md', 'docs/configuration.md', '.opencode/plugins/agent-pack-context/index.ts',
+              '.opencode/plugins/agent-pack-session-guard/index.ts', '.opencode/plugins/agent-pack-irreversible-guard/index.ts',
               'AGENTS.md', 'CLAUDE.md', '.gitignore', '.pre-commit-config.yaml')
 # Copied only when absent; an existing project keeps its own and merges pack changes by hand.
 PROJECT_OWNED = ('AGENTS.md', 'CLAUDE.md', '.gitignore', 'config/agent-pack.json', 'docs/agent-memory/README.md',
                  '.claude/settings.json', '.pre-commit-config.yaml', 'config/cross-check.json', 'config/parallel.json',
                  'config/agents.json', 'config/ci-checks.json', 'config/tracker.json', 'config/usage.json',
-                 'config/check-levels.json')
+                 'config/check-levels.json', 'config/guard.json')
 # A project-owned file an upgrade does not add to a project that has the file it is otherwise derived from: such a
 # project keeps working as before and copies the template when it wants the new settings.
 DERIVED_OWNED = {'config/agents.json': 'config/cross-check.json'}
@@ -77,6 +77,8 @@ HOOKS = (('.claude/settings.json', 'PostToolUse', 'scripts/sync_agents.py',
            for event in ('PreToolUse', 'SessionStart')),
          ('.claude/settings.json', 'PreToolUse', 'scripts/agent_model_guard.py',
           'python3 "${CLAUDE_PROJECT_DIR}/scripts/agent_model_guard.py" --hook'),
+         ('.claude/settings.json', 'PreToolUse', 'scripts/irreversible_guard.py',
+          'python3 "${CLAUDE_PROJECT_DIR}/scripts/irreversible_guard.py" --hook'),
          ('.claude/settings.json', 'SubagentStop', 'scripts/run_usage.py',
           'python3 "${CLAUDE_PROJECT_DIR}/scripts/run_usage.py" --hook'),
          *(('.claude/settings.json', event, 'scripts/notify.py', 'python3 "${CLAUDE_PROJECT_DIR}/scripts/notify.py" --hook')

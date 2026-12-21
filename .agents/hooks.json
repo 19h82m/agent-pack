@@ -7,5 +7,19 @@
         "command": "[ -f ../scripts/context_watch.py ] && exec python3 ../scripts/context_watch.py --hook --client antigravity; echo \"{}\""
       }
     ]
+  },
+  "agent-pack-irreversible-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 10,
+            "command": "[ -f ../scripts/irreversible_guard.py ] && exec python3 ../scripts/irreversible_guard.py --hook --client antigravity; echo \"{}\""
+          }
+        ]
+      }
+    ]
   }
 }

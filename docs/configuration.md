@@ -16,7 +16,8 @@ The detailed behaviour stays in the linked pages; this page is the map. After an
 | `config/tracker.json` | project | the issue tracker of handoffs and `/ap-one-by-one` | [below](#configtrackerjson) |
 | `config/usage.json` | project | the usage record of each agent run: on or off, what counts as a large output, how input is sorted by source | [below](#configusagejson) |
 | `config/check-levels.json` | project | the check levels 0-5 of a change: which review or cross-check each runs, who decides it, and the lighter review of a fixup | [below](#configcheck-levelsjson) |
-| `.claude/settings.json` | project | Claude Code hooks (sync, notify, context watch, model guard) and permissions | [shared context](shared-agent-context.md) |
+| `config/guard.json` | project | what the irreversible-action gate holds for a person: pushes to the default branch, force pushes, publish, deploy, outbound messages, destructive SQL | [below](#configguardjson) |
+| `.claude/settings.json` | project | Claude Code hooks (sync, notify, context watch, model guard, irreversible-action gate) and permissions | [shared context](shared-agent-context.md) |
 | `config/subagents/*.md`, `config/commands/` | pack | the shipped subagent prompts and shared commands; replaced on upgrade | a project's own prompt goes inline (`prompt`) or in a file outside `config/subagents/` |
 | `config/agent-pack.version`, `config/agent-pack.lock.json` | pack, bootstrap | the pack version and the installed files | not settings |
 
@@ -244,6 +245,27 @@ it changes; a level whose `check` it changes takes no other run settings (`steps
 | `fixup` | `step` `parallel.review-low`, `subagent_model` `sonnet`, `max_rounds` 2, `same_reviewer` false | the review of a fixup's own diff (`review --fixup --since <reviewed head>`) at every level; after `max_rounds` of them per change the user decides |
 | `same_reviewer` | false | true: reviews with `--level` or `--fixup` save the reviewer's session, and `--continue <the earlier --output>` reviews the fixup in it, with that review's model; it knows the change already, but each step carries its whole earlier context. A session that cannot go on gives way to a new one on the fixup's step |
 
+## config/guard.json
+
+`scripts/irreversible_guard.py` runs before every shell command (Claude Code `Bash`, Codex `Bash`, OpenCode `shell`,
+Antigravity `run_command`) and holds a command that matches one of these classes for a person: Claude Code asks
+(`ask`, which reaches the prompt in auto mode and under allow rules), Antigravity asks every time (`force_ask`), and
+Codex and OpenCode, whose hooks cannot ask, refuse it with a reason that tells the agent to hand the command to the
+user. Everything else passes without a word. A project's file may name only the keys it changes; a key it leaves out
+takes the value of `templates/guard.json`. An invalid file counts as absent, with one stderr line.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `push_to_default_branch` | true | hold `git push` to a branch of `default_branches` or the remote's HEAD branch, and a push without a refspec from such a branch, `--all` and `--mirror` |
+| `default_branches` | `main`, `master` | the branches a push to which is held, besides the remote's HEAD |
+| `force_push` | true | hold `git push --force`, `-f` and `+refspec`; `--force-with-lease` to another branch passes |
+| `publish` | `npm publish`, `pnpm publish`, `yarn publish`, `twine upload`, `uv publish`, `gh release create`, `cargo publish` | commands held as publish: the program, then the other words among its arguments in order; a call with `--dry-run` passes |
+| `deploy` | `kubectl apply`, `kubectl delete`, `terraform apply`, `terraform destroy`, `helm upgrade`, `helm install` | commands held as deploy, matched like `publish` |
+| `outbound` | `sendmail`, `msmtp` | commands held as outbound messages, matched like `publish` |
+| `sql_clients` | `psql`, `mysql`, `mariadb`, `sqlite3`, `sqlcmd`, `duckdb`, `clickhouse-client` | the SQL is checked only in a command line that runs one of them, so a commit message about `DROP TABLE` passes |
+| `destructive_sql` | `\bDROP\s+[A-Z]`, `\bTRUNCATE\b` | regular expressions (any case) held anywhere in such a line |
+| `sql_without_where` | `\bDELETE\s+FROM\b` | regular expressions held when no `WHERE` follows in the same statement (up to `;` or a quote) |
+
 ## Environment variables
 
 Set them in the shell or in the `env` of `~/.claude/settings.json` (all projects) or `.claude/settings.local.json` (one
@@ -259,6 +281,7 @@ project, not in Git).
 | `AGENT_PACK_NEW_SESSION` | unset | a launcher command (for example `ap-launch --`) that `scripts/new_session.py` runs to start the next session when `invocation.new_session` allows it; it must exit 0 only once the new session started. What the script refuses and when it closes the old session: [shared context](shared-agent-context.md#synchronization-and-conflicts) |
 | `AGENT_PACK_SESSION_GUARD` | on | `0` turns off the hook that keeps parallel sessions apart |
 | `AGENT_PACK_MODEL_GUARD` | on | `0` turns off the subagent model guard |
+| `AGENT_PACK_IRREVERSIBLE_GUARD` | on | `0` in the client's environment turns off the irreversible-action gate; a `VAR=0` prefix in the command does not |
 | `AGENT_PACK_NOTIFY` | on | `0` turns off the terminal bell when Claude Code waits for you (Linux) |
 | `AGENT_PACK_NOTIFY_SOUND` | on | `0` keeps the bell but drops the sound |
 | `AGENT_PACK_PRIVATE_WORDS` | `.private-words` | file of words `ci/check_public.py` refuses in a public repository |

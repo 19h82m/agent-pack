@@ -69,13 +69,14 @@ def codex_hook(script):
 
 CODEX_CONTEXT = {"hooks": [codex_hook("context_watch.py")]}
 CODEX_HOOKS = {"hooks": {
-    "PreToolUse": [{"matcher": "^(Bash|apply_patch)$", "hooks": [codex_hook("session_guard.py")]}],
+    "PreToolUse": [{"matcher": "^(Bash|apply_patch)$", "hooks": [codex_hook("session_guard.py")]},
+                   {"matcher": "^Bash$", "hooks": [codex_hook("irreversible_guard.py")]}],
     **{event: [CODEX_CONTEXT] for event in ("PostToolUse", "UserPromptSubmit")}}}
 # A legacy .codex/hooks.json (older packs, or Codex importing Claude settings) holds a pack hook command as the Claude
 # settings write it, python3 "${CLAUDE_PROJECT_DIR}/scripts/<script>.py" ...; a project's own hook that merely mentions
 # the variable or the path is not one.
 PACK_CLAUDE_HOOK = re.compile(r'\s*python3 "\$\{CLAUDE_PROJECT_DIR\}/scripts/(?:sync_agents|context_watch|clear_handoff'
-                              r'|bootstrap_claude_memory|note_context|session_guard|agent_model_guard|notify|run_usage)\.py"(?:\s|$)')
+                              r'|bootstrap_claude_memory|note_context|session_guard|agent_model_guard|irreversible_guard|notify|run_usage)\.py"(?:\s|$)')
 
 
 def commands(value):
@@ -94,13 +95,18 @@ def legacy_codex_hook(text):
     return any(PACK_CLAUDE_HOOK.match(command) for command in commands(data))
 
 
-# Antigravity workspace hooks: context thresholds and first-prompt loading before model calls. agy runs a hook command with sh -c
-# in the folder that holds hooks.json (.agents/), so the script is one level up; elsewhere the command prints {}
-# (agy 1.5.30, live test 2026-12-14).
+# Antigravity workspace hooks: context thresholds and first-prompt loading before model calls, and the irreversible-action
+# gate before run_command (its PreToolUse input and result as the hooks reference built into agy documents them; not
+# live-tested). agy runs a hook command with sh -c in the folder that holds hooks.json (.agents/), so the script is one
+# level up; elsewhere the command prints {} (agy 1.5.30, live test 2026-12-14).
 ANTIGRAVITY_HOOKS = {"agent-pack-context": {"PreInvocation": [{
     "type": "command", "timeout": 10,
     "command": '[ -f ../scripts/context_watch.py ] && exec python3 ../scripts/context_watch.py --hook --client '
-               'antigravity; echo "{}"'}]}}
+               'antigravity; echo "{}"'}]},
+    "agent-pack-irreversible-guard": {"PreToolUse": [{"matcher": "run_command", "hooks": [{
+        "type": "command", "timeout": 10,
+        "command": '[ -f ../scripts/irreversible_guard.py ] && exec python3 ../scripts/irreversible_guard.py --hook '
+                   '--client antigravity; echo "{}"'}]}]}}
 MANAGED = re.compile(r"(?:\.claude/agents/[a-z][a-z0-9-]*\.md|\.opencode/agents/[a-z][a-z0-9-]*\.md|\.codex/agents/[a-z][a-z0-9-]*\.toml"
                      r"|\.agents/agents/[a-z][a-z0-9-]*\.md|\.agents/skills/[a-z0-9-]+/(?:SKILL\.md|agents/openai\.yaml))")
 LOCK = "config/agent-pack.lock.json"

@@ -1,0 +1,11 @@
+{
+  "push_to_default_branch": true,
+  "default_branches": ["main", "master"],
+  "force_push": true,
+  "publish": ["npm publish", "pnpm publish", "yarn publish", "twine upload", "uv publish", "gh release create", "cargo publish"],
+  "deploy": ["kubectl apply", "kubectl delete", "terraform apply", "terraform destroy", "helm upgrade", "helm install"],
+  "outbound": ["sendmail", "msmtp"],
+  "sql_clients": ["psql", "mysql", "mariadb", "sqlite3", "sqlcmd", "duckdb", "clickhouse-client"],
+  "destructive_sql": ["\\bDROP\\s+[A-Z]", "\\bTRUNCATE\\b"],
+  "sql_without_where": ["\\bDELETE\\s+FROM\\b"]
+}

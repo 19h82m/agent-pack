@@ -503,6 +503,7 @@ Dates use an exclusive end for report periods. Use dates relevant to your projec
 | `config/cross-check.json` | Rounds, timeouts, budget, session reuse, review package and local report settings. |
 | `config/parallel.json` | Queue and wave concurrency, task risk, checks, retries, model tiers, worktree setup and publication policy. |
 | `config/check-levels.json` | Risk-dependent check level, review requirements, decision owner and fixup policy. |
+| `config/guard.json` | What the irreversible-action gate holds for a person: default-branch and force pushes, publish, deploy, outbound and destructive SQL commands. |
 | `config/ci-checks.json` | Preflight commands, PR base, CI workflow, timeout and review policy. |
 | `config/tracker.json` | GitHub/GitLab tracker selection and issue-creation behavior. |
 | `config/usage.json` | Usage prices and reporting settings. |
@@ -528,6 +529,7 @@ After installing the Claude Code plugin as described in the [installation guide]
 | `context_watch.py`, `clear_handoff.py` (main session) | Claude Code, Codex CLI, Antigravity CLI, OpenCode 2.4.4+ | Prepares the handoff at 40% and asks for a clean conversation after work settles at 45%. Loads the selected Resume once after reset. |
 | `context_watch.py` (subagent watch) | Claude Code, Codex (`.codex/hooks.json`), Antigravity (`.agents/hooks.json`), OpenCode (`.opencode/plugins/agent-pack-context/index.ts`, 2.4.4+) | At `context.subagent_handoff_at_tokens` of `config/agent-pack.json` (default `200000`), tells a subagent whose commit is not yet made to save a partial patch and exit with `STATUS: PARTIAL`, so the parent continues with a fresh worker instead of letting context bloat. |
 | `agent_model_guard.py` (before Agent calls) | Claude Code | Blocks general-purpose subagents without an explicit `model` and typed subagents asked for a stronger model than configured (`AGENT_PACK_MODEL_GUARD=0` disables). |
+| `irreversible_guard.py` (before shell commands) | Claude Code, Codex (`.codex/hooks.json`), Antigravity (`.agents/hooks.json`), OpenCode (`.opencode/plugins/agent-pack-irreversible-guard/index.ts`) | Holds irreversible commands for a person even in auto mode and under allow rules: a push to the default branch, a force push (`--force-with-lease` to another branch passes), publish, deploy, outbound messages and destructive SQL (`config/guard.json`). Claude Code and Antigravity ask; Codex and OpenCode cannot ask from a hook, so they refuse and tell the agent to hand the command to the user (`AGENT_PACK_IRREVERSIBLE_GUARD=0` disables). |
 | `notify.py` (turn end, questions, prompts) | Claude Code (Linux) | Rings terminal bell and plays a sound; adds 🔔 to Ghostty-compatible tab titles (`AGENT_PACK_NOTIFY=0` / `AGENT_PACK_NOTIFY_SOUND=0`). |
 | `run_usage.py` (SubagentStop) | Claude Code | Records subagent usage, source sizes and context measurements when available for later comparison. |
 | `bootstrap_claude_memory.py` (session start) | Claude Code | Adds a private pointer from Claude's auto-memory to `docs/agent-memory/`. |
