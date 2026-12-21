@@ -26,3 +26,6 @@ reports/cross-check/*/*
 !.env.example
 
 .private-words
+
+# Stray state file some tool writes next to an in-memory database path; not pack data.
+/:memory:*
