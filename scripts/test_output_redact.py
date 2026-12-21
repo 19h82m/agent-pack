@@ -89,6 +89,12 @@ class BashOutputTests(RedactTestCase):
         result, _ = self.run_hook(bash('pw samplepass t quoted 1234'))
         self.assertEqual(result['hookSpecificOutput']['updatedToolOutput']['stdout'], 'pw [REDACTED] t [REDACTED]')
 
+    def test_an_escaped_quote_inside_a_double_quoted_value_does_not_end_it(self):
+        (self.root / '.env').write_text('PASSWORD="abcde\\"sensitive-tail" # c\n')
+        self.assertEqual(sorted(hook.env_values(self.root)), ['abcde"sensitive-tail', 'abcde\\"sensitive-tail'])
+        result, _ = self.run_hook(bash('a abcde"sensitive-tail b abcde\\"sensitive-tail'))
+        self.assertEqual(result['hookSpecificOutput']['updatedToolOutput']['stdout'], 'a [REDACTED] b [REDACTED]')
+
     def test_urls_paths_hosts_and_flags_are_not_tokens(self):
         (self.root / '.env').write_text('APP_URL=http://localhost:3000/api\nREDIS_URL=redis://localhost:6379/0\n'
                                         'POSTGRES_HOST=db-prod-01.internal\nPROJECT_DIR=/home/user/proj2026\n'
@@ -166,6 +172,8 @@ class PlaceholderTests(RedactTestCase):
             {'old_string': 'A=', 'new_string': 'A=x'}, {'old_string': 'B=', 'new_string': 'B=[REDACTED]'}]))
         self.assertEqual(self.edit('MultiEdit', file_path='/p/r.py', edits=[
             {'old_string': '"[REDACTED]" x', 'new_string': 'y'}, {'old_string': 'z', 'new_string': '"[REDACTED]"'}]), {})
+        self.assert_asks(self.edit('MultiEdit', file_path='/p/r.py', edits=[   # a split mark in the old texts joins
+            {'old_string': 'a [REDACT', 'new_string': '[REDACTED]'}, {'old_string': 'ED] b', 'new_string': 'c'}]))
         self.assertEqual(self.edit('MultiEdit', file_path='/p/r.py', edits='x'), {})
         self.assert_asks(self.edit('NotebookEdit', notebook_path='/p/n.ipynb', new_source='key = "[REDACTED]"'))
         self.assertEqual(self.edit('NotebookEdit', notebook_path='/p/n.ipynb', new_source='x = 1'), {})

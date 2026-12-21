@@ -70,9 +70,11 @@ GH_READ = {'pr': ('view', 'diff', 'list', 'status', 'checks'), 'issue': ('view',
 WRAPPERS = ('env', 'time', 'nice', 'nohup', 'sudo', 'doas', 'su', 'xargs', 'timeout', 'stdbuf', 'command', 'builtin',
             'exec', 'eval', 'source', '.')
 SEPARATORS = (';', '&&', '||', '|', '|&', '&')
-# The redirections that only join or drop a stream (2>&1, >&2, 1>&2, >/dev/null, 2>/dev/null, &>/dev/null), as shlex
-# splits them: the operator and its target (a 1 or 2 in front is the stream).
-HARMLESS_REDIRECTS = (('>&', '1'), ('>&', '2'), ('>', '/dev/null'), ('&>', '/dev/null'))
+# The redirections that only join or drop a stream, as shlex splits them (the operator, its target): operator and target
+# map to the stream number that may stand in front of the operator ('' for none): 2>&1, >&2, 1>&2, >/dev/null,
+# 2>/dev/null, &>/dev/null.
+HARMLESS_REDIRECTS = {('>&', '1'): ('2',), ('>&', '2'): ('', '1'), ('>', '/dev/null'): ('', '2'),
+                      ('&>', '/dev/null'): ('',)}
 # shortcut: an operator inside quotes ('>' or ';') counts as one, which only blocks more; a glob that expands to an
 # option-like file name (`find *` next to a file named -delete) and an alias or a function of the user's shell are not
 # followed, and PowerShell is always blocked; extend when a skill needs more.
@@ -93,6 +95,21 @@ class Finding:
         return f'{self.path}:{self.line}: {self.text}'
 
 
+def bracket_depth(text: str, depth: int = 0) -> int:
+    """depth after text, counting [ and ] outside quoted strings and # comments."""
+    quote = ''
+    for at, char in enumerate(text):
+        if quote:
+            quote = '' if char == quote else quote
+        elif char in '"\'':
+            quote = char
+        elif char == '#' and (at == 0 or text[at - 1].isspace()):
+            break
+        elif char in '[]':
+            depth += 1 if char == '[' else -1
+    return depth
+
+
 def allowed_tools(frontmatter: list[str]) -> list[tuple[int, str]]:
     """(line index, entry) of each Bash or PowerShell entry of allowed-tools (the key quoted or not): a string, a folded
     or literal scalar (> or |), a flow list over one or more lines, or a block list with blank and comment lines."""
@@ -103,10 +120,12 @@ def allowed_tools(frontmatter: list[str]) -> list[tuple[int, str]]:
             continue
         values = [(at, match.group(2))]
         first = re.sub(r'(?:^|\s)#.*', '', match.group(2)).strip()
+        depth = bracket_depth(match.group(2))
         for later, item in enumerate(frontmatter[at + 1:], at + 1):
             if first.startswith('['):   # a flow list: up to its closing ]
-                if ']' in values[-1][1]:
+                if depth <= 0:
                     break
+                depth = bracket_depth(item, depth)
             elif first and first[0] not in '>|':
                 break   # a plain string ends on its line
             elif item.strip() and not item.lstrip().startswith('#') and not re.match(r'\s+\S|-(?:\s|$)', item):
@@ -243,45 +262,56 @@ def read_only_words(words: list[str]) -> bool:
         return (len(rest) >= 2 and rest[1] in GH_READ.get(rest[0], ())
                 and not blocked_option(rest[2:], ('--web', '-w')))
     # `node --version`: a program on PATH (no folder) asked only for its version
-    return '/' not in name and name not in WRAPPERS and rest in (['--version'], ['-V'])
+    return (re.fullmatch(r'[A-Za-z0-9._-]+', name) is not None and not name.startswith('-') and name not in WRAPPERS
+            and rest in (['--version'], ['-V']))
 
 
 def simple_commands(command: str) -> list[list[str]]:
-    """The simple commands of a command line, split by one shlex tokenizer (newlines separate commands, # is a word):
-    ValueError with the reason for anything but words, separators and the harmless redirections."""
-    lexer = shlex.shlex(command.replace('\n', ';'), posix=True, punctuation_chars=True)
-    lexer.whitespace_split = True
-    lexer.commenters = ''
-    try:
-        tokens = list(lexer)
-    except ValueError:   # an open quote or a trailing backslash
-        raise ValueError('the command cannot be parsed') from None
+    """The simple commands of a command line, split by one shlex tokenizer per line (newlines separate commands; a
+    comment starts at a word's first character; blank and comment-only lines are skipped): ValueError with the reason
+    for anything but words, separators and the harmless redirections."""
+    if '\r' in command or re.search(r'\\\n', command):
+        raise ValueError('a carriage return or an escaped newline')
     commands: list[list[str]] = []
-    words: list[str] = []
-    last = ''
-    at = 0
-    while at < len(tokens):
-        token = tokens[at]
-        if token and all(char in lexer.punctuation_chars for char in token):
-            if token in SEPARATORS:
-                if not words:
-                    raise ValueError('an empty command')
-                commands.append(words)
-                words, last = [], token
-            elif tuple(tokens[at:at + 2]) in HARMLESS_REDIRECTS:
-                if words and words[-1] in ('1', '2'):
-                    words.pop()   # the stream number of 2>&1, 1>&2, 2>/dev/null
-                at += 1
+    for line in command.split('\n'):
+        if re.search(r'[^\s;&|()<>]#', line):
+            raise ValueError('a # inside a word')
+        lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        lexer.commenters = '#'
+        try:
+            tokens = list(lexer)
+        except ValueError:   # an open quote (also one that spans lines) or a trailing backslash
+            raise ValueError('the command cannot be parsed') from None
+        words: list[str] = []
+        last = ''
+        at = 0
+        while at < len(tokens):
+            token = tokens[at]
+            if token and all(char in lexer.punctuation_chars for char in token):
+                if token in SEPARATORS:
+                    if not words:
+                        raise ValueError('an empty command')
+                    commands.append(words)
+                    words, last = [], token
+                elif tuple(tokens[at:at + 2]) in HARMLESS_REDIRECTS:
+                    streams = HARMLESS_REDIRECTS[tuple(tokens[at:at + 2])]
+                    front = words[-1] if words and re.fullmatch(r'\d', words[-1]) else ''
+                    if front not in streams:
+                        raise ValueError(f'the redirection `{front}{token}{tokens[at + 1]}`')
+                    if front:
+                        words.pop()   # the stream number of 2>&1, 1>&2, 2>/dev/null
+                    at += 1
+                else:
+                    raise ValueError(f'the operator `{token}` (only ;, &&, ||, |, & and the redirections 2>&1, >&2, '
+                                     '>/dev/null pass)')
             else:
-                raise ValueError(f'the operator `{token}` (only ;, &&, ||, |, & and the redirections 2>&1, >&2, '
-                                 '>/dev/null pass)')
-        else:
-            words.append(token)
-        at += 1
-    if words:
-        commands.append(words)
-    elif last not in ('', ';'):
-        raise ValueError('an empty command')
+                words.append(token)
+            at += 1
+        if words:
+            commands.append(words)
+        elif last not in ('', ';'):
+            raise ValueError('an empty command')
     if not commands:
         raise ValueError('empty command')
     return commands
@@ -300,7 +330,7 @@ def why_blocked(command: str, tool: str = 'Bash') -> str | None:
     for words in commands:
         if words[0] in WRAPPERS:
             return f'`{words[0]}` runs another program'
-        if re.match(r'[A-Za-z_]\w*=', words[0]):
+        if re.match(r'[A-Za-z_]\w*\+?=', words[0]):
             return 'a variable assignment in front of a program'
         if any(re.search(r'\{[^{}]*(?:,|\.\.)[^{}]*\}', word) for word in words):
             return 'a brace expansion'

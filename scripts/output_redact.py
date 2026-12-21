@@ -57,9 +57,13 @@ def env_values(root: Path) -> list[str]:
             if not match or line.lstrip().startswith('#'):
                 continue
             name, value = match.groups()
-            if value[:1] in ('"', "'"):   # a quoted value ends at its closing quote; a comment may follow
-                close = value.find(value[0], 1)
-                value = value[1:close] if close > 0 else value[1:]
+            candidates = []
+            if value[:1] in ('"', "'"):   # a quoted value ends at its closing quote (not an escaped \" inside "...")
+                quoted = re.match(r'"((?:[^"\\]|\\.)*)"' if value[0] == '"' else r"'([^']*)'", value)
+                value = quoted.group(1) if quoted else value[1:]
+                decoded = re.sub(r'\\(["\\])', r'\1', value) if quoted and quoted.group(0)[0] == '"' else value
+                if decoded != value:
+                    candidates.append(decoded)   # the value the shell reads
             elif ' #' in value:   # an unquoted value's trailing comment
                 value = value.split(' #', 1)[0].rstrip()
             secret_name = re.fullmatch(KEY, name, re.I) is not None
@@ -67,6 +71,7 @@ def env_values(root: Path) -> list[str]:
                      and re.search(r'[A-Za-z]', value) is not None and re.search(r'\d', value) is not None)
             if (secret_name and len(value) >= 6) or token:
                 found.add(value)
+                found.update(candidates)
     return sorted(found, key=len, reverse=True)
 
 
@@ -119,8 +124,8 @@ def before_edit(event: dict[str, Any]) -> dict[str, Any]:
     elif event['tool_name'] == 'MultiEdit':
         edits = given.get('edits')
         edits = [edit for edit in edits if isinstance(edit, dict)] if isinstance(edits, list) else []
-        new = ''.join(edit['new_string'] for edit in edits if isinstance(edit.get('new_string'), str))
-        old = ''.join(edit['old_string'] for edit in edits if isinstance(edit.get('old_string'), str))
+        new = sum(placeholders(edit['new_string']) for edit in edits if isinstance(edit.get('new_string'), str))
+        old = sum(placeholders(edit['old_string']) for edit in edits if isinstance(edit.get('old_string'), str))
     elif event['tool_name'] == 'NotebookEdit':
         new, old = given.get('new_source'), ''
     else:
@@ -129,7 +134,11 @@ def before_edit(event: dict[str, Any]) -> dict[str, Any]:
             old = Path(path).read_text(encoding='utf-8', errors='replace') if path and Path(path).is_file() else ''
         except OSError:
             old = ''
-    if not isinstance(new, str) or placeholders(new) <= (placeholders(old) if isinstance(old, str) else 0):
+    if event['tool_name'] != 'MultiEdit':   # MultiEdit holds counts summed per edit already
+        if not isinstance(new, str):
+            return {}
+        new, old = placeholders(new), placeholders(old) if isinstance(old, str) else 0
+    if new <= old:
         return {}
     reason = (f'The new text for {path or "this file"} adds the redaction placeholder [REDACTED]: output_redact.py '
               'masked a secret in earlier tool output, so this would write the placeholder where the real value '

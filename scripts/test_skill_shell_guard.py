@@ -72,6 +72,8 @@ class LintTests(unittest.TestCase):
                              ('allowed-tools: [Read,\n  Bash]', [3]),
                              ('allowed-tools: [\n  Read,\n\n  "Bash(git status *)"\n]\nname: x', [5]),
                              ('allowed-tools:\n  - Read\n\n  # shell next\n  - Bash\n- PowerShell\nname: x', [6, 7]),
+                             ('allowed-tools: [Read, # ]\n  Bash]', [3]),
+                             ('allowed-tools: ["Read(foo[0])",\n  Bash]', [3]),
                              ('allowed-tools: Read  # Bash is not listed\nname: Bash', []),
                              ('allowed-tools:\n  - Read\nname: x\nother:\n  - Bash', [])):
             with self.subTest(front):
@@ -200,6 +202,19 @@ class HookTests(unittest.TestCase):
                         "echo \\' > /tmp/x \\'", "echo \\' && sudo cat /etc/shadow \\'", "echo \\' && PATH=/tmp ls \\'",
                         "'PATH=/tmp' ls", 'sort {-o,out} in', '(rm x)', 'ls;;', '; ls', 'ls &&', '   ', 'echo x >| f'):
             self.assertIsNotNone(guard.why_blocked(command), command)
+
+    def test_second_review_bypasses_are_blocked(self):
+        for command in ('sort --out\\\nput=/tmp/x README.md', 'printf -\\\nv PATH ./bin && ls',
+                        "echo ok # '\nrm -rf / # '", 'echo ok # comment\nrm -rf /', 'echo ok\r\nrm -rf /',
+                        'echo a#b; rm x', 'PATH+=:. --version', 'PATH+=:. cat x', '-x --version', 'a/b --version',
+                        'echo >&1', 'echo 2>&2', 'echo 3>/dev/null', 'echo 1>/dev/null', 'echo "open\nclose"',
+                        '# only a comment\n'):
+            self.assertIsNotNone(guard.why_blocked(command), command)
+
+    def test_lines_and_comments_pass(self):
+        for command in ('git status\n# note\ngit log --oneline -3', '# first\n\ngit status  # why', 'echo A=B',
+                        'echo ok 2>&1\nls >&2'):
+            self.assertIsNone(guard.why_blocked(command), command)
 
     def test_powershell_is_blocked(self):
         code, _, err = self.run_hook(self.event('Get-ChildItem', tool='PowerShell'))

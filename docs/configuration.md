@@ -295,11 +295,11 @@ PowerShell entry of the skill's `allowed-tools` pre-approves them. Two pack chec
   `-c`, `--config-env` or `--exec-path`, nor `--textconv`, `--filters`, `--ext-diff` or `--output`), read-only `gh`
   (`pr view`, `pr diff`, `pr list`, `issue view`, `repo view`, `run view`, ...) and `<program> --version`. A blocked
   long option also matches its abbreviations and `--option=value` (`--out=x` for `--output`). One shlex tokenizer
-  splits the command, so quotes and backslashes cannot hide a word from the check. It blocks (exit 2; the skill loads
+  splits the command line by line (blank and comment-only lines are skipped; a `#` inside a word, a carriage return, an escaped newline and a quote that spans lines are blocked), so quotes and backslashes cannot hide a word from the check. It blocks (exit 2; the skill loads
   with `[not run: blocked by hook: <reason>]` in the command's place) every redirection except `2>&1`, `>&2`, `1>&2`,
   `>/dev/null`, `2>/dev/null` and `&>/dev/null` (also `<` input), a subshell, a brace expansion, `$`, backticks and
   process substitution, a wrapper in front of a program (`env`, `time`, `nice`, `nohup`, `sudo`, `xargs`, `timeout`,
-  `command`, `exec`, `eval`, `source`, ...), a `VAR=value` word, a program given by path, every other program, every
+  `command`, `exec`, `eval`, `source`, ...), a `VAR=value` or `VAR+=value` word in front of a program, a program given by path, every other program, every
   PowerShell command, an empty command, and input it cannot read or parse: when unsure, the guard holds. `AGENT_PACK_SKILL_SHELL_GUARD=0` turns it off. Only
   Claude Code has this event; other clients run no load-time skill commands of this kind.
 - `doctor.py` and `sync_agents.py --check` list each load-time shell line and each Bash or PowerShell entry of
