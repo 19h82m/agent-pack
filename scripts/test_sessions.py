@@ -706,6 +706,296 @@ class IssuesTests(unittest.TestCase):
         self.run_issues("--closed-since", "yesterday", code=2)
 
 
+class ProgressTests(unittest.TestCase):
+    """sessions.py issues --progress, --closes and --check-closed: a temporary Git repository and gh and glab stubs that
+    answer by subcommand from files (issue_list.json, pr_list.json, pr_view.json, mr_list.json, ...)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.project, self.bin, self.fake = base / "project", base / "bin", base / "fake"
+        for folder in (self.bin, self.fake):
+            folder.mkdir()
+        self.calls = base / "calls"
+        for tool in ("gh", "glab"):
+            stub = self.bin / tool
+            stub.write_text('#!/bin/sh\necho "$0 $*" >> "$FAKE_CALLS"\ncase "$1" in api) key=api;; *) key="$1_$2";; esac\n'
+                            '[ -f "$FAKE_DIR/fail_$key" ] && { cat "$FAKE_DIR/fail_$key" >&2; exit 1; }\n'
+                            'cat "$FAKE_DIR/$key.json"\n')
+            stub.chmod(0o755)
+        self.git("init", "-q", "-b", "main", str(self.project))
+        self.commit("Start")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def git(self, *args):
+        subprocess.run(["git", "-c", "user.name=T", "-c", "user.email=t@example.com", *(["-C", str(self.project)] if args[0] != "init" else []), *args],
+                       check=True, capture_output=True)
+
+    def commit(self, message):
+        self.git("commit", "-q", "--allow-empty", "-m", message)
+
+    def work(self, branch, message, start="main"):
+        """A commit on a new branch, then back on main."""
+        self.git("checkout", "-q", "-b", branch, start)
+        self.commit(message)
+        self.git("checkout", "-q", "main")
+
+    def stub(self, name, rows):
+        (self.fake / f"{name}.json").write_text(json.dumps(rows))
+
+    def issues(self, *numbers, titles=None):
+        self.stub("issue_list", [{"number": n, "title": (titles or {}).get(n, f"T{n}"), "labels": [], "updatedAt": "2026-12-06T01:00:00Z",
+                                  "url": f"u{n}"} for n in numbers])
+
+    def run_issues(self, *args, code=0, stderr=False, extra=None):
+        env = {"PATH": f"{self.bin}:/usr/bin:/bin", "FAKE_DIR": str(self.fake), "FAKE_CALLS": str(self.calls), "HOME": self.tmp.name}
+        result = subprocess.run([sys.executable, "-B", str(SCRIPT), "--root", str(self.project), "issues", *args],
+                                capture_output=True, text=True, env={**env, **(extra or {})})
+        self.assertEqual(result.returncode, code, result.stderr + result.stdout)
+        return result.stderr if stderr else result.stdout
+
+    def github(self):
+        self.git("remote", "add", "origin", "git@github.com:me/repo.git")
+        self.stub("pr_list", [])
+
+    def states(self, *args, **kwargs):
+        out = self.run_issues("--progress", *args, **kwargs)
+        return {line.split()[0]: line.split(" · ")[1] for line in results(out)}
+
+    def test_every_state_in_one_repository(self):
+        self.github()
+        self.work("feat/x", "Add x (#30)")                      # in progress through a commit on its own line
+        self.work("fix/25-thing", "Thing")                      # #25 by its branch name; #2 is not its prefix
+        self.work("g1-t31", "Do the thing (#31)")               # merged into an integration branch
+        self.git("checkout", "-q", "-b", "int", "main")
+        self.git("merge", "-q", "--no-ff", "-m", "Merge g1-t31", "g1-t31")
+        self.git("checkout", "-q", "main")
+        self.work("pr-branch", "Pull request work")             # an open PR closes #32
+        self.commit("Land the change (#33)")                    # in main, issue still open
+        self.work("g13-t252", "Work on #36")                    # the name g13-t252 is no issue number for #252
+        self.work("odd", "Mentions abc#35 and https://github.com/me/repo/pull/35 and #350")
+        self.stub("pr_list", [{"number": 7, "body": "Closes #32", "baseRefName": "main", "commits": [],
+                               "statusCheckRollup": [{"status": "COMPLETED", "conclusion": "SUCCESS"},
+                                                     {"status": "IN_PROGRESS", "conclusion": ""}]}])
+        self.issues(2, 25, 30, 31, 32, 33, 34, 35, 36, 252)
+        states = self.states()
+        self.assertEqual(states, {
+            "#2": "not started", "#25": "in progress (fix/25-thing)", "#30": "in progress (feat/x)",
+            "#31": "merged into int, not in main", "#32": "PR #7 open (pending)", "#33": "merged into main, issue still open",
+            "#34": "not started", "#35": "not started", "#36": "in progress (g13-t252)", "#252": "not started"})
+        out = self.run_issues("--progress")
+        self.assertIn("# Tracker: github (origin remote); 10 open issues; progress against main.", out)
+        self.assertTrue(out.splitlines()[0].startswith("#2 T2 · not started · u2"))
+
+    def test_a_claim_without_commits_is_in_progress_and_a_pr_state_follows_its_checks(self):
+        self.github()
+        self.git("checkout", "-q", "-b", "scratch")
+        self.commit("x")
+        subprocess.run([sys.executable, "-B", str(SCRIPT.with_name("session_guard.py")), "claim", "34"], cwd=self.project,
+                       check=True, capture_output=True, env={"PATH": "/usr/bin:/bin", "HOME": self.tmp.name})
+        self.git("checkout", "-q", "main")
+        self.issues(34, 40, 41, 42)
+        checks = {40: [{"status": "COMPLETED", "conclusion": "FAILURE"}], 41: [], 42: [{"state": "SUCCESS"}]}
+        self.stub("pr_list", [{"number": 50 + n, "body": f"Fixes #{n}", "baseRefName": "main", "commits": [], "statusCheckRollup": rows}
+                              for n, rows in checks.items()])
+        self.assertEqual(self.states(), {"#34": "in progress (scratch)", "#40": "PR #90 open (failing)",
+                                         "#41": "PR #91 open (no checks)", "#42": "PR #92 open (green)"})
+
+    def test_a_pr_whose_commit_names_the_issue_counts_and_refs_lines_do_not(self):
+        self.github()
+        self.issues(5, 6)
+        self.stub("pr_list", [{"number": 3, "body": "No keyword", "baseRefName": "main", "statusCheckRollup": [],
+                               "commits": [{"messageHeadline": "Fix it (#5)", "messageBody": "Refs #6"}]}])
+        self.assertEqual(self.states(), {"#5": "PR #3 open (no checks)", "#6": "not started"})
+
+    def test_closed_since_marks_issues_closed_without_reading_git(self):
+        self.github()
+        self.stub("issue_list", [{"number": 9, "title": "Done", "labels": [], "closedAt": "2026-12-20T10:00:00Z", "url": "u9"}])
+        out = self.run_issues("--progress", "--closed-since", "2026-12-01")
+        self.assertEqual(results(out), ["#9 Done · closed · u9"])
+        self.assertNotIn("pr list", self.calls.read_text())
+
+    def test_gitlab_merge_requests_and_pipelines(self):
+        self.git("remote", "add", "origin", "git@gitlab.com:me/repo.git")
+        self.stub("issue_list", [{"iid": 8, "title": "G", "labels": ["bug"], "updated_at": "2026-12-06T01:00:00Z", "web_url": "w8"},
+                                 {"iid": 9, "title": "H", "labels": [], "updated_at": "2026-12-06T01:00:00Z", "web_url": "w9"}])
+        self.stub("mr_list", [{"iid": 3, "description": "Closes #8", "target_branch": "main", "head_pipeline": {"status": "running"}}])
+        out = self.run_issues("--progress")
+        self.assertEqual(results(out), ["#8 G [bug] · PR #3 open (pending) · w8", "#9 H · not started · w9"])
+
+    def test_base_option_changes_where_work_must_arrive(self):
+        self.github()
+        self.git("branch", "int")
+        self.git("checkout", "-q", "int")
+        self.commit("Work (#4)")
+        self.git("checkout", "-q", "main")
+        self.issues(4)
+        self.assertEqual(self.states("--base", "int"), {"#4": "merged into int, issue still open"})
+        self.assertEqual(self.states(), {"#4": "in progress (int)"})
+
+    def test_pr_base_from_config_and_a_missing_base_are_reported(self):
+        self.github()
+        self.issues(4)
+        (self.project / "config").mkdir()
+        (self.project / "config/parallel.json").write_text('{"pr_base": "release"}')
+        out = self.run_issues("--progress", code=1)
+        self.assertIn("# Incomplete: base branch release not found", out)
+        self.assertIn("progress against release.", out)
+        self.assertEqual(results(out), ["#4 T4 · not started · u4"])
+
+    def test_failing_pr_list_is_incomplete_not_no_pr(self):
+        self.github()
+        self.issues(4)
+        (self.fake / "fail_pr_list").write_text("gh: no access")
+        out = self.run_issues("--progress", code=1)
+        self.assertIn("# Incomplete: open pull requests not read (gh failed: ['gh: no access'])", out)
+
+    def test_no_tracker_is_said_for_every_mode(self):
+        for args in (("--progress",), ("--check-closed", "3")):
+            self.assertEqual(self.run_issues(*args).strip(), "# Tracker: none (no origin remote); issues not read.")
+        self.assertEqual(self.run_issues("--closes", stderr=True).strip(), "# Tracker: none (no origin remote); issues not read.")
+        self.assertEqual(self.run_issues("--closes"), "")
+
+    def test_a_failing_tracker_is_incomplete(self):
+        self.github()
+        (self.fake / "fail_issue_list").write_text("gh: not logged in")
+        for args in (("--progress",), ("--check-closed", "3")):
+            self.assertIn("# Incomplete: gh failed", self.run_issues(*args, code=1))
+        self.assertIn("# Incomplete: gh failed", self.run_issues("--closes", code=1, stderr=True))
+
+    def test_closes_lists_each_named_open_issue_once_sorted(self):
+        self.github()
+        self.git("checkout", "-q", "-b", "topic")
+        self.commit("Add a (#12)\n\nCloses #4\n\nRefs #7\nSee also #8")
+        self.commit("More (#12) and #2\n\nIssue: #25\nSeen at abc#9 and https://github.com/me/repo/pull/10 and #3x")
+        self.git("checkout", "-q", "main")
+        self.commit("Later (#13)")
+        self.issues(2, 3, 4, 7, 8, 9, 10, 11, 12, 13, 25)
+        self.assertEqual(self.run_issues("--closes", "--base", "main", "--ref", "topic").split("\n"),
+                         ["Closes #2", "Closes #4", "Closes #12", "Closes #25", ""])
+        self.git("checkout", "-q", "topic")
+        self.assertEqual(self.run_issues("--closes").split(), ["Closes", "#2", "Closes", "#4", "Closes", "#12", "Closes", "#25"])
+        err = self.run_issues("--closes", stderr=True)
+        self.assertEqual(err.strip(), "# Tracker: github (origin remote); 4 of 11 open issues are named by main..HEAD.")
+
+    def test_closes_ignores_issues_not_open_and_reports_a_missing_base_or_ref(self):
+        self.github()
+        self.git("checkout", "-q", "-b", "topic")
+        self.commit("Merge pull request #3 from me/x (#99)")
+        self.issues(5)
+        self.assertEqual(self.run_issues("--closes"), "")
+        self.assertIn("base branch nope not found", self.run_issues("--closes", "--base", "nope", code=1, stderr=True))
+        self.assertIn("# Incomplete: git log main..nope", self.run_issues("--closes", "--ref", "nope", code=1, stderr=True))
+
+    def pr_view(self, state, base, body, commits=()):
+        self.stub("pr_view", {"number": 7, "state": state, "baseRefName": base, "body": body,
+                              "commits": [{"messageHeadline": h, "messageBody": b} for h, b in commits]})
+
+    def test_check_closed_lists_issues_that_should_have_closed(self):
+        self.github()
+        self.issues(40, 42, 43)
+        self.pr_view("MERGED", "int", "Closes #40\nCloses #41", [("Do (#42)", "Refs #43")])
+        out = self.run_issues("--check-closed", "7")
+        self.assertEqual(results(out), [
+            "#40 T40 · still open after PR #7 merged into int (github closes issues only for a merge into the default branch, main) · u40",
+            "#42 T42 · still open after PR #7 merged into int (github closes issues only for a merge into the default branch, main) · u42"])
+        self.assertIn("PR #7 merged into int: 3 issues named, 2 still open.", out)
+        self.pr_view("MERGED", "main", "Closes #41")
+        out = self.run_issues("--check-closed", "7")
+        self.assertEqual(results(out), [])
+        self.assertIn("1 issues named, 0 still open.", out)
+
+    def test_check_closed_waits_for_the_merge_and_reports_a_failing_tool(self):
+        self.github()
+        self.issues(40)
+        self.pr_view("OPEN", "main", "Closes #40")
+        self.assertIn("PR #7 is open, not merged", self.run_issues("--check-closed", "7", code=1))
+        (self.fake / "fail_pr_view").write_text("no such pull request")
+        self.assertIn("# Incomplete: pull request #7 not read", self.run_issues("--check-closed", "7", code=1))
+
+    def test_check_closed_on_gitlab_reads_the_description_and_commits(self):
+        self.git("remote", "add", "origin", "git@gitlab.com:me/repo.git")
+        self.stub("issue_list", [{"iid": 3, "title": "G", "labels": [], "updated_at": "", "web_url": "w3"},
+                                 {"iid": 4, "title": "H", "labels": [], "updated_at": "", "web_url": "w4"}])
+        self.stub("mr_view", {"state": "merged", "target_branch": "main", "description": "Closes #3"})
+        self.stub("api", [{"title": "Part (#4)", "message": "Part (#4)\n"}])
+        out = self.run_issues("--check-closed", "7")
+        self.assertEqual(results(out), ["#3 G · still open after PR #7 merged into main · w3", "#4 H · still open after PR #7 merged into main · w4"])
+
+    def test_a_dash_or_dot_before_the_hash_is_no_mention(self):
+        from sessions import mentions
+
+        self.assertEqual(mentions("docs/topic-#42 a.#42 x-#43"), set())
+        self.assertEqual(mentions("(#42), -- #43"), {"42", "43"})
+        self.assertEqual(mentions("Docs at https://example.com/docs/?q=#42 and (https://x.org/a#44) cover #45"), {"45"})
+        self.github()
+        self.git("checkout", "-q", "-b", "topic")
+        self.commit("Link docs\n\nDocs at https://example.com/docs/?q=#42 and docs/topic-#42 and a.#42")
+        self.issues(42)
+        self.assertEqual(self.run_issues("--closes", "--base", "main", "--ref", "topic"), "")
+
+    def test_a_merge_of_a_pull_request_names_no_issue(self):
+        from sessions import mentions
+
+        self.assertEqual(mentions("Merge pull request #3 from fork/x (#5)"), {"5"})
+        self.github()
+        self.git("checkout", "-q", "-b", "topic")
+        self.commit("Merge pull request #3 from fork/x")
+        self.issues(3)
+        self.assertEqual(self.run_issues("--closes", "--ref", "topic"), "")
+
+    def test_a_remote_only_branch_is_judged_by_its_own_line(self):
+        self.github()
+        self.work("feat/x", "Add x (#30)")
+        self.git("update-ref", "refs/remotes/origin/feat/x", "feat/x")
+        self.git("branch", "-D", "feat/x")
+        self.issues(30)
+        self.assertEqual(self.states(), {"#30": "in progress (feat/x)"})
+
+    def test_origin_wins_over_a_local_base_that_is_behind_it(self):
+        self.github()
+        self.commit("Land (#8)")
+        self.git("update-ref", "refs/remotes/origin/main", "main")
+        self.git("reset", "-q", "--hard", "HEAD~1")
+        self.issues(8)
+        self.assertEqual(self.states("--base", "main"), {"#8": "merged into main, issue still open"})
+        self.assertEqual(self.states(), {"#8": "merged into main, issue still open"})
+        self.assertEqual(self.states("--base", "refs/heads/main"), {"#8": "in progress (main)"})
+
+    def test_a_list_read_at_its_page_limit_is_incomplete(self):
+        self.github()
+        self.issues(*range(1, 201))
+        out = self.run_issues(code=1)
+        self.assertIn("# Incomplete: list may be truncated (limit 200); issues not read.", out)
+        self.assertIn("# Incomplete: list may be truncated (limit 200)", self.run_issues("--check-closed", "7", code=1))
+        self.issues(1, 2)
+        self.stub("pr_list", [{"number": n, "body": "", "baseRefName": "main", "commits": [], "statusCheckRollup": []} for n in range(100)])
+        out = self.run_issues("--progress", code=1)
+        self.assertIn("# Incomplete: open pull requests not read (list may be truncated (limit 100))", out)
+        self.stub("pr_list", [])
+        self.issues(*range(1, 200))
+        self.assertEqual(len(results(self.run_issues())), 199)
+
+    def test_option_combinations_are_refused(self):
+        for args in (("--closes", "--progress"), ("--base", "main"), ("--ref", "HEAD", "--progress"),
+                     ("--closes", "--closed-since", "2026-12-01")):
+            self.run_issues(*args, code=2)
+
+    def test_plain_issues_output_is_unchanged_by_the_new_options(self):
+        self.github()
+        self.issues(1)
+        self.assertEqual(results(self.run_issues()), ["#1 T1 · updated 2026-12-06 · u1"])
+
+    def test_mentions_ignore_words_urls_and_longer_numbers(self):
+        from sessions import closing_numbers, mentions
+
+        self.assertEqual(mentions("(#2), #25. abc#3 /pull/4#5 #06 #7x"), {"2", "25", "6"})
+        self.assertEqual(mentions("Refs #1\nPart of #2\nsee #3\nCloses #4", references=False), {"4"})
+        self.assertEqual(closing_numbers("fixes #5, Resolved: #6; closes #70", ["x (#8)"]), {"5", "6", "70", "8"})
+
+
 class HandoffFactsTests(unittest.TestCase):
     """sessions.py handoff-facts prints exact branch, HEAD SHA, status, diff stats, commits and today's handoffs."""
 
