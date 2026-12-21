@@ -615,10 +615,155 @@ class GuardTests(unittest.TestCase):
                 done = subprocess.run([sys.executable, '-B', sg.__file__, '--hook'], input=stdin, capture_output=True, text=True)
                 self.assertEqual((done.returncode, json.loads(done.stdout)), (0, {}))
 
+    # Handing an issue over
+    def transfer(self, folder, action, *args):
+        return self.claim(folder, f'transfer-{action}', *args)
+
+    def asked(self):
+        one, two = self.worktree('feat/one'), self.worktree('feat/two')
+        self.claim(one, 'claim', '5')
+        self.assertEqual(self.transfer(two, 'request', '5', '--reason', 'my task needs its files')[0], 0)
+        return one, two
+
+    def hook_in(self, folder, tool='Bash', given=None):
+        event = {'hook_event_name': 'PreToolUse', 'session_id': 's', 'cwd': str(folder), 'tool_name': tool,
+                 'tool_input': given or {'command': 'ls'}}
+        with patch.object(sg, 'client_pid', lambda: self.procs['b'].pid):
+            return sg.hook(event).get('hookSpecificOutput', {}).get('additionalContext')
+
+    def test_a_yes_moves_the_claim_to_the_requester(self):
+        one, two = self.asked()
+        self.assertEqual(self.claim(two, 'claim', '5')[0], 1)   # not before the answer
+        code, text = self.transfer(one, 'answer', '5', 'yes', '--reason', 'done with the files')
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.claim(two, 'claim', '5')[0], 0)
+        self.assertEqual(self.claim(one, 'claim', '5')[0], 1)
+        self.assertIn('#5: branch feat/two', sg.claims_text(one, True))
+        self.assertIn('is yours now', self.hook_in(two))
+        self.assertIsNone(self.hook_in(two))   # told once
+        self.assertEqual(self.transfer(one, 'request', '5', '--reason', 'back')[0], 0)   # the roles are the other way now
+
+    def test_a_yes_needs_a_clean_worktree_or_a_saved_patch(self):
+        one, two = self.asked()
+        (one / 'one.py').write_text('changed\n')
+        code, text = self.transfer(one, 'answer', '5', 'yes', '--reason', 'ok')
+        self.assertEqual(code, 1)
+        self.assertIn('one.py', text)
+        self.assertEqual(self.transfer(one, 'answer', '5', 'yes', '--reason', 'ok', '--patch', str(one / 'none.patch'))[0], 1)
+        patch_file = Path(self.tmp.name) / 'work.patch'
+        patch_file.write_text(self.git('diff', at=one))
+        self.assertEqual(self.transfer(one, 'answer', '5', 'yes', '--reason', 'ok', '--patch', str(patch_file))[0], 0)
+        self.assertIn(str(patch_file), self.hook_in(two))
+
+    def test_a_no_an_appeal_and_a_yes(self):
+        one, two = self.asked()
+        self.assertEqual(self.transfer(two, 'appeal', '5', '--reason', 'too early')[0], 1)   # nothing to appeal yet
+        self.assertEqual(self.transfer(one, 'answer', '5', 'no', '--reason', 'I am in the middle of it')[0], 0)
+        self.assertEqual(self.transfer(two, 'answer', '5', 'yes', '--reason', 'x')[0], 1)   # nothing to answer
+        self.assertEqual(self.transfer(two, 'appeal', '5', '--reason', 'the user asked me for it')[0], 0)
+        self.assertEqual(self.transfer(one, 'answer', '5', 'yes', '--reason', 'then take it')[0], 0)
+        self.assertEqual(self.claim(two, 'claim', '5')[0], 0)
+
+    def test_the_second_no_is_final_and_a_third_round_is_refused(self):
+        one, two = self.asked()
+        self.assertEqual(self.transfer(two, 'request', '5', '--reason', 'again')[0], 1)   # asked already
+        self.transfer(one, 'answer', '5', 'no', '--reason', 'busy')
+        code, text = self.transfer(two, 'request', '5', '--reason', 'again')
+        self.assertEqual(code, 1)
+        self.assertIn('transfer-appeal', text)
+        self.assertEqual(self.transfer(two, 'appeal', '5', '--reason', 'priority')[0], 0)
+        self.assertEqual(self.transfer(two, 'appeal', '5', '--reason', 'once more')[0], 1)
+        code, text = self.transfer(one, 'answer', '5', 'no', '--reason', 'still busy')
+        self.assertEqual((code, 'final' in text), (0, True))
+        for refused in (self.transfer(two, 'appeal', '5', '--reason', 'third'), self.transfer(two, 'request', '5', '--reason', 'third'),
+                        self.transfer(one, 'answer', '5', 'yes', '--reason', 'changed my mind')):
+            self.assertEqual(refused[0], 1, refused)
+        self.assertEqual(self.claim(two, 'claim', '5')[0], 1)
+        said = self.hook_in(two)   # the arbiter: one question to the user with both reasons
+        for part in ('final no', 'ask the user', 'priority', 'busy', 'still busy'):
+            self.assertIn(part, said)
+
+    def test_only_the_holder_answers_and_only_the_requester_appeals(self):
+        one, two = self.asked()
+        three = self.worktree('feat/three')
+        for folder in (two, three):
+            self.assertEqual(self.transfer(folder, 'answer', '5', 'yes', '--reason', 'x')[0], 1)
+        self.assertEqual(self.transfer(three, 'request', '5', '--reason', 'me too')[0], 1)   # one request at a time
+        self.transfer(one, 'answer', '5', 'no', '--reason', 'busy')
+        for folder in (one, three):
+            self.assertEqual(self.transfer(folder, 'appeal', '5', '--reason', 'x')[0], 1)
+        self.assertEqual(self.claim(two, 'claim', '5')[0], 1)
+
+    def test_a_request_needs_a_claim_a_reason_and_a_holder_other_than_oneself(self):
+        one, two = self.worktree('feat/one'), self.worktree('feat/two')
+        self.assertEqual(self.transfer(two, 'request', '5', '--reason', 'x')[0], 1)   # nobody holds it
+        self.claim(one, 'claim', '5')
+        self.assertEqual(self.transfer(one, 'request', '5', '--reason', 'x')[0], 1)   # itself
+        for words in (('request', '5'), ('request', '5', '--reason', '  '), ('request', '5', '--reason', 'x' * 501)):
+            self.assertEqual(self.transfer(two, *words)[0], 1)
+        for words in (('request',), ('request', 'x', '--reason', 'a'), ('answer', '5', 'maybe'), ('answer', '5', 'no', '--patch', 'f'),
+                      ('appeal', '5', '--other', 'a')):
+            self.assertEqual(self.transfer(two, *words)[0], 2)
+        self.assertEqual(self.transfer(two, 'request', '5', '--reason', 'x')[0], 0)
+
+    def test_the_hook_of_any_client_shows_the_request_to_the_holder(self):
+        one, two = self.asked()
+        said = self.hook_in(one)
+        for part in ('branch feat/two', 'my task needs its files', 'transfer-answer 5 yes|no --reason'):
+            self.assertIn(part, said)
+        self.assertIsNone(self.hook_in(one))   # not at every tool call
+        self.assertIsNone(self.hook_in(two))   # the requester only waits
+        later = time.time() + sg.TOLD_AGAIN + 5
+        with patch.object(sg.time, 'time', lambda: later):
+            self.assertIn('asks you to hand this issue over', self.hook_in(one, 'Edit', {'file_path': str(one / 'one.py')}))
+        event = {'tool': 'shell', 'input': {'command': 'ls'}, 'sessionID': 'ses_cccccccc', 'pid': self.procs['a'].pid, 'directory': str(one)}
+        with patch.object(sg.time, 'time', lambda: later + 2 * sg.TOLD_AGAIN):
+            self.assertIn('transfer-answer 5', sg.hook(sg.from_opencode(event))['hookSpecificOutput']['additionalContext'])
+        self.transfer(one, 'answer', '5', 'no', '--reason', 'busy')
+        self.assertIsNone(self.hook_in(one))
+        self.assertIn('You may appeal once', self.hook_in(two))
+        self.assertIn('#5: declined', self.claim(two, 'status')[1])
+        self.assertEqual(self.transfer(two, 'appeal', '5', '--reason', 'p')[0], 0)
+        self.assertIn('This answer is final', self.hook_in(one))
+
+    def test_no_answer_goes_to_the_user_and_nothing_is_granted(self):
+        one, two = self.asked()
+        later = time.time() + self.settings['transfer_answer_minutes'] * 60 + 5
+        self.assertIsNone(self.hook_in(two))
+        with patch.object(sg.time, 'time', lambda: later):
+            said = self.hook_in(two)
+            self.assertIn('no answer for 30 min', sg.transfers_status(two))
+            self.assertIn('the user decides now', self.hook_in(one, 'Edit', {'file_path': str(one / 'one.py')}))
+        for part in ('nobody answered within 30 min', 'one question that gives both reasons', 'my task needs its files',
+                     'Do not take it'):
+            self.assertIn(part, said)
+        self.assertEqual(self.claim(two, 'claim', '5')[0], 1)
+        with patch.object(sg.time, 'time', lambda: later):
+            self.assertIsNone(self.hook_in(two))   # told once
+            self.assertEqual(self.transfer(one, 'answer', '5', 'yes', '--reason', 'late')[0], 0)   # a late answer still counts
+
+    def test_a_dead_holder_ends_the_claim_and_with_it_the_request(self):
+        two = self.worktree('feat/two')
+        with patch.object(sg, 'claude_above', lambda: self.procs['a'].pid), patch.object(sg.Path, 'cwd', lambda: self.repo):
+            self.assertEqual(sg.main(['claim', '5']), 0)
+        self.assertEqual(self.transfer(two, 'request', '5', '--reason', 'x')[0], 0)
+        self.end('a')
+        self.assertEqual(self.transfer(two, 'answer', '5', 'yes', '--reason', 'x')[0], 1)
+        self.assertNotIn('#5', self.claim(two, 'status')[1].split('Requests')[-1])
+        self.assertEqual(self.claim(two, 'claim', '5')[0], 0)   # the existing expiry
+        self.assertEqual(self.claim(self.repo, 'unclaim', '5')[0], 0)
+
+    def test_a_transfer_record_does_not_outlive_its_claim(self):
+        one, two = self.asked()
+        self.claim(one, 'unclaim', '5')
+        self.assertNotIn('Requests', self.claim(two, 'status')[1])
+        self.assertEqual(self.claim(two, 'claim', '5')[0], 0)
+        self.assertEqual(self.transfer(one, 'request', '5', '--reason', 'back')[0], 0)   # a new holder, a new request
+
     def test_invalid_settings_are_named(self):
         self.assertEqual(sg.guard_settings({}), sg.DEFAULTS)
         for own in (1, {'on': True}, {'same_folder': 'yes'}, {'same_file': 'block'}, {'idle_minutes': 0},
-                    {'recent_days': True}, {'ignore_paths': 'a'}, {'claim_hours': 0}, {'claim_from_branch': 1}):
+                    {'recent_days': True}, {'ignore_paths': 'a'}, {'claim_hours': 0}, {'claim_from_branch': 1}, {'transfer_answer_minutes': 0}):
             with self.subTest(own=own), self.assertRaisesRegex(ValueError, 'sessions'):
                 sg.guard_settings({'sessions': own})
 

@@ -87,6 +87,7 @@ the order or drop an agent in `steps`.
 | `sessions` → `ignore_paths` | `[]` | globs of files never named, such as a changelog that every branch adds a line to |
 | `sessions` → `claim_from_branch` | `true` | an edit on a branch whose name starts with an issue number (`fix/123-title`) claims that issue |
 | `sessions` → `claim_hours` | 24 | hours without an edit or a commit on its branch after which the claim of an issue ends |
+| `sessions` → `transfer_answer_minutes` | 30 | minutes the holder of an issue has to answer a `transfer-request`; after that the requester is told to ask the user with both reasons, and nothing is granted by itself |
 
 ### Context handoff tuning
 
