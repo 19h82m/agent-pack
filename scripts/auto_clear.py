@@ -155,17 +155,6 @@ def type_line(pane: str, text: str, sleep: Sleep = time.sleep) -> str | None:
     return f'the prompt shows {shown!r} instead of {text!r}'
 
 
-def work_in_flight(pid: int, session: str) -> str | None:
-    """clear_handoff.active_work as the Stop hook runs it. The scan leaves out the caller's ancestors, and this
-    detached sender is not below Claude Code, so for the call it counts as the Claude Code process itself."""
-    real = os.getpid
-    os.getpid = lambda: pid  # type: ignore[method-assign]  # shortcut: patches os for one single-threaded call; give session_work a pid argument
-    try:
-        return active_work(pid, session)  # type: ignore[no-any-return]
-    finally:
-        os.getpid = real  # type: ignore[method-assign]
-
-
 def tell(pane: str, message: str) -> None:
     try:
         tmux('display-message', '-t', pane, message)
@@ -194,7 +183,8 @@ def send(pane: str, pid: int, marker: Path, session: str, sleep: Sleep = time.sl
         tell(pane, f'auto_clear: {reason}; {fallback}')
         return 1
     try:
-        if busy := work_in_flight(pid, session):
+        # the detached sender is not below Claude Code, so the scan leaves out the ancestors of the Claude Code pid
+        if busy := active_work(pid, session, own_pid=pid):
             tell(pane, f'auto_clear: work in flight or unknown: {busy}; {fallback}')
             return 1
         loaded = loaded_path(marker)

@@ -145,6 +145,12 @@ class ClearHandoffTests(unittest.TestCase):
             clear.arm(self.root, self.name)
         self.assertEqual(scan.call_args.args[1], [41])
 
+    def test_active_work_passes_the_own_pid_only_when_given(self):
+        with patch.object(clear, 'in_flight_work', return_value=([], None)) as scan:
+            clear.active_work(41, 'old')
+            clear.active_work(41, 'old', own_pid=9)
+        self.assertEqual([call.kwargs for call in scan.call_args_list], [{'own_pid': None}, {'own_pid': 9}])
+
     def test_non_object_hook_input_is_ignored(self):
         for value in (None, '', [], 0):
             self.assertEqual(clear.hook(value), {})

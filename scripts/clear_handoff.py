@@ -80,10 +80,10 @@ def fingerprint(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def active_work(pid: int, session: str) -> str | None:
+def active_work(pid: int, session: str, *, own_pid: int | None = None) -> str | None:
     env = {name: os.environ[name] for name in ('CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_TMPDIR') if name in os.environ}
     env['CLAUDE_CODE_SESSION_ID'] = session
-    running, uncertain = in_flight_work(env, [pid])
+    running, uncertain = in_flight_work(env, [pid], own_pid=own_pid)
     # The scanner cannot enumerate macOS background shells. The handoff command also checks /tasks.
     return '; '.join(running) or (None if uncertain == 'processes cannot be listed here (no /proc)' else uncertain)
 

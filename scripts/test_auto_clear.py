@@ -17,7 +17,6 @@ EMPTY = ruled()
 TYPED = ruled('ls')
 RULED = '─────\n❯\n─────\n  ? for shortcuts\n'  # tmux trimmed a plain trailing space
 BUSY = '✻ Working… (12s · esc to interrupt)\n' + ruled()
-REAL_WORK_IN_FLIGHT = ac.work_in_flight
 IN_TMUX = {'TMUX': '/tmp/tmux-1/default,1,0', 'TMUX_PANE': '%3'}
 
 
@@ -158,7 +157,7 @@ class HookTests(unittest.TestCase):
         for mocked in (patch.object(ac, 'repository', return_value=(self.dir, self.dir)),
                        patch.object(ac, 'auto_clear', side_effect=lambda root: self.mode),
                        patch.object(ac, 'location', return_value=(self.dir, self.marker, 7)),
-                       patch.object(ac, 'active_work', side_effect=lambda pid, session: self.busy),
+                       patch.object(ac, 'active_work', side_effect=lambda pid, session, own_pid=None: self.busy),
                        patch.object(ac, 'pane_refusal', side_effect=lambda pane, pid, screen=True: self.pane)):
             mocked.start()
             self.addCleanup(mocked.stop)
@@ -233,17 +232,22 @@ class SendTests(unittest.TestCase):
         self.fake = FakeTmux()
         for mocked in (patch.object(ac, 'tmux', self.fake),
                        patch.object(ac, 'pane_refusal', side_effect=self.pane_refusal),
-                       patch.object(ac, 'work_in_flight', side_effect=lambda pid, session: self.busy)):
+                       patch.object(ac, 'active_work', side_effect=self.scan)):
             mocked.start()
             self.addCleanup(mocked.stop)
         self.screen_refusal = None
         self.busy = None
+        self.scans = []
         self.ack = True  # the SessionStart clear hook writes the ack after it loaded the handoff
         self.claim_after = 3  # polls after Enter of /clear before the SessionStart hook claims the marker
         self.polls = 0
 
     def pane_refusal(self, pane, pid, screen=True):
         return self.screen_refusal
+
+    def scan(self, pid, session, own_pid=None):
+        self.scans.append((pid, session, own_pid))
+        return self.busy
 
     def sleep(self, seconds):
         self.clock.sleep(seconds)
@@ -319,12 +323,8 @@ class SendTests(unittest.TestCase):
         self.assertEqual(self.fake.keys, ['/clear', 'Enter', 'Continue', 'C-u'])
 
     def test_the_work_scan_counts_the_sender_as_claude_code(self):
-        seen = []
-        with patch.object(ac, 'work_in_flight', REAL_WORK_IN_FLIGHT), \
-                patch.object(ac, 'active_work', side_effect=lambda pid, session: seen.append(ac.os.getpid()) or None):
-            self.assertIsNone(ac.work_in_flight(4242, 'old'))
-        self.assertEqual(seen, [4242])
-        self.assertNotEqual(ac.os.getpid(), 4242)
+        self.assertEqual(self.run_send(), 0)
+        self.assertEqual(self.scans, [(7, 'old', 7)])
 
     def test_a_tmux_failure_while_typing_is_reported(self):
         def broken(*args):
