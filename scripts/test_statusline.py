@@ -41,6 +41,11 @@ class StatuslineTests(unittest.TestCase):
         for percent, color in ((0, GREEN), (39.9, GREEN), (40, YELLOW), (44, YELLOW), (45, RED), (90, RED)):
             self.assertTrue(statusline.render(ctx(percent)).startswith(color), percent)
 
+    def test_shown_number_agrees_with_band(self):
+        reset = statusline.RESET
+        for percent, color, shown in ((39.9, GREEN, 39), (40, YELLOW, 40), (44.9, YELLOW, 44), (45, RED, 45)):
+            self.assertEqual(statusline.render(ctx(percent)), f"{color}ctx {shown}% (handoff 40){reset}", percent)
+
     def test_env_override(self):
         os.environ["AGENT_PACK_HANDOFF_AT"] = "20,30"
         self.assertTrue(statusline.render(ctx(25)).startswith(YELLOW))

@@ -32,7 +32,7 @@ def context_part(window, marks):
     if percent is None:
         return "ctx ?"
     color = RED if len(marks) > 1 and percent >= marks[1] else YELLOW if percent >= marks[0] else GREEN
-    return f"{color}ctx {percent:.0f}% (handoff {marks[0]}){RESET}"
+    return f"{color}ctx {int(percent)}% (handoff {marks[0]}){RESET}"
 
 
 def cache_part(cache, now):
