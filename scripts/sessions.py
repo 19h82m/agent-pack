@@ -771,6 +771,7 @@ CLOSING = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+#(\d{1,7}
 REFERENCE_LINE = re.compile(r"^\W*(?:refs?|see(?: also)?|related(?: to)?|relates to|part of|follow-?ups? (?:of|to)|re)\b", re.I)
 
 
+URL = re.compile(r"\S+://\S+")
 MERGE_OF_PR = re.compile(r"\bMerge pull request #\d+ from\b")
 
 
@@ -780,7 +781,7 @@ def mentions(text: str, references: bool = True) -> set[str]:
     found: set[str] = set()
     for line in text.splitlines():
         if references or not REFERENCE_LINE.match(line):
-            found.update(str(int(number)) for number in MENTION.findall(MERGE_OF_PR.sub("", line)))
+            found.update(str(int(number)) for number in MENTION.findall(MERGE_OF_PR.sub("", URL.sub(" ", line))))
     return found
 
 

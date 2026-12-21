@@ -581,7 +581,7 @@ starts with the number as in the claim rule, or an active claim), `merged into <
 `#2` is not `#25`. The base is `--base`, else `pr_base` of `config/ci-checks.json` or `config/parallel.json`, else the
 default branch of `origin`, else `main`; a plain name (also from `--base`) reads `origin/<base>` first when it exists, else
 the local branch. A fast-forward or squash merge is not seen as a merge, GitLab merge requests are read from their
-description and pipeline only, and a list read at its page limit (200 issues, 100 PRs) is `Incomplete`, not cut silently.
+description and pipeline only, and a list read at its page limit (GitHub issues 200, GitLab issues 100, PR and MR lists 100) is `Incomplete`, not cut silently.
 `Merge pull request #N from` lines name no issue.
 `issues --closes [--base BRANCH] [--ref REF]` prints `Closes #N` for each open issue that the commits `BASE..REF`
 (default `HEAD`) name, sorted, for a PR description (a `Refs`, `See` or `Part of` line does not count; the `#` lines

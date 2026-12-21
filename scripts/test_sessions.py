@@ -929,9 +929,10 @@ class ProgressTests(unittest.TestCase):
 
         self.assertEqual(mentions("docs/topic-#42 a.#42 x-#43"), set())
         self.assertEqual(mentions("(#42), -- #43"), {"42", "43"})
+        self.assertEqual(mentions("Docs at https://example.com/docs/?q=#42 and (https://x.org/a#44) cover #45"), {"45"})
         self.github()
         self.git("checkout", "-q", "-b", "topic")
-        self.commit("See docs/topic-#42 and a.#42")
+        self.commit("Link docs\n\nDocs at https://example.com/docs/?q=#42 and docs/topic-#42 and a.#42")
         self.issues(42)
         self.assertEqual(self.run_issues("--closes", "--base", "main", "--ref", "topic"), "")
 
