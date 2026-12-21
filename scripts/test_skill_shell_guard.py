@@ -237,7 +237,7 @@ class HookTests(unittest.TestCase):
     def test_non_ascii_blanks_and_control_characters_are_refused(self):
         for command in ('git status\n\x0b# comment; rm x', '\u00a0#; rm -rf /\ngit status', '\x0c#; rm x',
                         'echo >/dev/null\u00a0file', 'ls >/dev/null\u00a0', 'echo a\u200b; rm x', 'ls\u2028rm x',
-                        'echo a\x00b'):
+                        'echo a\x00b', 'echo a\x0cb', 'echo a\u200b', 'echo a\u2028b'):
             self.assertIsNotNone(guard.why_blocked(command), repr(command))
 
     def test_powershell_is_blocked(self):
