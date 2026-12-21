@@ -144,39 +144,46 @@ def claude_folders(root: Path) -> list[Path]:
 
 def claude_sessions(root: Path) -> Iterator[Session]:
     for path in sorted(f for folder in claude_folders(root) for f in folder.glob("*.jsonl")):
-        session = Session("claude", path.stem, path)
-        matched = False
-        asked: set[object] = set()  # ids of AskUserQuestion calls, the only tool whose input and result are kept
-        for r in records(path):
-            if r.get("type") == "ai-title" and isinstance(r.get("aiTitle"), str):
-                session.title = r["aiTitle"]
-            if r.get("type") not in ("user", "assistant") or r.get("isMeta") or r.get("isSidechain"):
-                continue
-            matched = matched or in_project(r.get("cwd"), root)
-            time, content = stamp(r), (r.get("message") or {}).get("content")
-            items = [{"type": "text", "text": content}] if isinstance(content, str) else content or []
-            for item in items:
-                if not isinstance(item, dict):
-                    continue
-                if item.get("type") == "text":
-                    text = claude_text(item.get("text")) if r["type"] == "user" else item.get("text")
-                    if isinstance(text, str) and text.strip():
-                        session.messages.append((time, r["type"], text.strip()))
-                elif item.get("type") == "tool_use":
-                    session.tools.append((time, str(item.get("name"))))
-                    if item.get("name") == "AskUserQuestion":
-                        asked.add(item.get("id"))
-                        if text := claude_question(item.get("input")):
-                            session.messages.append((time, "assistant", text))
-                elif item.get("type") == "tool_result" and item.get("tool_use_id") in asked:
-                    if text := claude_answer(r.get("toolUseResult"), item.get("content")):
-                        session.messages.append((time, "user", text))
-        if matched and session.messages:
-            prompts = [t for _, role, t in session.messages if role == "user"]
-            # Without ai-title: the first typed prompt, not a slash command or shell input; else the first of those.
-            session.title = session.title or next((t for t in prompts if not t.startswith(("/", "! "))),
-                                                  prompts[0] if prompts else "")
+        if session := claude_session(path, root):
             yield session
+
+
+def claude_session(path: Path, root: Path) -> Session | None:
+    """One Claude Code transcript as a session of this project, or None when it has no typed text here."""
+    session = Session("claude", path.stem, path)
+    matched = False
+    asked: set[object] = set()  # ids of AskUserQuestion calls, the only tool whose input and result are kept
+    for r in records(path):
+        if r.get("type") == "ai-title" and isinstance(r.get("aiTitle"), str):
+            session.title = r["aiTitle"]
+        if r.get("type") not in ("user", "assistant") or r.get("isMeta") or r.get("isSidechain"):
+            continue
+        matched = matched or in_project(r.get("cwd"), root)
+        time, content = stamp(r), (r.get("message") or {}).get("content")
+        items = [{"type": "text", "text": content}] if isinstance(content, str) else content or []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            if item.get("type") == "text":
+                text = claude_text(item.get("text")) if r["type"] == "user" else item.get("text")
+                if isinstance(text, str) and text.strip():
+                    session.messages.append((time, r["type"], text.strip()))
+            elif item.get("type") == "tool_use":
+                session.tools.append((time, str(item.get("name"))))
+                if item.get("name") == "AskUserQuestion":
+                    asked.add(item.get("id"))
+                    if text := claude_question(item.get("input")):
+                        session.messages.append((time, "assistant", text))
+            elif item.get("type") == "tool_result" and item.get("tool_use_id") in asked:
+                if text := claude_answer(r.get("toolUseResult"), item.get("content")):
+                    session.messages.append((time, "user", text))
+    if not matched or not session.messages:
+        return None
+    prompts = [t for _, role, t in session.messages if role == "user"]
+    # Without ai-title: the first typed prompt, not a slash command or shell input; else the first of those.
+    session.title = session.title or next((t for t in prompts if not t.startswith(("/", "! "))),
+                                          prompts[0] if prompts else "")
+    return session
 
 
 USAGE_KINDS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens")
@@ -235,33 +242,47 @@ def print_stats(totals: dict[tuple[str, str], list[int]], since: str | None, unt
         print(f"| {who} | {model} | " + " | ".join(f"{n:,}" for n in row) + f" | {share:.1f} % |")
 
 
-def codex_sessions(root: Path, all_threads: bool = False) -> Iterator[Session]:
-    home = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
+def codex_home() -> Path:
+    return Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
+
+
+def codex_paths() -> list[Path]:
+    home = codex_home()
     if not home.is_dir():
         STATUS["searched"]["codex"] = "no history folder"
-    paths = [p for folder in ("sessions", "archived_sessions") for p in (home / folder).rglob("rollout-*.jsonl")]
-    for path in sorted(paths):
-        meta: dict[str, Any] = next(records(path), {})
-        payload = meta.get("payload") or {}
-        if meta.get("type") != "session_meta" or not in_project(payload.get("cwd"), root):
-            continue
-        # Subagent and review threads repeat the parent's context; show them only on request.
-        if payload.get("parent_thread_id") and not all_threads:
-            continue
-        session = Session("codex", str(payload.get("id") or path.stem), path)
-        for r in records(path):
-            p, time = r.get("payload") or {}, stamp(r)
-            if r.get("type") != "response_item":
-                continue
-            if p.get("type") == "message" and p.get("role") in ("user", "assistant"):
-                for item in p.get("content") or []:
-                    if isinstance(item, dict) and item.get("type") in ("input_text", "output_text") and typed(item.get("text")):
-                        session.messages.append((time, p["role"], item["text"].strip()))
-            elif p.get("type") in ("function_call", "custom_tool_call"):
-                session.tools.append((time, str(p.get("name"))))
-        if session.messages:
-            session.title = next((t for _, role, t in session.messages if role == "user"), "")
+    return sorted(p for folder in ("sessions", "archived_sessions") for p in (home / folder).rglob("rollout-*.jsonl"))
+
+
+def codex_sessions(root: Path, all_threads: bool = False) -> Iterator[Session]:
+    for path in codex_paths():
+        if session := codex_session(path, root, all_threads):
             yield session
+
+
+def codex_session(path: Path, root: Path, all_threads: bool = False) -> Session | None:
+    """One Codex rollout as a session of this project, or None when it belongs elsewhere or has no typed text."""
+    meta: dict[str, Any] = next(records(path), {})
+    payload = meta.get("payload") or {}
+    if meta.get("type") != "session_meta" or not in_project(payload.get("cwd"), root):
+        return None
+    # Subagent and review threads repeat the parent's context; show them only on request.
+    if payload.get("parent_thread_id") and not all_threads:
+        return None
+    session = Session("codex", str(payload.get("id") or path.stem), path)
+    for r in records(path):
+        p, time = r.get("payload") or {}, stamp(r)
+        if r.get("type") != "response_item":
+            continue
+        if p.get("type") == "message" and p.get("role") in ("user", "assistant"):
+            for item in p.get("content") or []:
+                if isinstance(item, dict) and item.get("type") in ("input_text", "output_text") and typed(item.get("text")):
+                    session.messages.append((time, p["role"], item["text"].strip()))
+        elif p.get("type") in ("function_call", "custom_tool_call"):
+            session.tools.append((time, str(p.get("name"))))
+    if not session.messages:
+        return None
+    session.title = next((t for _, role, t in session.messages if role == "user"), "")
+    return session
 
 
 def opencode_rows(con: sqlite3.Connection) -> Iterator[tuple[Any, ...]]:
@@ -279,8 +300,12 @@ def opencode_rows(con: sqlite3.Connection) -> Iterator[tuple[Any, ...]]:
             yield sid, title, directory, parent, kind, part, created
 
 
+def opencode_db() -> Path:
+    return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "opencode/opencode.db"
+
+
 def opencode_sessions(root: Path, all_threads: bool = False) -> Iterator[Session]:
-    db = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "opencode/opencode.db"
+    db = opencode_db()
     if not db.is_file():
         STATUS["searched"]["opencode"] = "no database"
         return
@@ -324,13 +349,17 @@ def agy_id(stamp: object) -> str | None:
             return "agy-" + digits
 
 
+def antigravity_home() -> Path:
+    return Path.home() / ".gemini/antigravity-cli"
+
+
 def antigravity_sessions(root: Path) -> Iterator[Session]:
     """Antigravity CLI conversations of this project from its plain JSON files: the prompts in history.jsonl and the
     titles in cache/conversation_metadata.json. Replies live in protobuf blobs and are not read. Antigravity writes the
     first prompt of a conversation without a conversationId: it joins the one conversation whose Preview (the prompt,
     sometimes only its first line) begins it; any other prompt without one is a session of its own (agy_id),
     except slash commands. Internal conversations are left out."""
-    home = Path.home() / ".gemini/antigravity-cli"
+    home = antigravity_home()
     if not home.is_dir():
         STATUS["searched"]["antigravity"] = "no history folder"
         return
