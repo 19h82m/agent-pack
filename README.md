@@ -266,6 +266,7 @@ Defined in `config/commands/*.md` and invoked as `/NAME` in Claude Code, OpenCod
 | `/ap-whats-left` | Reconcile open items from handoffs and GitHub/GitLab issues against recent commits and closed issues |
 | `/ap-one-by-one` | Walk through a list of open items or review findings one item at a time with explicit confirmation |
 | `/ap-usage` | Update the append-only token usage ledger (`reports/usage/`) and break down cost, rework share and `/ap-parallel` first-pass rates |
+| `/ap-brainstorm` | Before building something new or unclear: one question at a time, 2-3 approaches with a recommendation, a short design doc, one approval, then hand-off to `/ap-tasks-from-notes`; writes no code |
 | `/ap-tasks-from-notes` | Turn meeting notes, transcripts, chats or comments into source-cited tasks, decisions and open questions before creating anything |
 
 ### `/ap-cross-check` — Multi-Agent Independent Analysis & Debate
