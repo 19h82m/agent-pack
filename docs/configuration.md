@@ -136,6 +136,7 @@ Each key is described in `config/commands/ap-parallel/queue.md`, section 7.1.
 | `risky` (`paths`, `keywords`) | migrations, SQL, CI, Docker, deploy; security words | a matching task is RISKY: built on a held branch, never pushed until your cross-check |
 | `max_lines` | 6 | lines (worktrees) that run at once |
 | `max_task_starts`, `max_fixup_rounds` | 3, 2 | after that a task becomes `needs_decision` instead of looping |
+| `budget` (`task_tokens`, `run_tokens`) | null, null (off) | new tokens (fresh input, cache writes, output) of the recorded agent runs of a task or of the whole run; reached: claim is refused and the task is `needs_decision`; no recorded usage: not enforced. A task that fails the same way twice in a row (`release --error` / `--failing-test`) stops the same way |
 | `autostart` | `clear-and-held` | what starts without asking after the approval (`clear`, `off`) |
 | `fill_slots` | true | open a new line for a waiting independent task when a slot is free |
 | `review_each_task` | true | review every task commit by its risk tier (low: one review on `parallel.review-low`; false: no task is reviewed) |
