@@ -13,6 +13,7 @@ from check_levels import load_levels
 from check_memory import candidates, inspect_memory
 from clients import CLIENT_NAMES as CLIENTS
 from context_watch import window
+from irreversible_guard import load as guard_config
 from preflight import workflow_drift
 from queue_state import parallel_errors
 from run_usage import load_config as usage_config
@@ -77,7 +78,7 @@ def checks(root, timeout=10):
                        ('WARN', client, 'not installed or --version failed'))
         if found['version'] and (why := too_old(client, found['version'])):
             results[-1] = ('WARN', client, f"{found['version']}; {login}; {why}")
-    hooks = root / '.agents/hooks.json'  # the pack's generated file runs only scripts/context_watch.py
+    hooks = root / '.agents/hooks.json'  # the pack's generated file runs only pack scripts
     try:
         generated = hooks.is_file() and not hooks.is_symlink() and hooks.read_bytes() == json_text(
             ANTIGRAVITY_HOOKS).encode()
@@ -119,6 +120,10 @@ def checks(root, timeout=10):
         load_levels(root)
     except ValueError as error:
         results.append(('WARN', 'check levels', str(error)))
+    try:
+        guard_config(root)
+    except ValueError as error:
+        results.append(('WARN', 'irreversible guard', f'{error}; the guard uses templates/guard.json'))
     removable = [item['path'] for item in inspect_worktrees(root) if item['removable']]
     if removable:
         results.append(('WARN', 'worktrees', f"{len(removable)} merged clean worktree(s) can be removed "

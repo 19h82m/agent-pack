@@ -263,13 +263,13 @@ agent asked for a stronger model than the model: line of its .claude/agents/<nam
 and unknown values count as strongest). Forks, a weaker or equal model and agents without such a file or line pass;
 AGENT_PACK_MODEL_GUARD=0 turns it off, and it allows the call on any error. The always-on subagent-models rule says
 which model fits which work. Codex and OpenCode use AGENTS.md plus commit/CI checks; Codex also gets the generated
-.codex/hooks.json with the subagent context watch only (user decision 2026-12-12). A project's own .codex/hooks.json
+.codex/hooks.json with the subagent context watch and the irreversible-action gate (user decision 2026-12-12 for the watch). A project's own .codex/hooks.json
 stops sync (an unmanaged file would be overwritten). Bootstrap and sync --migrate archive a legacy .codex/hooks.json
 (a hook command that runs one of the pack's Claude hook scripts through CLAUDE_PROJECT_DIR; a file that only mentions
 the variable is the project's; a symlink to a legacy hook counts as one) and replace it with the pack's hook; the bootstrap preview lists it as LEGACY HOOK. Codex
 writes such a file again while its import from Claude is on (external-agent-import-sync-enabled in
 ~/.codex/config.toml); the sync error names that setting. Antigravity gets the generated .agents/hooks.json with the
-same watch only; a project's own .agents/hooks.json stops sync the same way (move its hooks to ~/.gemini/config/hooks.json or a plugin).
+same two hooks; a project's own .agents/hooks.json stops sync the same way (move its hooks to ~/.gemini/config/hooks.json or a plugin).
 
 ## Backup and rollback
 
@@ -309,7 +309,7 @@ preview and apply list what such a kept file still lacks or still refers to (MAN
 and .env.* (git check-ignore on .env and a made-up .env.* name inside Git, so tracked templates such as !.env.local are
 fine; exact lines outside), a Claude PostToolUse command with scripts/sync_agents.py --hook, a SessionStart command with
 scripts/bootstrap_claude_memory.py --hook, PreToolUse commands with scripts/note_context.py --hook and
-scripts/agent_model_guard.py --hook, PreToolUse (covering Edit, Write, MultiEdit, NotebookEdit and Bash) and SessionStart commands with scripts/session_guard.py --hook, a SubagentStop command with scripts/run_usage.py --hook, PreToolUse,
+scripts/agent_model_guard.py --hook, a PreToolUse command with scripts/irreversible_guard.py --hook (matcher Bash), PreToolUse (covering Edit, Write, MultiEdit, NotebookEdit and Bash) and SessionStart commands with scripts/session_guard.py --hook, a SubagentStop command with scripts/run_usage.py --hook, PreToolUse,
 Notification and Stop commands with scripts/notify.py --hook, PostToolUse and UserPromptSubmit commands with
 scripts/context_watch.py --hook, Claude hooks that still run .cursor/hooks scripts, a pack rule duplicated by a project
 rule of the same name, pack Python files that no exclude pattern of the pre-commit config matches while it runs ruff,
@@ -506,7 +506,7 @@ keeps working. The generated ap-handoff skill stays denied, which hides it from 
 docs do not say whether an explicit @ap-handoff mention is checked too, so use /ap-handoff. OpenCode 2 reads AGENTS.md
 only, with no CLAUDE.md fallback; this pack already keeps its shared rules there. It discovers skills in both
 .claude/skills and .agents/skills, which point to the same directory, so its log shows harmless duplicate skill name
-warnings. The pack ships two OpenCode plugins: the subagent context watch above and the session guard (Parallel sessions).
+warnings. The pack ships three OpenCode plugins: the subagent context watch above, the session guard (Parallel sessions) and the irreversible-action gate (.opencode/plugins/agent-pack-irreversible-guard/index.ts).
 
 ## Memory and wiki
 

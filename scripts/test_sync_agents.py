@@ -177,7 +177,7 @@ class PackTests(unittest.TestCase):
         # agy runs a workspace hook with sh -c in the folder that holds hooks.json (.agents/)
         sa.sync_pack(self.root)
         hooks = json.loads((self.root / '.agents/hooks.json').read_text())
-        self.assertEqual(list(hooks), ['agent-pack-context'])
+        self.assertEqual(list(hooks), ['agent-pack-context', 'agent-pack-irreversible-guard'])
         self.assertEqual(list(hooks['agent-pack-context']), ['PreInvocation'])
         command = hooks['agent-pack-context']['PreInvocation'][0]['command']
         self.assertIn('.agents/hooks.json', json.loads((self.root / sa.STATE).read_text()))
@@ -186,6 +186,21 @@ class PackTests(unittest.TestCase):
         self.assertEqual((run.returncode, run.stdout.strip(), run.stderr), (0, '{}', ''))  # no script: {}
         (self.root / 'scripts').mkdir(exist_ok=True)
         (self.root / 'scripts/context_watch.py').write_text('import sys; print(sys.stdin.read(), sys.argv[1:])\n')
+        run = subprocess.run(['sh', '-c', command], cwd=self.root / '.agents', input='{"a": 1}', capture_output=True,
+                             text=True)
+        self.assertEqual((run.returncode, run.stdout.strip(), run.stderr),
+                         (0, "{\"a\": 1} ['--hook', '--client', 'antigravity']", ''))
+
+    def test_antigravity_hooks_run_the_irreversible_guard_before_run_command(self):
+        sa.sync_pack(self.root)
+        groups = json.loads((self.root / '.agents/hooks.json').read_text())['agent-pack-irreversible-guard']['PreToolUse']
+        self.assertEqual([group['matcher'] for group in groups], ['run_command'])
+        command = groups[0]['hooks'][0]['command']
+        run = subprocess.run(['sh', '-c', command], cwd=self.root / '.agents', input='{}', capture_output=True,
+                             text=True)
+        self.assertEqual((run.returncode, run.stdout.strip(), run.stderr), (0, '{}', ''))  # no script: {}
+        (self.root / 'scripts').mkdir(exist_ok=True)
+        (self.root / 'scripts/irreversible_guard.py').write_text('import sys; print(sys.stdin.read(), sys.argv[1:])\n')
         run = subprocess.run(['sh', '-c', command], cwd=self.root / '.agents', input='{"a": 1}', capture_output=True,
                              text=True)
         self.assertEqual((run.returncode, run.stdout.strip(), run.stderr),

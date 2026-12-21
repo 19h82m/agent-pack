@@ -37,6 +37,7 @@ py-modules = [
   "cross_check_worktree",
   "dependency_cooldown",
   "doctor",
+  "irreversible_guard",
   "local_ci",
   "new_session",
   "note_context",
