@@ -579,8 +579,10 @@ another branch by a merge commit), `in progress (<branches>)` (a commit on a bra
 starts with the number as in the claim rule, or an active claim), `merged into <base>, issue still open`, else
 `not started`; with `--closed-since` the closed issues show `closed`. `#N` inside a word or URL does not count and
 `#2` is not `#25`. The base is `--base`, else `pr_base` of `config/ci-checks.json` or `config/parallel.json`, else the
-default branch of `origin`, else `main`; `origin/<base>` is read when it exists. A fast-forward or squash merge is
-not seen as a merge, and GitLab merge requests are read from their description and pipeline only.
+default branch of `origin`, else `main`; a plain name (also from `--base`) reads `origin/<base>` first when it exists, else
+the local branch. A fast-forward or squash merge is not seen as a merge, GitLab merge requests are read from their
+description and pipeline only, and a list read at its page limit (200 issues, 100 PRs) is `Incomplete`, not cut silently.
+`Merge pull request #N from` lines name no issue.
 `issues --closes [--base BRANCH] [--ref REF]` prints `Closes #N` for each open issue that the commits `BASE..REF`
 (default `HEAD`) name, sorted, for a PR description (a `Refs`, `See` or `Part of` line does not count; the `#` lines
 go to stderr), and `issues --check-closed PR` lists, after the merge, the issues the PR names or closes that are

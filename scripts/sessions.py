@@ -673,8 +673,9 @@ def tracker_kind(root: Path) -> tuple[str, str]:
     return "none", "origin is neither GitHub nor GitLab; set kind in " + TRACKER
 
 
-def tracker_json(root: Path, cmd: list[str]) -> Any:
-    """The JSON a gh or glab command prints. Raises RuntimeError when the tool is missing, fails or prints no JSON."""
+def tracker_json(root: Path, cmd: list[str], limit: int = 0) -> Any:
+    """The JSON a gh or glab command prints. Raises RuntimeError when the tool is missing, fails or prints no JSON, or
+    when it printed limit rows or more (limit > 0): the list may then be cut, and one page is all that is read."""
     try:
         result = subprocess.run(cmd, cwd=root, capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.TimeoutExpired) as error:
@@ -682,9 +683,12 @@ def tracker_json(root: Path, cmd: list[str]) -> Any:
     if result.returncode:
         raise RuntimeError(f"{cmd[0]} failed: {(result.stderr or result.stdout).strip().splitlines()[-1:] or ['exit ' + str(result.returncode)]}")
     try:
-        return json.loads(result.stdout or "[]")
+        rows = json.loads(result.stdout or "[]")
     except ValueError:
         raise RuntimeError(f"{cmd[0]}: output is not JSON") from None
+    if limit and isinstance(rows, list) and len(rows) >= limit:
+        raise RuntimeError(f"list may be truncated (limit {limit})")
+    return rows
 
 
 def tracker_issues(root: Path, kind: str, closed_since: str | None = None) -> list[dict[str, Any]]:
@@ -696,7 +700,7 @@ def tracker_issues(root: Path, kind: str, closed_since: str | None = None) -> li
         cmd += ["--search", f"closed:>={closed_since}"] if closed_since else []
     else:
         cmd = ["glab", "issue", "list", "--output", "json", "--per-page", "100"] + (["--closed"] if closed_since else [])
-    rows = tracker_json(root, cmd)
+    rows = tracker_json(root, cmd, 200 if kind == "github" else 100)
     issues: list[dict[str, Any]] = []
     for row in rows:
         item: dict[str, Any]
@@ -760,11 +764,14 @@ def print_issues(root: Path, closed_since: str | None, raw: bool) -> int:
 
 # Issue progress: where the work on each open issue stands, from Git and the tracker.
 
-# #N that is not inside a word, a URL or a path (abc#12, .../pull/5#12) and not the start of a longer number (#2 vs #25).
-MENTION = re.compile(r"(?<![\w/&#])#(\d{1,7})(?!\w)")
+# #N that is not inside a word, a URL or a path (abc#12, a-#12, a.#12, .../pull/5#12) and not the start of a longer number (#2 vs #25).
+MENTION = re.compile(r"(?<![\w/&#.-])#(\d{1,7})(?!\w)")
 CLOSING = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+#(\d{1,7})(?!\w)", re.I)
 # A line that points at an issue without finishing it ("Refs #12", "See #12", "Part of #12").
 REFERENCE_LINE = re.compile(r"^\W*(?:refs?|see(?: also)?|related(?: to)?|relates to|part of|follow-?ups? (?:of|to)|re)\b", re.I)
+
+
+MERGE_OF_PR = re.compile(r"\bMerge pull request #\d+ from\b")
 
 
 def mentions(text: str, references: bool = True) -> set[str]:
@@ -773,7 +780,7 @@ def mentions(text: str, references: bool = True) -> set[str]:
     found: set[str] = set()
     for line in text.splitlines():
         if references or not REFERENCE_LINE.match(line):
-            found.update(str(int(number)) for number in MENTION.findall(line))
+            found.update(str(int(number)) for number in MENTION.findall(MERGE_OF_PR.sub("", line)))
     return found
 
 
@@ -817,8 +824,8 @@ def default_branch(root: Path) -> str:
 
 def resolve_base(root: Path, base: str | None) -> tuple[str, str | None]:
     """(name, ref) of the branch the work is expected to reach: --base, else the project's pr_base, else the default
-    branch. A name that is given is looked up as it is first; otherwise origin/<name> comes first, since that is
-    what the pull request sees. ref is None when no such branch exists."""
+    branch. A plain name, given or not, is looked up as origin/<name> first, since that is what the pull request sees,
+    then as it is; origin/... and refs/... names are used as they are. ref is None when no such branch exists."""
     name = base
     if not name:
         try:
@@ -828,20 +835,16 @@ def resolve_base(root: Path, base: str | None) -> tuple[str, str | None]:
         except (ImportError, OSError, ValueError):
             name = None
         name = name or default_branch(root)
-    for ref in ([name, f"origin/{name}"] if base else [f"origin/{name}", name]):
+    for ref in ([name] if name.startswith(("origin/", "refs/")) else [f"origin/{name}", name]):
         if _git_out(root, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")[0]:
             return name, ref
     return name, None
 
 
-def branch_names(refs: str) -> set[str]:
-    """Branch names (local, and remote without the remote's name) of refs/heads/X and refs/remotes/R/X lines."""
-    names = set()
-    for ref in refs.split():
-        name = ref.removeprefix("refs/heads/") if ref.startswith("refs/heads/") else ref.removeprefix("refs/remotes/").partition("/")[2]
-        if name and name != "HEAD":
-            names.add(name)
-    return names
+def short_branch(ref: str) -> str:
+    """The branch name of refs/heads/X or refs/remotes/R/X; empty for R/HEAD."""
+    name = ref.removeprefix("refs/heads/") if ref.startswith("refs/heads/") else ref.removeprefix("refs/remotes/").partition("/")[2]
+    return "" if name == "HEAD" else name
 
 
 Evidence = tuple[dict[str, set[str]], dict[str, set[str]], dict[str, set[str]]]  # (in base, merged into, working on)
@@ -877,14 +880,18 @@ def git_progress(root: Path, base_ref: str, wanted: set[str]) -> Evidence:
     first_parent: dict[str, set[str]] = {}
     for sha, (is_merge, named) in commits.items():
         refs, _ = _git_out(root, "for-each-ref", "--contains", sha, "--format=%(refname)", "refs/heads", "refs/remotes")
-        for name in sorted(branch_names(refs or "")):
-            if name not in first_parent:
-                line, _ = _git_out(root, "rev-list", "--first-parent", name, "--not", base_ref)
-                first_parent[name] = set((line or "").split())
+        for ref in sorted(refs.split() if refs else []):
+            if not (name := short_branch(ref)):
+                continue
+            if ref not in first_parent:
+                line, error = _git_out(root, "rev-list", "--first-parent", ref, "--not", base_ref)
+                if line is None:
+                    raise RuntimeError(f"git: {error}")
+                first_parent[ref] = set(line.split())
             for number in named:
-                (working if sha in first_parent[name] and not is_merge else merged).setdefault(number, set()).add(name)
+                (working if sha in first_parent[ref] and not is_merge else merged).setdefault(number, set()).add(name)
     refs, _ = _git_out(root, "for-each-ref", "--no-merged", base_ref, "--format=%(refname)", "refs/heads", "refs/remotes")
-    for name in sorted(branch_names(refs or "")):
+    for name in sorted({short_branch(ref) for ref in (refs or "").split()} - {""}):
         for number in branch_issues(name):
             if number in wanted:
                 working.setdefault(number, set()).add(name)
@@ -901,12 +908,12 @@ def open_pull_requests(root: Path, kind: str) -> list[dict[str, Any]]:
     found: list[dict[str, Any]] = []
     if kind == "github":
         fields = "number,body,baseRefName,statusCheckRollup,commits"
-        for row in tracker_json(root, ["gh", "pr", "list", "--state", "open", "--limit", "100", "--json", fields]):
+        for row in tracker_json(root, ["gh", "pr", "list", "--state", "open", "--limit", "100", "--json", fields], 100):
             found.append({"number": row.get("number"), "base": row.get("baseRefName", ""),
                           "checks": checks_state(row.get("statusCheckRollup")),
                           "closes": closing_numbers(row.get("body") or "", commit_texts(row.get("commits")))})
     else:
-        for row in tracker_json(root, ["glab", "mr", "list", "--output", "json", "--per-page", "100"]):
+        for row in tracker_json(root, ["glab", "mr", "list", "--output", "json", "--per-page", "100"], 100):
             pipeline = row.get("head_pipeline") or row.get("pipeline") or {}
             found.append({"number": row.get("iid"), "base": row.get("target_branch", ""),
                           "checks": pipeline_state(pipeline.get("status")),
@@ -921,7 +928,7 @@ def pull_request(root: Path, kind: str, number: int) -> dict[str, Any]:
         return {"number": number, "state": str(row.get("state", "")).lower(), "base": row.get("baseRefName", ""),
                 "closes": closing_numbers(row.get("body") or "", commit_texts(row.get("commits")))}
     row = tracker_json(root, ["glab", "mr", "view", str(number), "--output", "json"])
-    log = tracker_json(root, ["glab", "api", f"projects/:id/merge_requests/{number}/commits"])
+    log = tracker_json(root, ["glab", "api", f"projects/:id/merge_requests/{number}/commits?per_page=100"], 100)
     return {"number": number, "state": str(row.get("state", "")).lower(), "base": row.get("target_branch", ""),
             "closes": closing_numbers(row.get("description") or "", [f"{c.get('title', '')}\n{c.get('message', '')}" for c in log])}
 

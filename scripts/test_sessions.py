@@ -924,6 +924,59 @@ class ProgressTests(unittest.TestCase):
         out = self.run_issues("--check-closed", "7")
         self.assertEqual(results(out), ["#3 G · still open after PR #7 merged into main · w3", "#4 H · still open after PR #7 merged into main · w4"])
 
+    def test_a_dash_or_dot_before_the_hash_is_no_mention(self):
+        from sessions import mentions
+
+        self.assertEqual(mentions("docs/topic-#42 a.#42 x-#43"), set())
+        self.assertEqual(mentions("(#42), -- #43"), {"42", "43"})
+        self.github()
+        self.git("checkout", "-q", "-b", "topic")
+        self.commit("See docs/topic-#42 and a.#42")
+        self.issues(42)
+        self.assertEqual(self.run_issues("--closes", "--base", "main", "--ref", "topic"), "")
+
+    def test_a_merge_of_a_pull_request_names_no_issue(self):
+        from sessions import mentions
+
+        self.assertEqual(mentions("Merge pull request #3 from fork/x (#5)"), {"5"})
+        self.github()
+        self.git("checkout", "-q", "-b", "topic")
+        self.commit("Merge pull request #3 from fork/x")
+        self.issues(3)
+        self.assertEqual(self.run_issues("--closes", "--ref", "topic"), "")
+
+    def test_a_remote_only_branch_is_judged_by_its_own_line(self):
+        self.github()
+        self.work("feat/x", "Add x (#30)")
+        self.git("update-ref", "refs/remotes/origin/feat/x", "feat/x")
+        self.git("branch", "-D", "feat/x")
+        self.issues(30)
+        self.assertEqual(self.states(), {"#30": "in progress (feat/x)"})
+
+    def test_origin_wins_over_a_local_base_that_is_behind_it(self):
+        self.github()
+        self.commit("Land (#8)")
+        self.git("update-ref", "refs/remotes/origin/main", "main")
+        self.git("reset", "-q", "--hard", "HEAD~1")
+        self.issues(8)
+        self.assertEqual(self.states("--base", "main"), {"#8": "merged into main, issue still open"})
+        self.assertEqual(self.states(), {"#8": "merged into main, issue still open"})
+        self.assertEqual(self.states("--base", "refs/heads/main"), {"#8": "in progress (main)"})
+
+    def test_a_list_read_at_its_page_limit_is_incomplete(self):
+        self.github()
+        self.issues(*range(1, 201))
+        out = self.run_issues(code=1)
+        self.assertIn("# Incomplete: list may be truncated (limit 200); issues not read.", out)
+        self.assertIn("# Incomplete: list may be truncated (limit 200)", self.run_issues("--check-closed", "7", code=1))
+        self.issues(1, 2)
+        self.stub("pr_list", [{"number": n, "body": "", "baseRefName": "main", "commits": [], "statusCheckRollup": []} for n in range(100)])
+        out = self.run_issues("--progress", code=1)
+        self.assertIn("# Incomplete: open pull requests not read (list may be truncated (limit 100))", out)
+        self.stub("pr_list", [])
+        self.issues(*range(1, 200))
+        self.assertEqual(len(results(self.run_issues())), 199)
+
     def test_option_combinations_are_refused(self):
         for args in (("--closes", "--progress"), ("--base", "main"), ("--ref", "HEAD", "--progress"),
                      ("--closes", "--closed-since", "2026-12-01")):
