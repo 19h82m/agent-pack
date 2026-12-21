@@ -47,7 +47,7 @@ def _append(text: str, line: str) -> str:
 
 _NPM_KEY = re.compile(r"^\s*[\"']?min-release-age[\"']?\s*=", re.M)
 _PNPM_KEY = re.compile(r"^[\"']?minimumReleaseAge[\"']?[ \t]*:", re.M)
-_YAML_KEY = re.compile(r"^(?:[\w.\-]+|\"[^\"]*\"|'[^']*')[ \t]*:(?:\s|$)")
+_YAML_KEY = re.compile(r"^(?:[\w.\-]+|\"[^\"\\]*\"|'[^']*')[ \t]*:(?:\s|$)")
 
 
 # Each editor returns (new text, None), (None, None) when the user's own key is set, or (None, reason) when the
@@ -104,7 +104,13 @@ def plan(home: Path, days: int) -> list[tuple[str, Path, str, str | None, str | 
     ]
     out = []
     for name, path, edit in specs:
+        if path.exists() and not path.is_file():
+            out.append((name, path, '', None, 'it is not a regular file'))
+            continue
         raw = path.read_bytes() if path.is_file() else b''
+        if b'\r\n' in raw and raw.count(b'\n') != raw.count(b'\r\n'):
+            out.append((name, path, '', None, 'it mixes LF and CRLF line endings'))
+            continue
         try:
             old = raw.decode('utf-8').replace('\r\n', '\n')
         except UnicodeDecodeError:
@@ -117,14 +123,14 @@ def plan(home: Path, days: int) -> list[tuple[str, Path, str, str | None, str | 
 
 def _shown(text: str) -> str:
     """The diff goes to a terminal or a log: mask registry credentials in its context lines."""
-    return redact(re.sub(r'(?i)(_auth\w*\s*=\s*)\S+', r'\1[REDACTED]', text))
+    return redact(re.sub(r'''(?i)(_auth\w*["']?\s*[=:]\s*)("[^"\n]*"|'[^'\n]*'|\S+)''', r'\1[REDACTED]', text))
 
 
 def _write(path: Path, new: str) -> None:
     target = path.resolve()  # write through a symlink to its target, not over the link
     exists = target.is_file()
     crlf = exists and b'\r\n' in target.read_bytes()
-    mode = stat.S_IMODE(target.stat().st_mode) if exists else 0o644
+    mode = stat.S_IMODE(target.stat().st_mode) if exists else None
     atomic_bytes(target, (new.replace('\n', '\r\n') if crlf else new).encode('utf-8'), mode)
 
 

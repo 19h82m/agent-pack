@@ -2,6 +2,7 @@
 import contextlib
 import io
 import os
+import stat
 import tempfile
 import unittest
 from pathlib import Path
@@ -160,6 +161,56 @@ class CooldownTests(unittest.TestCase):
         self.assertIn('_authToken=[REDACTED]', out)
         self.run_cli('--apply')
         self.assertIn('abcDEF123456', self.npmrc.read_text())
+
+    def test_the_shown_diff_hides_quoted_and_yaml_credentials(self):
+        secrets = {'"//registry.example/:_authToken"=abcDEF123456': 'abcDEF123456',
+                   '//registry.example/:_authToken="abc def"': 'def',
+                   '_auth: "x y zSECRET"': 'zSECRET', '_password: hunter2pw': 'hunter2pw'}
+        for line, secret in secrets.items():
+            with self.subTest(line=line):
+                self.put(self.npmrc, line + '\n')
+                self.assertNotIn(secret, self.run_cli())
+        self.put(self.pnpm, '_authToken: yamlSECRET\n')
+        self.assertNotIn('yamlSECRET', self.run_cli())
+
+    def test_new_files_follow_the_umask(self):
+        old = os.umask(0o077)
+        try:
+            self.run_cli('--apply')
+        finally:
+            os.umask(old)
+        for path in (self.npmrc, self.pnpm, self.uv):
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600, path)
+
+    def test_a_target_that_is_not_a_regular_file_is_left_alone(self):
+        self.npmrc.parent.mkdir(parents=True, exist_ok=True)
+        os.mkfifo(self.npmrc)
+        self.pnpm.mkdir(parents=True)
+        out = self.run_cli('--apply')
+        self.assertTrue(stat.S_ISFIFO(self.npmrc.lstat().st_mode))
+        self.assertTrue(self.pnpm.is_dir())
+        self.assertIn('npm: left', out)
+        self.assertIn('pnpm: left', out)
+
+    def test_pnpm_quoted_key_with_an_escape_is_left_alone(self):
+        text = '"minimumReleaseAg\\u0065": 60\n'
+        self.put(self.pnpm, text)
+        out = self.run_cli('--apply')
+        self.assertEqual(self.pnpm.read_text(), text)
+        self.assertIn('add this line by hand: minimumReleaseAge: 10080', out)
+
+    def test_mixed_line_endings_are_left_alone(self):
+        self.put(self.npmrc, b'a=1\r\nb=2\n')
+        out = self.run_cli('--apply')
+        self.assertEqual(self.npmrc.read_bytes(), b'a=1\r\nb=2\n')
+        self.assertIn('add this line by hand: min-release-age=7', out)
+
+    def test_uv_insertion_that_parses_but_changes_a_string_is_not_written(self):
+        text = 's = \"\"\"\n[x]\n\"\"\"\n'
+        self.put(self.uv, text)
+        out = self.run_cli('--apply')
+        self.assertEqual(self.uv.read_text(), text)
+        self.assertIn('uv: left', out)
 
     def test_pnpm_location_order_and_platforms(self):
         home = self.home
