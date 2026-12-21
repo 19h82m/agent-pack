@@ -52,6 +52,7 @@ py-modules = [
   "session_guard",
   "session_work",
   "sessions",
+  "size_budget",
   "sync_agents",
   "sync_backups",
   "tidy",
