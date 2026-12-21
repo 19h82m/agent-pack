@@ -108,6 +108,14 @@
     "transition": "clear"
   },
   "invocation": {
+    "auto_commands": [
+      "ap-handoff",
+      "ap-one-by-one",
+      "ap-parallel",
+      "ap-preflight",
+      "ap-tasks-from-notes",
+      "ap-whats-left"
+    ],
     "new_session": "auto"
   }
 }

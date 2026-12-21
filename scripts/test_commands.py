@@ -1,4 +1,5 @@
 """Shared commands in config/commands/: each is listed in README and keeps its guarantees."""
+import json
 import re
 import unittest
 from pathlib import Path
@@ -37,7 +38,9 @@ class CommandTests(unittest.TestCase):
                        'only when the user asks', 'ap-handoff'):
             self.assertIn(phrase, command)
         skill = (ROOT / '.agents/skills/ap-tasks-from-notes/SKILL.md').read_text(encoding='utf-8')
-        self.assertIn('disable-model-invocation: true', skill)
+        auto = json.loads((ROOT / 'config/agent-pack.json').read_text(encoding='utf-8'))['invocation'].get(
+            'auto_commands', [])
+        self.assertEqual('disable-model-invocation: true' not in skill, 'ap-tasks-from-notes' in auto)
 
 
     def test_the_gate_runs_the_full_test_suite_once_through_local_ci(self):

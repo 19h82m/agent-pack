@@ -1198,12 +1198,16 @@ class ParallelSettingsTests(unittest.TestCase):
         self.assertEqual((template['line_setup'], template['line_teardown'], template['line_env'], template['prechecks']),
                          (None, None, {}, []), 'per-line resources and prechecks are off by default')
 
-    def test_generated_skill_stays_explicit_only(self):
+    def test_generated_skill_follows_auto_commands_and_queue_mode_waits_for_the_user(self):
         files = sa.desired(sa.ROOT)
         skill = files['.agents/skills/ap-parallel/SKILL.md']
-        self.assertIn('disable-model-invocation: true', skill)
+        auto = 'ap-parallel' in json.loads((sa.ROOT / 'config/agent-pack.json').read_text())['invocation'].get(
+            'auto_commands', [])
+        self.assertEqual('disable-model-invocation: true' not in skill, auto)
+        self.assertIn(f'allow_implicit_invocation: {str(auto).lower()}',
+                      files['.agents/skills/ap-parallel/agents/openai.yaml'])
         self.assertIn('--queue', skill)
-        self.assertIn('allow_implicit_invocation: false', files['.agents/skills/ap-parallel/agents/openai.yaml'])
+        self.assertIn('the queue mode waits for the user', (sa.ROOT / 'config/commands/ap-parallel/queue.md').read_text())
         # Queue mode lives in a reference file the skill names; it is copied into projects and is no command itself.
         self.assertIn('config/commands/ap-parallel/queue.md', skill)
         self.assertIn('config/commands/ap-parallel/queue.md', bootstrap.pack_paths(bootstrap.ROOT))

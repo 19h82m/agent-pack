@@ -50,37 +50,7 @@
     },
     {
       "action": "skill",
-      "resource": "ap-handoff",
-      "effect": "deny"
-    },
-    {
-      "action": "skill",
-      "resource": "ap-one-by-one",
-      "effect": "deny"
-    },
-    {
-      "action": "skill",
-      "resource": "ap-parallel",
-      "effect": "deny"
-    },
-    {
-      "action": "skill",
-      "resource": "ap-preflight",
-      "effect": "deny"
-    },
-    {
-      "action": "skill",
-      "resource": "ap-tasks-from-notes",
-      "effect": "deny"
-    },
-    {
-      "action": "skill",
       "resource": "ap-usage",
-      "effect": "deny"
-    },
-    {
-      "action": "skill",
-      "resource": "ap-whats-left",
       "effect": "deny"
     }
   ]

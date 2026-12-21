@@ -1,7 +1,6 @@
 ---
 name: ap-parallel
 description: "Split the items of a plan into waves of independent groups, run each group in its own background subagent and worktree, and track status and questions per agent and task in this session; with --queue, run a long task list unattended on line branches, hold risky tasks for cross-check and ask all questions at the end"
-disable-model-invocation: true
 ---
 
 Use the user's task input as command arguments; interpret $ARGUMENTS as that input.

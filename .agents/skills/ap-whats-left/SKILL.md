@@ -1,7 +1,6 @@
 ---
 name: ap-whats-left
 description: "Report what is left to do: the open items of every handoff (or those for a topic) and the open issues of the project's tracker, with traces of what later commits, handoffs and closed issues closed, and uncommitted changes"
-disable-model-invocation: true
 ---
 
 Use the user's task input as command arguments; interpret $ARGUMENTS as that input.

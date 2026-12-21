@@ -1,7 +1,6 @@
 ---
 name: ap-preflight
 description: "Run the project's declared CI checks (config/ci-checks.json) from this worktree before pushing"
-disable-model-invocation: true
 ---
 
 Use the user's task input as command arguments; interpret $ARGUMENTS as that input.
