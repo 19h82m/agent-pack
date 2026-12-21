@@ -2255,6 +2255,49 @@ class ReviewTests(CrossCheckTestCase):
                              ('T-1', '2', 'ordinary logic', self.sha))
         self.assertIn(f"usage record: {answered['run']}; once its findings", out)
 
+    def test_the_usage_record_id_is_on_a_line_of_its_own(self):
+        self.agents()
+        code, out = self.main('--task', 'T-1')
+        self.assertEqual(code, 0, out)
+        run = self.run_records()[-1]['run']
+        self.assertIn(f'\nusage record id: {run}\n', out)
+
+    def fixup_brief(self, *args, previous=None):
+        (self.repo / 'a.txt').write_text('fix\n')
+        git(self.repo, 'add', '-A')
+        git(self.repo, 'commit', '-q', '-m', 'Fix the parser', '-m', 'Body line of the fix')
+        file = self.repo / 'prev.md'
+        file.write_text(previous if previous is not None else
+                        '<!-- review by codex -->\n# Review\n\n## Blocking\n1. **a.py:3** crashes on empty input\n'
+                        '2. **b.py:9** wrong sum\n\n## Fix before deploy\n- **c.py** missing test\n\n## Low\nNone\n')
+        out = io.StringIO()
+        with patch.object(cc, 'ROOT', self.repo), contextlib.redirect_stdout(out):
+            code = cc.main(['fixup-brief', '--previous', str(file), '--since', self.sha, *args])
+        return code, out.getvalue()
+
+    def test_fixup_brief_prints_the_range_commits_and_numbered_findings(self):
+        code, out = self.fixup_brief('--task', 'T-7', '--tier', 'low')
+        head = git(self.repo, 'rev-parse', 'HEAD')
+        self.assertEqual(code, 0, out)
+        self.assertIn(f'{self.sha}..{head}', out)
+        self.assertIn('of task T-7', out)
+        self.assertIn('Tier/level: low', out)
+        self.assertIn('Fix the parser', out)
+        self.assertIn('Body line of the fix', out)
+        self.assertIn('1. [blocking] **a.py:3** crashes on empty input', out)
+        self.assertIn('2. [blocking] **b.py:9** wrong sum', out)
+        self.assertIn('3. [fix before deploy] **c.py** missing test', out)
+        self.assertNotIn('4.', out)   # "None" under Low is no finding
+        self.assertIn('Standing decisions:', out)
+        self.assertNotIn('--base --since', out)
+        self.assertNotIn('--base', out.replace('without --base', ''))
+        self.assertIn('--since <sha>', out)
+
+    def test_fixup_brief_quotes_the_answer_when_no_ranked_finding_is_found(self):
+        code, out = self.fixup_brief(previous='The reviewer wrote prose only.\n')
+        self.assertEqual(code, 0, out)
+        self.assertIn('> The reviewer wrote prose only.', out)
+
     def refused(self, *args):
         with contextlib.redirect_stderr(io.StringIO()) as err:
             self.assertEqual(self.main(*args)[0], 1)
