@@ -116,6 +116,7 @@ Decision: <the full text of each recorded decision the task applies, quoted, not
 Boundaries: <the edge cases and limits the tests must cover, e.g. zero, empty, negative, the boundary value, a time zone>
 Context: <already-found files, symbols or findings, so the worker does not repeat exploration>
 Plan and decisions: <paths or sections>
+Changelog: write the changelog text of your change to <run folder>/<ID>-changelog.md (a fixup replaces it with the full, final text), never to the shared changelog; name the file in the report
 Worktree: <worktree>   Branch: <branch>
 <held line only:> This branch is HELD: it is reviewed by a cross-check later and is never pushed.
 Run folder: <run folder> (save the patch of the "fails on the old code" proof as patches/<ID>.patch there)
@@ -183,6 +184,7 @@ work: apply it first (git apply).
 Report: STATUS: DONE | PARTIAL | NEEDS_DECISION | BLOCKED | FAILED; commit SHA and subject; files changed; tests added and the proof they
 failed before; checks run with results and the commit SHA or dirty state checked; each acceptance criterion and
 boundary with the test or check that meets it, or unverified; assumptions and recommendations followed; anything left open.
+Changelog: write the changelog text of your change (bullets in the project changelog's style) to <run folder>/<ID>-changelog.md, never to the shared changelog; a fixup replaces it with the full, final text; name the file in the report.
 ```
 
 ### 7.7 End
@@ -196,5 +198,7 @@ When every line is finished, or waits only on questions or events, run `report -
 - every question in one place, each standing on its own as in section 5: the task, what blocks, options with their consequences, a recommendation; the BLOCKED and EXTERNAL tasks, the decisions from reviews and the BLOCKED prechecks among them;
 - tasks still waiting for an event, with the event and the watcher that will start them;
 - tasks failed or not started, with the reason, and the path of the run folder with its queue file.
+
+The integration step (writing and committing the shared outputs, such as the changelog) reads the `<run folder>/<ID>-changelog.md` files of the merged tasks, not the workers' reports, which are not persisted; the handoff names the files.
 
 Offer a handoff with the shared `ap-handoff` command that carries the queue table. Do not remove the worktrees; list them (`git worktree list`). Progress: once no watcher is left, `P finish --run ID` (`--status stopped` when tasks are left not started); it prints the run folder and the date after which `clean` removes it (the next queue run's `clean` does that); put that line on the end page. While a watcher is left the run stays open: when it fires, start the task, update the queue file and the end page, and finish the run after its last task.
