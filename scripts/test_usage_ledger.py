@@ -42,6 +42,13 @@ class Prices(unittest.TestCase):
                 usage_ledger.price("claude-opus-5-5")
 
 
+class PriceFamily(unittest.TestCase):
+    def test_a_family_alias_prices_as_its_own_family(self):
+        for alias in ("opus", "sonnet", "haiku"):
+            self.assertEqual(usage_ledger.family(alias), alias)
+            self.assertEqual(usage_ledger.family(f"claude-{alias}-5-5"), alias)
+
+
 class BashKind(unittest.TestCase):
     def test_groups_git_and_gh_by_subcommand(self):
         self.assertEqual(bash_kind("git status --short"), "git status")

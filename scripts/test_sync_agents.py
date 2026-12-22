@@ -703,8 +703,8 @@ class PackTests(unittest.TestCase):
             self.assertEqual('write_file' in antigravity, not readonly, name)
             # Explicit models (user decisions 2026-12-06, 2026-12-07 and, the cheaper Codex model for the simple
             # agents, 2026-12-11, #155), each only in its own client's file.
-            claude_model = {'ap-explorer': 'claude-haiku-5-5', 'ap-docs-sync': 'claude-sonnet-5-5',
-                            'ap-test-runner': 'claude-sonnet-5-5'}.get(name, 'claude-opus-5-5')
+            claude_model = {'ap-explorer': 'haiku', 'ap-docs-sync': 'sonnet',
+                            'ap-test-runner': 'sonnet'}.get(name, 'opus')
             self.assertIn(f'\nmodel: "{claude_model}"\neffort: "medium"\n', claude, name)
             codex_model = 'gpt-6.1-terra' if name in ('ap-explorer', 'ap-docs-sync', 'ap-test-runner') else 'gpt-6.2-sol'
             self.assertEqual((codex['model'], codex['model_reasoning_effort']), (codex_model, 'medium'), name)
