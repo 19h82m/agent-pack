@@ -306,8 +306,19 @@ PowerShell entry of the skill's `allowed-tools` pre-approves them. Two pack chec
   forms above, a subshell, a brace expansion, `$`, backticks and
   process substitution, a wrapper in front of a program (`env`, `time`, `nice`, `nohup`, `sudo`, `xargs`, `timeout`,
   `command`, `exec`, `eval`, `source`, ...), a `VAR=value` or `VAR+=value` word in front of a program, a program given by path, every other program, every
-  PowerShell command, an empty command, and input it cannot read or parse: when unsure, the guard holds. `AGENT_PACK_SKILL_SHELL_GUARD=0` turns it off. Only
+  PowerShell command, an empty command, and input it cannot read or parse: when unsure, the guard holds. A line that
+  passes but runs git is still blocked while the git config that git reads (the repository's, the user's or the
+  system's, from the event's `cwd` after the line's `cd` commands, with its `-C`, `--git-dir` and `--work-tree`) sets
+  `core.pager`, `pager.*`, `core.fsmonitor`, `diff.external`, `diff.*.textconv`, `diff.*.command`,
+  `filter.*.clean`/`smudge`/`process`, `gpg.program`, `gpg.*.program` or `log.showSignature`, or while
+  `GIT_EXTERNAL_DIFF` or `GIT_PAGER` is set; a `cd` it cannot follow (`cd`, `cd -`) or a config it cannot read holds
+  git too. `AGENT_PACK_SKILL_SHELL_GUARD=0` turns it off. Only
   Claude Code has this event; other clients run no load-time skill commands of this kind.
+  Observed live (Claude Code 2.1.352, 2026-12-22): Claude Code checks a load-time command with its own permissions
+  first and fires the hook only for a command it would run. One it would not run (`rm x`, `ls $HOME`, `git diff
+  --ext-diff`, also with a matching `allowed-tools` entry) loads as `[run this first, exactly as written, and use its
+  output: ...]` or `[output of command <n>, ...]` without reaching the hook; the model then runs it with the Bash tool,
+  under the PreToolUse hooks. A command the hook blocks (`echo hi # note`) loads as `[not run: blocked by hook: ...]`.
 - `doctor.py` and `sync_agents.py --check` list each load-time shell line and each Bash or PowerShell entry of
   `allowed-tools` (a string, a quoted key, a folded or literal scalar, a flow list over several lines or a block list
   with comments; a flow list over several lines with a quote or a backslash is not parsed and is reported as
@@ -340,6 +351,11 @@ Before Edit, Write, MultiEdit and NotebookEdit (PreToolUse, matcher `Edit|Write|
 script asks when the new text holds more `[REDACTED]` and `[REDACTED PRIVATE KEY]` marks than the text it replaces
 (Edit: `old_string`; MultiEdit: every `old_string`; Write: the file it overwrites; NotebookEdit: none): the model saw only the
 placeholder and would write it where the value belongs.
+
+Observed live (Claude Code 2.1.352, 2026-12-22): the Bash `tool_response` has `stdout`, `stderr`, `interrupted`,
+`isImage` and `noOutputExpected`, and the masked output is what the model reads; the session transcript keeps the
+original. In auto mode the edit hook's `ask` goes to the auto mode classifier, not to the user, so an edit can still
+pass.
 
 Limits: it is best effort and masks only these shapes and values; the command has already run with the real values;
 Claude Code's telemetry and logs may keep the original output; only Bash is covered, since the hooks reference

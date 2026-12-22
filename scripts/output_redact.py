@@ -95,6 +95,9 @@ def masked(text: str, values: list[str]) -> str:
     return pattern.sub(lambda match: match.group(0) if match.group(0) in PLACEHOLDERS else MARK, text)
 
 
+# Observed live (Claude Code 2.1.352, 2026-12-22): the Bash tool_response holds stdout, stderr, interrupted, isImage
+# and noOutputExpected; the updatedToolOutput is what the model reads, the transcript keeps the original; in auto mode
+# before_edit's ask goes to the auto mode classifier, not to the user.
 def after_bash(event: dict[str, Any], root: Path) -> dict[str, Any]:
     """The PostToolUse result for a Bash call: updatedToolOutput when something was masked, else {}."""
     response = event.get('tool_response')

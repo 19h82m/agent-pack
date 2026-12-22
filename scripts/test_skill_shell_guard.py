@@ -162,6 +162,20 @@ class HookTests(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
         os.environ.pop('AGENT_PACK_SKILL_SHELL_GUARD', None)
+        for name in guard.GIT_PROGRAM_ENV:
+            os.environ.pop(name, None)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.repo = Path(folder.name) / 'repo'
+        (self.repo / 'sub').mkdir(parents=True)
+        (self.repo / 'docs').mkdir()
+        self.global_config = Path(folder.name) / 'gitconfig'
+        self.global_config.write_text('')
+        os.environ.update({'GIT_CONFIG_GLOBAL': str(self.global_config), 'GIT_CONFIG_NOSYSTEM': '1'})
+        subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
+
+    def git_config(self, *args):
+        subprocess.run(['git', '-C', str(self.repo), 'config', *args], check=True)
 
     def run_hook(self, stdin):
         with patch('sys.stdin', io.StringIO(stdin)), patch('sys.stdout', new_callable=io.StringIO) as out, \
@@ -170,7 +184,7 @@ class HookTests(unittest.TestCase):
         return code, out.getvalue(), err.getvalue()
 
     def event(self, command, tool='Bash'):
-        return json.dumps({'hook_event_name': 'PreSkillShellCommand', 'tool_name': tool,
+        return json.dumps({'hook_event_name': 'PreSkillShellCommand', 'tool_name': tool, 'cwd': str(self.repo),
                            'tool_input': {'command': command}, 'command_name': 'pr-summary',
                            'command_source': 'projectSettings', 'invoked_by': 'user'})
 
@@ -251,6 +265,41 @@ class HookTests(unittest.TestCase):
             code, out, err = self.run_hook(stdin)
             self.assertEqual((code, out), (2, ''), stdin)
             self.assertTrue(err.strip(), stdin)
+
+    def test_git_is_held_while_its_config_runs_a_program(self):
+        for key, value in (('core.pager', 'less'), ('diff.lfs.textconv', 'cat'), ('filter.lfs.clean', 'x'),
+                           ('core.fsmonitor', 'true'), ('diff.external', 'x'), ('log.showSignature', 'true'),
+                           ('gpg.ssh.program', 'x'), ('pager.log', 'x')):
+            self.git_config(key, value)
+            for command in ('git status', 'ls && git log -1', 'git -C . diff'):
+                code, out, err = self.run_hook(self.event(command))
+                self.assertEqual((code, out), (2, ''), (key, command))
+                self.assertIn(f'the git config sets {key.lower()}', err, (key, command))
+            self.git_config('--unset', key)
+        self.assertEqual(self.run_hook(self.event('git status')), (0, '{}\n', ''))
+        self.assertEqual(self.run_hook(self.event('ls')), (0, '{}\n', ''))
+
+    def test_the_user_config_and_the_environment_count_too(self):
+        self.global_config.write_text('[diff]\n\texternal = x\n')
+        code, _, err = self.run_hook(self.event('git diff'))
+        self.assertEqual(code, 2)
+        self.assertIn('diff.external', err)
+        self.global_config.write_text('')
+        os.environ['GIT_PAGER'] = 'less'
+        code, _, err = self.run_hook(self.event('git log -1'))
+        self.assertEqual(code, 2)
+        self.assertIn('GIT_PAGER is set', err)
+
+    def test_the_config_of_the_folder_git_runs_in_is_read(self):
+        subprocess.run(['git', 'init', '-q', str(self.repo / 'sub')], check=True)
+        subprocess.run(['git', '-C', str(self.repo / 'sub'), 'config', 'core.pager', 'less'], check=True)
+        self.assertEqual(self.run_hook(self.event('git status'))[0], 0)
+        for command in ('cd sub && git status', 'git -C sub status', 'cd docs; cd ../sub; git log'):
+            code, _, err = self.run_hook(self.event(command))
+            self.assertEqual(code, 2, command)
+            self.assertIn('core.pager', err, command)
+        for command in ('cd - && git status', 'cd && git status', 'git -C missing status'):
+            self.assertEqual(self.run_hook(self.event(command))[0], 2, command)
 
     def test_the_opt_out_lets_every_command_run(self):
         os.environ['AGENT_PACK_SKILL_SHELL_GUARD'] = '0'

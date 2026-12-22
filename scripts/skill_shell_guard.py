@@ -16,8 +16,19 @@ refused, not parsed: a backslash, a # after a line's first non-blank character a
 redirections 2>&1, >&2, 1>&2, >/dev/null, 2>/dev/null and &>/dev/null block. One shlex tokenizer then splits the command
 into simple commands, and it passes only when every one is on the read-only list below: a wrapper (env, time, sudo,
 xargs, ...), a VAR=value word, a substitution, a variable, an unknown program and a PowerShell command are blocked,
-and so is input the hook cannot read or parse: when unsure, the guard holds. AGENT_PACK_SKILL_SHELL_GUARD=0 in Claude
-Code's environment turns it off. The strict option is "disableSkillShellExecution": true in Claude Code's settings,
+and so is input the hook cannot read or parse: when unsure, the guard holds. A read-only line that runs git is still
+blocked while the git config that git reads (the repository's, the user's or the system's, from the event's cwd after
+the line's cd commands) sets a key that runs a program (GIT_PROGRAM_KEYS: core.pager, core.fsmonitor, diff.external,
+textconv, filters, gpg programs, ...), or while GIT_EXTERNAL_DIFF or GIT_PAGER is set. AGENT_PACK_SKILL_SHELL_GUARD=0
+in Claude Code's environment turns it off.
+
+Observed live (Claude Code 2.1.352, 2026-12-22): the event carries cwd, tool_name "Bash", tool_input.command,
+tool_use_id "<id>:preamble-<n>", command_name (the skill), command_source and invoked_by. Claude Code checks the command
+with its own permissions first and fires this hook only for a command it would run: one it would not (`rm x`, `ls
+$HOME`, `git diff --ext-diff`, also with a matching allowed-tools entry) loads as `[run this first, exactly as written,
+and use its output: `<cmd>`]` or `[output of command <n>, `<cmd>`]` and never reaches the hook; the model then runs it
+with the Bash tool, under the PreToolUse hooks. A blocked command (`echo hi # note`) loads as `[not run: blocked by
+hook: <reason>]`. The strict option is "disableSkillShellExecution": true in Claude Code's settings,
 which runs no load-time command at all.
 
 Usage:
@@ -30,6 +41,7 @@ import json
 import os
 import re
 import shlex
+import subprocess
 import sys
 import unicodedata
 from dataclasses import dataclass
@@ -70,6 +82,14 @@ GIT_READ: dict[str, tuple[str, ...] | None] = {
 # git options that run a program (a pager, a filter, a text converter, an external diff) or write a file.
 GIT_GLOBAL_BLOCKED = ('-p', '--paginate', '-c', '--config-env', '--exec-path')
 GIT_BLOCKED = ('--textconv', '--filters', '--ext-diff', '--output')
+# git config keys (as `git config --get-regexp` prints them) that make a read-only git command run a program; a
+# command that may run git is blocked while one of them is set (any value: core.fsmonitor=true starts git's own daemon,
+# and that is held too), and so is git while GIT_EXTERNAL_DIFF or GIT_PAGER is set.
+GIT_PROGRAM_KEYS = (r'^(core\.(pager|fsmonitor)|pager\..*|diff\.external|diff\..*\.(textconv|command)'
+                    r'|filter\..*\.(clean|smudge|process)|gpg\.(.*\.)?program|log\.showsignature)$')
+GIT_PROGRAM_ENV = ('GIT_EXTERNAL_DIFF', 'GIT_PAGER')
+# git's global options that take the next word, kept for the config lookup of the same repository.
+GIT_PATH_OPTIONS = ('-C', '--git-dir', '--work-tree', '--namespace')
 GH_READ = {'pr': ('view', 'diff', 'list', 'status', 'checks'), 'issue': ('view', 'list', 'status'), 'repo': ('view',),
            'run': ('list', 'view'), 'release': ('list', 'view')}
 # Words in front of a program that run it in another way; blocked even as `env --version`.
@@ -269,7 +289,7 @@ def read_only_words(words: list[str]) -> bool:
         while rest and rest[0].startswith('-'):
             if blocked_option(rest[:1], GIT_GLOBAL_BLOCKED):
                 return False
-            rest = rest[2:] if rest[0] in ('-C', '--git-dir', '--work-tree', '--namespace') else rest[1:]
+            rest = rest[2:] if rest[0] in GIT_PATH_OPTIONS else rest[1:]
         if not rest or rest[0] not in GIT_READ or blocked_option(rest, GIT_BLOCKED):
             return False
         words_allowed = GIT_READ[rest[0]]
@@ -353,6 +373,43 @@ def why_blocked(command: str, tool: str = 'Bash') -> str | None:
     return None
 
 
+def git_config_risk(command: str, cwd: str) -> str | None:
+    """Why the git commands of a read-only command line may still run a program, or None: GIT_EXTERNAL_DIFF or
+    GIT_PAGER is set, or the git config each git command reads (from cwd after the line's cd commands, with its -C,
+    --git-dir and --work-tree) sets a key of GIT_PROGRAM_KEYS. A cd the guard cannot follow, a lookup that fails or
+    a git that is not installed holds the command."""
+    folder = Path(cwd)
+    for words in simple_commands(command):
+        if words[0] == 'cd':
+            if len(words) != 2 or words[1] == '-':
+                return 'git after a cd the guard cannot follow'
+            folder = folder / os.path.expanduser(words[1])
+            continue
+        if words[0] != 'git':
+            continue
+        named = [name for name in GIT_PROGRAM_ENV if os.environ.get(name)]
+        if named:
+            return f'{named[0]} is set, so git runs that program'
+        prefix = []
+        rest = words[1:]
+        while rest and rest[0].startswith('-'):   # global options read_only_words() already let through
+            take = 2 if rest[0] in GIT_PATH_OPTIONS else 1
+            prefix += rest[:take]
+            rest = rest[take:]
+        try:
+            found = subprocess.run(['git', *prefix, 'config', '--null', '--get-regexp', GIT_PROGRAM_KEYS],
+                                   cwd=folder, capture_output=True, text=True, timeout=5)
+        except (OSError, subprocess.SubprocessError) as error:
+            return f'the git config could not be read ({type(error).__name__})'
+        if found.returncode == 1 and not found.stdout:
+            continue   # no such key
+        if found.returncode != 0:
+            return 'the git config could not be read'
+        keys = sorted({item.split('\n', 1)[0] for item in found.stdout.split('\0') if item})
+        return f'the git config sets {", ".join(keys)}, which runs a program'
+    return None
+
+
 def hook(event: Any) -> str | None:
     """The reason to block a PreSkillShellCommand event, or None to let it run."""
     if os.environ.get('AGENT_PACK_SKILL_SHELL_GUARD') == '0':
@@ -364,6 +421,8 @@ def hook(event: Any) -> str | None:
     if not isinstance(command, str):
         return 'the hook input has no command'
     why = why_blocked(command, str(event.get('tool_name') or ''))
+    if why is None:
+        why = git_config_risk(command, str(event.get('cwd') or os.getcwd()))
     if why is None:
         return None
     skill = event.get('command_name')
