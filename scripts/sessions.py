@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """List, show and search this project's native Claude Code, Codex, OpenCode and Antigravity sessions (Antigravity: the
 user's prompts only), and with --memory its memory notes and handoffs. Read-only; prints to stdout, except `decide`, which writes one
-/ap-one-by-one decision onto a tracker issue."""
+/ap-one-by-one decision onto a tracker issue (or queues it in the search index's outbox), and `outbox send|drop`."""
 from __future__ import annotations
 
 import argparse
@@ -1026,6 +1026,26 @@ def decide_commands(kind: str, number: int, action: str, text: str, label: str) 
             "close": [["glab", "issue", "note", n, "-m", text], ["glab", "issue", "close", n]]}[action]
 
 
+# A gh or glab failure that says the tracker could not be reached (network, rate limit, gateway), not that the call is
+# wrong: such a decision goes into the outbox of the search index (#264) instead of failing.
+UNREACHABLE = re.compile(r"could not resolve host|no such host|temporary failure in name resolution|error connecting to"
+                         r"|connection (?:refused|reset|timed out)|network is unreachable|timed? ?out|tls handshake"
+                         r"|rate limit|\bHTTP 50[234]\b|bad gateway|service unavailable|gateway time-?out", re.I)
+
+
+def tracker_call(root: Path, cmd: list[str]) -> tuple[str, str]:
+    """Run one gh or glab write: ("ok", ""), ("unreachable", why) when the tool cannot be run or reach the tracker
+    (OSError, timeout, a network or rate-limit message), else ("error", why)."""
+    try:
+        result = subprocess.run(cmd, cwd=root, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return "unreachable", f"{cmd[0]}: {error}"
+    if not result.returncode:
+        return "ok", ""
+    output = (result.stderr or result.stdout).strip() or f"exit {result.returncode}"
+    return ("unreachable" if UNREACHABLE.search(output) else "error"), f"{cmd[0]} failed: {output[-200:]}"
+
+
 def public_findings(root: Path, text: str) -> str:
     """The findings of the project's ci/check_public.py on text ('' when it finds none or the project has no such script)."""
     script = root / "ci/check_public.py"
@@ -1079,18 +1099,86 @@ def print_decide(root: Path, number: int, action: str, text: str | None, yes: bo
         print(f"sessions: the text fails ci/check_public.py; nothing written (--force-public after the user's yes):\n{found}",
               file=sys.stderr)
         return 2
-    for cmd in decide_commands(kind, number, action, text or "", label):
+    for part, cmd in enumerate(decide_commands(kind, number, action, text or "", label)):
         print(("would run: " if dry_run else "run: ") + shlex.join(cmd))
         if dry_run:
             continue
-        try:
-            result = subprocess.run(cmd, cwd=root, capture_output=True, text=True, timeout=60)
-        except (OSError, subprocess.TimeoutExpired) as error:
-            print(f"sessions: {cmd[0]}: {error}", file=sys.stderr)
+        status, why = tracker_call(root, cmd)
+        if status == "unreachable":
+            print(f"sessions: {why}", file=sys.stderr)
+            return queue_decision(root, number, action, text or "", label, part)
+        if status == "error":
+            print(f"sessions: {why}", file=sys.stderr)
             return 1
-        if result.returncode:
-            print(f"sessions: {cmd[0]} failed: {(result.stderr or result.stdout).strip()[-200:]}", file=sys.stderr)
-            return 1
+    if not dry_run:
+        refresh_index_row(root, number)
+    return 0
+
+
+def refresh_index_row(root: Path, number: int) -> None:
+    """Write-through (#264): read issue number again into the search index; a failure only warns, the next sync fixes it."""
+    import search_index  # here: search_index imports this module
+
+    if why := search_index.write_through(root, number):
+        print(f"sessions: written; the index row of #{number} was not refreshed ({why}); the next sync fixes it.",
+              file=sys.stderr)
+
+
+def queue_decision(root: Path, number: int, action: str, text: str, label: str, sent_parts: int) -> int:
+    """Keep a decision the tracker could not take in the outbox of the search index (exit 3), or exit 1 when it
+    cannot be stored. sent_parts: the calls of the action that already went through (a GitLab close is two)."""
+    import search_index  # here: search_index imports this module
+
+    try:
+        outbox_id = search_index.queue_write(root, f"#{number}", action, text, label, sent_parts)
+    except (OSError, sqlite3.Error) as error:
+        print(f"sessions: the tracker is unreachable and the outbox could not store the write: {error}", file=sys.stderr)
+        return 1
+    print(f"queued in the outbox: {outbox_id} #{number} {action} (the tracker is unreachable; the next sync sends it;"
+          " sessions.py outbox lists it)")
+    return 3
+
+
+def print_outbox(root: Path, op: str, outbox_id: int | None, held: int | None, yes: bool) -> int:
+    """outbox: list the queued tracker writes; send: send the pending ones now (a held one only with --held ID --yes);
+    drop ID --yes: remove one. Exit 0 ok or nothing to do, 1 error, 2 refused (no --yes), 3 still unreachable."""
+    import search_index  # here: search_index imports this module
+
+    if (op == "drop" or held is not None) and not yes:
+        print(f"sessions: {'drop' if op == 'drop' else 'send --held'} needs --yes, the user's yes.", file=sys.stderr)
+        return 2
+    try:
+        kind = tracker_kind(root)[0] if op == "send" else ""
+    except ValueError as error:
+        print(f"sessions: {error}", file=sys.stderr)
+        return 1
+    if op == "send" and kind == "none":
+        print("sessions: no tracker; nothing sent.", file=sys.stderr)
+        return 1
+    try:
+        with search_index.open_index(root) as (con, main):
+            if op == "drop":
+                if not con.execute("delete from outbox where id = ?", (outbox_id,)).rowcount:
+                    print(f"sessions: no outbox write {outbox_id}.", file=sys.stderr)
+                    return 1
+                con.commit()
+                print(f"dropped outbox write {outbox_id}")
+                return 0
+            if op == "send":
+                code, lines = search_index.send_outbox(con, main, kind, 60, fresh=False, held_id=held)
+                for line in lines or ["# Outbox: nothing pending to send."]:
+                    print(line)
+                return code
+            rows = con.execute("select * from outbox order by id").fetchall()
+    except (OSError, sqlite3.Error) as error:
+        print(f"sessions: the outbox could not be read: {error}", file=sys.stderr)
+        return 1
+    for row in rows:
+        what = one_line(row["text"] if row["action"] != "label" else row["label"], 60)
+        note = f" · {row['note']}" if row["note"] else ""
+        print(f"{row['id']} {row['status']} {row['ref']} {row['action']} · queued {row['queued_at']} · {what}{note}")
+    held_rows = sum(1 for row in rows if row["status"] == "held")
+    print(f"# Outbox: {len(rows) - held_rows} pending, {held_rows} held." if rows else "# Outbox: empty.")
     return 0
 
 
@@ -1483,6 +1571,12 @@ def main() -> int:
                                help="write the text although ci/check_public.py finds something (the user's yes)")
     decide_parser.add_argument("--yes", action="store_true", help="the user's yes; required to close")
     decide_parser.add_argument("--dry-run", action="store_true", help="print the tracker calls and run none")
+    outbox_parser = commands.add_parser("outbox", help="tracker writes queued while the tracker was unreachable: list, send, drop")
+    outbox_parser.add_argument("op", nargs="?", default="list", choices=("list", "send", "drop"))
+    outbox_parser.add_argument("id", nargs="?", type=int, help="with drop: the outbox id")
+    outbox_parser.add_argument("--held", type=int, metavar="ID",
+                               help="with send: send this held write (its issue changed since it was queued); needs --yes")
+    outbox_parser.add_argument("--yes", action="store_true", help="the user's yes; required for drop and --held")
     resume_parser = commands.add_parser("resume", help="print the Resume text of the newest or a named handoff")
     resume_parser.add_argument("file", nargs="?", help="handoff file name in docs/agent-memory/sessions/ or a path")
     facts_parser = commands.add_parser("handoff-facts", help="print deterministic Git facts and today's handoffs for /ap-handoff")
@@ -1515,6 +1609,10 @@ def main() -> int:
     if args.command == "decide":
         return print_decide(args.root.absolute(), args.number, args.action, args.text, args.yes, args.dry_run,
                             args.text_file, args.force_public)
+    if args.command == "outbox":
+        if (args.op == "drop") != (args.id is not None) or (args.held is not None and args.op != "send"):
+            parser.error("outbox: drop takes an ID, list and send none; --held goes with send")
+        return print_outbox(args.root.absolute(), args.op, args.id, args.held, args.yes)
     if args.command == "resume":
         text, detail = resume_text(args.root.absolute(), args.file)
         if text is None:

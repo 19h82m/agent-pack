@@ -212,7 +212,7 @@ Optional code-size budget: `scripts/size_budget.py --max-lines N` counts lines a
 | `fields_interval_seconds` | `600` | the open-issue check and the project fields are read at most this often (`0`: on every sync); `index` always reads them. A board read costs about 1 GraphQL point per 100 items |
 | `stale_days` | `7` | `search_index.py whats-left` (and so `/ap-whats-left`) calls work stale when its board Status is `In progress`, no live claim holds it (`session_guard.py`, or `claims_command`) and it has had no update for this many days (a whole number, `0`: every unclaimed one) |
 | `claims_command` | none | a shell command whose stdout is JSON: a list of claimed issue numbers, or objects with `number` and `alive`; when set, `search_index.py whats-left` takes the live claims from it instead of `session_guard.py` (for a project that claims issues elsewhere, such as on a board). A failing command or other output: "claims not read" |
-| `queue_label` | none | the label `sessions.py decide N --action label` adds (and `/ap-one-by-one` uses for a queued issue) when no `--text` names one; no default, so the pack never invents a label name |
+| `queue_label` | none | the label `sessions.py decide N --action label` adds (and `/ap-one-by-one` uses for a queued issue) when no `--text` names one; no default, so the pack never invents a label name. A `decide` write the tracker cannot take (network, rate limit) waits in the search index's outbox, exit 3 (`sessions.py outbox`) |
 | `waiting_prefix` | `waiting:` | label prefix that `search_index.py tasks --waiting WHO` matches (`waiting:user`, `waiting:ci`) |
 | `env_prefix` | `env:` | label prefix that `search_index.py tasks --env NAME` matches (`env:staging`) |
 

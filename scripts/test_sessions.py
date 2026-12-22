@@ -1364,7 +1364,11 @@ class DecideTests(unittest.TestCase):
                               capture_output=True, text=True, env=env)
 
     def called(self):
-        return [line.split(" ", 1)[1] for line in self.calls.read_text().splitlines()] if self.calls.exists() else []
+        """The tracker writes; not the api reads of the write-through (they fail here: the fake prints nothing), whose
+        multi-line GraphQL query spans several lines of the log."""
+        lines = self.calls.read_text().splitlines() if self.calls.exists() else []
+        return [call for line in lines if line.startswith(str(self.bin))
+                and not (call := line.split(" ", 1)[1]).startswith("api ")]
 
     def test_github_comment_label_and_close_build_the_right_calls(self):
         self.assertEqual(self.decide("7", "--action", "comment", "--text", "not now: waits on X").returncode, 0)
