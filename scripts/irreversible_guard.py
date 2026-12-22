@@ -7,9 +7,11 @@ messages and, in a command that runs an SQL client, destructive SQL (DROP, TRUNC
 patterns are in config/guard.json over templates/guard.json, key by key. Everything else, read-only calls included,
 passes without a word.
 
-Claude Code gets the decision `ask` (a hook's ask reaches the prompt in auto mode; deny > defer > ask > allow) and
-Antigravity `force_ask` (it ignores cached approvals). Codex and OpenCode cannot ask from a hook: they get a deny whose
-reason tells the agent to hand the command to the user. AGENT_PACK_IRREVERSIBLE_GUARD=0 in the client's environment
+Claude Code gets the decision `ask` (deny > defer > ask > allow) and Antigravity `force_ask` (it ignores cached
+approvals). Codex and OpenCode cannot ask from a hook, and neither can Claude Code in auto mode (its event says
+`permission_mode: "auto"`): there a hook's `ask` goes to the auto mode classifier, which ran `git push --dry-run origin
+HEAD:main` with no prompt (observed live in Claude Code 2.1.352, 2026-12-22). These get a deny whose reason tells the
+agent to hand the command to the user. AGENT_PACK_IRREVERSIBLE_GUARD=0 in the client's environment
 turns it off. A broken config/guard.json falls back to the template with one stderr line; on any other problem the hook
 prints {} and exits 0.
 
@@ -361,10 +363,15 @@ def reason(event: dict[str, Any], root: Path | None = None, client: str = 'claud
         return None
     text = (f"Irreversible action ({', '.join(classes)}): a person confirms it before it runs "
             f'(config/guard.json, AGENT_PACK_IRREVERSIBLE_GUARD=0 turns the guard off).')
-    if client in ('codex', 'opencode'):
-        text += (' This client cannot ask from a hook, so the command did not run: show the user the exact command and '
-                 'let them run it, or wait until they turn the guard off.')
+    if cannot_ask(event, client):
+        text += (' This client cannot ask from a hook here, so the command did not run: show the user the exact command '
+                 'and let them run it, or wait until they turn the guard off.')
     return text
+
+
+def cannot_ask(event: dict[str, Any], client: str) -> bool:
+    """Whether a hook's ask would not reach a person: Codex and OpenCode, and Claude Code in auto mode."""
+    return client in ('codex', 'opencode') or (client == 'claude' and event.get('permission_mode') == 'auto')
 
 
 def shell_call(event: dict[str, Any], client: str) -> tuple[str, Path] | None:
@@ -389,12 +396,12 @@ def shell_call(event: dict[str, Any], client: str) -> tuple[str, Path] | None:
     return command, Path(str(cwd or ROOT))
 
 
-def output(text: str | None, client: str) -> dict[str, Any]:
+def output(text: str | None, client: str, event: dict[str, Any] | None = None) -> dict[str, Any]:
     if not text:
         return {}
     if client == 'antigravity':   # parsed strictly as PreToolHookResult: no other keys
         return {'decision': 'force_ask', 'reason': text}
-    decision = 'deny' if client in ('codex', 'opencode') else 'ask'
+    decision = 'deny' if cannot_ask(event or {}, client) else 'ask'
     return {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': decision,
                                    'permissionDecisionReason': text}}
 
@@ -409,7 +416,7 @@ def main(argv: list[str] | None = None) -> int:
     result: dict[str, Any] = {}
     try:
         event = json.loads(sys.stdin.read() or '{}')
-        result = output(reason(event, client=client), client) if isinstance(event, dict) else {}
+        result = output(reason(event, client=client), client, event) if isinstance(event, dict) else {}
     except Exception as error:  # a hook must never break the tool call
         print(f'irreversible_guard: {type(error).__name__}: {error}; the command is not held', file=sys.stderr)
         result = {}
