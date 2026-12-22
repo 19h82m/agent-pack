@@ -197,7 +197,7 @@ the first time context reaches a mark of `context.handoff_at_percent` (defaults 
 180k drains current work. The session arms the named handoff, and Claude Code's `SessionEnd` and `SessionStart` clear
 hooks load its Resume once in the same process and worktree after the user runs `/clear`. A short `Continue` starts the
 next turn. Existing projects without that setting keep the launcher behavior, using `AGENT_PACK_NEW_SESSION` and
-`invocation.new_session`; `manual` leaves the transition to the user. See [context tuning](configuration.md#context-handoff-tuning).
+`invocation.new_session`; `manual` leaves the transition to the user. With `auto_clear` the Claude Code Stop hook `scripts/auto_clear.py` types `/clear` and `Continue` in the same tmux pane after the handoff is armed (guards: tmux, the pane runs Claude Code, an empty prompt, a fresh marker, nothing in flight, `AGENT_PACK_AUTO_CLEAR=0` as the off switch); a refused guard leaves the manual `/clear` and `Continue`. The sender has no exclusive hold of the terminal: a key typed after its last look at the screen and before Enter (a fraction of a second) can still mix into the line; nothing is erased (no `C-u`), on a mismatch or a late guard refusal the text stays in the prompt, nothing more is sent and a tmux message explains; the marker is rechecked with a 60 s margin before `/clear`. See [context tuning](configuration.md#context-handoff-tuning).
 The context check skips Claude Code's synthetic replies (limits, API errors), which have no usage. Each level is named once per session (a 0600 file in the temp directory); when the context falls
 below the lowest level again, after a compaction, the levels start over. A hook event inside a Claude Code subagent (agent_id in the input) is
 checked on its own, from the subagent's transcript (<transcript_path without .jsonl>/subagents/agent-<agent_id>.jsonl): at
@@ -572,7 +572,22 @@ commit, title, Goal, the items of Open, Unverified, Done and Decisions (None. is
 [--closed-since YYYY-MM-DD] prints the tracker's open issues (or those closed on or after the date) through `gh` or
 `glab`, one line each with number, title, labels, date and URL, masked like the rest, and ends with a `# Tracker:` line
 naming the source; no origin remote, an unknown host, kind none, or a failing or logged-out tool is said in that line
-(`Incomplete:`, exit 1), never shown as no issues. /ap-whats-left builds on handoffs and issues, and /ap-one-by-one records dropped items and items closed on the user's word under a handoff's Decisions
+(`Incomplete:`, exit 1), never shown as no issues. `issues --progress [--base BRANCH]` adds one state per open issue
+from Git and the tracker, in this order: `PR #N open (green|failing|pending|no checks)` (an open PR whose description
+says `Closes #N` or whose commits name it), `merged into <branch>, not in <base>` (a commit naming it came into
+another branch by a merge commit), `in progress (<branches>)` (a commit on a branch's own line, a branch whose name
+starts with the number as in the claim rule, or an active claim), `merged into <base>, issue still open`, else
+`not started`; with `--closed-since` the closed issues show `closed`. `#N` inside a word or URL does not count and
+`#2` is not `#25`. The base is `--base`, else `pr_base` of `config/ci-checks.json` or `config/parallel.json`, else the
+default branch of `origin`, else `main`; a plain name (also from `--base`) reads `origin/<base>` first when it exists, else
+the local branch. A fast-forward or squash merge is not seen as a merge, GitLab merge requests are read from their
+description and pipeline only, and a list read at its page limit (GitHub issues 200, GitLab issues 100, PR and MR lists 100) is `Incomplete`, not cut silently.
+`Merge pull request #N from` lines name no issue.
+`issues --closes [--base BRANCH] [--ref REF]` prints `Closes #N` for each open issue that the commits `BASE..REF`
+(default `HEAD`) name, sorted, for a PR description (a `Refs`, `See` or `Part of` line does not count; the `#` lines
+go to stderr), and `issues --check-closed PR` lists, after the merge, the issues the PR names or closes that are
+still open, each labelled `closes per PR description` or `named by commits only` (the description does not close it:
+leave it open unless its work is done). /ap-whats-left builds on handoffs and issues, and /ap-one-by-one records dropped items and items closed on the user's word under a handoff's Decisions
 so that /ap-whats-left stops reporting them. It keeps typed and pasted user text (including HTML/XML), slash commands, !
 commands and assistant text, the questions, options and answers of Claude Code's AskUserQuestion (Claude Code may store
 the message text before a tool call only as a short thinking summary, so the question can be all that is left of it),
@@ -798,6 +813,22 @@ or a commit on it by any client (uncommitted files count by their modification t
 it is claimed again in the folder of its branch; another client makes the branch first. In Claude Code, Codex and OpenCode an edit on a branch
 whose name starts with a number (`fix/123-title`, `chore/12-13-tidy`; not a date) claims it by itself; a taken issue is then
 only named, since the number is a guess. SessionStart, `status` and `sessions.py issues` name the claims.
+
+A session may ask the holder of an issue to hand it over (user decision 2026-12-22: the minimal version, with the user as
+arbiter). `session_guard.py transfer-request N --reason TEXT` stores the request with the claim in the shared file, so
+the guard hook of every client (Claude Code, Codex, OpenCode) shows it to the holder at its next edit or shell call, and
+again every 5 minutes until it answers; Claude Code may also send it with SendMessage, which is only a hint, since the
+file is the record. The holder answers `transfer-answer N yes|no --reason TEXT`. A yes needs a worktree without
+uncommitted changes, checked in the folder the holder holds (commit first, or save `git diff HEAD --binary --no-renames > FILE` of it and pass `--patch PATH`: the patch must equal what `git diff HEAD --binary --no-renames` gives there now, and a path staged and then changed again in the work tree is refused too (run `git add -u`, or commit, and save the patch again); an untracked file is committed or added with `git add -N` first; the requester is told). The folder is the worktree where the holder's branch is checked out now, also after a `git worktree move`; when none is found, the answer is refused. A yes that goes through moves the
+claim to the requester in one step; the holder stops, and the requester continues from the holder's branch. After a no the
+requester may `transfer-appeal N --reason TEXT` once; the answer to the appeal is final, and a third round (a second
+appeal or a new request from the same requester, also after another session asked meanwhile) is refused, and a new session of the holder (`claim N` again) keeps the request. A final refusal no longer applies once the holder changes, and negotiations survive only the renewal of a live claim (by `claim N` or by an edit), not a claim or an edit after the claim ended. Only the holder answers and only the requester appeals; one
+request is open per issue. The reasons are one line of up to 500 characters. Nothing is granted by itself: when the holder
+does not answer within `sessions.transfer_answer_minutes`, or says a final no while the requester still has priority, the
+requester asks the user one question that gives both reasons (`status` lists the open requests; the user may `unclaim N`).
+A holder that ended is not asked: its claim expires as before. A subagent never answers by itself: its parent session
+answers for it, and in /ap-parallel the coordinator negotiates for the workers, which talk only to it. Ordering of
+reasons, conditional answers, counter-offers and a board row for requests wait for real cases.
 
 The settings are `sessions` of config/agent-pack.json ([configuration](configuration.md#configagent-packjson)).
 

@@ -162,6 +162,11 @@
             "type": "command",
             "command": "python3 \"${CLAUDE_PROJECT_DIR}/scripts/notify.py\" --hook",
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PROJECT_DIR}/scripts/auto_clear.py\" --hook",
+            "timeout": 5
           }
         ]
       }

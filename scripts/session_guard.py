@@ -12,6 +12,10 @@ and Codex from the generated .codex/hooks.json (PreToolUse of apply_patch and Ba
 - One issue, one branch. `claim N` gives an issue to the branch of the folder, or refuses when another branch has it; a
   branch name that starts with the number (fix/123-title) claims it at the first edit, and there a taken issue is only
   named. A claim ends when its branch was merged or deleted, or after claim_hours without an edit or a commit.
+- A session may ask the holder of an issue to hand it over, with a reason. The holder answers yes or no with a reason; after
+  a no the requester may appeal once and the second answer is final. The request is in the shared file, so the guard hook of
+  every client shows it to the holder at its next tool call. A yes moves the claim to the requester in one step. Nobody
+  answering within transfer_answer_minutes, or a final no, goes to the user with both reasons; nothing is granted by itself.
 - SessionStart names the folders that other live sessions hold and the issues of other branches.
 
 The holders and claims are in <git common dir>/agent-pack-sessions.json, which all worktrees of a repository share. The settings are
@@ -26,12 +30,16 @@ Usage:
   session_guard.py release [FOLDER]    # give a folder (default: this one) free; for the user to decide
   session_guard.py claim N [N ...]     # take these issues for this folder's branch: all or, with exit 1, none
   session_guard.py unclaim N [N ...]   # give them free
+  session_guard.py transfer-request N --reason TEXT    # ask the branch that holds issue N to hand it over
+  session_guard.py transfer-answer N yes|no --reason TEXT [--patch PATH]   # the holder answers
+  session_guard.py transfer-appeal N --reason TEXT     # after a no: one appeal, whose answer is final
 """
 from __future__ import annotations
 
 import contextlib
 import fcntl
 import json
+import math
 import os
 import re
 import shlex
@@ -52,7 +60,7 @@ from worktrees import worktree_items  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 STATE = 'agent-pack-sessions.json'
 DEFAULTS: dict[str, Any] = {'same_folder': 'block', 'same_file': 'warn', 'idle_minutes': 30, 'recent_days': 3,
-                            'ignore_paths': [], 'claim_from_branch': True, 'claim_hours': 24}
+                            'ignore_paths': [], 'claim_from_branch': True, 'claim_hours': 24, 'transfer_answer_minutes': 30}
 MODES = {'same_folder': ('block', 'warn', 'off'), 'same_file': ('warn', 'off')}
 EDITS = ('Edit', 'Write', 'MultiEdit', 'NotebookEdit')
 # git commands that change the files, the index or the branch of the folder they run in.
@@ -68,6 +76,10 @@ LOCK_WAIT = 2.0
 ISSUE = re.compile(r'[1-9][0-9]{0,8}')   # an issue number as the state keeps it
 PATCHED = re.compile(r'^\*\*\* (?:(?:Add|Update|Delete) File|Move to): ([^\r\n]+)', re.M)   # the files of a patch
 KEEP = 7 * 86400     # seconds a session's list of checked files is kept
+STATES = ('asked', 'declined', 'appealed', 'final', 'granted')   # of a transfer request
+PENDING = ('asked', 'appealed')   # the holder's answer is awaited
+TOLD_AGAIN = 300     # seconds until the holder is shown an unanswered request again
+REASON_MAX = 500
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n.*?\n\s*\2(?=\n|$)", re.S)
 
 
@@ -84,7 +96,7 @@ def guard_settings(config: dict[str, Any]) -> dict[str, Any]:
             raise ValueError(f"sessions.{key} is one of {', '.join(known)}")
     if not isinstance(found['claim_from_branch'], bool):
         raise ValueError('sessions.claim_from_branch is true or false')
-    for key in ('idle_minutes', 'recent_days', 'claim_hours'):
+    for key in ('idle_minutes', 'recent_days', 'claim_hours', 'transfer_answer_minutes'):
         if isinstance(found[key], bool) or not isinstance(found[key], int) or found[key] <= 0:
             raise ValueError(f'sessions.{key} is a whole number above 0')
     if not isinstance(found['ignore_paths'], list) or not all(isinstance(item, str) and item for item in found['ignore_paths']):
@@ -219,6 +231,16 @@ def alive(holder: dict[str, Any]) -> bool:
 
 # The state file
 
+def finite(value: Any) -> bool:
+    """A number (not a bool) that is a finite float: a hand-edited state file may hold 10**400 or NaN."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except OverflowError:
+        return False
+
+
 def read_state(common: Path) -> tuple[str, dict[str, Any]]:
     """(text, state) of the file, which is always replaced as a whole; ('', an empty state) when it cannot be read."""
     try:
@@ -232,6 +254,17 @@ def read_state(common: Path) -> tuple[str, dict[str, Any]]:
     claims = data.get('claims')
     data['claims'] = {number: item for number, item in (claims if isinstance(claims, dict) else {}).items()
                       if ISSUE.fullmatch(number) and isinstance(item, dict)}
+    transfers = data.get('transfers')
+    data['transfers'] = {number: item for number, item in (transfers if isinstance(transfers, dict) else {}).items()
+                         if ISSUE.fullmatch(number) and isinstance(item, dict) and item.get('state') in STATES
+                         and isinstance(item.get('requester'), dict) and isinstance(item.get('holder'), dict)
+                         and isinstance(item.get('history'), list) and finite(item.get('at'))
+                         and all(isinstance(entry, dict) for entry in item['history'])}
+    for item in data['transfers'].values():
+        told, barred = item.get('told'), item.get('barred')
+        item['told'] = {role: float(at) for role, at in (told if isinstance(told, dict) else {}).items()
+                        if finite(at)}
+        item['barred'] = [entry for entry in (barred if isinstance(barred, list) else []) if isinstance(entry, dict)]
     return text, data
 
 
@@ -260,6 +293,39 @@ def state(common: Path) -> Iterator[dict[str, Any]]:
 def uncommitted(top: Path) -> list[str] | None:
     found = git(top, 'status', '--porcelain')
     return None if found is None else [line[3:] for line in found.splitlines()]
+
+
+def untracked(top: Path) -> list[str] | None:
+    found = git(top, 'status', '--porcelain')
+    return None if found is None else [line[3:] for line in found.splitlines() if line.startswith('??')]
+
+
+PATCH_COMMAND = 'git diff HEAD --binary --no-renames'   # staged and unstaged changes of tracked files, in one patch
+
+
+def held_in(top: Path, claim_: dict[str, Any]) -> Path | None:
+    """The folder where the holder works now: the worktree its branch is checked out in (it may have moved since the
+    claim), else None; a claim without a branch has the folder it recorded, or top."""
+    if branch := claim_.get('branch'):
+        return next((Path(str(item['worktree'])) for item in worktrees_of(top)
+                     if item.get('branch') == f'refs/heads/{branch}' and Path(str(item['worktree'])).is_dir()), None)
+    folder = Path(str(claim_.get('folder') or top))
+    return folder if folder.is_dir() else top
+
+
+def incomplete_patch(folder: Path, patch: str) -> bool:
+    """patch is not what `git diff HEAD --binary --no-renames` gives in folder now (up to the last newline), or a path
+    is staged and then changed again in the work tree: `git diff HEAD` may leave a staged change of it out, so no patch
+    can be known to hold it (run `git add -u`, or commit, and save the patch again)."""
+    def names(*args: str) -> set[str]:
+        return set((git(folder, 'diff', *args, '--name-only', '-z', '--no-renames') or '').split('\0'))
+
+    now = git(folder, 'diff', 'HEAD', '--binary', '--no-renames')
+    try:
+        saved = Path(patch).read_text(errors='replace')
+    except OSError:
+        return True
+    return now is None or now.rstrip('\n') != saved.rstrip('\n') or bool((names('--cached') & names()) - {''})
 
 
 def ago(then: float) -> str:
@@ -550,16 +616,22 @@ def claim(numbers: list[str], top: Path, common: Path, branch: str, mine: dict[s
     for _ in range(5):
         with state(common) as data:
             seen = {number: data['claims'].get(number) for number in numbers}
+        ended = {number for number, other in seen.items() if other and claim_ended(top, other, base, found)}
         taken = {number: other for number, other in seen.items()
-                 if other and not claims_it(other, branch, mine) and not claim_ended(top, other, base, found)}
+                 if other and number not in ended and not claims_it(other, branch, mine)}
         free = [number for number in numbers if number not in taken]
         if not free or taken and not partly:
             return taken
         with state(common) as data:
             if all(data['claims'].get(number) in (None, seen[number]) for number in free):
                 for number in free:
+                    if number in ended:
+                        data['transfers'].pop(number, None)   # the old negotiations ended with their claim
                     data['claims'][number] = {**mine, 'branch': branch, 'folder': str(top), 'at': time.time(),
                                               'merged_tip': merged_tip}
+                    if (asked := data['transfers'].get(number)) and asked['state'] != 'granted' and branch \
+                            and asked['holder'].get('branch') == branch:   # the same holder in a new session
+                        asked['holder'].update({key: data['claims'][number].get(key) for key in ('pid', 'start', 'thread', 'folder')})
                 return taken
     raise RuntimeError('the claims keep changing')
 
@@ -570,8 +642,15 @@ def claims_of_edit(top: Path, common: Path, mine: dict[str, Any], found: dict[st
     branch, key = (git(top, 'branch', '--show-current') or '').strip(), files_key(mine)
     now = time.time()
     with state(common) as data:
+        asked = {number: dict(item) for number, item in data['claims'].items()
+                 if branch and item.get('branch') == branch and number in data['transfers']}
+    base = base_of(top) if asked else ''   # an edit without negotiations costs no extra git calls
+    ended = {number: item for number, item in asked.items() if claim_ended(top, item, base, found)}
+    with state(common) as data:
         own = [number for number, item in data['claims'].items() if branch and item.get('branch') == branch]
         for number in own:
+            if ended.get(number) == data['claims'][number]:
+                data['transfers'].pop(number, None)   # the old negotiations ended with their claim
             data['claims'][number]['at'] = now
         told = data['files'].get(key, {})
     wanted = [number for number in branch_issues(branch) if number not in own]
@@ -603,6 +682,18 @@ def claims_text(folder: Path, all_of_them: bool = False) -> str | None:
                      if not branch or item.get('branch') != branch) or None
 
 
+def caller(top: Path, base: str) -> tuple[str, dict[str, Any]] | None:
+    """(branch, session) of the command line's caller, or None after saying that it has neither."""
+    branch = (git(top, 'branch', '--show-current') or '').strip()
+    if branch == base.removeprefix('origin/'):
+        branch = ''   # every session starts there: the claim belongs to the session until its branch is made
+    pid = claude_above()
+    if not branch and pid is None:
+        print('make the branch for the work first, then claim the issue in its folder', file=sys.stderr)
+        return None
+    return branch, {'session': '', 'pid': pid, 'start': started(pid) if pid else None}
+
+
 def claim_command(action: str, numbers: list[str]) -> int:
     """`claim` and `unclaim` of the command line."""
     if not (where := repository(Path.cwd())):
@@ -612,16 +703,14 @@ def claim_command(action: str, numbers: list[str]) -> int:
     if action == 'unclaim':
         with state(common) as data:
             gone = [number for number in numbers if data['claims'].pop(number, None)]
+            for number in numbers:
+                data['transfers'].pop(number, None)
         print(f"given free: {', '.join('#' + number for number in gone) or 'none, nobody had them'}")
         return 0
-    branch, base = (git(top, 'branch', '--show-current') or '').strip(), base_of(top)
-    if branch == base.removeprefix('origin/'):
-        branch = ''   # every session starts there: the claim belongs to the session until its branch is made
-    pid = claude_above()
-    if not branch and pid is None:
-        print('make the branch for the work first, then claim the issue in its folder', file=sys.stderr)
+    base = base_of(top)
+    if not (who := caller(top, base)):
         return 1
-    mine = {'session': '', 'pid': pid, 'start': started(pid) if pid else None}
+    branch, mine = who
     if taken := claim(numbers, top, common, branch, mine, settings(), base):
         print('Taken, nothing was claimed. Leave it to that branch and take another issue, or ask the user:\n'
               + '\n'.join(f'- {claim_text(number, item)}' for number, item in taken.items()))
@@ -629,6 +718,250 @@ def claim_command(action: str, numbers: list[str]) -> int:
     print(f"claimed for {branch or 'this session'}: {', '.join('#' + number for number in numbers)}"
           + ('' if branch else '; claim again in the folder of the branch once it is made'))
     return 0
+
+
+# Handing an issue over
+
+def one_line(text: str) -> str:
+    return ' '.join(text.split())
+
+
+def side(item: dict[str, Any]) -> str:
+    where = f" ({item['folder']})" if item.get('folder') else ''
+    return (f"branch {item['branch']}" if item.get('branch') else f"the session of pid {item.get('pid')}") + where
+
+
+def history_text(transfer: dict[str, Any]) -> str:
+    return '\n'.join(f"- {entry.get('by')} ({entry.get('what')}): {entry.get('reason')}" for entry in transfer['history'])
+
+
+def fresh(claim_: dict[str, Any], transfer: dict[str, Any]) -> bool:
+    """The request still belongs to its claim: the holder it was made to still holds the issue, or, after a yes, the
+    requester does."""
+    if transfer['state'] == 'granted':
+        wanted = transfer['requester']
+        return claims_it(claim_, str(wanted.get('branch') or ''), wanted)
+    holder = transfer['holder']   # the same branch is the same holder, also in a new session of it (claim N again)
+    if claim_.get('branch') and holder.get('branch'):
+        return claim_['branch'] == holder['branch']
+    return all(claim_.get(key) == holder.get(key) for key in ('branch', 'pid', 'start', 'thread'))
+
+
+def timed_out(transfer: dict[str, Any], found: dict[str, Any], now: float) -> bool:
+    return transfer['state'] in PENDING and now - float(transfer['at']) >= found['transfer_answer_minutes'] * 60
+
+
+def to_the_user(number: str, transfer: dict[str, Any], why: str) -> str:
+    return (f'#{number}: {why} Do not take it, and do not hand it over by yourself. Ask the user one question that gives '
+            f"both reasons and wait for the answer:\n{history_text(transfer)}\n"
+            f"The user can give it free with `session_guard.py unclaim {number}`.")
+
+
+def transfer_text(number: str, transfer: dict[str, Any], role: str | None, found: dict[str, Any], now: float) -> str | None:
+    """What the holder, the requester (role) or nobody in particular (None) should hear about a request."""
+    state_, minutes = transfer['state'], found['transfer_answer_minutes']
+    if role == 'holder' and state_ in PENDING:
+        final = ' This answer is final.' if state_ == 'appealed' else ''
+        after = (f' Nobody answered within {minutes} min, so the user decides now.' if timed_out(transfer, found, now)
+                 else f' If nobody answers within {minutes} min, the user decides.')
+        return (f"#{number}: {side(transfer['requester'])} asks you to hand this issue over.\n{history_text(transfer)}\n"
+                f'Answer: python3 -B scripts/session_guard.py transfer-answer {number} yes|no --reason TEXT.{final} '
+                'A yes gives the claim to them, and needs a worktree without uncommitted changes: commit first, or save a '
+                f'patch ({PATCH_COMMAND} > FILE; untracked files committed or added with git add -N) and pass --patch PATH. A no keeps it. A subagent does not answer: its parent session does.' + after)
+    if role == 'requester':
+        if timed_out(transfer, found, now):
+            return to_the_user(number, transfer, f'nobody answered within {minutes} min.')
+        if state_ == 'declined':
+            return (f"#{number}: {side(transfer['holder'])} said no.\n{history_text(transfer)}\nYou may appeal once: "
+                    f'python3 -B scripts/session_guard.py transfer-appeal {number} --reason TEXT. Otherwise take another task.')
+        if state_ == 'final':
+            return (f"#{number}: the final no, there is no further round.\n{history_text(transfer)}\nTake another task. Only "
+                    f'if you still have priority, ask the user one question that gives both reasons.')
+        if state_ == 'granted':
+            patch = f" The holder saved a patch: {transfer['patch']}." if transfer.get('patch') else ''
+            return (f"#{number} is yours now.\n{history_text(transfer)}\nContinue from branch "
+                    f"{transfer['holder'].get('branch') or '?'}.{patch}")
+        return None
+    if role is None:
+        return (f"- #{number}: {state_} (requester {side(transfer['requester'])}, holder {side(transfer['holder'])}"
+                + (f"), no answer for {minutes} min: the user decides" if timed_out(transfer, found, now) else ')'))
+    return None
+
+
+def live_transfers(top: Path, common: Path, found: dict[str, Any]) -> dict[str, tuple[dict[str, Any], dict[str, Any]]]:
+    """{number: (claim, request)} of the requests whose claim still stands; reads only."""
+    data = read_state(common)[1]
+    wanted = {number: (data['claims'][number], item) for number, item in sorted(data['transfers'].items(), key=lambda it: int(it[0]))
+              if number in data['claims'] and fresh(data['claims'][number], item)}
+    base = base_of(top) if wanted else ''
+    return {number: pair for number, pair in wanted.items() if not claim_ended(top, pair[0], base, found)}
+
+
+def transfer_notes(folder: Path, event: dict[str, Any]) -> str | None:
+    """The requests that this session, as holder or requester, has not been told yet (the holder's again every TOLD_AGAIN
+    seconds until it answers); the guard hook adds it to its output."""
+    if not (where := repository(folder)) or not read_state(where[1])[1]['transfers']:
+        return None
+    top, common = where
+    found, now = settings(), time.time()
+    if not (live := live_transfers(top, common, found)):
+        return None
+    branch, mine = (git(top, 'branch', '--show-current') or '').strip(), me(event)
+    said, told = [], []
+    for number, (claim_, transfer) in live.items():
+        last = transfer.get('told', {}) if isinstance(transfer.get('told'), dict) else {}
+        for role, item in (('holder', claim_), ('requester', transfer['requester'])):
+            if role == 'holder' and transfer['state'] == 'granted' or not claims_it(item, branch, mine):
+                continue
+            if not (text := transfer_text(number, transfer, role, found, now)):
+                continue
+            since = float(last.get(role) or 0)
+            if since < float(transfer['at']) or role == 'holder' and transfer['state'] in PENDING and now - since > TOLD_AGAIN:
+                said.append(text)
+                told.append((number, role, transfer['state'], transfer['at']))
+    if told:
+        with state(common) as data:
+            for number, role, state_, at in told:   # not a record that changed since it was read
+                if (item := data['transfers'].get(number)) and (item['state'], item['at']) == (state_, at):
+                    item['told'][role] = now
+    return '\n\n'.join(said) or None
+
+
+def transfers_status(folder: Path) -> str | None:
+    if not (where := repository(folder)):
+        return None
+    now, found = time.time(), settings()
+    return '\n'.join(filter(None, (transfer_text(number, item, None, found, now)
+                                   for number, (_, item) in live_transfers(where[0], where[1], found).items()))) or None
+
+
+def transfer_command(action: str, number: str, answer: str, reason: str, patch: str) -> int:
+    """`transfer-request`, `transfer-answer` and `transfer-appeal` of the command line; exit 1 when refused."""
+    def refuse(text: str) -> int:
+        print(text, file=sys.stderr)
+        return 1
+
+    if not (where := repository(Path.cwd())):
+        return refuse('not a Git checkout')
+    top, common = where
+    found, base = settings(), base_of(top)
+    if not (who := caller(top, base)):
+        return 1
+    branch, mine = who
+    if not (reason := one_line(reason)) or len(reason) > REASON_MAX:
+        return refuse(f'give a reason of 1 to {REASON_MAX} characters with --reason TEXT')
+    if patch and (not os.path.isfile(patch) or not os.path.getsize(patch)):
+        return refuse(f'{patch} is no saved patch (a file that is not empty)')
+    for _ in range(5):
+        with state(common) as data:
+            claim_, stored = data['claims'].get(number), data['transfers'].get(number)
+        if claim_ is None or claim_ended(top, claim_, base, found):
+            return refuse(f'#{number} is not claimed (or its claim ended): claim it yourself with `claim {number}`.')
+        transfer = stored if stored and fresh(claim_, stored) else None   # else made to a holder that is gone
+        holds, asked = claims_it(claim_, branch, mine), transfer is not None and claims_it(transfer['requester'], branch, mine)
+        now = time.time()
+        entry = {'by': 'holder' if holds else 'requester', 'what': action if action != 'answer' else answer, 'reason': reason, 'at': now}
+        dirty: list[str] | None = []
+        tip, merged_tip, bad_patch = '', None, False
+        if action == 'answer' and answer == 'yes' and transfer and holds and transfer['state'] in PENDING:
+            where_held = held_in(top, claim_)
+            if where_held is None:
+                dirty = None
+            elif patch:
+                bad_patch = incomplete_patch(where_held, os.path.abspath(patch))
+                dirty = untracked(where_held)
+            else:
+                dirty = uncommitted(where_held)
+            tip = (git(top, 'rev-parse', '--verify', '-q', f"refs/heads/{transfer['requester'].get('branch')}") or '').strip()
+            merged_tip = tip if tip and merged(top, tip, base) else None
+        with state(common) as data:
+            if (data['claims'].get(number), data['transfers'].get(number)) != (claim_, stored):
+                continue   # changed meanwhile
+            if transfer:
+                transfer = data['transfers'][number]   # the one that is written back
+            if action == 'request':
+                if holds:
+                    return refuse(f'you hold #{number} yourself.')
+                if transfer and any(claims_it(old, branch, mine) for old in transfer['barred']):
+                    return refuse(f'#{number}: the answer to you was final; there is no further round.')
+                if transfer and asked:
+                    return refuse(f"#{number}: you asked already ({transfer['state']}); "
+                                  + ('use transfer-appeal once.' if transfer['state'] == 'declined' else
+                                     'wait for the answer.' if transfer['state'] in PENDING else 'the answer is final.'))
+                if transfer and (transfer['state'] in PENDING or transfer['state'] == 'declined'
+                                 and now - float(transfer['at']) < found['transfer_answer_minutes'] * 60):
+                    return refuse(f'#{number}: another session asked already; leave it, or ask the user.')
+                barred = [*transfer['barred'], *([transfer['requester']] if transfer['state'] == 'final' else [])] if transfer else []
+                data['transfers'][number] = {'state': 'asked', 'at': now, 'history': [entry], 'told': {}, 'barred': barred,
+                                             'requester': {**mine, 'branch': branch, 'folder': str(top)},
+                                             'holder': {key: claim_.get(key) for key in ('branch', 'pid', 'start', 'thread', 'folder')}}
+                print(f"asked {side(claim_)} to hand #{number} over. Its guard hook shows the request at its next tool call. "
+                      f"Wait for the answer (python3 -B scripts/session_guard.py status); do not edit for #{number} meanwhile. "
+                      f"After {found['transfer_answer_minutes']} min without an answer, ask the user with both reasons.")
+                return 0
+            if not transfer:
+                return refuse(f'#{number}: there is no open request.')
+            if action == 'appeal':
+                if not asked:
+                    return refuse(f'#{number}: only the session that asked appeals.')
+                if transfer['state'] != 'declined':
+                    return refuse(f"#{number}: " + ('no answer yet, wait for it.' if transfer['state'] == 'asked'
+                                                     else 'one appeal only; the answer to it is final.'))
+                transfer.update(state='appealed', at=now, told={})
+                transfer['history'].append(entry)
+                print(f"appealed #{number}. The holder's answer is final. Wait for it; do not edit for #{number} meanwhile.")
+                return 0
+            if not holds:
+                return refuse(f"#{number}: only the holder ({side(claim_)}) answers.")
+            if transfer['state'] not in PENDING:
+                return refuse(f"#{number}: nothing to answer ({transfer['state']}).")
+            if answer == 'no':
+                final = transfer['state'] == 'appealed'
+                transfer.update(state='final' if final else 'declined', at=now, told={})
+                transfer['history'].append(entry)
+                print(f"answered no to #{number}" + ('; this is the final answer.' if final else '; the requester may appeal once.'))
+                return 0
+            if bad_patch:
+                return refuse(f'{patch} is not a patch of this worktree (it must hold all its changes): save it with `{PATCH_COMMAND} > FILE` in '
+                              f'{side(claim_)} after the last change; a path staged and then changed again in the work tree is refused: run '
+                              f'`git add -u` (or commit) first.')
+            if dirty is None or dirty:
+                return refuse(f"#{number}: handing it over needs a worktree without uncommitted changes"
+                              + (f": {', '.join(dirty[:5])}" if dirty else ' (Git did not answer)')
+                              + (f'. A patch holds no untracked file: commit it, or `git add -N` it and save the patch again with '
+                                 f'`{PATCH_COMMAND} > FILE`.' if patch and dirty else
+                                 f'. Commit them, or save a patch ({PATCH_COMMAND} > FILE) and pass --patch FILE, then answer again.'))
+            wanted = transfer['requester']
+            data['claims'][number] = {**{key: item for key, item in wanted.items() if key not in ('branch', 'folder')},
+                                      'branch': wanted.get('branch'), 'folder': wanted.get('folder'), 'at': now,
+                                      'merged_tip': merged_tip}
+            transfer.update(state='granted', at=now, told={}, barred=[])
+            if patch:
+                transfer['patch'] = os.path.abspath(patch)
+            transfer['history'].append(entry)
+            print(f"handed #{number} over to {side(wanted)}. Stop working on it; your branch {branch or '?'} stays as it is, "
+                  'and the new holder continues from it.')
+            return 0
+    raise RuntimeError('the request keeps changing')
+
+
+def transfer_arguments(args: list[str]) -> tuple[str, str, str, str, str] | None:
+    """(action, issue number, yes or no, reason, patch path) of a transfer command's words, or None when they do not fit."""
+    action = args[0].removeprefix('transfer-')
+    rest = args[1:]
+    if not rest or not re.fullmatch(r'#?0*[1-9][0-9]{0,8}', rest[0]):
+        return None
+    number, rest, answer = rest[0].lstrip('#0'), rest[1:], ''
+    if action == 'answer':
+        if not rest or rest[0] not in ('yes', 'no'):
+            return None
+        answer, rest = rest[0], rest[1:]
+    options = {'--reason': '', '--patch': ''}
+    while rest:
+        if rest[0] not in options or len(rest) < 2 or (rest[0] == '--patch' and answer != 'yes'):
+            return None
+        options[rest[0]], rest = rest[1], rest[2:]
+    return action, number, answer, options['--reason'], options['--patch']
 
 
 # What a tool call touches
@@ -797,8 +1130,14 @@ def hook(event: dict[str, Any]) -> dict[str, Any]:
             said.append('Other live sessions work in this repository; do not edit in their folders, use a worktree of your own:\n' + held)
         if claimed := claims_text(folder):
             said.append('Issues that other branches have; do not start on them:\n' + claimed)
+        with contextlib.suppress(Exception):   # what is said above counts more
+            if asked := transfer_notes(folder, event):
+                said.append(asked)
         return {'hookSpecificOutput': {'hookEventName': name, 'additionalContext': '\n\n'.join(said)}} if said else {}
     refused, text = before_tool(event)
+    if not refused:
+        with contextlib.suppress(Exception):   # the claims and files above count more
+            text = '\n\n'.join(filter(None, [text, transfer_notes(Path(str(event.get('cwd') or ROOT)), event)])) or None
     if not text:
         return {}
     answer = {'permissionDecision': 'deny', 'permissionDecisionReason': text} if refused else {'additionalContext': text}
@@ -823,7 +1162,18 @@ def main(argv: list[str] | None = None) -> int:
     if args == ['status']:
         print(others_text(Path.cwd(), None) or 'No live session holds a folder of this repository.')
         print(f'Claimed issues:\n{claimed}' if (claimed := claims_text(Path.cwd(), True)) else 'No issue is claimed.')
+        if asked := transfers_status(Path.cwd()):
+            print(f'Requests to hand an issue over:\n{asked}')
         return 0
+    if args[:1] in (['transfer-request'], ['transfer-answer'], ['transfer-appeal']):
+        if not (parsed := transfer_arguments(args)):
+            print((__doc__ or '').strip(), file=sys.stderr)
+            return 2
+        try:
+            return transfer_command(*parsed)
+        except OSError as error:
+            print(f'the requests cannot be written ({error}); in a sandbox, run this outside it', file=sys.stderr)
+            return 1
     if args[:1] in (['claim'], ['unclaim']) and len(args) > 1 and all(re.fullmatch(r'#?0*[1-9][0-9]{0,8}', arg) for arg in args[1:]):
         try:
             return claim_command(args[0], list(dict.fromkeys(arg.lstrip('#0') for arg in args[1:])))

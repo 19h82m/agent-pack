@@ -50,8 +50,8 @@ TAIL_BYTES = 4 * 1024 * 1024
 def context_settings(config):
     """(window, levels, subagent threshold) of the context object of config/agent-pack.json; raises ValueError."""
     context = config.get("context", {})
-    if context.get("transition", "new_session") not in ("clear", "new_session", "manual"):
-        raise ValueError("context.transition must be clear, new_session or manual")
+    if context.get("transition", "new_session") not in ("clear", "auto_clear", "new_session", "manual"):
+        raise ValueError("context.transition must be clear, auto_clear, new_session or manual")
     size = context.get("window_tokens", DEFAULT_WINDOW)
     marks = context.get("handoff_at_percent", list(DEFAULT_LEVELS))
     subagent = context.get("subagent_handoff_at_tokens", DEFAULT_SUBAGENT_AT)
@@ -72,14 +72,26 @@ def settings(root=None):
         return DEFAULT_WINDOW, DEFAULT_LEVELS, DEFAULT_SUBAGENT_AT
 
 
-def transition(root):
-    """The project’s main Claude Code transition; existing projects keep launcher behavior."""
+def configured_transition(root):
+    """context.transition as written ("new_session" when absent); "manual" when the config is unreadable or invalid."""
     try:
         config = json.loads((root / "config/agent-pack.json").read_text(encoding="utf-8"))
         context_settings(config)
         return config.get("context", {}).get("transition", "new_session")
     except (OSError, ValueError, AttributeError):
         return "manual"
+
+
+def transition(root):
+    """The project’s main Claude Code transition; existing projects keep launcher behavior. auto_clear is the clear
+    workflow plus the tmux sender of scripts/auto_clear.py, so it reads as clear here."""
+    found = configured_transition(root)
+    return "clear" if found == "auto_clear" else found
+
+
+def auto_clear(root):
+    """True when the project chose context.transition auto_clear (mode 1: /clear and Continue sent by the pack)."""
+    return configured_transition(root) == "auto_clear"
 
 
 def matches_clear(matcher):
@@ -393,6 +405,14 @@ def main_context(event, client, session, tokens):
                     f"scripts/clear_handoff.py --arm <handoff file> --client {client} --session {session}. "
                     "Give the exact reset command and short continuation phrase printed by the script. "
                     "Skip printing Resume unless arming fails.")
+        if auto_clear(ROOT):
+            return (text + "verify /tasks, then run python3 -B scripts/clear_handoff.py --arm <handoff file>. "
+                    "Follow the message the script prints. If it says the Stop hook clears and continues in tmux, say "
+                    "in one line that the session clears itself when this turn ends (context.transition auto_clear, "
+                    "tmux only) and end the turn at once. If it says to run /clear, tell the user to run /clear and "
+                    "then send Continue. If a later Stop hook line says auto_clear refused, tell the user the same. "
+                    "Skip printing the Resume text. "
+                    "If arming fails, give the named handoff and Resume fallback.")
         return (text + "verify /tasks, then run python3 -B scripts/clear_handoff.py --arm <handoff file>. "
                 "If armed, tell the user to run /clear and then send Continue. Skip printing the Resume text. "
                 "If arming fails, give the named handoff and Resume fallback.")

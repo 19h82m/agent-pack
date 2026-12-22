@@ -18,7 +18,7 @@ if str(SCRIPTS) not in sys.path:
 COMMANDS = ('init', 'upgrade', 'accept-review', 'check-memory', 'doctor', 'projects', 'sync', 'preflight', 'worktrees', 'tidy', 'cooldown')
 
 
-def bootstrap_parser(cmd):
+def bootstrap_parser(cmd: str) -> argparse.ArgumentParser:
     """Strict options for the commands that call bootstrap: a misspelt --preview must not run a real upgrade."""
     parser = argparse.ArgumentParser(prog=f'agent-pack {cmd}')
     if cmd == 'accept-review':

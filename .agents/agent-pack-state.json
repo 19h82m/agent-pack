@@ -32,11 +32,11 @@
   ".agents/skills/ap-brainstorm/agents/openai.yaml": "8619a54e8c098122a7f3881394f84ca89b684366e848233a29ad18b6ec363935",
   ".agents/skills/ap-cross-check/SKILL.md": "2bc3d0170d0e1e29e4870b84e52c3da86ebdf419048c860d28b3a6e8f3e9932b",
   ".agents/skills/ap-cross-check/agents/openai.yaml": "a1499d95abd8447558c535fe5554adcc3c9b988a0a39264a6283d430effe1e94",
-  ".agents/skills/ap-handoff/SKILL.md": "1cb4dcbc7ac20cf0d1bfd5bd08e92cc032c5378a0ae8973b9b765bbef42f1145",
+  ".agents/skills/ap-handoff/SKILL.md": "417e9cd5b8401bd19ada2fd32543f5ab89c4fb774c4cf8cc9fbc1e88fd00748b",
   ".agents/skills/ap-handoff/agents/openai.yaml": "8619a54e8c098122a7f3881394f84ca89b684366e848233a29ad18b6ec363935",
   ".agents/skills/ap-one-by-one/SKILL.md": "097741a7208ea459f1789063d5a38622c0f8f68e3ad3a2c947513520808a7be9",
   ".agents/skills/ap-one-by-one/agents/openai.yaml": "8619a54e8c098122a7f3881394f84ca89b684366e848233a29ad18b6ec363935",
-  ".agents/skills/ap-parallel/SKILL.md": "72e6544ab5ab943ade3bed1486fb1665d3df691efbd8f48b241d3fe7aa5a73b5",
+  ".agents/skills/ap-parallel/SKILL.md": "81449fafe3152fe7106b295b212aa613c60ff4a77aad857367c58fd8208aff87",
   ".agents/skills/ap-parallel/agents/openai.yaml": "8619a54e8c098122a7f3881394f84ca89b684366e848233a29ad18b6ec363935",
   ".agents/skills/ap-preflight/SKILL.md": "c010c5e530bae478df7291576b2bf70b4ae42ec09217081119e56d811b1bbaf7",
   ".agents/skills/ap-preflight/agents/openai.yaml": "8619a54e8c098122a7f3881394f84ca89b684366e848233a29ad18b6ec363935",
@@ -44,7 +44,7 @@
   ".agents/skills/ap-tasks-from-notes/agents/openai.yaml": "8619a54e8c098122a7f3881394f84ca89b684366e848233a29ad18b6ec363935",
   ".agents/skills/ap-usage/SKILL.md": "b8c7ffa26ebc3f719f631a9acb38d9decfbe6a2013f9b628c8b12d66a4e71bef",
   ".agents/skills/ap-usage/agents/openai.yaml": "a1499d95abd8447558c535fe5554adcc3c9b988a0a39264a6283d430effe1e94",
-  ".agents/skills/ap-whats-left/SKILL.md": "aae827883512e76fdcfbb89857963f642694396f4cbb226cc2d9f5d3115c1c70",
+  ".agents/skills/ap-whats-left/SKILL.md": "c8cd2ac2a6e3eb0396889bff30f3d0eee7aa1b883df64a39f53d06e8a5fb4ec3",
   ".agents/skills/ap-whats-left/agents/openai.yaml": "8619a54e8c098122a7f3881394f84ca89b684366e848233a29ad18b6ec363935",
-  "opencode.json": "da69f2e3d877a6ba13cd194945526d86ad3fd39782208e0412f29356dc97d2c9"
+  "opencode.json": "ecd566db5b60658feb00d592037ceb036c0a6a4dace3cf489d241afab1e50dca"
 }

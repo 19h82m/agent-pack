@@ -301,6 +301,11 @@ def write_csv(name: str, fields: list[str], key: str, last: date | None, rows: l
         fh.flush()
         os.fsync(fh.fileno())
     os.replace(tmp, f)
+    folder = os.open(f.parent, os.O_RDONLY)  # the rename itself reaches the disk before the next file (daily.csv last)
+    try:
+        os.fsync(folder)
+    finally:
+        os.close(folder)
 
 
 def day_of(stamp: object) -> date | None:
@@ -378,6 +383,20 @@ def cross_check_runner_usage(keep, rows: list[dict], native_seen: set[tuple[str,
     return out
 
 
+def rollout_thread(f: Path) -> object:
+    """The thread id of a Codex rollout's session_meta record, skipping blank or malformed lines before it, as the
+    counting loop does; None when it has none. OSError propagates."""
+    with open(f, encoding="utf-8", errors="replace") as fh:   # a bad byte becomes U+FFFD: that line fails JSON and is skipped
+        for line in fh:
+            try:
+                r = json.loads(line)
+                if r.get("type") == "session_meta":
+                    return (r.get("payload") or {}).get("id")
+            except (ValueError, AttributeError):
+                continue
+    return None
+
+
 def codex_usage(keep, since: datetime, paths: list[Path], runner_rows: list[dict] | None = None,
                 native_seen: set[tuple[str, str, datetime]] | None = None) -> dict[tuple, list[int]]:
     """{(day, model): [requests, input, cached, write, output]} from Codex rollouts. A token_count event carries the
@@ -395,9 +414,8 @@ def codex_usage(keep, since: datetime, paths: list[Path], runner_rows: list[dict
     # A thread whose rollout is in both sessions/ and archived_sessions/ counts once, from the longer copy.
     best: dict[object, Path] = {}
     for f in sorted(files):
-        with contextlib.suppress(OSError, ValueError, AttributeError):
-            with open(f, encoding="utf-8") as fh:
-                sid = (json.loads(fh.readline()).get("payload") or {}).get("id") or f
+        with contextlib.suppress(OSError):
+            sid = rollout_thread(f) or f
             if sid not in best or f.stat().st_size > best[sid].stat().st_size:
                 best[sid] = f
     for f in sorted(best.values()):
@@ -406,7 +424,7 @@ def codex_usage(keep, since: datetime, paths: list[Path], runner_rows: list[dict
                 continue
         model, total, matched, session = "?", None, False, None
         try:
-            fh = open(f, encoding="utf-8")
+            fh = open(f, encoding="utf-8", errors="replace")
         except OSError:
             continue
         with fh:
@@ -619,6 +637,7 @@ def review_usage(keep, paths: list[Path], root: Path = ROOT) -> dict[tuple[date,
 
 
 def update() -> None:
+    new = [d for d in (OUT.parent, OUT) if not d.exists()]
     OUT.mkdir(parents=True, exist_ok=True)
     lock = os.open(OUT, os.O_RDONLY)
     try:
@@ -626,7 +645,14 @@ def update() -> None:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             raise SystemExit(f"usage_ledger: another update is running on {OUT}") from None
-        write_update()
+        try:
+            write_update()
+        except BaseException:
+            # A failed first update leaves no empty reports/usage/ behind; only folders this run made, still empty.
+            for d in reversed(new):
+                with contextlib.suppress(OSError):
+                    d.rmdir()
+            raise
     finally:
         os.close(lock)
 

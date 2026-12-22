@@ -173,6 +173,24 @@ class ExistingProjectTests(unittest.TestCase):
         self.assertEqual(gaps(), ['.claude/settings.json: add a PreSkillShellCommand hook with command python3 '
                                   '"${CLAUDE_PROJECT_DIR}/scripts/skill_shell_guard.py" --hook and matcher Bash|PowerShell'])
 
+    def test_manual_merge_asks_for_the_stop_hook_only_with_auto_clear(self):
+        path, config = self.project / '.claude/settings.json', self.project / 'config/agent-pack.json'
+        settings = json.loads((self.source / '.claude/settings.json').read_text())
+        gaps = lambda: [gap for gap in bootstrap.integration_gaps(self.source, self.project) if 'auto_clear.py' in gap]
+        stop = settings['hooks']['Stop'][0]['hooks']
+        without = [hook for hook in stop if 'auto_clear.py' not in hook['command']]
+        for transition, hooks, wanted in (('clear', without, 0), ('auto_clear', without, 1), ('auto_clear', stop, 0)):
+            config.parent.mkdir(exist_ok=True)
+            config.write_text(json.dumps({'context': {'transition': transition}}))
+            settings['hooks']['Stop'][0]['hooks'] = hooks
+            path.write_text(json.dumps(settings))
+            self.assertEqual(len(gaps()), wanted, (transition, len(hooks)))
+        asynchronous = [{**hook, 'async': True} if 'auto_clear.py' in hook['command'] else hook for hook in stop]
+        settings['hooks']['Stop'][0]['hooks'] = asynchronous   # armed handoffs need a synchronous Stop hook
+        path.write_text(json.dumps(settings))
+        self.assertEqual(len(gaps()), 1)
+        self.assertIn('synchronous Stop hook', gaps()[0])
+
     def test_manual_merge_asks_for_the_staged_scan_in_the_memory_hook(self):
         precommit = self.project / '.pre-commit-config.yaml'
         gaps = lambda: [g for g in bootstrap.integration_gaps(self.source, self.project) if g.startswith('.pre-commit')]

@@ -2337,7 +2337,7 @@ class ReviewTests(CrossCheckTestCase):
     def test_fixup_brief_keeps_the_text_of_a_ranked_section_without_items(self):
         code, out = self.fixup_brief(previous='## Blocking\nThe loop never ends.\nIt hangs on empty input.\n## Low\nNone\n')
         self.assertIn('1. [blocking] The loop never ends.\n   It hangs on empty input.', out)
-        self.assertNotIn('2.', out)
+        self.assertNotIn('\n2. ', out)
 
     def test_fixup_brief_quotes_the_answer_when_no_ranked_finding_is_found(self):
         code, out = self.fixup_brief(previous='The reviewer wrote prose only.\n')

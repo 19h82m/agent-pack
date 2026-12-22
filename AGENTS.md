@@ -24,6 +24,7 @@ At session start read docs/agent-memory/README.md, then only notes relevant to t
 | All sessions and what waits for the user | — | fleet-board Claude Code plugin of agent-pack (installed per user from the pack's plugins/, not copied into projects; docs/fleet-board.md) |
 | Checking another agent's answer | — | ap-cross-check (shared command: Claude Code and Codex, Antigravity or OpenCode in rounds via scripts/cross_check.py, the second agent and its ordered fallbacks per step in config/agents.json, else one read-only check; docs/cross-check.md) |
 | Pre-push CI checks | docs-and-skills-sync (always on) | ap-preflight (shared command: runs declared CI checks from config/ci-checks.json via scripts/preflight.py) |
+| UI proposals | — | ap-ui-mockup (text mockup of a new or changed screen, window, dialog, tab, table, form, footer buttons or loading / empty / error state, also for analysis only and before building) |
 | Wiki | llm-wiki (scoped) | ap-karpathy-llm-wiki |
 
 Run python3 scripts/sync_agents.py after editing rules, commands or config/agent-pack.json. python3 -B scripts/doctor.py gives a health report that leaves project files unchanged. Before finishing, run `sync_agents.py --check` as step 4 of ap-docs-sync-before-push says; before every push, follow that whole skill.
