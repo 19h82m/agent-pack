@@ -209,6 +209,7 @@ Optional code-size budget: `scripts/size_budget.py --max-lines N` counts lines a
 | `create` | `ask` | `ask`: handoffs propose issues and create them on your yes; `never`: propose none |
 | `projects` | none | GitHub projects whose fields `scripts/search_index.py` stores, as a list of `{"owner": NAME, "number": N}`; none: no project fields are stored. Needs a token with `read:project` (`gh auth refresh -s read:project`); without it the fields already stored stay and the footer says so. A changed list clears the stored fields |
 | `sync_interval_seconds` | `60` | `find`, `related`, `dupes` and `tasks` sync the tracker at most this often (`0`: every query); `index` always syncs |
+| `fields_interval_seconds` | `600` | the open-issue check and the project fields are read at most this often (`0`: on every sync); `index` always reads them. A board read costs about 1 GraphQL point per 100 items |
 | `waiting_prefix` | `waiting:` | label prefix that `search_index.py tasks --waiting WHO` matches (`waiting:user`, `waiting:ci`) |
 | `env_prefix` | `env:` | label prefix that `search_index.py tasks --env NAME` matches (`env:staging`) |
 

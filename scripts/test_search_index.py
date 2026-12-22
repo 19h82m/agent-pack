@@ -38,11 +38,12 @@ if args[0] == "graphql":
 
     if "projectV2(number" in query:
         if (data / "no_project_scope").exists():
-            print(json.dumps({"data": None, "errors": [{"type": "INSUFFICIENT_SCOPES", "message": "read:project"}]}))
+            kind = "FORBIDDEN" if (data / "no_project_scope").read_text() == "forbidden" else "INSUFFICIENT_SCOPES"
+            print(json.dumps({"data": None, "errors": [{"type": kind, "message": "read:project"}]}))
             sys.exit(1)
         file = data / f"project_{value('login').lower()}_{value('number')}.json"
         items = json.loads(file.read_text()) if file.exists() else []
-        project = {"items": page(items, int(value("cursor") or 0), 2, "items")}
+        project = {"items": page(items, int(value("cursor") or 0), 2, "items")} if file.exists() else None
         print(json.dumps({"data": {"rateLimit": rate, "repository": {"nameWithOwner": "Example/Demo"},
                                    "repositoryOwner": {"projectV2": project}}}))
     elif "states: OPEN" in query:
@@ -477,9 +478,18 @@ class SearchIndexTests(unittest.TestCase):
         before = self.issue_tables()[1]["issue_field"]
         (self.data / "no_project_scope").write_text("")  # gh's default token has no read:project
         self.board("example", 1, [board_item(7, "Done")])
+        nodes = json.loads((self.data / "gql_issues.json").read_text())
+        nodes[0]["updatedAt"] = "2026-12-10T10:00:00Z"  # #7 is put again, and keeps its fields
+        self.serve("gql_issues", nodes)
         out = self.run_tool("index")
         self.assertIn("project fields not read: the token lacks read:project (gh auth refresh -s read:project)", out)
+        self.assertEqual(self.issue_tables()[0]["#7"]["updated"], "2026-12-10T10:00:00Z")
         self.assertEqual(self.issue_tables()[1]["issue_field"], before)
+        (self.data / "no_project_scope").write_text("forbidden")
+        self.assertIn("project fields not read: access forbidden (", self.run_tool("index"))
+        self.tracker({"projects": [{"owner": "example", "number": 1}]})  # a changed list clears even when unread
+        self.run_tool("index")
+        self.assertEqual(self.issue_tables()[1]["issue_field"], [])
         self.run_tool("index", "--rebuild")
         issues, children = self.issue_tables()
         self.assertEqual((set(issues), children["issue_field"]), ({"#7", "#8", "#9", "#11"}, []))
@@ -522,6 +532,7 @@ class SearchIndexTests(unittest.TestCase):
         self.assertEqual(self.issue_tables()[0]["#9"]["state"], "gone")
         self.assertEqual(self.issue_tables()[0]["#11"]["state"], "closed")
         self.assertTrue(self.run_tool("tasks", "--no-sync", "--state", "gone").startswith("#9 issue gone"))
+        self.assertIn("#9 issue gone", self.run_tool("find", "websocket", "--no-sync"))  # the document says it too
         self.assertNotIn("#9 ", self.run_tool("tasks", "--no-sync"))
 
     def test_a_query_inside_sync_interval_seconds_does_not_sync_again(self):
@@ -536,6 +547,39 @@ class SearchIndexTests(unittest.TestCase):
         self.assertGreater(len(self.calls()), calls)  # index always syncs
         self.tracker({"sync_interval_seconds": -1})
         self.assertIn("sync_interval_seconds must be a whole number", self.run_tool("index"))
+
+    def test_the_board_read_waits_fields_interval_seconds_and_index_always_reads(self):
+        self.serve_tasks()
+        projects = [{"owner": "example", "number": 1}, {"owner": "other", "number": 2}]
+        self.tracker({"projects": projects, "sync_interval_seconds": 0, "fields_interval_seconds": 3600})
+
+        def board_reads():
+            return len([c for c in self.calls() if any("projectV2(number" in a for a in c)])
+
+        self.run_tool("find", "rotation")
+        self.assertEqual(board_reads(), 2)  # the first read is due
+        self.board("example", 1, [board_item(7, "Done")])
+        self.run_tool("find", "rotation")
+        self.assertEqual((board_reads(), self.status("#7")), (2, "Ready"))
+        self.run_tool("index")
+        self.assertEqual((board_reads(), self.status("#7")), (4, "Done"))
+        self.board("example", 1, [board_item(7, "Ready")])
+        self.tracker({"projects": projects, "sync_interval_seconds": 0, "fields_interval_seconds": 0})
+        self.run_tool("find", "rotation")
+        self.assertEqual((board_reads(), self.status("#7")), (6, "Ready"))
+        self.tracker({"fields_interval_seconds": -1})
+        self.assertIn("fields_interval_seconds must be a whole number", self.run_tool("index"))
+
+    def status(self, ref):
+        return next(f[3] for f in self.issue_tables()[1]["issue_field"] if f[0] == ref and f[2] == "Status")
+
+    def test_a_project_that_is_not_found_is_named_apart_from_the_issue_sync(self):
+        self.serve_tasks()
+        self.tracker({"projects": [{"owner": "example", "number": 1}, {"owner": "example", "number": 5}]})
+        out = self.run_tool("index")
+        self.assertIn("project fields not synced (project example/5 not found)", out)
+        self.assertNotIn("issue tables not synced", out)
+        self.assertEqual(len(self.issue_tables()[0]), 4)
 
     def test_secrets_in_an_issue_label_and_field_are_masked(self):
         node = gql_issue(7, "Leak", "2026-12-06T10:00:00Z", labels=[SECRET])

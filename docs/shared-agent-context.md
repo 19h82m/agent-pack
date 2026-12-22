@@ -650,15 +650,17 @@ updated issue replaces all its rows. GitHub issues come from one GraphQL query b
 50 per page, oldest first, from the newest updatedAt seen; each page is committed with its watermark, so a failure on
 page 2 keeps page 1) with labels, assignees, milestone, stateReason, closedAt, comment count and last comment date,
 closing PRs, linked branches, parent and sub-issues. Project fields are read apart, from every item of each project
-named in config/tracker.json `projects` (none named: no fields), on each sync, because a board change does not update
-the issue; items of another repository are skipped. A token without the read:project scope (gh's default) keeps the
+named in config/tracker.json `projects` (none named: no fields), every `fields_interval_seconds` (default 600; `index` always), because a board change does not
+update the issue; items of another repository are skipped, items that are PRs of this repository get their fields too. A token without the read:project scope (gh's default) keeps the
 fields as they are and the `#` footer says so (`gh auth refresh -s read:project` adds it); a changed `projects` list
-clears the fields first. An open issue the tracker no longer lists (deleted, transferred) gets the state `gone`. A
+clears the fields first, even when the read then fails. An open issue the tracker no longer lists (deleted,
+transferred), checked in the same round, gets the state `gone` in its row and its document; one closed during the sync
+may read as gone for one round. Queries sync the tracker at most every `sync_interval_seconds` (default 60). A
 failed issue query leaves find, related and dupes working on the documents already synced and is named in the footer.
 The sync prints the GraphQL calls and points used and left on stderr. Per issue it reads up to 20 labels and
 sub-issues, 10 assignees and closing PRs, 5 branches, and 20 field values per project item. GitHub PRs and GitLab issues and merge requests
-get their rows from the REST fields their sync already reads (labels, assignees, milestone, state), without project
-fields or links. `tasks` answers from these tables only (after the usual incremental tracker sync, or none with
+get their rows from the REST fields their sync already reads (labels, assignees, milestone, state), without links (a
+GitHub PR on a configured board gets its project fields from the board read; GitLab items get none). `tasks` answers from these tables only (after the usual incremental tracker sync, or none with
 --no-sync): --state (default open, closed, merged, gone or all), --kind (default issue), --status (the project field Status), --field
 NAME=VALUE, --label (all must match), --waiting WHO and --env NAME (labels with config/tracker.json `waiting_prefix`,
 default `waiting:`, and `env_prefix`, default `env:`), --assignee, --milestone, --updated-since, --created-since,

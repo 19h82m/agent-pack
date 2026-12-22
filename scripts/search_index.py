@@ -74,8 +74,8 @@ create index issue_link_ref on issue_link (ref);
 """
 # The issue tables are keyed by ref (#N, or !N for a GitLab merge request, as docs.thread): GitLab numbers issues and
 # merge requests apart. issue_link kinds: closed_by_pr, branch, parent, sub_issue.
-ISSUE_CHILDREN = {"issue_label": ("label",), "issue_assignee": ("login",), "issue_field": ("project", "field", "value"),
-                  "issue_link": ("kind", "target")}
+ISSUE_CHILDREN = {"issue_label": ("label",), "issue_assignee": ("login",), "issue_link": ("kind", "target")}
+# issue_field is not here: sync_project_fields owns it, so re-putting an issue never wipes its fields.
 ISSUE_COLUMNS = ("ref", "number", "kind", "title", "body", "state", "state_reason", "author", "milestone", "created",
                  "updated", "closed_at", "comments", "last_comment_at", "url")
 Doc = dict[str, Any]
@@ -198,12 +198,13 @@ def put_issue(con: sqlite3.Connection, row: dict[str, Any], children: Children) 
 
 def tracker_settings(root: Path) -> dict[str, Any]:
     """The optional keys of config/tracker.json this index reads: projects (owner and number of each GitHub project
-    whose fields are read; none: no project fields), waiting_prefix, env_prefix and sync_interval_seconds (queries
-    sync the tracker at most this often). ValueError when invalid."""
+    whose fields are read; none: no project fields), waiting_prefix, env_prefix, sync_interval_seconds (queries
+    sync the tracker at most this often) and fields_interval_seconds (the same for the project fields). ValueError when invalid."""
     config = sessions.tracker_config(root)
     settings = {"projects": config.get("projects") or [], "waiting_prefix": config.get("waiting_prefix", "waiting:"),
                 "env_prefix": config.get("env_prefix", "env:"),
-                "sync_interval_seconds": config.get("sync_interval_seconds", 60)}
+                "sync_interval_seconds": config.get("sync_interval_seconds", 60),
+                "fields_interval_seconds": config.get("fields_interval_seconds", 600)}
     projects = settings["projects"]
     if not isinstance(projects, list) or not all(
             isinstance(p, dict) and isinstance(p.get("owner"), str) and type(p.get("number")) is int for p in projects):
@@ -211,9 +212,9 @@ def tracker_settings(root: Path) -> dict[str, Any]:
     for key in ("waiting_prefix", "env_prefix"):
         if not isinstance(settings[key], str) or not settings[key]:
             raise ValueError(f"{sessions.TRACKER}: {key} must be a non-empty string")
-    interval = settings["sync_interval_seconds"]
-    if type(interval) is not int or interval < 0:
-        raise ValueError(f"{sessions.TRACKER}: sync_interval_seconds must be a whole number of 0 or more")
+    for key in ("sync_interval_seconds", "fields_interval_seconds"):
+        if type(settings[key]) is not int or settings[key] < 0:
+            raise ValueError(f"{sessions.TRACKER}: {key} must be a whole number of 0 or more")
     return settings
 
 
@@ -381,7 +382,8 @@ def sync_github_issues(con: sqlite3.Connection, root: Path, timeout: int, usage:
 
 def mark_gone(con: sqlite3.Connection, root: Path, timeout: int, usage: dict[str, Any]) -> None:
     """Open issues of the index that the tracker no longer lists as open (deleted, transferred, converted to a
-    discussion: no update reaches the incremental query) get state gone."""
+    discussion: no update reaches the incremental query) get state gone, in the issue row and its document.
+    An issue closed during this sync may read as gone for one round; the next sync corrects it."""
     numbers: set[int] = set()
     cursor = ""
     while True:
@@ -393,15 +395,16 @@ def mark_gone(con: sqlite3.Connection, root: Path, timeout: int, usage: dict[str
         cursor = found["pageInfo"]["endCursor"]
     with con:
         local = [r[0] for r in con.execute("select number from issue where kind = 'issue' and state = 'open'")]
-        con.executemany("update issue set state = 'gone' where kind = 'issue' and number = ?",
-                        [(n,) for n in local if n not in numbers])
+        gone = [(n,) for n in local if n not in numbers]
+        con.executemany("update issue set state = 'gone' where kind = 'issue' and number = ?", gone)
+        con.executemany("update docs set state = 'gone' where kind = 'issue' and ref = '#' || ?", gone)
 
 
 def project_fields(root: Path, timeout: int, project: dict[str, Any], usage: dict[str, Any]) -> list[tuple[str, str, str]]:
     """(ref, field, value) of every item of one project that is an issue or PR of this repository."""
     found, cursor = [], ""
     while True:
-        args = [*REPO_ARGS, "-F", f"login={project['owner']}", "-F", f"number={project['number']}",
+        args = [*REPO_ARGS, "-f", f"login={project['owner']}", "-F", f"number={project['number']}",
                 "-f", f"query={PROJECT_QUERY}"] + (["-f", f"cursor={cursor}"] if cursor else [])
         data = graphql(root, args, timeout, usage)
         repo = str((data.get("repository") or {}).get("nameWithOwner") or "").casefold()
@@ -419,44 +422,61 @@ def project_fields(root: Path, timeout: int, project: dict[str, Any], usage: dic
 
 def sync_project_fields(con: sqlite3.Connection, root: Path, timeout: int, projects: list[dict[str, Any]],
                         usage: dict[str, Any]) -> str:
-    """issue_field from every item of the configured projects, read whole on each sync (a board change does not
-    update the issue). Without projects there are no fields. A token without read:project leaves the fields as they
-    are; a changed projects list (the field mode) clears them first. Returns a note for the footer, or ''."""
-    # shortcut: every project is read whole on each sync (about 1 point per 100 items); upgrade trigger: a board
-    # whose read costs more than the issue query.
+    """issue_field from every item of the configured projects, read whole (a board change does not update the issue).
+    Without projects there are no fields. A changed projects list (the field mode) clears them first, also when the
+    read then fails; a token without read:project leaves the other fields as they are. Returns a note, or ''."""
+    # shortcut: every project is read whole each fields_interval_seconds (about 1 point per 100 items); upgrade
+    # trigger: a board of over 5000 items (50 points a read), or a rate limit left under 1000.
     mode = hashlib.sha256(json.dumps(sorted((p["owner"].casefold(), p["number"]) for p in projects)).encode()).hexdigest()
+    if state_value(con, "github:field_mode") != mode:
+        with con:
+            con.execute("delete from issue_field")
+            state_set(con, "github:field_mode", mode)
     try:
         read = {f"{p['owner'].casefold()}/{p['number']}": project_fields(root, timeout, p, usage) for p in projects}
-    except ScopeError:
-        return "project fields not read: the token lacks read:project (gh auth refresh -s read:project)"
+    except ScopeError as error:
+        if "INSUFFICIENT_SCOPES" in str(error):
+            return "project fields not read: the token lacks read:project (gh auth refresh -s read:project)"
+        return f"project fields not read: access forbidden ({error})"
+    except RuntimeError as error:
+        return f"project fields not synced ({error})"
     with con:
-        if state_value(con, "github:field_mode") != mode:
-            con.execute("delete from issue_field")
         for key, rows in read.items():
             con.execute("delete from issue_field where project = ?", (key,))
             con.executemany("insert into issue_field values (?, ?, ?, ?)",
                             sorted({(ref, key, redact(name), redact(value)) for ref, name, value in rows}))
-        state_set(con, "github:field_mode", mode)
     return ""
 
 
-def sync_issue_tables(con: sqlite3.Connection, root: Path, timeout: int, projects: list[dict[str, Any]]) -> str:
+def sync_issue_tables(con: sqlite3.Connection, root: Path, timeout: int, settings: dict[str, Any], force: bool) -> str:
     """The GitHub issue tables, apart from the docs sync: a failure here leaves find and dupes their fresh documents.
-    Prints the GraphQL calls and points on stderr; returns a note for the footer, or ''."""
+    The issues are read each time; the open-issue check and the project fields only every fields_interval_seconds
+    (always with force). Prints the GraphQL calls and points on stderr; returns a note for the footer, or ''."""
     usage: dict[str, Any] = {"calls": 0, "cost": 0, "left": "?"}
+    notes = []
     try:
-        sync_github_issues(con, root, timeout, usage)
-        mark_gone(con, root, timeout, usage)
-        return sync_project_fields(con, root, timeout, projects, usage)
-    except RuntimeError as error:
-        return f"issue tables not synced ({error})"
+        try:
+            sync_github_issues(con, root, timeout, usage)
+        except RuntimeError as error:
+            return f"issue tables not synced ({error})"
+        age = seconds_since(con, "github:board")
+        if force or age is None or age >= settings["fields_interval_seconds"]:
+            try:
+                mark_gone(con, root, timeout, usage)
+                notes.append(sync_project_fields(con, root, timeout, settings["projects"], usage))
+                with con:
+                    state_set(con, "github:board", "")
+            except RuntimeError as error:
+                notes.append(f"open issues and project fields not synced ({error})")
+        return "; ".join(n for n in notes if n)
     finally:
         print(f"search_index: GitHub GraphQL issue tables: {usage['calls']} calls, {usage['cost']} points used,"
               f" {usage['left']} left", file=sys.stderr)
 
 
 def rest_issue(r: dict[str, Any], kind: str, ref: str, state: object) -> tuple[dict[str, Any], Children]:
-    """A PR or merge request as an issue row from the REST fields its sync already reads (no project fields)."""
+    """A PR or merge request as an issue row from the REST fields its sync already reads; GitHub PRs get their project
+    fields from sync_project_fields, GitLab items none."""
     user = r.get("user") or r.get("author") or {}
     row = {"ref": ref, "number": r.get("number") or r.get("iid"), "kind": kind, "title": r.get("title"),
            "body": r.get("body") if "body" in r else r.get("description"), "state": state,
@@ -584,7 +604,7 @@ def sync_tracker(con: sqlite3.Connection, root: Path, timeout: int, wait: bool =
         return f"Tracker: not read ({error})."
     if kind == "none":
         return f"Tracker: none ({why})."
-    age = seconds_since_sync(con)
+    age = seconds_since(con, "tracker")
     if wait and age is not None and age < settings["sync_interval_seconds"]:
         return (f"Tracker: {kind}, synced {age:.0f} s ago; not again within sync_interval_seconds"
                 f" ({settings['sync_interval_seconds']}).")
@@ -594,12 +614,12 @@ def sync_tracker(con: sqlite3.Connection, root: Path, timeout: int, wait: bool =
             state_set(con, "tracker", kind)
     except RuntimeError as error:
         return f"Tracker unreachable ({error}); {tracker_age(con)}"
-    note = sync_issue_tables(con, root, timeout, settings["projects"]) if kind == "github" else ""
+    note = sync_issue_tables(con, root, timeout, settings, not wait) if kind == "github" else ""
     return f"Tracker: {kind}, synced now ({count} updated items)" + (f"; {note}" if note else "") + "."
 
 
-def seconds_since_sync(con: sqlite3.Connection) -> float | None:
-    row = state_get(con, "tracker")
+def seconds_since(con: sqlite3.Connection, key: str) -> float | None:
+    row = state_get(con, key)
     try:
         return (datetime.now(UTC) - datetime.fromisoformat(row["synced_at"])).total_seconds() if row else None
     except ValueError:
