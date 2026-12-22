@@ -35,7 +35,7 @@ class Prices(unittest.TestCase):
             config = Path(folder) / "config/usage.json"
             config.write_text(json.dumps({"prices": {"opus": {"input": 9, "output": 8, "cache_read": 7}}}))
             self.assertEqual(usage_ledger.price("claude-opus-5-5"), (9, 8, 7))
-            self.assertEqual(usage_ledger.price("claude-haiku-5-5"), (1, 5, 0.1))
+            self.assertEqual(usage_ledger.price("claude-haiku-5-5"), (0.5, 2.5, 0.05))
             usage_ledger.prices.cache_clear()
             config.write_text(json.dumps({"prices": {"opus": 9}}))
             with self.assertRaisesRegex(SystemExit, "prices.opus"):

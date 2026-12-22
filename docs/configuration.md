@@ -226,7 +226,7 @@ see [shared context](shared-agent-context.md). Doctor warns about an invalid fil
 | `records` | true | false: no usage records at all |
 | `subagents` | true | false: none for Claude Code subagents (the SubagentStop hook then writes nothing) |
 | `large_output_chars` | 20000 | a tool output above this many characters counts as large |
-| `prices` | `opus` 4 / 20 / 0.2, `sonnet` 2 / 10 / 0.1, `haiku` 1 / 5 / 0.1 | list prices in dollars per 1M tokens (`input`, `output`, `cache_read`) that `scripts/usage_ledger.py` counts with; a family left out keeps its default, another family is refused (the ledger counts an unknown model as `opus`). A change applies to the days added after it |
+| `prices` | `opus` 4 / 20 / 0.2, `sonnet` 2 / 10 / 0.1, `haiku` 0.5 / 2.5 / 0.05 (Haiku 5.5 above 100,000 prompt tokens; shorter prompts cost a fifth, so the ledger gives an upper bound) | list prices in dollars per 1M tokens (`input`, `output`, `cache_read`) that `scripts/usage_ledger.py` counts with; a family left out keeps its default, another family is refused (the ledger counts an unknown model as `opus`). A change applies to the days added after it |
 | `input_sources` | `diff`, `rules`, `tests`, `search`, `code` | source name to regular expressions; a tool call (its shell command, or `read PATH`) belongs to the first source with a match, in the file's order, else to `other`; a command that does several things counts whole under that one; naming this key replaces the whole list. The names `diff`, `search` and `tests` are special: their calls are never counted as repeated reads |
 
 For an observational baseline, run `python3 -B scripts/run_usage.py baseline --days 30`. It groups recorded runs by role,
