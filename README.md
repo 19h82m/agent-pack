@@ -247,6 +247,7 @@ All clients can use the pack's shared guidance in addition to the commands liste
 | `ap-linux-cli-modern` | Common command-line tools and output-size guidance for efficient searches and deterministic shell operations. |
 | `ap-docs-sync-before-push` | Step-by-step documentation, synchronization, testing, conflict and review requirements before publication. |
 | `ap-karpathy-llm-wiki` | Source-backed knowledge curation, retrieval and evidence validation. |
+| `ap-ui-mockup` | Text mockups for UI proposals: draw the closest existing element's real frame, mark states and buttons, list numbered open decisions, and compare screenshots after building. |
 
 Skills organize reusable instructions. Permanent project rules live under `.agents/rules/`. The shared command sources live under `config/commands/` and are generated as the appropriate native invocation format.
 
