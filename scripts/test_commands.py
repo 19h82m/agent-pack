@@ -93,7 +93,7 @@ class CommandTests(unittest.TestCase):
         self.assertIn('`<run folder>/<group>-changelog.md`', command.split('## 6. End')[0])
         self.assertIn('replaces that file with the full, final text', command)
         self.assertIn('read the `<run folder>/<group>-changelog.md` files of the merged groups', command.split('## 6. End')[1])
-        self.assertEqual(queue.count('<run folder>/<ID>-changelog.md'), 3)   # both briefs and the integration step
+        self.assertEqual(queue.count('<run folder>/<ID>-changelog.md'), 4)   # both briefs, publication and the integration step
         self.assertIn('the handoff names the files', queue)
 
     def test_queue_mode_reviews_low_tasks_on_the_cheap_step(self):

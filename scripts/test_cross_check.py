@@ -2332,7 +2332,7 @@ class ReviewTests(CrossCheckTestCase):
         self.assertIn('3. [blocking] **Third** — text', out)
         self.assertIn('4. [fix before deploy] **Fourth:** text', out)
         self.assertIn('5. [fix before deploy] Fifth', out)
-        self.assertNotIn('6.', out)
+        self.assertNotIn('\n6. ', out)
 
     def test_fixup_brief_keeps_the_text_of_a_ranked_section_without_items(self):
         code, out = self.fixup_brief(previous='## Blocking\nThe loop never ends.\nIt hangs on empty input.\n## Low\nNone\n')
