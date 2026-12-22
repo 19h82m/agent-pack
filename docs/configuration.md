@@ -359,8 +359,10 @@ pass.
 
 Limits: it is best effort and masks only these shapes and values; the command has already run with the real values;
 Claude Code's telemetry and logs may keep the original output; only Bash is covered, since the hooks reference
-documents no output shape for Read, Grep or other tools; shapes such as `token_count = 5` are masked too (accepted
-false positives). `.env*` files are read from the checkout that holds the script (in a worktree, the worktree's). On
+documents no output shape for Read, Grep or other tools; shapes such as `token_count = total` are masked too (accepted
+false positives). An assignment value that is code stays (#257): a call or subscript of a dotted name
+(`secret = KEY.search(...)`, `os.environ['X']`), a number of up to five digits (`token: 16`), a comparison
+(`token == x`) and a value without a letter or digit (`()`, a backtick); so does a real secret of one of these shapes. `.env*` files are read from the checkout that holds the script (in a worktree, the worktree's). On
 an error of its own the hook prints `{}` and the output passes unmasked. `AGENT_PACK_REDACT_OUTPUT=0` turns both
 hooks off.
 

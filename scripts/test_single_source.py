@@ -54,7 +54,8 @@ class SingleSourceTests(unittest.TestCase):
                 self.assertNotIn(vec['must_not_contain'], out_redact, f"redact.py: {vec['name']}")
             if 'must_contain' in vec:
                 self.assertIn(vec['must_contain'], out_redact, f"redact.py: {vec['name']}")
-            if fleet_state is not None:
+            # redact_only: a code false positive of redact.py (#257); fleet_state.py masks state files, not model input
+            if fleet_state is not None and not vec.get('redact_only'):
                 out_fleet = fleet_state.redact(vec['input'])
                 if 'must_not_contain' in vec:
                     self.assertNotIn(vec['must_not_contain'], out_fleet, f"fleet_state.py: {vec['name']}")
