@@ -29,7 +29,7 @@ from bootstrap_claude_memory import project_slug
 from redact import redact
 
 ROOT = Path(__file__).resolve().parents[1]
-SCHEMA = 2  # a different user_version drops and rebuilds the cache
+SCHEMA = 3  # a different user_version drops and rebuilds the cache
 KINDS = ("issue", "pr", "comment", "review", "handoff", "note", "commit", "session")
 TRACKER_KINDS = ("issue", "pr", "comment", "review")
 LOCAL_KINDS = ("handoff", "note", "commit", "session")
@@ -71,6 +71,8 @@ create index issue_label_ref on issue_label (ref);
 create index issue_assignee_ref on issue_assignee (ref);
 create index issue_field_ref on issue_field (ref);
 create index issue_link_ref on issue_link (ref);
+create table whats_left_seen (ref text primary key, state text not null, status text not null default '',
+    comments integer not null default 0);
 """
 # The issue tables are keyed by ref (#N, or !N for a GitLab merge request, as docs.thread): GitLab numbers issues and
 # merge requests apart. issue_link kinds: closed_by_pr, branch, parent, sub_issue.
@@ -199,12 +201,15 @@ def put_issue(con: sqlite3.Connection, row: dict[str, Any], children: Children) 
 def tracker_settings(root: Path) -> dict[str, Any]:
     """The optional keys of config/tracker.json this index reads: projects (owner and number of each GitHub project
     whose fields are read; none: no project fields), waiting_prefix, env_prefix, sync_interval_seconds (queries
-    sync the tracker at most this often) and fields_interval_seconds (the same for the project fields). ValueError when invalid."""
+    sync the tracker at most this often), fields_interval_seconds (the same for the project fields) and stale_days (whats-left:
+    days without an update after which work in progress without a claim is stale) and claims_command (whats-left: a command that
+    prints the live claims as JSON, instead of the pack's registry). ValueError when invalid."""
     config = sessions.tracker_config(root)
     settings = {"projects": config.get("projects") or [], "waiting_prefix": config.get("waiting_prefix", "waiting:"),
                 "env_prefix": config.get("env_prefix", "env:"),
                 "sync_interval_seconds": config.get("sync_interval_seconds", 60),
-                "fields_interval_seconds": config.get("fields_interval_seconds", 600)}
+                "fields_interval_seconds": config.get("fields_interval_seconds", 600),
+                "stale_days": config.get("stale_days", 7), "claims_command": config.get("claims_command", "")}
     projects = settings["projects"]
     if not isinstance(projects, list) or not all(
             isinstance(p, dict) and isinstance(p.get("owner"), str) and type(p.get("number")) is int for p in projects):
@@ -212,7 +217,9 @@ def tracker_settings(root: Path) -> dict[str, Any]:
     for key in ("waiting_prefix", "env_prefix"):
         if not isinstance(settings[key], str) or not settings[key]:
             raise ValueError(f"{sessions.TRACKER}: {key} must be a non-empty string")
-    for key in ("sync_interval_seconds", "fields_interval_seconds"):
+    if not isinstance(settings["claims_command"], str):
+        raise ValueError(f"{sessions.TRACKER}: claims_command must be a string")
+    for key in ("sync_interval_seconds", "fields_interval_seconds", "stale_days"):
         if type(settings[key]) is not int or settings[key] < 0:
             raise ValueError(f"{sessions.TRACKER}: {key} must be a whole number of 0 or more")
     return settings
@@ -943,11 +950,32 @@ def cmd_find(con: sqlite3.Connection, root: Path, args: argparse.Namespace) -> i
 
 
 def cmd_dupes(con: sqlite3.Connection, root: Path, args: argparse.Namespace) -> int:
+    titles = [args.title] if args.title else []
+    if args.titles_file:
+        try:
+            lines = (sys.stdin.read() if args.titles_file == "-" else Path(args.titles_file).read_text(encoding="utf-8")).splitlines()
+        except (OSError, UnicodeDecodeError) as error:
+            print(f"search_index: {error}", file=sys.stderr)
+            return 2
+        titles += [line.strip() for line in lines if line.strip()]
+    if not titles:
+        print("search_index: dupes needs a TITLE or --titles-file FILE with one title per line", file=sys.stderr)
+        return 2
     tracker = refresh(con, root, args, ["issue", "pr"])
-    rows, how = search(con, args.title, ["issue", "pr"], args.state, None, column="title")
-    for row in rows[:args.limit]:
-        print_row(con, row, "")
-    print(f"# {len(rows)} issues and PRs with a similar title ({how}); showing {min(len(rows), args.limit)}, closest first.")
+    found = [(title, *search(con, title, ["issue", "pr"], args.state, None, column="title")) for title in titles]
+    if args.json:
+        print(json.dumps([{"title": title, "matches": [
+            {"ref": row["ref"], "kind": row["kind"], "state": row["state"], "updated": (row["updated"] or "")[:10],
+             "title": row["title"], "url": row["url"] or ""} for row in rows[:args.limit]]}
+            for title, rows, _ in found], indent=1, ensure_ascii=False))
+        print(f"# {len(titles)} titles checked; showing at most {args.limit} each. {tracker or ''}", file=sys.stderr)
+        return 0
+    for title, rows, how in found:
+        if len(titles) > 1:
+            print(f"## {one_line(title, 70)}")
+        for row in rows[:args.limit]:
+            print_row(con, row, "")
+        print(f"# {len(rows)} issues and PRs with a similar title ({how}); showing {min(len(rows), args.limit)}, closest first.")
     footer(con, root, tracker)
     return 0
 
@@ -1055,6 +1083,153 @@ def cmd_tasks(con: sqlite3.Connection, root: Path, args: argparse.Namespace) -> 
     return 0
 
 
+CAP = 10  # lines per block of whats-left without --full
+
+
+def block(title: str, lines: list[str], full: bool) -> None:
+    """One block of whats-left: its title with the count, then its lines, cut to CAP unless full; none: not printed."""
+    if not lines:
+        return
+    print(f"## {title} ({len(lines)})")
+    for line in lines if full else lines[:CAP]:
+        print(line)
+    if not full and len(lines) > CAP:
+        print(f"… {len(lines) - CAP} more, --full")
+
+
+def task_args(**filters: Any) -> argparse.Namespace:
+    """The arguments task_rows reads, all unset except the filters given."""
+    return argparse.Namespace(**{"state": "open", "kind": "issue", "status": None, "field": [], "label": [], "waiting": [],
+                                 "env": [], "assignee": None, "milestone": None, "updated_since": None,
+                                 "created_since": None, "closed_since": None, "text": None, "sort": "updated", **filters})
+
+
+def status_of(row: dict[str, Any]) -> str:
+    return ", ".join(f["value"] for f in row["fields"] if f["field"].casefold() == "status")
+
+
+def task_line(row: dict[str, Any], extra: str = "") -> str:
+    return " · ".join(filter(None, [f"{row['ref']} {status_of(row) or '-'}", extra, ", ".join(row["labels"]) or "-",
+                                    row["updated"][:10] or "?", one_line(row["title"], 70)]))
+
+
+def days_since(stamp: str) -> int | None:
+    try:
+        return (datetime.now(UTC) - datetime.fromisoformat(stamp.replace("Z", "+00:00"))).days
+    except ValueError:
+        return None
+
+
+def live_claims(root: Path, command: str = "") -> dict[str, Any] | None:
+    """The issue claims that have not ended (by number), or None when they cannot be read: from `claims_command` of
+    config/tracker.json when set (its stdout is JSON: a list of issue numbers, or objects with number and alive), else from
+    the pack's claim registry."""
+    if command:
+        try:
+            done = subprocess.run(command, shell=True, cwd=root, capture_output=True, text=True, timeout=60)
+            data = json.loads(done.stdout) if done.returncode == 0 else None
+        except (OSError, subprocess.TimeoutExpired, ValueError):
+            return None
+        if not isinstance(data, list):
+            return None
+        claims: dict[str, Any] = {}
+        for item in data:
+            number = item.get("number") if isinstance(item, dict) else item
+            if type(number) is int and not (isinstance(item, dict) and item.get("alive") is False):
+                claims[str(number)] = item
+        return claims
+    try:
+        from session_guard import active_claims  # here: only whats-left needs it
+        return active_claims(root)
+    except (ImportError, OSError, ValueError, RuntimeError):
+        return None
+
+
+def stale_work(con: sqlite3.Connection, root: Path, settings: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """(in progress without a live claim and not updated for stale_days, Unverified items carried by two or more
+    handoffs), each as lines."""
+    claims = live_claims(root, settings["claims_command"])
+    quiet = []
+    for row in sorted(task_rows(con, task_args(status="In progress"), settings), key=lambda r: r["updated"]):
+        age = days_since(row["updated"])
+        if age is None or age < settings["stale_days"] or (claims is not None and str(row["number"]) in claims):
+            continue
+        quiet.append(task_line(row, f"{age} days" + ("" if claims is not None else ", claims not read")))
+    carried: dict[str, list[Any]] = {}
+    for handoff in sessions.handoffs(root):
+        for item in handoff["sections"].get("Unverified", []):
+            seen = carried.setdefault(" ".join(item.split()).casefold(), [item, []])
+            if handoff["file"] not in seen[1]:
+                seen[1].append(handoff["file"])
+    repeated = sorted((v for v in carried.values() if len(v[1]) >= 2), key=lambda v: -len(v[1]))
+    return quiet, [f"- {len(files)} handoffs (newest {files[-1]}): {one_line(redact(text), 160)}" for text, files in repeated]
+
+
+def since_last(con: sqlite3.Connection) -> tuple[str | None, dict[str, list[str]]]:
+    """(time of the previous run or None, what changed since: new, closed, status, commented), each a list of lines."""
+    row = state_get(con, "whats_left")
+    old = {r["ref"]: r for r in con.execute("select * from whats_left_seen")}
+    changes: dict[str, list[str]] = {"New": [], "Closed": [], "Status changed": [], "New comments": []}
+    if not row:
+        return None, changes
+    for item in task_rows(con, task_args(state="all", sort="number"), {"waiting_prefix": "", "env_prefix": ""}):
+        before, status = old.get(item["ref"]), status_of(item)
+        title = f"{item['ref']} {one_line(item['title'], 70)}"
+        if not before:
+            changes["New"].append(f"{title} ({item['state']})")
+            continue
+        if before["state"] == "open" and item["state"] == "closed":
+            changes["Closed"].append(title)
+        if before["status"] != status:
+            changes["Status changed"].append(f"{title}: {before['status'] or '-'} -> {status or '-'}")
+        if item["comments"] > before["comments"]:
+            changes["New comments"].append(f"{title}: +{item['comments'] - before['comments']}")
+    return row["synced_at"], changes
+
+
+def save_seen(con: sqlite3.Connection) -> bool:
+    """Replace the snapshot that the next whats-left compares with: each issue's state, Status and comment count. False,
+    and the old snapshot stays, when the index holds no issue (a sync that read none must not move the "since" time)."""
+    rows = task_rows(con, task_args(state="all"), {"waiting_prefix": "", "env_prefix": ""})
+    if not rows:
+        return False
+    with con:
+        con.execute("delete from whats_left_seen")
+        con.executemany("insert into whats_left_seen (ref, state, status, comments) values (?, ?, ?, ?)",
+                        [(r["ref"], r["state"], status_of(r), r["comments"]) for r in rows])
+        state_set(con, "whats_left", "run")
+    return True
+
+
+def cmd_whats_left(con: sqlite3.Connection, root: Path, args: argparse.Namespace) -> int:
+    """The tracker blocks of /ap-whats-left: waiting on the user, stale work and what changed since its previous run."""
+    try:
+        settings = tracker_settings(root)
+    except ValueError as error:
+        print(f"search_index: {error}", file=sys.stderr)
+        return 2
+    tracker = refresh(con, root, args, ["issue", "pr"])
+    block("Waiting on you", [task_line(r) for r in task_rows(con, task_args(waiting=["user"]), settings)], args.full)
+    quiet, carried = stale_work(con, root, settings)
+    block(f"Stale work: in progress, no live claim, no update for {settings['stale_days']} days or more", quiet, args.full)
+    block("Stale work: Unverified in two or more handoffs", carried, args.full)
+    previous, changes = since_last(con)
+    if previous is None:
+        print("## Since last time\nfirst run, nothing to compare")
+    else:
+        found = [(name, lines) for name, lines in changes.items() if lines]
+        if not found:
+            print(f"## Since last time ({previous})\nnothing changed")
+        for name, lines in found:
+            block(f"Since last time ({previous}): {name.lower()}", lines, args.full)
+    unread = (args.no_sync or tracker is None or tracker.startswith(("Tracker unreachable", "Tracker: not read", "Not synced"))
+              or "not synced" in tracker)
+    if unread or not save_seen(con):
+        print("# Snapshot not updated: the tracker was not read or synced, or holds no issue.")
+    footer(con, root, tracker)
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--root", type=Path, default=ROOT, help="project root (default: this repository)")
@@ -1071,7 +1246,9 @@ def main() -> int:
     related = commands.add_parser("related", help="commits, issues, PRs, notes, handoffs and sessions naming a file")
     related.add_argument("path", help="a file or folder, relative to the project root")
     dupes = commands.add_parser("dupes", help="issues and PRs whose title is close to this one")
-    dupes.add_argument("title")
+    dupes.add_argument("title", nargs="?", help="a title; or use --titles-file")
+    dupes.add_argument("--titles-file", metavar="FILE", help="check each line of FILE (- is stdin) as a title, in one sync")
+    dupes.add_argument("--json", action="store_true", help="print JSON: per title its matches (ref, kind, state, updated, title, url)")
     dupes.add_argument("--state", help="only issues and PRs in this state (open, closed, merged)")
     tasks = commands.add_parser("tasks", help="issues and PRs filtered by state, project fields, labels and dates")
     tasks.add_argument("--state", default="open", choices=("open", "closed", "merged", "gone", "all"),
@@ -1089,6 +1266,9 @@ def main() -> int:
     tasks.add_argument("--text", help="words that the issue, its comments or reviews contain (all must match)")
     tasks.add_argument("--sort", default="updated", choices=("updated", "created", "number"))
     tasks.add_argument("--format", default="table", choices=("table", "json"))
+    left = commands.add_parser("whats-left", help="waiting on you, stale work and what changed since the previous run")
+    left.add_argument("--full", action="store_true", help=f"every line (default: {CAP} per block)")
+    left.add_argument("--no-sync", action="store_true", help="answer from the index without syncing first")
     for sub in (find, related, dupes, tasks):
         sub.add_argument("--limit", type=int, default={dupes: 5, tasks: 50}.get(sub, 10), metavar="N",
                          help="lines to show")
@@ -1112,7 +1292,7 @@ def main() -> int:
     try:
         with locked(root), contextlib.closing(connect(root, getattr(args, "rebuild", False))) as con:
             handler = {"index": cmd_index, "find": cmd_find, "related": cmd_related, "dupes": cmd_dupes,
-                       "tasks": cmd_tasks}[args.command]
+                       "tasks": cmd_tasks, "whats-left": cmd_whats_left}[args.command]
             return handler(con, root, args)
     except sqlite3.OperationalError as error:
         print(f"search_index: {error} (index {index_path(root)}; `index --rebuild` starts over)", file=sys.stderr)

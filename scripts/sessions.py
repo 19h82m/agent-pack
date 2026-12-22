@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """List, show and search this project's native Claude Code, Codex, OpenCode and Antigravity sessions (Antigravity: the
-user's prompts only), and with --memory its memory notes and handoffs. Read-only; prints to stdout."""
+user's prompts only), and with --memory its memory notes and handoffs. Read-only; prints to stdout, except `decide`, which writes one
+/ap-one-by-one decision onto a tracker issue."""
 from __future__ import annotations
 
 import argparse
@@ -9,9 +10,12 @@ import functools
 import json
 import os
 import re
+import shlex
+import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import unicodedata
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -700,7 +704,7 @@ def _parse_porcelain_z(raw: bytes) -> list[str]:
     return entries
 
 
-def handoff_facts(root: Path, commits: int = 10) -> tuple[str | None, str]:
+def handoff_facts(root: Path, commits: int = 10, days: int = 2, markdown: bool = True) -> tuple[str | None, str]:
     """Deterministic repository facts for /ap-handoff so exact SHAs, branch, dirty files and recent commits are
     collected from Git instead of re-summarized from memory."""
     head_raw, err = _git_out(root, "rev-parse", "HEAD")
@@ -745,7 +749,132 @@ def handoff_facts(root: Path, commits: int = 10) -> tuple[str | None, str]:
         out += ["", f"## Recent commits (last {len(log_lines)})", *(f"- {line}" for line in log_lines)]
     if today_handoffs:
         out += ["", "## Today's handoffs", *(f"- `docs/agent-memory/sessions/{name}`" for name in today_handoffs)]
+    if markdown:
+        sections, err = handoff_sections(root, days)
+        if err:
+            return None, err
+        out += ["", *sections]
     return "\n".join(out), ""
+
+
+FACT_CI_FAILED = {"FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"}
+
+
+def _ci_rollup(checks: list[dict[str, Any]]) -> str:
+    """passing / failing / pending from a PR's statusCheckRollup (check runs and commit statuses); "-" when it is empty."""
+    if not checks:
+        return "-"
+    pending = False
+    for check in checks:
+        state = str(check.get("conclusion") or check.get("state") or "").upper()
+        if state in FACT_CI_FAILED:
+            return "failing"
+        if check.get("status", "COMPLETED") != "COMPLETED" or state in ("", "PENDING", "EXPECTED"):
+            pending = True
+    return "pending" if pending else "passing"
+
+
+def _pr_table(root: Path, branches: set[str]) -> tuple[dict[str, dict[str, Any]], str]:
+    """The newest PR per head branch (an open one wins, a fork's PR is skipped) from one `gh pr list` call, and the CI of
+    each open one from `gh pr view`; (map, note): a note, and an empty map,
+    when there is no GitHub tracker, no gh or gh failed. Never raises."""
+    try:
+        kind, _why = tracker_kind(root)
+    except ValueError as error:
+        return {}, f"PR columns are '-': {error}"
+    if kind != "github":
+        return {}, f"PR columns are '-': the tracker is {kind}, only GitHub is read"
+    if not shutil.which("gh"):
+        return {}, "PR columns are '-': gh is not installed"
+    try:
+        done = subprocess.run(["gh", "pr", "list", "--state", "all", "--limit", "200", "--json",
+                               "number,headRefName,baseRefName,state,isCrossRepository"],
+                              cwd=root, capture_output=True, text=True, timeout=30)
+        rows = json.loads(done.stdout) if done.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        rows = None
+    if not isinstance(rows, list):
+        return {}, "PR columns are '-': gh pr list failed"
+    found: dict[str, dict[str, Any]] = {}
+    for row in sorted((r for r in rows if isinstance(r, dict) and not r.get("isCrossRepository")),
+                      key=lambda r: r.get("number", 0)):
+        head = row.get("headRefName")
+        if head not in branches:
+            continue
+        old = found.get(head)
+        if old and old["state"] == "OPEN" and row.get("state") != "OPEN":
+            continue
+        found[head] = {"pr": f"#{row.get('number')} ({row.get('baseRefName')}, {str(row.get('state')).lower()})",
+                       "state": str(row.get("state")), "number": row.get("number"), "ci": "-"}
+    for pr in found.values():  # the CI rollup is read only for the open PRs of the listed branches
+        if pr["state"] != "OPEN":
+            continue
+        try:
+            view = subprocess.run(["gh", "pr", "view", str(pr["number"]), "--json", "statusCheckRollup"],
+                                  cwd=root, capture_output=True, text=True, timeout=30)
+            checks = json.loads(view.stdout).get("statusCheckRollup") if view.returncode == 0 else None
+        except (OSError, subprocess.TimeoutExpired, ValueError, AttributeError):
+            checks = None
+        pr["ci"] = _ci_rollup(checks or []) if checks is not None else "-"
+    return found, ""
+
+
+def _worktrees(root: Path) -> list[dict[str, str]]:
+    out, _err = _git_out(root, "worktree", "list", "--porcelain")
+    trees: list[dict[str, str]] = []
+    for block in (out or "").split("\n\n"):
+        fields = dict((line.split(" ", 1) + [""])[:2] for line in block.splitlines() if line)
+        if "worktree" in fields and "bare" not in fields and "prunable" not in fields:
+            trees.append({"path": fields["worktree"], "head": fields.get("HEAD", "")[:7],
+                          "branch": fields.get("branch", "").removeprefix("refs/heads/")})
+    return trees
+
+
+def _push_state(track: str, upstream: str) -> str:
+    if not upstream:
+        return "no upstream"
+    if track == "[gone]":
+        return "upstream gone"
+    ahead = re.search(r"ahead (\d+)", track)
+    behind = re.search(r"behind (\d+)", track)
+    parts = ([f"ahead {ahead.group(1)}"] if ahead else []) + ([f"behind {behind.group(1)}"] if behind else [])
+    return ", ".join(parts) or "pushed"
+
+
+def handoff_sections(root: Path, days: int = 2) -> tuple[list[str], str]:
+    """The generated Markdown sections of a handoff: Branches and PRs, Working tree (per worktree) and a Checks
+    placeholder. Branches: every worktree's, plus local branches with no upstream or ahead of it whose last commit is at
+    most `days` days old. PR columns need a GitHub tracker and gh; without them they say "-" and a note line follows."""
+    refs, err = _git_out(root, "for-each-ref", "refs/heads", "--format=%(refname:short)%00%(objectname:short)%00"
+                         "%(upstream:short)%00%(upstream:track)%00%(committerdate:unix)")
+    if refs is None:
+        return [], f"could not read branches: {err}"
+    trees = _worktrees(root)
+    by_branch = {t["branch"]: t["path"] for t in trees if t["branch"]}
+    since = datetime.now().timestamp() - days * 86400
+    rows: list[tuple[str, str, str, str]] = []
+    for line in refs.splitlines():
+        name, sha, upstream, track, stamp = (line.split("\0") + [""] * 5)[:5]
+        recent = stamp.isdigit() and int(stamp) >= since
+        if name in by_branch or (recent and (not upstream or "ahead" in track)):
+            rows.append((name, sha, by_branch.get(name, "-"), _push_state(track, upstream)))
+    rows += [("(detached)", t["head"], t["path"], "-") for t in trees if not t["branch"]]
+    prs, note = _pr_table(root, {r[0] for r in rows})
+    out = ["## Branches and PRs", "", "| Branch @ commit | Worktree | Pushed | PR (base, state) | CI |", "|---|---|---|---|---|"]
+    for name, sha, path, pushed in sorted(rows, key=lambda r: (r[2] == "-", r[0])):
+        pr = prs.get(name, {"pr": "-", "ci": "-"})
+        shown = name.replace("|", "\\|")
+        out.append(f"| {shown} @ {sha} | {path} | {pushed} | {pr['pr']} | {pr['ci']} |")
+    if note:
+        out += ["", f"Note: {note}."]
+    out += ["", "## Working tree", "", "| Worktree | State |", "|---|---|"]
+    for tree in trees:
+        raw, _err = _git_bytes(Path(tree["path"]), "status", "--porcelain=v1", "-z", "--untracked-files=all")
+        count = len(_parse_porcelain_z(raw)) if raw is not None else None
+        out.append(f"| {tree['path']} | {'unreadable' if count is None else 'clean' if not count else f'{count} changed or untracked files'} |")
+    out += ["", "## Checks", "", "- `<command>` — <passed | failed (exit code)>: replace this line with the checks you ran in "
+            "this session; tests are not discoverable from Git"]
+    return out, ""
 
 
 TRACKER = "config/tracker.json"
@@ -770,6 +899,8 @@ def tracker_config(root: Path) -> dict[str, Any]:
     for key, allowed in (("kind", TRACKER_KINDS), ("create", TRACKER_CREATE)):
         if config[key] not in allowed:
             raise ValueError(f"{TRACKER}: {key} must be one of {', '.join(allowed)}, not {config[key]!r}")
+    if "queue_label" in config and not isinstance(config["queue_label"], str):
+        raise ValueError(f"{TRACKER}: queue_label must be a string")
     return config
 
 
@@ -875,6 +1006,91 @@ def print_issues(root: Path, closed_since: str | None, raw: bool) -> int:
         print(line if raw else redact(line))
     state = f"issues closed since {closed_since}" if closed_since else "open issues"
     print(f"# Tracker: {kind} ({why}); {len(issues)} {state}.")
+    return 0
+
+
+# Decisions of /ap-one-by-one written onto the issue.
+
+DECIDE_ACTIONS = ("comment", "label", "close")
+
+
+def decide_commands(kind: str, number: int, action: str, text: str, label: str) -> list[list[str]]:
+    """The gh or glab calls that write one decision onto issue number: a comment, a label or a close with a comment."""
+    n = str(number)
+    if kind == "github":
+        return {"comment": [["gh", "issue", "comment", n, "--body", text]],
+                "label": [["gh", "issue", "edit", n, "--add-label", label]],
+                "close": [["gh", "issue", "close", n, "--comment", text]]}[action]
+    return {"comment": [["glab", "issue", "note", n, "-m", text]],
+            "label": [["glab", "issue", "update", n, "--label", label]],
+            "close": [["glab", "issue", "note", n, "-m", text], ["glab", "issue", "close", n]]}[action]
+
+
+def public_findings(root: Path, text: str) -> str:
+    """The findings of the project's ci/check_public.py on text ('' when it finds none or the project has no such script)."""
+    script = root / "ci/check_public.py"
+    if not script.is_file():
+        return ""
+    with tempfile.TemporaryDirectory() as folder:
+        draft = Path(folder) / "decision.md"
+        draft.write_text(text, encoding="utf-8")
+        try:
+            done = subprocess.run([sys.executable, "-B", str(script), str(draft)], cwd=root, capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            return f"the public check did not run: {error}"
+    return "" if done.returncode == 0 else (done.stdout + done.stderr).strip()[-400:] or f"exit code {done.returncode}"
+
+
+def print_decide(root: Path, number: int, action: str, text: str | None, yes: bool, dry_run: bool,
+                 text_file: str | None = None, force_public: bool = False) -> int:
+    """Write one decision onto an issue: comment (--text is the reason), label (--text is the label; default: queue_label
+    of config/tracker.json) or close (--text is the comment; needs --yes, the user's yes). --text-file FILE (- is stdin,
+    utf-8) replaces --text, so the reason never passes through a shell argument. Where the project has ci/check_public.py,
+    the text must pass it (exit 2) unless --force-public. Prints each call; --dry-run runs none."""
+    if text_file:
+        if text is not None:
+            print("sessions: give --text or --text-file, not both.", file=sys.stderr)
+            return 2
+        try:
+            text = (sys.stdin.read() if text_file == "-" else Path(text_file).read_text(encoding="utf-8")).rstrip("\n")
+        except (OSError, UnicodeDecodeError) as error:
+            print(f"sessions: {error}", file=sys.stderr)
+            return 2
+    try:
+        kind, why = tracker_kind(root)
+        label = text or str(tracker_config(root).get("queue_label") or "")
+    except ValueError as error:
+        print(f"sessions: {error}", file=sys.stderr)
+        return 1
+    if kind == "none":
+        print(f"sessions: no tracker ({why}); nothing written.", file=sys.stderr)
+        return 1
+    if action == "close" and not yes:
+        print("sessions: close needs --yes, the user's yes for this issue.", file=sys.stderr)
+        return 2
+    if action == "label" and not label:
+        print(f"sessions: label needs --text LABEL or queue_label in {TRACKER}.", file=sys.stderr)
+        return 2
+    if action != "label" and not text:
+        print(f"sessions: {action} needs --text or --text-file (the reason or the trace).", file=sys.stderr)
+        return 2
+    found = "" if force_public or not text else public_findings(root, text)
+    if found:
+        print(f"sessions: the text fails ci/check_public.py; nothing written (--force-public after the user's yes):\n{found}",
+              file=sys.stderr)
+        return 2
+    for cmd in decide_commands(kind, number, action, text or "", label):
+        print(("would run: " if dry_run else "run: ") + shlex.join(cmd))
+        if dry_run:
+            continue
+        try:
+            result = subprocess.run(cmd, cwd=root, capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            print(f"sessions: {cmd[0]}: {error}", file=sys.stderr)
+            return 1
+        if result.returncode:
+            print(f"sessions: {cmd[0]} failed: {(result.stderr or result.stdout).strip()[-200:]}", file=sys.stderr)
+            return 1
     return 0
 
 
@@ -1258,11 +1474,25 @@ def main() -> int:
     issues_parser.add_argument("--base", metavar="BRANCH",
                                help="with --progress or --closes: the branch the work must reach (default: pr_base, else the default branch)")
     issues_parser.add_argument("--ref", metavar="REF", help="with --closes: the end of the range BASE..REF (default HEAD)")
+    decide_parser = commands.add_parser("decide", help="write a /ap-one-by-one decision onto an issue: comment, label or close")
+    decide_parser.add_argument("number", type=int, help="issue number")
+    decide_parser.add_argument("--action", required=True, choices=DECIDE_ACTIONS)
+    decide_parser.add_argument("--text", help="comment, close comment or label name")
+    decide_parser.add_argument("--text-file", metavar="FILE", help="read the text from FILE (- is stdin, utf-8) instead of --text")
+    decide_parser.add_argument("--force-public", action="store_true",
+                               help="write the text although ci/check_public.py finds something (the user's yes)")
+    decide_parser.add_argument("--yes", action="store_true", help="the user's yes; required to close")
+    decide_parser.add_argument("--dry-run", action="store_true", help="print the tracker calls and run none")
     resume_parser = commands.add_parser("resume", help="print the Resume text of the newest or a named handoff")
     resume_parser.add_argument("file", nargs="?", help="handoff file name in docs/agent-memory/sessions/ or a path")
     facts_parser = commands.add_parser("handoff-facts", help="print deterministic Git facts and today's handoffs for /ap-handoff")
     facts_parser.add_argument("--commits", type=int, default=10, metavar="N",
                               help="number of recent commits to list (default 10; 0 omits commits)")
+    facts_parser.add_argument("--days", type=int, default=2, metavar="N",
+                              help="list local branches ahead of their upstream or without one if changed in the last N days (default 2)")
+    facts_parser.add_argument("--format", choices=("markdown", "plain"), default="markdown",
+                              help="markdown (default): the facts plus the ready-to-paste Branches and PRs, Working tree and "
+                              "Checks sections; plain: the facts only")
     archive_parser = commands.add_parser("archive", help="move handoffs that a later one continues, or whose issues are all "
                                          "closed, into sessions/archive/ (dry run unless --apply)")
     archive_parser.add_argument("--apply", action="store_true", help="move the files (git mv when tracked)")
@@ -1282,6 +1512,9 @@ def main() -> int:
             parser.exit(2, f"sessions: invalid pattern: {error}\n")
         print_handoffs(args.root.absolute(), topic, args.raw)
         return 0
+    if args.command == "decide":
+        return print_decide(args.root.absolute(), args.number, args.action, args.text, args.yes, args.dry_run,
+                            args.text_file, args.force_public)
     if args.command == "resume":
         text, detail = resume_text(args.root.absolute(), args.file)
         if text is None:
@@ -1296,7 +1529,9 @@ def main() -> int:
     if args.command == "handoff-facts":
         if args.commits < 0:
             parser.error("--commits must be 0 or more")
-        text, detail = handoff_facts(args.root.absolute(), args.commits)
+        if args.days < 0:
+            parser.error("--days must be 0 or more")
+        text, detail = handoff_facts(args.root.absolute(), args.commits, args.days, args.format == "markdown")
         if text is None:
             print(f"sessions: {detail}", file=sys.stderr)
             return 1

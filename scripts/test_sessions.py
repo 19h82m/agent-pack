@@ -4,6 +4,7 @@ import io
 import json
 import os
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -1028,6 +1029,93 @@ class ProgressTests(unittest.TestCase):
         self.assertEqual(closing_numbers("fixes #5, Resolved: #6; closes #70", ["x (#8)"]), {"5", "6", "70", "8"})
 
 
+
+FAKE_GH = """#!/bin/sh
+case "$*" in
+"pr view 7"*) echo '{"statusCheckRollup": [{"status": "COMPLETED", "conclusion": "SUCCESS"}, {"status": "COMPLETED", "conclusion": "FAILURE"}]}';;
+"pr view 8"*) echo '{"statusCheckRollup": [{"status": "COMPLETED", "conclusion": "SUCCESS"}, {"status": "IN_PROGRESS", "conclusion": ""}]}';;
+"pr view"*) exit 1;;
+*) cat <<'JSON'
+[{"number": 3, "headRefName": "feat/old", "baseRefName": "main", "state": "MERGED", "isCrossRepository": false},
+ {"number": 7, "headRefName": "feat/ahead", "baseRefName": "main", "state": "OPEN", "isCrossRepository": false},
+ {"number": 8, "headRefName": "feat/wt", "baseRefName": "main", "state": "OPEN", "isCrossRepository": false}]
+JSON
+;;
+esac
+"""
+
+
+class HandoffSectionsTests(unittest.TestCase):
+    """handoff-facts also prints the Branches and PRs, Working tree and Checks sections for /ap-handoff."""
+
+    def git(self, repo, *args):
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                       check=True, capture_output=True)
+
+    def make_repo(self, tmp):
+        origin, repo, wt = Path(tmp) / "origin.git", Path(tmp) / "repo", Path(tmp) / "wt"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
+        subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+        (repo / "config").mkdir()
+        (repo / "config/tracker.json").write_text('{"kind": "github"}\n')
+        (repo / "a.txt").write_text("1\n")
+        self.git(repo, "add", "-A")
+        self.git(repo, "commit", "-q", "-m", "initial")
+        self.git(repo, "remote", "add", "origin", str(origin))
+        self.git(repo, "push", "-q", "-u", "origin", "main")
+        self.git(repo, "worktree", "add", "-q", "-b", "feat/wt", str(wt))
+        self.git(wt, "push", "-q", "-u", "origin", "feat/wt")
+        (wt / "dirty.txt").write_text("x\n")
+        self.git(repo, "checkout", "-q", "-b", "feat/ahead")
+        self.git(repo, "push", "-q", "-u", "origin", "feat/ahead")
+        (repo / "a.txt").write_text("2\n")
+        self.git(repo, "commit", "-q", "-am", "ahead")
+        self.git(repo, "branch", "feat/local-only")
+        return repo, wt
+
+    def run_facts(self, repo, path, *extra):
+        env = {**os.environ, "PATH": path}
+        return subprocess.run([sys.executable, "-B", str(SCRIPT), "--root", str(repo), "handoff-facts", *extra],
+                              capture_output=True, text=True, env=env)
+
+    def test_branch_rows_push_state_pr_and_ci_columns(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, wt = self.make_repo(tmp)
+            bin_dir = Path(tmp) / "bin"
+            bin_dir.mkdir()
+            (bin_dir / "gh").write_text(FAKE_GH)
+            (bin_dir / "gh").chmod(0o755)
+            done = self.run_facts(repo, f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+            self.assertEqual(done.returncode, 0, done.stderr)
+            out = done.stdout
+            self.assertRegex(out, rf"\| feat/ahead @ [0-9a-f]+ \| {re.escape(str(repo))} \| ahead 1 \| #7 \(main, open\) \| failing \|")
+            self.assertRegex(out, rf"\| feat/wt @ [0-9a-f]+ \| {re.escape(str(wt))} \| pushed \| #8 \(main, open\) \| pending \|")
+            self.assertRegex(out, r"\| feat/local-only @ [0-9a-f]+ \| - \| no upstream \| - \| - \|")
+            self.assertIn("## Working tree", out)
+            self.assertNotIn("Note:", out)
+            self.assertIn(f"| {wt} | 1 changed or untracked files |", out)
+            self.assertIn(f"| {repo} | clean |", out)
+            self.assertIn("## Checks", out)
+            # --days 0 drops the branches that are neither in a worktree nor recent; worktree branches stay.
+            old = self.run_facts(repo, f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "--days", "0")
+            self.assertNotIn("feat/local-only", old.stdout)
+            self.assertIn("feat/ahead @", old.stdout)
+            # --format plain keeps the old output without the new sections.
+            plain = self.run_facts(repo, f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "--format", "plain")
+            self.assertNotIn("## Branches and PRs", plain.stdout)
+            self.assertIn("Branch: feat/ahead @", plain.stdout)
+
+    def test_missing_gh_leaves_dashes_and_a_note(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, _wt = self.make_repo(tmp)
+            only_git = Path(tmp) / "only-git"
+            only_git.mkdir()
+            (only_git / "git").symlink_to(shutil.which("git"))
+            done = self.run_facts(repo, str(only_git))
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertRegex(done.stdout, r"\| feat/ahead @ [0-9a-f]+ \|.* \| ahead 1 \| - \| - \|")
+            self.assertIn("Note: PR columns are '-': gh is not installed.", done.stdout)
+
 class HandoffFactsTests(unittest.TestCase):
     """sessions.py handoff-facts prints exact branch, HEAD SHA, status, diff stats, commits and today's handoffs."""
 
@@ -1244,3 +1332,135 @@ class ArchiveTests(unittest.TestCase):
         (self.folder / "2026-12-18-first.md").write_text(text)
         self.handoff("2026-12-19-second.md", continues="2026-12-18-first.md")
         self.assertIn("would move 2026-12-18-first.md", self.run_archive())
+
+
+class DecideTests(unittest.TestCase):
+    """sessions.py decide with a fake gh and glab on PATH (no network)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.project, self.bin = base / "project", base / "bin"
+        self.project.mkdir()
+        self.bin.mkdir()
+        subprocess.run(["git", "init", "-q", str(self.project)], check=True)
+        self.calls = base / "calls"
+        for tool in ("gh", "glab"):
+            fake = self.bin / tool
+            fake.write_text('#!/bin/sh\necho "$0 $*" >> "$FAKE_CALLS"\n[ -n "$FAKE_FAIL" ] && exit 1\nexit 0\n')
+            fake.chmod(0o755)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def decide(self, *args, url="git@github.com:me/repo.git", fail="", config=None):
+        subprocess.run(["git", "-C", str(self.project), "remote", "remove", "origin"], capture_output=True)
+        subprocess.run(["git", "-C", str(self.project), "remote", "add", "origin", url], check=True)
+        if config is not None:
+            (self.project / "config").mkdir(exist_ok=True)
+            (self.project / "config/tracker.json").write_text(json.dumps(config))
+        env = {"PATH": f"{self.bin}:/usr/bin:/bin", "FAKE_CALLS": str(self.calls), "FAKE_FAIL": fail, "HOME": self.tmp.name}
+        return subprocess.run([sys.executable, "-B", str(SCRIPT), "--root", str(self.project), "decide", *args],
+                              capture_output=True, text=True, env=env)
+
+    def called(self):
+        return [line.split(" ", 1)[1] for line in self.calls.read_text().splitlines()] if self.calls.exists() else []
+
+    def test_github_comment_label_and_close_build_the_right_calls(self):
+        self.assertEqual(self.decide("7", "--action", "comment", "--text", "not now: waits on X").returncode, 0)
+        self.assertEqual(self.decide("7", "--action", "label", "--text", "queued").returncode, 0)
+        self.assertEqual(self.decide("7", "--action", "close", "--text", "done in abc", "--yes").returncode, 0)
+        self.assertEqual(self.called(), ["issue comment 7 --body not now: waits on X", "issue edit 7 --add-label queued",
+                                         "issue close 7 --comment done in abc"])
+
+    def test_gitlab_close_notes_then_closes(self):
+        result = self.decide("7", "--action", "close", "--text", "done", "--yes", url="git@gitlab.com:me/repo.git")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.called(), ["issue note 7 -m done", "issue close 7"])
+
+    def test_close_without_yes_is_refused_and_writes_nothing(self):
+        result = self.decide("7", "--action", "close", "--text", "done")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("--yes", result.stderr)
+        self.assertEqual(self.called(), [])
+
+    def test_dry_run_prints_the_call_and_writes_nothing(self):
+        result = self.decide("7", "--action", "close", "--text", "done", "--yes", "--dry-run")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("would run: gh issue close 7 --comment done", result.stdout)
+        self.assertEqual(self.called(), [])
+
+    def test_label_defaults_to_queue_label_and_needs_one(self):
+        self.assertEqual(self.decide("7", "--action", "label", config={"queue_label": "ready"}).returncode, 0)
+        self.assertEqual(self.called(), ["issue edit 7 --add-label ready"])
+        (self.project / "config/tracker.json").write_text("{}")
+        self.assertEqual(self.decide("7", "--action", "label").returncode, 2)
+        self.assertEqual(self.decide("7", "--action", "comment").returncode, 2)
+
+    def test_a_failing_tool_is_an_error_and_no_tracker_writes_nothing(self):
+        self.assertEqual(self.decide("7", "--action", "comment", "--text", "x", fail="1").returncode, 1)
+        result = self.decide("7", "--action", "comment", "--text", "x", url="git@example.org:me/repo.git")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(len(self.called()), 1)
+
+    def test_text_file_carries_quotes_and_non_ascii_and_stdin_works(self):
+        reason = 'it\'s "done" $HOME `x` \u2014 \u043d\u0435'
+        path = Path(self.tmp.name) / "reason.txt"
+        path.write_text(reason + "\n", encoding="utf-8")
+        self.assertEqual(self.decide("7", "--action", "comment", "--text-file", str(path)).returncode, 0)
+        self.assertEqual(self.called(), ["issue comment 7 --body " + reason])
+        both = self.decide("7", "--action", "comment", "--text", "x", "--text-file", str(path))
+        self.assertEqual(both.returncode, 2)
+        self.assertEqual(self.decide("7", "--action", "comment", "--text-file", str(path) + ".missing").returncode, 2)
+
+    def test_public_check_refuses_a_finding_unless_forced(self):
+        (self.project / "ci").mkdir()
+        (self.project / "ci/check_public.py").write_text(
+            "import sys\nsys.exit(1 if 'PRIVATE' in open(sys.argv[1], encoding='utf-8').read() else 0)\n")
+        refused = self.decide("7", "--action", "comment", "--text", "see PRIVATE note")
+        self.assertEqual(refused.returncode, 2)
+        self.assertIn("check_public", refused.stderr)
+        self.assertEqual(self.called(), [])
+        self.assertEqual(self.decide("7", "--action", "comment", "--text", "a clean reason").returncode, 0)
+        forced = self.decide("7", "--action", "comment", "--text", "see PRIVATE note", "--force-public")
+        self.assertEqual(forced.returncode, 0, forced.stderr)
+        self.assertEqual(self.called(), ["issue comment 7 --body a clean reason", "issue comment 7 --body see PRIVATE note"])
+
+    def test_queue_label_must_be_a_string(self):
+        result = self.decide("7", "--action", "label", config={"queue_label": 5})
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("queue_label must be a string", result.stderr)
+
+
+class PrTableTests(unittest.TestCase):
+    """_pr_table with a fake gh: no fork PRs, an open PR wins, CI read only for open PRs."""
+
+    def test_fork_skipped_open_wins_and_ci_read_only_for_open(self):
+        import sessions
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / "bin").mkdir()
+            (base / "project").mkdir()
+            subprocess.run(["git", "init", "-q", str(base / "project")], check=True)
+            subprocess.run(["git", "-C", str(base / "project"), "remote", "add", "origin", "git@github.com:me/repo.git"], check=True)
+            rows = [{"number": 5, "headRefName": "feat/a", "baseRefName": "main", "state": "OPEN", "isCrossRepository": False},
+                    {"number": 6, "headRefName": "feat/a", "baseRefName": "main", "state": "MERGED", "isCrossRepository": False},
+                    {"number": 7, "headRefName": "feat/b", "baseRefName": "main", "state": "MERGED", "isCrossRepository": False},
+                    {"number": 8, "headRefName": "feat/c", "baseRefName": "main", "state": "OPEN", "isCrossRepository": True}]
+            (base / "list.json").write_text(json.dumps(rows))
+            (base / "bin/gh").write_text(
+                '#!/bin/sh\necho "$*" >> "$FAKE_CALLS"\n'
+                'case "$*" in\n"pr list"*) cat "$FAKE_LIST";;\n'
+                '"pr view"*) echo \'{"statusCheckRollup": [{"conclusion": "SUCCESS", "status": "COMPLETED"}]}\';;\nesac\n')
+            (base / "bin/gh").chmod(0o755)
+            env = {"PATH": f"{base / 'bin'}:{os.environ['PATH']}", "FAKE_CALLS": str(base / "calls"), "FAKE_LIST": str(base / "list.json")}
+            with mock.patch.dict(os.environ, env):
+                found, note = sessions._pr_table(base / "project", {"feat/a", "feat/b", "feat/c"})
+            self.assertEqual(note, "")
+            self.assertEqual(set(found), {"feat/a", "feat/b"})  # the fork's PR for feat/c is skipped
+            self.assertTrue(found["feat/a"]["pr"].startswith("#5 "))  # open wins over the newer merged one
+            self.assertEqual(found["feat/a"]["ci"], "passing")
+            self.assertEqual(found["feat/b"]["ci"], "-")
+            calls = (base / "calls").read_text().splitlines()
+            self.assertNotIn("statusCheckRollup", calls[0])
+            self.assertEqual([c for c in calls if c.startswith("pr view")], ["pr view 5 --json statusCheckRollup"])
