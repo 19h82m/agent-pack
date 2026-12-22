@@ -813,6 +813,22 @@ it is claimed again in the folder of its branch; another client makes the branch
 whose name starts with a number (`fix/123-title`, `chore/12-13-tidy`; not a date) claims it by itself; a taken issue is then
 only named, since the number is a guess. SessionStart, `status` and `sessions.py issues` name the claims.
 
+A session may ask the holder of an issue to hand it over (user decision 2026-12-22: the minimal version, with the user as
+arbiter). `session_guard.py transfer-request N --reason TEXT` stores the request with the claim in the shared file, so
+the guard hook of every client (Claude Code, Codex, OpenCode) shows it to the holder at its next edit or shell call, and
+again every 5 minutes until it answers; Claude Code may also send it with SendMessage, which is only a hint, since the
+file is the record. The holder answers `transfer-answer N yes|no --reason TEXT`. A yes needs a worktree without
+uncommitted changes, checked in the folder the holder holds (commit first, or save `git diff HEAD --binary --no-renames > FILE` of it and pass `--patch PATH`: the patch must equal what `git diff HEAD --binary --no-renames` gives there now, and a change staged and then undone in the work tree, which that diff does not show, is refused too; an untracked file is committed or added with `git add -N` first; the requester is told). The folder is the worktree where the holder's branch is checked out now, also after a `git worktree move`; when none is found, the answer is refused. A yes that goes through moves the
+claim to the requester in one step; the holder stops, and the requester continues from the holder's branch. After a no the
+requester may `transfer-appeal N --reason TEXT` once; the answer to the appeal is final, and a third round (a second
+appeal or a new request from the same requester, also after another session asked meanwhile) is refused, and a new session of the holder (`claim N` again) keeps the request. A final refusal no longer applies once the holder changes, and negotiations survive only the renewal of a live claim (by `claim N` or by an edit), not a claim or an edit after the claim ended. Only the holder answers and only the requester appeals; one
+request is open per issue. The reasons are one line of up to 500 characters. Nothing is granted by itself: when the holder
+does not answer within `sessions.transfer_answer_minutes`, or says a final no while the requester still has priority, the
+requester asks the user one question that gives both reasons (`status` lists the open requests; the user may `unclaim N`).
+A holder that ended is not asked: its claim expires as before. A subagent never answers by itself: its parent session
+answers for it, and in /ap-parallel the coordinator negotiates for the workers, which talk only to it. Ordering of
+reasons, conditional answers, counter-offers and a board row for requests wait for real cases.
+
 The settings are `sessions` of config/agent-pack.json ([configuration](configuration.md#configagent-packjson)).
 
 Claude Code's built-in `/batch` fits one uniform mechanical change across many places: it splits the change into 5 to 30

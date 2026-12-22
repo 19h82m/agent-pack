@@ -615,10 +615,373 @@ class GuardTests(unittest.TestCase):
                 done = subprocess.run([sys.executable, '-B', sg.__file__, '--hook'], input=stdin, capture_output=True, text=True)
                 self.assertEqual((done.returncode, json.loads(done.stdout)), (0, {}))
 
+    # Handing an issue over
+    def transfer(self, folder, action, *args):
+        return self.claim(folder, f'transfer-{action}', *args)
+
+    def asked(self):
+        one, two = self.worktree('feat/one'), self.worktree('feat/two')
+        self.claim(one, 'claim', '5')
+        self.assertEqual(self.transfer(two, 'request', '5', '--reason', 'my task needs its files')[0], 0)
+        return one, two
+
+    def hook_in(self, folder, tool='Bash', given=None):
+        event = {'hook_event_name': 'PreToolUse', 'session_id': 's', 'cwd': str(folder), 'tool_name': tool,
+                 'tool_input': given or {'command': 'ls'}}
+        with patch.object(sg, 'client_pid', lambda: self.procs['b'].pid):
+            return sg.hook(event).get('hookSpecificOutput', {}).get('additionalContext')
+
+    def test_a_yes_moves_the_claim_to_the_requester(self):
+        one, two = self.asked()
+        self.assertEqual(self.claim(two, 'claim', '5')[0], 1)   # not before the answer
+        code, text = self.transfer(one, 'answer', '5', 'yes', '--reason', 'done with the files')
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.claim(two, 'claim', '5')[0], 0)
+        self.assertEqual(self.claim(one, 'claim', '5')[0], 1)
+        self.assertIn('#5: branch feat/two', sg.claims_text(one, True))
+        self.assertIn('is yours now', self.hook_in(two))
+        self.assertIsNone(self.hook_in(two))   # told once
+        self.assertEqual(self.transfer(one, 'request', '5', '--reason', 'back')[0], 0)   # the roles are the other way now
+
+    def test_a_yes_needs_a_clean_worktree_or_a_saved_patch(self):
+        one, two = self.asked()
+        (one / 'one.py').write_text('changed\n')
+        code, text = self.transfer(one, 'answer', '5', 'yes', '--reason', 'ok')
+        self.assertEqual(code, 1)
+        self.assertIn('one.py', text)
+        self.assertEqual(self.transfer(one, 'answer', '5', 'yes', '--reason', 'ok', '--patch', str(one / 'none.patch'))[0], 1)
+        other = Path(self.tmp.name) / 'other.txt'
+        other.write_text('not a patch\n')
+        code, text = self.transfer(one, 'answer', '5', 'yes', '--reason', 'ok', '--patch', str(other))
+        self.assertEqual((code, 'not a patch of this worktree' in text), (1, True))
+        patch_file = Path(self.tmp.name) / 'work.patch'
+        patch_file.write_text(self.git('diff', at=one))
+        self.assertEqual(self.transfer(one, 'answer', '5', 'yes', '--reason', 'ok', '--patch', str(patch_file))[0], 0)
+        self.assertIn(str(patch_file), self.hook_in(two))
+
+    def test_a_no_an_appeal_and_a_yes(self):
+        one, two = self.asked()
+        self.assertEqual(self.transfer(two, 'appeal', '5', '--reason', 'too early')[0], 1)   # nothing to appeal yet
+        self.assertEqual(self.transfer(one, 'answer', '5', 'no', '--reason', 'I am in the middle of it')[0], 0)
+        self.assertEqual(self.transfer(two, 'answer', '5', 'yes', '--reason', 'x')[0], 1)   # nothing to answer
+        self.assertEqual(self.transfer(two, 'appeal', '5', '--reason', 'the user asked me for it')[0], 0)
+        self.assertEqual(self.transfer(one, 'answer', '5', 'yes', '--reason', 'then take it')[0], 0)
+        self.assertEqual(self.claim(two, 'claim', '5')[0], 0)
+
+    def test_the_second_no_is_final_and_a_third_round_is_refused(self):
+        one, two = self.asked()
+        self.assertEqual(self.transfer(two, 'request', '5', '--reason', 'again')[0], 1)   # asked already
+        self.transfer(one, 'answer', '5', 'no', '--reason', 'busy')
+        code, text = self.transfer(two, 'request', '5', '--reason', 'again')
+        self.assertEqual(code, 1)
+        self.assertIn('transfer-appeal', text)
+        self.assertEqual(self.transfer(two, 'appeal', '5', '--reason', 'priority')[0], 0)
+        self.assertEqual(self.transfer(two, 'appeal', '5', '--reason', 'once more')[0], 1)
+        code, text = self.transfer(one, 'answer', '5', 'no', '--reason', 'still busy')
+        self.assertEqual((code, 'final' in text), (0, True))
+        for refused in (self.transfer(two, 'appeal', '5', '--reason', 'third'), self.transfer(two, 'request', '5', '--reason', 'third'),
+                        self.transfer(one, 'answer', '5', 'yes', '--reason', 'changed my mind')):
+            self.assertEqual(refused[0], 1, refused)
+        self.assertEqual(self.claim(two, 'claim', '5')[0], 1)
+        said = self.hook_in(two)   # the arbiter: one question to the user with both reasons
+        for part in ('final no', 'ask the user', 'priority', 'busy', 'still busy'):
+            self.assertIn(part, said)
+
+    def test_only_the_holder_answers_and_only_the_requester_appeals(self):
+        one, two = self.asked()
+        three = self.worktree('feat/three')
+        for folder in (two, three):
+            self.assertEqual(self.transfer(folder, 'answer', '5', 'yes', '--reason', 'x')[0], 1)
+        self.assertEqual(self.transfer(three, 'request', '5', '--reason', 'me too')[0], 1)   # one request at a time
+        self.transfer(one, 'answer', '5', 'no', '--reason', 'busy')
+        for folder in (one, three):
+            self.assertEqual(self.transfer(folder, 'appeal', '5', '--reason', 'x')[0], 1)
+        self.assertEqual(self.claim(two, 'claim', '5')[0], 1)
+
+    def test_a_request_needs_a_claim_a_reason_and_a_holder_other_than_oneself(self):
+        one, two = self.worktree('feat/one'), self.worktree('feat/two')
+        self.assertEqual(self.transfer(two, 'request', '5', '--reason', 'x')[0], 1)   # nobody holds it
+        self.claim(one, 'claim', '5')
+        self.assertEqual(self.transfer(one, 'request', '5', '--reason', 'x')[0], 1)   # itself
+        for words in (('request', '5'), ('request', '5', '--reason', '  '), ('request', '5', '--reason', 'x' * 501)):
+            self.assertEqual(self.transfer(two, *words)[0], 1)
+        for words in (('request',), ('request', 'x', '--reason', 'a'), ('answer', '5', 'maybe'), ('answer', '5', 'no', '--patch', 'f'),
+                      ('appeal', '5', '--other', 'a')):
+            self.assertEqual(self.transfer(two, *words)[0], 2)
+        self.assertEqual(self.transfer(two, 'request', '5', '--reason', 'x')[0], 0)
+
+    def test_the_hook_of_any_client_shows_the_request_to_the_holder(self):
+        one, two = self.asked()
+        said = self.hook_in(one)
+        for part in ('branch feat/two', 'my task needs its files', 'transfer-answer 5 yes|no --reason'):
+            self.assertIn(part, said)
+        self.assertIsNone(self.hook_in(one))   # not at every tool call
+        self.assertIsNone(self.hook_in(two))   # the requester only waits
+        later = time.time() + sg.TOLD_AGAIN + 5
+        with patch.object(sg.time, 'time', lambda: later):
+            self.assertIn('asks you to hand this issue over', self.hook_in(one, 'Edit', {'file_path': str(one / 'one.py')}))
+        event = {'tool': 'shell', 'input': {'command': 'ls'}, 'sessionID': 'ses_cccccccc', 'pid': self.procs['a'].pid, 'directory': str(one)}
+        with patch.object(sg.time, 'time', lambda: later + 2 * sg.TOLD_AGAIN):
+            self.assertIn('transfer-answer 5', sg.hook(sg.from_opencode(event))['hookSpecificOutput']['additionalContext'])
+        self.transfer(one, 'answer', '5', 'no', '--reason', 'busy')
+        self.assertIsNone(self.hook_in(one))
+        self.assertIn('You may appeal once', self.hook_in(two))
+        self.assertIn('#5: declined', self.claim(two, 'status')[1])
+        self.assertEqual(self.transfer(two, 'appeal', '5', '--reason', 'p')[0], 0)
+        self.assertIn('This answer is final', self.hook_in(one))
+
+    def test_no_answer_goes_to_the_user_and_nothing_is_granted(self):
+        one, two = self.asked()
+        later = time.time() + self.settings['transfer_answer_minutes'] * 60 + 5
+        self.assertIsNone(self.hook_in(two))
+        with patch.object(sg.time, 'time', lambda: later):
+            said = self.hook_in(two)
+            self.assertIn('no answer for 30 min', sg.transfers_status(two))
+            self.assertIn('the user decides now', self.hook_in(one, 'Edit', {'file_path': str(one / 'one.py')}))
+        for part in ('nobody answered within 30 min', 'one question that gives both reasons', 'my task needs its files',
+                     'Do not take it'):
+            self.assertIn(part, said)
+        self.assertEqual(self.claim(two, 'claim', '5')[0], 1)
+        with patch.object(sg.time, 'time', lambda: later):
+            self.assertIsNone(self.hook_in(two))   # told once
+            self.assertEqual(self.transfer(one, 'answer', '5', 'yes', '--reason', 'late')[0], 0)   # a late answer still counts
+
+    def test_a_dead_holder_ends_the_claim_and_with_it_the_request(self):
+        two = self.worktree('feat/two')
+        with patch.object(sg, 'claude_above', lambda: self.procs['a'].pid), patch.object(sg.Path, 'cwd', lambda: self.repo):
+            self.assertEqual(sg.main(['claim', '5']), 0)
+        self.assertEqual(self.transfer(two, 'request', '5', '--reason', 'x')[0], 0)
+        self.end('a')
+        self.assertEqual(self.transfer(two, 'answer', '5', 'yes', '--reason', 'x')[0], 1)
+        self.assertNotIn('#5', self.claim(two, 'status')[1].split('Requests')[-1])
+        self.assertEqual(self.claim(two, 'claim', '5')[0], 0)   # the existing expiry
+        self.assertEqual(self.claim(self.repo, 'unclaim', '5')[0], 0)
+
+    def test_a_transfer_record_does_not_outlive_its_claim(self):
+        one, two = self.asked()
+        self.claim(one, 'unclaim', '5')
+        self.assertNotIn('Requests', self.claim(two, 'status')[1])
+        self.assertEqual(self.claim(two, 'claim', '5')[0], 0)
+        self.assertEqual(self.transfer(one, 'request', '5', '--reason', 'back')[0], 0)   # a new holder, a new request
+
+    def test_a_requester_whose_answer_was_final_stays_refused_while_another_asks(self):
+        one, two = self.asked()
+        three = self.worktree('feat/three')
+        self.transfer(one, 'answer', '5', 'no', '--reason', 'busy')
+        self.transfer(two, 'appeal', '5', '--reason', 'priority')
+        self.transfer(one, 'answer', '5', 'no', '--reason', 'busy still')
+        self.assertEqual(self.transfer(three, 'request', '5', '--reason', 'me')[0], 0)   # a final no replaces nothing for others
+        code, text = self.transfer(two, 'request', '5', '--reason', 'again')
+        self.assertEqual((code, 'final' in text), (1, True))
+        self.transfer(one, 'answer', '5', 'no', '--reason', 'no for C')
+        self.transfer(three, 'appeal', '5', '--reason', 'p')
+        self.transfer(one, 'answer', '5', 'no', '--reason', 'final for C')
+        self.assertEqual(self.transfer(two, 'request', '5', '--reason', 'again')[0], 1)   # still B after C's rounds
+
+    def test_a_new_session_of_the_holder_keeps_the_request(self):
+        one, two = self.asked()
+        self.transfer(one, 'answer', '5', 'no', '--reason', 'busy')
+        common = sg.repository(one)[1]
+        with sg.state(common) as data:   # the holder's session ended: its claim is made again by a new one
+            data['claims']['5'].update(pid=4242, start='new')
+        self.assertEqual(self.claim(one, 'claim', '5')[0], 0)
+        self.assertEqual(self.transfer(two, 'request', '5', '--reason', 'again')[0], 1)
+        self.assertEqual(self.transfer(two, 'appeal', '5', '--reason', 'priority')[0], 0)   # not a new start
+        with sg.state(common) as data:
+            self.assertEqual(data['transfers']['5']['holder']['pid'], data['claims']['5']['pid'])
+
+    def test_a_malformed_request_keeps_the_warnings_of_the_call(self):
+        one, two = self.asked()
+        common = sg.repository(one)[1]
+        with sg.state(common) as data:
+            data['transfers']['5']['told'] = {'holder': 'invalid'}
+        (self.side / 'one.py').write_text('side\n')
+        decision, text = self.edit('a', self.repo / 'one.py')
+        self.assertIn('- one.py: side', text)
+        with sg.state(common) as data:
+            self.assertEqual(data['transfers']['5']['told'], {})
+        (self.side / 'new.py').write_text('1\n')
+        with patch.object(sg, 'transfer_notes', side_effect=TypeError):   # whatever goes wrong there, the rest is said
+            self.assertIn('- new.py: side', self.edit('a', self.repo / 'new.py')[1])
+
+    def test_a_request_answered_meanwhile_is_not_marked_as_told(self):
+        one, two = self.asked()
+        common = sg.repository(one)[1]
+        real = sg.live_transfers
+
+        def answered_meanwhile(*args):
+            found = real(*args)
+            self.transfer(one, 'answer', '5', 'no', '--reason', 'busy')
+            return found
+
+        with patch.object(sg, 'live_transfers', answered_meanwhile):
+            self.assertIn('asks you to hand this issue over', self.hook_in(one))
+        with sg.state(common) as data:
+            self.assertEqual(data['transfers']['5']['state'], 'declined')
+            self.assertEqual(data['transfers']['5']['told'], {})
+
+    def test_the_holder_answers_for_the_folder_it_holds_and_not_for_the_one_it_stands_in(self):
+        one, two = self.asked()
+        (one / 'one.py').write_text('dirty\n')
+        other = self.worktree('feat/other')
+        with patch.object(sg, 'claude_above', lambda: self.procs['a'].pid), patch.object(sg.Path, 'cwd', lambda: other):
+            with sg.state(sg.repository(one)[1]) as data:
+                data['claims']['5'].update(pid=self.procs['a'].pid, start=sg.started(self.procs['a'].pid))
+                data['transfers']['5']['holder'].update(pid=self.procs['a'].pid, start=data['claims']['5']['start'])
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(sg.main(['transfer-answer', '5', 'yes', '--reason', 'ok']), 1)
+        self.assertIn('one.py', err.getvalue())
+
+    def test_the_time_for_an_answer_ends_at_the_minute(self):
+        found = {'transfer_answer_minutes': 30}
+        for seconds, ended in ((1799, False), (1800, True), (1801, True)):
+            with self.subTest(seconds=seconds):
+                self.assertEqual(sg.timed_out({'state': 'asked', 'at': 1000.0}, found, 1000.0 + seconds), ended)
+        one, two = self.asked()
+        three = self.worktree('feat/three')
+        self.transfer(one, 'answer', '5', 'no', '--reason', 'busy')
+        common = sg.repository(one)[1]
+        with sg.state(common) as data:
+            at = data['transfers']['5']['at']
+        saved = (common / sg.STATE).read_text()
+        for seconds, replaced in ((1799, 1), (1800, 0), (1801, 0)):   # a no that waits for an appeal for as long
+            with self.subTest(declined_for=seconds), patch.object(sg.time, 'time', lambda seconds=seconds: at + seconds):
+                (common / sg.STATE).write_text(saved)
+                with patch.object(sg, 'claude_above', lambda: None), patch.object(sg.Path, 'cwd', lambda: three):
+                    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                        self.assertEqual(sg.main(['transfer-request', '5', '--reason', 'me']), replaced)
+
+    def test_a_final_no_to_one_requester_does_not_bar_it_after_a_new_holder(self):
+        one, two = self.asked()
+        three = self.worktree('feat/three')
+        self.transfer(one, 'answer', '5', 'no', '--reason', 'busy')
+        self.transfer(two, 'appeal', '5', '--reason', 'a')
+        self.assertEqual(self.transfer(one, 'answer', '5', 'no', '--reason', 'still busy')[0], 0)   # final
+        self.assertEqual(self.transfer(three, 'request', '5', '--reason', 'me too')[0], 0)
+        self.assertEqual(self.transfer(one, 'answer', '5', 'yes', '--reason', 'ok')[0], 0)
+        self.assertEqual(self.transfer(two, 'request', '5', '--reason', 'now of you')[0], 0)   # a fresh request to the new holder
+
+    def test_an_ended_claim_takes_its_negotiations_with_it_and_a_live_one_keeps_them(self):
+        one, two = self.asked()
+        common = sg.repository(one)[1]
+        who = {'session': '', 'pid': None, 'start': None}
+        again = lambda: sg.claim(['5'], one, common, 'feat/one', who, self.settings, sg.base_of(one))
+        self.assertEqual(again(), {})   # a renewal of a live claim
+        self.assertEqual(sg.read_state(common)[1]['transfers']['5']['state'], 'asked')
+        later = time.time() + self.settings['claim_hours'] * 3600 + 5
+        with patch.object(sg.time, 'time', lambda: later):
+            self.assertEqual(again(), {})   # a claim of the same branch after it ended
+        self.assertNotIn('5', sg.read_state(common)[1]['transfers'])
+        self.assertEqual(self.transfer(two, 'request', '5', '--reason', 'anew')[0], 0)
+
+    def test_the_holder_is_looked_up_by_its_branch_when_its_worktree_moved(self):
+        one, two = self.asked()
+        common = sg.repository(one)[1]
+        pid = self.procs['a'].pid
+        with sg.state(common) as data:   # the holder is a live session, so it also holds from another folder
+            for item in (data['claims']['5'], data['transfers']['5']['holder']):
+                item.update(pid=pid, start=sg.started(pid))
+        moved = one.with_name('moved-one')
+        self.git('worktree', 'move', str(one), str(moved))
+        (moved / 'one.py').write_text('dirty\n')
+        with patch.object(sg, 'claude_above', lambda: pid), patch.object(sg.Path, 'cwd', lambda: self.repo):
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(sg.main(['transfer-answer', '5', 'yes', '--reason', 'ok']), 1)   # the clean main checkout
+            self.assertIn('one.py', err.getvalue())
+            self.git('checkout', '-q', '.', at=moved)
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(sg.main(['transfer-answer', '5', 'yes', '--reason', 'ok']), 0)
+        self.git('worktree', 'remove', '--force', str(moved))   # nowhere to be looked at: refused
+        with sg.state(common) as data:
+            data['transfers']['5'].update(state='asked', at=time.time(), told={})
+            data['claims'][ '5'] = {**data['transfers']['5']['holder'], 'at': time.time()}
+        self.assertEqual(sg.held_in(self.repo, data['claims']['5']), None)
+
+    def test_numbers_that_do_not_fit_a_float_are_dropped_from_the_state(self):
+        one, two = self.asked()
+        common = sg.repository(one)[1]
+        path = common / sg.STATE
+        for bad in (10**400, float('nan'), float('inf'), True, '1'):
+            with self.subTest(bad=bad):
+                saved = json.loads(path.read_text())
+                saved['transfers']['5'].update(at=time.time(), told={'holder': bad, 'requester': 1.5})
+                path.write_text(json.dumps(saved))
+                self.assertEqual(sg.read_state(common)[1]['transfers']['5']['told'], {'requester': 1.5})
+                saved['transfers']['5']['at'] = bad
+                path.write_text(json.dumps(saved))
+                self.assertNotIn('5', sg.read_state(common)[1]['transfers'])
+                sg.live_transfers(one, common, self.settings)
+
+    def test_a_patch_must_hold_all_changes_of_tracked_files_and_no_untracked_file_is_left(self):
+        one, two = self.asked()
+        (one / 'one.py').write_text('changed\n')
+        (one / 'two.py').write_text('changed\n')
+        answer = lambda path: self.transfer(one, 'answer', '5', 'yes', '--reason', 'ok', '--patch', str(path))
+        part = Path(self.tmp.name) / 'part.patch'
+        part.write_text(self.git('diff', 'one.py', at=one))
+        code, text = answer(part)
+        self.assertEqual((code, 'not a patch of this worktree' in text), (1, True))
+        self.git('add', 'one.py', at=one)   # staged: `git diff` alone leaves it out
+        plain = Path(self.tmp.name) / 'plain.patch'
+        plain.write_text(self.git('diff', at=one))
+        self.assertEqual(answer(plain)[0], 1)
+        full = Path(self.tmp.name) / 'full.patch'
+        full.write_text(self.git('diff', 'HEAD', '--binary', '--no-renames', at=one))
+        (one / 'new.py').write_text('new\n')
+        code, text = answer(full)
+        self.assertEqual((code, 'new.py' in text, 'add -N' in text), (1, True, True))
+        self.git('add', '-N', 'new.py', at=one)
+        full.write_text(self.git('diff', 'HEAD', '--binary', '--no-renames', at=one))
+        self.assertEqual(answer(full)[0], 0)
+
+    def test_a_patch_of_an_intermediate_state_or_without_a_staged_change_that_was_undone_is_refused(self):
+        one, two = self.asked()
+        answer = lambda path: self.transfer(one, 'answer', '5', 'yes', '--reason', 'ok', '--patch', str(path))
+        (one / 'one.py').write_text('second\n')
+        self.git('add', 'one.py', at=one)
+        (one / 'one.py').write_text('third\n')
+        later = Path(self.tmp.name) / 'later.patch'
+        later.write_text(self.git('diff', at=one))   # second to third: the same files and line counts as HEAD to third
+        code, text = answer(later)
+        self.assertEqual((code, 'not a patch of this worktree' in text), (1, True))
+        full = Path(self.tmp.name) / 'full.patch'
+        full.write_text(self.git('diff', 'HEAD', '--binary', '--no-renames', at=one))
+        self.assertEqual(answer(full)[0], 0)
+
+    def test_a_staged_change_undone_in_the_work_tree_is_refused_with_a_patch(self):
+        one, two = self.asked()
+        answer = lambda path: self.transfer(one, 'answer', '5', 'yes', '--reason', 'ok', '--patch', str(path))
+        original = (one / 'one.py').read_text()
+        (one / 'one.py').write_text('staged\n')
+        self.git('add', 'one.py', at=one)
+        (one / 'one.py').write_text(original)   # `git diff HEAD` shows nothing of it
+        (one / 'two.py').write_text('changed\n')
+        patch_file = Path(self.tmp.name) / 'two.patch'
+        patch_file.write_text(self.git('diff', 'HEAD', '--binary', '--no-renames', at=one))
+        self.assertIn('two.py', patch_file.read_text())
+        self.assertNotIn('one.py', patch_file.read_text())
+        self.assertEqual(answer(patch_file)[0], 1)
+        self.git('reset', '-q', 'one.py', at=one)
+        self.assertEqual(answer(patch_file)[0], 0)
+
+    def test_an_edit_after_the_claim_ended_drops_its_negotiations_and_one_on_a_live_claim_keeps_them(self):
+        one, two = self.asked()
+        common = sg.repository(one)[1]
+        who = {'session': '', 'pid': None, 'start': None}
+        edit = lambda: sg.claims_of_edit(one, common, who, self.settings)
+        edit()
+        self.assertEqual(sg.read_state(common)[1]['transfers']['5']['state'], 'asked')
+        later = time.time() + self.settings['claim_hours'] * 3600 + 5
+        with patch.object(sg.time, 'time', lambda: later):
+            edit()
+        self.assertNotIn('5', sg.read_state(common)[1]['transfers'])
+        self.assertEqual(sg.read_state(common)[1]['claims']['5']['at'], later)   # the claim itself is renewed
+        self.assertEqual(self.transfer(two, 'request', '5', '--reason', 'anew')[0], 0)
+
     def test_invalid_settings_are_named(self):
         self.assertEqual(sg.guard_settings({}), sg.DEFAULTS)
         for own in (1, {'on': True}, {'same_folder': 'yes'}, {'same_file': 'block'}, {'idle_minutes': 0},
-                    {'recent_days': True}, {'ignore_paths': 'a'}, {'claim_hours': 0}, {'claim_from_branch': 1}):
+                    {'recent_days': True}, {'ignore_paths': 'a'}, {'claim_hours': 0}, {'claim_from_branch': 1}, {'transfer_answer_minutes': 0}):
             with self.subTest(own=own), self.assertRaisesRegex(ValueError, 'sessions'):
                 sg.guard_settings({'sessions': own})
 
