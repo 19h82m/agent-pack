@@ -441,8 +441,11 @@ One ranked call answers "has this been discussed, decided or filed?" across issu
 python3 -B scripts/search_index.py find "QUERY" [--kind issue,pr,comment,review,handoff,note,commit,session] [--state open] [--since YYYY-MM-DD] [--limit N]
 python3 -B scripts/search_index.py related PATH       # commits, issues, PRs, notes, handoffs and sessions naming a file or folder
 python3 -B scripts/search_index.py dupes "TITLE"      # issues and PRs with a similar title, before filing a new one
-python3 -B scripts/search_index.py index [--rebuild] [--local]   # sync every source; find, related and dupes sync first anyway
+python3 -B scripts/search_index.py index [--rebuild] [--local]   # sync every source; find, related, dupes and tasks sync first anyway
+python3 -B scripts/search_index.py tasks [--state open] [--kind issue|pr|all] [--status S] [--field NAME=VALUE] [--label L] [--waiting WHO] [--env NAME] [--assignee LOGIN] [--milestone M] [--updated-since|--created-since|--closed-since YYYY-MM-DD] [--text WORDS] [--sort updated|created|number] [--limit N] [--format table|json]
 ```
+
+`tasks` lists issues (or PRs) from the index's issue tables: state, labels, assignees, milestone, dates, comment count, project fields (GitHub: every field of the projects named in `config/tracker.json` `projects`; none named, none stored; read at most every `fields_interval_seconds`, default 600, and queries sync at most every `sync_interval_seconds`, default 60; `index` always syncs) and links (closing PRs, linked branches, parent, sub-issues). `--waiting user` and `--env staging` match the labels `waiting:user` and `env:staging` (prefixes `waiting_prefix` and `env_prefix` in `config/tracker.json`).
 
 The index is a derived cache in `~/.cache/agent-pack/<project>-<hash>/index.db` (SQLite FTS5, mode 600, outside Git, shared by the project's worktrees), never a source of truth: a status used for a merge or close is checked on the tracker. Every text is masked by `scripts/redact.py` before it is stored; only user and assistant text of sessions is indexed, not tool input or output. Each query first syncs incrementally (the tracker by its last `updated` time, files by size and mtime, Git from the last indexed commit); when the tracker is unreachable it answers from the index and says how old it is. Linux only; `--no-sync` answers without syncing.
 
