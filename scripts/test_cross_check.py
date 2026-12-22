@@ -2287,7 +2287,7 @@ class ReviewTests(CrossCheckTestCase):
         self.assertIn('1. [blocking] **a.py:3** crashes on empty input', out)
         self.assertIn('2. [blocking] **b.py:9** wrong sum', out)
         self.assertIn('3. [fix before deploy] **c.py** missing test', out)
-        self.assertNotIn('4.', out)   # "None" under Low is no finding
+        self.assertNotIn('\n4. ', out)   # "None" under Low is no finding
         self.assertIn('Standing decisions:', out)
         self.assertNotIn('--base --since', out)
         self.assertNotIn('--base', out.replace('without --base', ''))
@@ -2307,7 +2307,7 @@ class ReviewTests(CrossCheckTestCase):
         self.assertIn('2. [fix before deploy] Queue resumption bypasses the token budget — confirmed\n'
                       '   - `queue_state.py:639` allows it.\n', out)
         self.assertIn('3. [low] The size budget excludes native config — confirmed\n   Should be narrower.', out)
-        self.assertNotIn('4.', out)
+        self.assertNotIn('\n4. ', out)
         self.assertNotIn('no ranked findings parsed', out)
 
     def test_fixup_brief_quotes_the_whole_review_after_the_parsed_list(self):
@@ -2332,12 +2332,12 @@ class ReviewTests(CrossCheckTestCase):
         self.assertIn('3. [blocking] **Third** — text', out)
         self.assertIn('4. [fix before deploy] **Fourth:** text', out)
         self.assertIn('5. [fix before deploy] Fifth', out)
-        self.assertNotIn('6.', out)
+        self.assertNotIn('\n6. ', out)
 
     def test_fixup_brief_keeps_the_text_of_a_ranked_section_without_items(self):
         code, out = self.fixup_brief(previous='## Blocking\nThe loop never ends.\nIt hangs on empty input.\n## Low\nNone\n')
         self.assertIn('1. [blocking] The loop never ends.\n   It hangs on empty input.', out)
-        self.assertNotIn('2.', out)
+        self.assertNotIn('\n2. ', out)
 
     def test_fixup_brief_quotes_the_answer_when_no_ranked_finding_is_found(self):
         code, out = self.fixup_brief(previous='The reviewer wrote prose only.\n')
