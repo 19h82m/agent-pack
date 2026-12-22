@@ -1,0 +1,13 @@
+---
+description: Start or end the day: run the configured list of steps (sync, whats-left, duplicate and stale scans, worktrees, outbox, archive, handoff check), one status line each
+---
+
+Run the day steps. Mode and options: $ARGUMENTS (`start` or `end`, optionally `--only a,b`)
+
+`ap-whats-left` stays a read-only report; `/ap-day` is where things change, and only after a yes.
+
+1. Run `python3 -B scripts/day.py MODE [--only a,b]`. It runs the steps of `day.MODE` in `config/tracker.json` (default start: `sync`, `whats-left`, `dupes`, `stale-claims`, `worktrees`, `models`; end: `outbox`, `worktrees --clean`, `archive-handoffs`, `handoff`; a project may add its own commands) and prints one line per step: `OK`, `WARN` or `SKIP`, with a short detail. A failing step is a `WARN` and never stops the others. Exit 0: no `WARN`; 1: at least one; 2: a usage or config error (say it and stop).
+2. Show the lines as printed (and the short lists printed under a line). Do not summarise them away.
+3. A `SKIP` line says what the step would change (`worktrees --clean`: remove merged, clean worktrees; `archive-handoffs`: move finished handoffs). Ask the user once for all such steps, naming what each would do. On a yes run only that step again: `python3 -B scripts/day.py MODE --only "STEP" --yes`. Without a yes leave it; do not rerun with `--yes` on your own.
+4. For a `WARN`, say in one line what it needs: `handoff` means run `/ap-handoff`; `outbox` that the tracker was unreachable and the writes are kept; a worktree, duplicate or stale-work list is for the user to decide, so name it and change nothing. Do not fix a `WARN` without being asked.
+5. The `models` step only reports and never changes config. When it warns that a pinned Claude model ID is behind, the user decides whether to switch it (a full ID to a newer one, or to the family alias that follows Claude Code); name the lines and change nothing.
