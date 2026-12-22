@@ -314,8 +314,9 @@ def held_in(top: Path, claim_: dict[str, Any]) -> Path | None:
 
 
 def incomplete_patch(folder: Path, patch: str) -> bool:
-    """patch is not what `git diff HEAD --binary --no-renames` gives in folder now (up to the last newline), or a change
-    is staged that the work tree has undone: `git diff HEAD` does not show it, so no patch can hold it."""
+    """patch is not what `git diff HEAD --binary --no-renames` gives in folder now (up to the last newline), or a path
+    is staged and then changed again in the work tree: `git diff HEAD` may leave a staged change of it out, so no patch
+    can be known to hold it (run `git add -u`, or commit, and save the patch again)."""
     def names(*args: str) -> set[str]:
         return set((git(folder, 'diff', *args, '--name-only', '-z', '--no-renames') or '').split('\0'))
 
@@ -324,7 +325,7 @@ def incomplete_patch(folder: Path, patch: str) -> bool:
         saved = Path(patch).read_text(errors='replace')
     except OSError:
         return True
-    return now is None or now.rstrip('\n') != saved.rstrip('\n') or bool(names('--cached') - names('HEAD'))
+    return now is None or now.rstrip('\n') != saved.rstrip('\n') or bool((names('--cached') & names()) - {''})
 
 
 def ago(then: float) -> str:
@@ -922,7 +923,8 @@ def transfer_command(action: str, number: str, answer: str, reason: str, patch: 
                 return 0
             if bad_patch:
                 return refuse(f'{patch} is not a patch of this worktree (it must hold all its changes): save it with `{PATCH_COMMAND} > FILE` in '
-                              f'{side(claim_)} after the last change.')
+                              f'{side(claim_)} after the last change; a path staged and then changed again in the work tree is refused: run '
+                              f'`git add -u` (or commit) first.')
             if dirty is None or dirty:
                 return refuse(f"#{number}: handing it over needs a worktree without uncommitted changes"
                               + (f": {', '.join(dirty[:5])}" if dirty else ' (Git did not answer)')
