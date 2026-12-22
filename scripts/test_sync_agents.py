@@ -481,6 +481,10 @@ class PackTests(unittest.TestCase):
         self.configure({"skills": {"exclude": "review"}})
         with self.assertRaisesRegex(ValueError, "skills.exclude must be a list"):
             sa.sync_pack(self.root)
+        for bad in (["Bad"], ["a/b"], [1], ["../review"], [""]):
+            self.configure({"skills": {"exclude": bad}})
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "skills.exclude must be a list"):
+                sa.sync_pack(self.root)
         self.configure({"skills": {"other": 1}})
         with self.assertRaisesRegex(ValueError, "skills supports exclude only"):
             sa.sync_pack(self.root)

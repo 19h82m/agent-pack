@@ -120,12 +120,13 @@ def inspect_worktrees(root: Path = ROOT) -> list[dict]:
                 pushed = merged
         owner = 'root' if root_owned else 'user'
         held: bool | str = 'unknown' if holders is None else wt in holders
-        removable = (prunable or (clean and merged and pushed)) and not root_owned and not held
+        locked = 'locked' in entry  # `git worktree remove` refuses it; `git worktree lock` says keep it
+        removable = (prunable or (clean and merged and pushed)) and not root_owned and not held and not locked
         results.append({
             'path': str(wt), 'kind': 'prunable' if prunable else 'worktree', 'branch': branch,
             'clean': clean, 'merged': merged, 'pushed': pushed, 'owner': owner,
             'root_owned': root_owned, 'removable': removable, 'gone': gone,
-            'held': held,
+            'held': held, 'locked': locked,
         })
     prefix = f'{main_path.name}-'
     if main_path.parent.is_dir():
@@ -145,7 +146,7 @@ def inspect_worktrees(root: Path = ROOT) -> list[dict]:
 
 
 def describe(item: dict) -> str:
-    """One report line: path, branch and the status fields in parentheses; `upstream-gone` and `held` (a live session
+    """One report line: path, branch and the status fields in parentheses; `upstream-gone`, `locked` and `held` (a live session
     works there; `holders-unknown` when the records cannot be read) only when they apply."""
     flags = [
         item['kind'],
@@ -156,6 +157,8 @@ def describe(item: dict) -> str:
     ]
     if item.get('gone'):
         flags.append('upstream-gone')
+    if item.get('locked'):
+        flags.append('locked')
     held = item.get('held')
     if held == 'unknown':
         flags.append('holders-unknown')
