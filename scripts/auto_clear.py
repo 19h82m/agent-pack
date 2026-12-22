@@ -7,13 +7,15 @@ the turn) checks the guards and starts a detached sender. The sender types /clea
 SessionStart clear hook of clear_handoff.py has claimed the marker, then types Continue. Each refused guard prints one
 line (systemMessage; tmux display-message from the sender) and leaves the manual workflow: run /clear, then send Continue.
 
-Residual risk: the sender has no exclusive ownership of the terminal. A key the user types in the 0.3-2 s between the
-typed text and Enter can mix into the line. Nothing is erased (no C-u): when the prompt then differs from the typed text,
-or a guard refuses right before Enter, no further key is sent, the text stays in the prompt and a tmux message says so.
+Residual risk: the sender has no exclusive ownership of the terminal. A key the user types after the last look at the
+screen and before Enter (a fraction of a second) can still mix into the line. Nothing is erased (no C-u): when the
+prompt differs from the typed text after the text and the foreground guard, or the guard refuses, no further key is
+sent, the text stays in the prompt and a tmux message says so.
 
 Guards: AGENT_PACK_AUTO_CLEAR is not 0; inside tmux (TMUX and TMUX_PANE); the pane runs this Claude Code process in the
-foreground; the turn has ended and the prompt line is empty, so typed text is never mixed with the user's; the marker is
-fresh (clear_handoff.TTL, 30 minutes) and not yet cleared; no work in flight. Other clients keep the manual workflow.
+foreground; the turn has ended and the prompt line is empty before anything is typed; the marker is fresh
+(clear_handoff.TTL, 30 minutes, checked again with a 60 s margin before /clear) and not yet cleared; no work in flight.
+Other clients keep the manual workflow.
 
 Usage:
   python3 scripts/auto_clear.py --hook     # Stop hook, stdin: the hook's JSON input; always prints one JSON object
@@ -98,16 +100,21 @@ def screen_lines(text: str) -> list[str]:
 
 
 def prompt_text(text: str) -> str | None:
-    """The input after the prompt glyph of a captured pane ('' when empty), None when no prompt line is on the screen.
-    A slash menu below the prompt may repeat the glyph: a line under a rule wins; of several ruled lines only one with a
-    rule below it too counts (none or several: None); with no ruled line the last one is used."""
+    """The input after the prompt glyph of a captured pane ('' when empty), None when no prompt line is on the screen
+    or the current one cannot be told from an earlier one. A line under a rule wins over unruled ones. Of several ruled
+    lines the indented ones are items of a slash menu below the prompt and are dropped; of the rest only a line with a
+    rule below it too counts, and only when no ruled line follows it (a later one may be a multi-line input, which has
+    no rule below its first line); anything else is None. With no ruled line the last one is used."""
     lines = screen_lines(text)
     found = [(index, match) for index, line in enumerate(lines) if (match := PROMPT.match(line))]
     ruled = [(index, match) for index, match in found if index and lines[index - 1].lstrip().startswith(RULE)]
     if len(ruled) > 1:
-        ruled = [(index, match) for index, match in ruled
-                 if index + 1 < len(lines) and lines[index + 1].lstrip().startswith(RULE)]
-        return ruled[0][1][1] if len(ruled) == 1 else None
+        ruled = [(index, match) for index, match in ruled if not lines[index][:1].isspace()]
+        if len(ruled) > 1:
+            closed = [(index, match) for index, match in ruled
+                      if index + 1 < len(lines) and lines[index + 1].lstrip().startswith(RULE)]
+            ruled = closed if closed == ruled[-1:] else []
+        return ruled[0][1][1] if ruled else None
     chosen = ruled[0] if ruled else (found[-1] if found else None)
     return chosen[1][1] if chosen else None
 
@@ -152,16 +159,16 @@ def pane_refusal(pane: str, pid: int, screen: bool = True) -> str | None:
 
 
 def type_line(pane: str, text: str, sleep: Sleep = time.sleep, guard: Callable[[], str | None] = lambda: None) -> str | None:
-    """Type text and press Enter only when the prompt shows text (trailing spaces ignored) and guard() has no refusal.
+    """Type text, run guard() once, then press Enter at once when the prompt shows text (trailing spaces ignored).
     Otherwise send no further key (nothing is erased: no C-u, no Enter), leave the text in the prompt and say why."""
     tmux('send-keys', '-t', pane, '-l', text)
+    if reason := guard():  # the slow checks come first: nothing but the look at the screen sits between it and Enter
+        return f'{reason}; the typed text was left in the prompt'
     shown: str | None = None
     for _ in range(TYPE_LOOKS):
         sleep(KEY_GAP)
         shown = prompt_text(tmux('capture-pane', '-p', '-t', pane))
         if shown is not None and shown.rstrip(' \u00a0') == text:
-            if reason := guard():
-                return f'{reason}; the typed text was left in the prompt'
             tmux('send-keys', '-t', pane, 'Enter')
             return None
     return f'the prompt shows {shown!r} instead of {text!r}; the typed text was left in the prompt'

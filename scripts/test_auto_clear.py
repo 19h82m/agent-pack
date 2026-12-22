@@ -96,6 +96,22 @@ class ScreenTests(unittest.TestCase):
         self.assertIsNone(ac.prompt_text(screen))
         self.assertEqual(ac.screen_refusal(screen), 'the prompt line was not found')
 
+    def test_an_earlier_boxed_empty_prompt_does_not_hide_a_multiline_input(self):
+        old = '─────\n❯\u00a0\n─────\n'
+        multiline = '─────\n❯\u00a0first line\n  second line\n─────\n  ? for shortcuts\n'
+        self.assertIsNone(ac.prompt_text(old + multiline))
+        self.assertEqual(ac.screen_refusal(old + multiline), 'the prompt line was not found')
+
+    def test_a_multiline_input_alone_or_under_a_slash_menu_is_read(self):
+        multiline = '─────\n❯\u00a0first line\n  second line\n─────\n  ? for shortcuts\n'
+        self.assertEqual(ac.prompt_text(multiline), 'first line')
+        menu = '─────\n❯ /cl\n  more\n─────\n  ❯ /clear  Clear conversation\n'
+        self.assertEqual(ac.prompt_text(menu), '/cl')
+
+    def test_an_earlier_boxed_input_followed_by_the_current_empty_boxed_prompt_is_refused(self):
+        screen = '─────\n❯\u00a0ls\n─────\n─────\n❯\u00a0\n─────\n'
+        self.assertIsNone(ac.prompt_text(screen))
+
     def test_a_slash_menu_below_the_prompt_does_not_hide_the_typed_text(self):
         screen = '─────\n❯ /clear\n─────\n  ❯ /clear  Clear conversation\n    /compact  Compact\n'
         self.assertEqual(ac.prompt_text(screen), '/clear')
@@ -357,6 +373,31 @@ class SendTests(unittest.TestCase):
                 self.assertEqual(self.fake.keys, keys)
                 self.assertIn('not the foreground process group', self.fake.messages[0])
                 self.assertIn('the typed text was left in the prompt', self.fake.messages[0])
+
+    def test_input_appended_while_the_guard_runs_is_not_submitted(self):
+        def late_key(pane, pid, screen=True):
+            if not screen:
+                self.fake.line += 'x'  # the user types while the slow guard runs
+            return None
+        with patch.object(ac, 'pane_refusal', side_effect=late_key):
+            self.assertEqual(self.run_send(), 1)
+        self.assertEqual(self.fake.keys, ['/clear'])  # no Enter, never C-u
+        self.assertIn("the prompt shows '/clearx' instead of '/clear'", self.fake.messages[0])
+
+    def test_the_guard_runs_before_the_look_and_a_look_is_the_last_call_before_enter(self):
+        calls = []
+
+        def record(*args):
+            calls.append('guard' if args == ('guard',) else args[-1] if args[0] == 'send-keys' else args[0])
+            return self.fake(*args) if args != ("guard",) else ""
+
+        def guard(pane, pid, screen=True):
+            if not screen:
+                record('guard')
+            return None
+        with patch.object(ac, 'tmux', record), patch.object(ac, 'pane_refusal', side_effect=guard):
+            ac.type_line('%3', '/clear', self.sleep, lambda: ac.pane_refusal('%3', 7, screen=False))
+        self.assertEqual(calls, ['/clear', 'guard', 'capture-pane', 'Enter'])
 
     def test_a_marker_that_would_expire_before_enter_is_refused_with_nothing_typed(self):
         wall = lambda: 1000.0 + ac.TTL - ac.TTL_MARGIN / 2  # fresh now, older than TTL a minute later
