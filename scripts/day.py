@@ -42,7 +42,7 @@ Result = tuple[str, str, list[str]]  # status (OK, WARN, SKIP), detail, extra li
 
 def fetch_text(url: str, headers: dict[str, str]) -> str:
     """GET a URL (standard library, 20 s). Raises OSError or ValueError. The tests replace this."""
-    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=20) as response:
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "agent-pack", **headers}), timeout=20) as response:
         return str(response.read().decode("utf-8", errors="replace"))
 
 

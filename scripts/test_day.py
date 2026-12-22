@@ -5,6 +5,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import day
 
@@ -52,6 +53,13 @@ def pack(claude, codex='gpt-6.2-sol'):
 
 
 class ModelsTests(unittest.TestCase):
+    def test_the_real_fetch_names_a_user_agent(self):
+        # The public page answers 403 to urllib's default User-Agent.
+        with patch('day.urllib.request.urlopen') as urlopen:
+            urlopen.return_value.__enter__.return_value.read.return_value = b'page'
+            self.assertEqual(day.fetch_text(day.MODELS_PAGE, {}), 'page')
+        self.assertEqual(urlopen.call_args[0][0].get_header('User-agent'), 'agent-pack')
+
     def test_aliases_are_ok_without_a_fetch(self):
         def no_fetch(url, headers):
             raise AssertionError('no pinned Claude ID, nothing to fetch')
