@@ -386,7 +386,7 @@ def cross_check_runner_usage(keep, rows: list[dict], native_seen: set[tuple[str,
 def rollout_thread(f: Path) -> object:
     """The thread id of a Codex rollout's session_meta record, skipping blank or malformed lines before it, as the
     counting loop does; None when it has none. OSError propagates."""
-    with open(f, encoding="utf-8") as fh:
+    with open(f, encoding="utf-8", errors="replace") as fh:   # a bad byte becomes U+FFFD: that line fails JSON and is skipped
         for line in fh:
             try:
                 r = json.loads(line)
@@ -424,7 +424,7 @@ def codex_usage(keep, since: datetime, paths: list[Path], runner_rows: list[dict
                 continue
         model, total, matched, session = "?", None, False, None
         try:
-            fh = open(f, encoding="utf-8")
+            fh = open(f, encoding="utf-8", errors="replace")
         except OSError:
             continue
         with fh:
