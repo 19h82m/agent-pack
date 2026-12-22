@@ -18,6 +18,7 @@ agent-pack = "cli:main"
 py-modules = [
   "agent_model_guard",
   "agent_runners",
+  "auto_clear",
   "bootstrap",
   "bootstrap_claude_memory",
   "check_clients",
