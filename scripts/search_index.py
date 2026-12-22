@@ -7,9 +7,11 @@ The index is a derived cache (SQLite FTS5 under ~/.cache/agent-pack/<project>/in
 truth: delete it or run `index --rebuild` at any time. Every indexed text is masked by scripts/redact.py first.
 
 One table is not derived: `outbox` holds the tracker writes of `sessions.py decide` made while the tracker was
-unreachable (#264), unmasked since they are sent as written. It survives a schema change and `index --rebuild`, and
-each successful tracker sync sends its pending rows, oldest first; a row whose issue changed since it was queued is
-held for the user (`sessions.py outbox`)."""
+unreachable (#264), unmasked since they are sent as written. It survives a schema change and `index --rebuild` (of an index that cannot be
+read the old file is kept aside as index.db.corrupt-<time>), but not deleting the index. Only `index` and
+`sessions.py outbox send` send the pending rows, oldest first, never a query (find, tasks, whats-left ...), which only
+says how many are queued; a row whose issue changed since it was queued, or whose issue was unknown then, is held for
+the user (`sessions.py outbox`)."""
 from __future__ import annotations
 
 import argparse
@@ -24,7 +26,7 @@ import sqlite3
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -128,8 +130,16 @@ def connect(root: Path, rebuild: bool = False) -> sqlite3.Connection:
     path = index_path(root)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.parent.chmod(0o700)
-    kept = saved_outbox(path) if rebuild else []
+    kept: list[tuple[Any, ...]] = []
     if rebuild:
+        try:
+            kept = saved_outbox(path)
+        except sqlite3.Error as error:  # keep what cannot be read: the user may recover its queued writes by hand
+            aside = path.with_name(f"{path.name}.corrupt-{datetime.now(UTC).strftime('%Y%m%dT%H%M%S')}")
+            path.rename(aside)
+            aside.chmod(0o600)
+            print(f"search_index: the outbox of the old index could not be read ({error}); the old index file is kept as"
+                  f" {aside}", file=sys.stderr)
         for leftover in (path, path.with_name(path.name + "-wal"), path.with_name(path.name + "-shm")):
             leftover.unlink(missing_ok=True)
     con = sqlite3.connect(path, timeout=60)
@@ -153,18 +163,14 @@ def connect(root: Path, rebuild: bool = False) -> sqlite3.Connection:
 
 
 def saved_outbox(path: Path) -> list[tuple[Any, ...]]:
-    """The outbox rows of the index at path, read before a rebuild deletes it ([] without one; a warning when unreadable)."""
+    """The outbox rows of the index at path, read before a rebuild deletes it ([] without one); sqlite3.Error when the
+    file cannot be read."""
     if not path.exists():
         return []
-    try:
-        with contextlib.closing(sqlite3.connect(path, timeout=60)) as old:
-            if not old.execute("select 1 from sqlite_master where name = 'outbox'").fetchone():
-                return []
-            return old.execute(f"select {', '.join(OUTBOX_COLUMNS)} from outbox order by id").fetchall()
-    except sqlite3.Error as error:
-        print(f"search_index: the outbox of the old index could not be read ({error}); its queued writes are lost",
-              file=sys.stderr)
-        return []
+    with contextlib.closing(sqlite3.connect(path, timeout=60)) as old:
+        if not old.execute("select 1 from sqlite_master where name = 'outbox'").fetchone():
+            return []
+        return old.execute(f"select {', '.join(OUTBOX_COLUMNS)} from outbox order by id").fetchall()
 
 
 @contextlib.contextmanager
@@ -703,13 +709,27 @@ def write_through(root: Path, number: int) -> str:
 
 
 def queue_write(root: Path, ref: str, action: str, text: str, label: str, sent_parts: int) -> int:
-    """Store a tracker write that could not be sent; its outbox id. base_updated is the issue's updated in the index."""
-    with open_index(root) as (con, _), con:
-        base = con.execute("select updated from issue where ref = ?", (ref,)).fetchone()
-        cursor = con.execute("insert into outbox (ref, action, text, label, queued_at, base_updated, sent_parts)"
-                             " values (?, ?, ?, ?, ?, ?, ?)", (ref, action, text, label, now(), base[0] if base else "",
-                                                               sent_parts))
+    """Store a tracker write that could not be sent; its outbox id. base_updated is the issue's updated in the index;
+    after calls that went through (sent_parts: a GitLab close is a note, then the close) it is the issue read again, as
+    the note itself changed it, or '' (held) when it cannot be read."""
+    with open_index(root) as (con, main):
+        if sent_parts:
+            base = rebase(con, main, sessions.tracker_kind(root)[0], int(ref.lstrip("#")), 20)
+        else:
+            base = issue_updated(con, ref)
+        with con:
+            cursor = con.execute("insert into outbox (ref, action, text, label, queued_at, base_updated, sent_parts)"
+                                 " values (?, ?, ?, ?, ?, ?, ?)", (ref, action, text, label, now(), base, sent_parts))
         return int(cursor.lastrowid or 0)
+
+
+def rebase(con: sqlite3.Connection, root: Path, kind: str, number: int, timeout: int) -> str:
+    """The issue's updated after reading it again (a write of ours changed it), or '' when it cannot be read."""
+    try:
+        refresh_issue(con, root, kind, number, timeout)
+    except (RuntimeError, ValueError, OSError, sqlite3.Error):
+        return ""
+    return issue_updated(con, f"#{number}")
 
 
 def issue_updated(con: sqlite3.Connection, ref: str) -> str:
@@ -743,9 +763,15 @@ def send_outbox(con: sqlite3.Connection, root: Path, kind: str, timeout: int, fr
                 code = 1
                 continue
         current = issue_updated(con, ref)
-        if held_id is None and row["base_updated"] and current != row["base_updated"]:
-            note = (f"{ref} changed on the tracker since it was queued (updated {row['base_updated']}, now"
-                    f" {current or 'not in the index'}); send it with sessions.py outbox send --held {row['id']} --yes")
+        if held_id is None and (not row["base_updated"] or current != row["base_updated"]):
+            if row["base_updated"]:
+                note = (f"{ref} changed on the tracker since it was queued (updated {row['base_updated']}, now"
+                        f" {current or 'not in the index'}); the change may be this very write (a call that timed out can"
+                        " still land), so check the issue before sending it again")
+            else:
+                note = (f"{ref} was queued without a known state of the issue, and a call that timed out can still land;"
+                        " check the issue before sending it again")
+            note += f"; send it with sessions.py outbox send --held {row['id']} --yes"
             with con:
                 con.execute("update outbox set status = 'held', note = ? where id = ?", (note, row["id"]))
             lines.append(f"held {row['id']}: {ref} {row['action']}: {note}")
@@ -755,9 +781,11 @@ def send_outbox(con: sqlite3.Connection, root: Path, kind: str, timeout: int, fr
             status, why = sessions.tracker_call(root, calls[part])
             if status == "ok":
                 continue
-            with con:
-                con.execute("update outbox set sent_parts = ?, note = ?, status = ? where id = ?",
-                            (part, why, "pending" if status == "unreachable" and held_id is None else "held", row["id"]))
+            base = rebase(con, root, kind, number, timeout) if part > row["sent_parts"] else row["base_updated"]
+            with con:  # the calls that went through changed the issue themselves
+                con.execute("update outbox set sent_parts = ?, base_updated = ?, note = ?, status = ? where id = ?",
+                            (part, base, why, "pending" if status == "unreachable" and held_id is None else "held",
+                             row["id"]))
             if status == "unreachable":
                 return 3, [*lines, f"outbox: the tracker is still unreachable ({why}); {row['id']} and later stay"]
             lines.append(f"held {row['id']}: {ref} {row['action']}: {why}; drop it or send it with --held {row['id']} --yes")
@@ -779,11 +807,23 @@ def send_outbox(con: sqlite3.Connection, root: Path, kind: str, timeout: int, fr
     return code, lines
 
 
+def held_lines(con: sqlite3.Connection, skip: Collection[int] = ()) -> list[str]:
+    """One line per held outbox row (a write waiting for the user), except the ids in skip."""
+    return [f"held {r['id']}: {r['ref']} {r['action']}: {r['note']}" for r in
+            con.execute("select * from outbox where status = 'held' order by id") if r["id"] not in skip]
+
+
+def outbox_summary(con: sqlite3.Connection) -> str:
+    """'outbox: N pending, M held' for the footer, or '' when nothing is queued."""
+    left, held = (con.execute(f"select count(*) from outbox where status = '{s}'").fetchone()[0] for s in ("pending", "held"))
+    return f"outbox: {left} pending, {held} held (sessions.py outbox)" if left or held else ""
+
+
 def flush_outbox(con: sqlite3.Connection, root: Path, kind: str, timeout: int) -> str:
-    """After a successful sync: send the pending outbox rows; their lines on stderr, a note for the footer, or ''."""
+    """After a successful sync of `index`: send the pending outbox rows; their lines on stderr, a note for the footer, or ''."""
     before = con.execute("select count(*) from outbox where status = 'pending'").fetchone()[0]
     if not before:
-        return ""
+        return outbox_summary(con)
     total = con.execute("select count(*) from outbox").fetchone()[0]
     _, lines = send_outbox(con, root, kind, timeout, fresh=True)
     for line in lines:
@@ -793,9 +833,10 @@ def flush_outbox(con: sqlite3.Connection, root: Path, kind: str, timeout: int) -
             f" {held} held (sessions.py outbox)")
 
 
-def sync_tracker(con: sqlite3.Connection, root: Path, timeout: int, wait: bool = False) -> str:
+def sync_tracker(con: sqlite3.Connection, root: Path, timeout: int, wait: bool = False, send: bool = False) -> str:
     """Sync the tracker and describe it for the # footer; a failure keeps the index and says how old it is. With wait,
-    a sync less than sync_interval_seconds after the last one is skipped."""
+    a sync less than sync_interval_seconds after the last one is skipped. Only with send (`index`) are the queued
+    writes sent; a query only says how many are queued."""
     try:
         kind, why = sessions.tracker_kind(root)
         settings = tracker_settings(root)
@@ -815,7 +856,7 @@ def sync_tracker(con: sqlite3.Connection, root: Path, timeout: int, wait: bool =
         return f"Tracker unreachable ({error}); {tracker_age(con)}"
     note = sync_issue_tables(con, root, timeout, settings, not wait) if kind == "github" else ""
     # The issue rows are what the outbox compares with; without them fresh, it waits for the next sync.
-    sent = "" if note.startswith("issue tables not synced") else flush_outbox(con, root, kind, timeout)
+    sent = "" if not send or note.startswith("issue tables not synced") else flush_outbox(con, root, kind, timeout)
     return (f"Tracker: {kind}, synced now ({count} updated items)" + (f"; {note}" if note else "")
             + (f"; {sent}" if sent else "") + ".")
 
@@ -1104,6 +1145,8 @@ def footer(con: sqlite3.Connection, root: Path, tracker: str | None) -> None:
           " acting on it (merge, close).")
     if tracker:
         print("# " + tracker)
+    if (queued := outbox_summary(con)) and "outbox:" not in (tracker or ""):
+        print(f"# Queued tracker writes, not sent by a query: {queued}; `index` or `sessions.py outbox send` sends them.")
     if text := incomplete():
         print(text)
 
@@ -1121,7 +1164,7 @@ def refresh(con: sqlite3.Connection, root: Path, args: argparse.Namespace, kinds
 def cmd_index(con: sqlite3.Connection, root: Path, args: argparse.Namespace) -> int:
     started = time.monotonic()
     counts = sync_local(con, root)
-    tracker = None if args.local else sync_tracker(con, root, args.timeout)
+    tracker = None if args.local else sync_tracker(con, root, args.timeout, send=True)
     con.execute("pragma optimize")
     size = sum(p.stat().st_size for p in index_path(root).parent.glob("index.db*"))
     print("# Synced: " + "; ".join(f"{name} {n} read again" for name, n in counts.items())
@@ -1419,7 +1462,9 @@ def cmd_whats_left(con: sqlite3.Connection, root: Path, args: argparse.Namespace
             block(f"Since last time ({previous}): {name.lower()}", lines, args.full)
     unread = (args.no_sync or tracker is None or tracker.startswith(("Tracker unreachable", "Tracker: not read", "Not synced"))
               or "not synced" in tracker)
-    if unread or not save_seen(con):
+    if args.no_save:
+        print("# Snapshot not updated (--no-save): the next whats-left compares with the one before this.")
+    elif unread or not save_seen(con):
         print("# Snapshot not updated: the tracker was not read or synced, or holds no issue.")
     footer(con, root, tracker)
     return 0
@@ -1464,6 +1509,7 @@ def main() -> int:
     left = commands.add_parser("whats-left", help="waiting on you, stale work and what changed since the previous run")
     left.add_argument("--full", action="store_true", help=f"every line (default: {CAP} per block)")
     left.add_argument("--no-sync", action="store_true", help="answer from the index without syncing first")
+    left.add_argument("--no-save", action="store_true", help="do not replace the snapshot the next run compares with")
     for sub in (find, related, dupes, tasks):
         sub.add_argument("--limit", type=int, default={dupes: 5, tasks: 50}.get(sub, 10), metavar="N",
                          help="lines to show")

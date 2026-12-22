@@ -104,6 +104,11 @@ with (data / "calls.log").open("a") as log:
     log.write(json.dumps(sys.argv[1:]) + "\n")
 if sys.argv[1] == "issue":  # a write of sessions.py decide: fail_glab_<verb> holds the error
     fail = data / f"fail_glab_{sys.argv[2]}"
+    if not fail.exists() and sys.argv[2] == "note":  # a note changes the issue, as on GitLab: updated_at moves on
+        issue_file = data / f"gl_issues_{sys.argv[3]}.json"
+        if issue_file.exists():
+            rows = json.loads(issue_file.read_text())
+            issue_file.write_text(json.dumps([{**r, "updated_at": "2026-12-20T00:00:00Z"} for r in rows]))
     sys.exit(fail.read_text() if fail.exists() else None)
 endpoint = next(a for a in sys.argv[2:] if a.startswith("projects/"))
 name = "gl_" + endpoint.split("?")[0].removeprefix("projects/:id/").replace("/", "_")
@@ -941,6 +946,8 @@ class SearchIndexTests(unittest.TestCase):
         tried = len(self.writes())  # the failed attempt of decide
         result = self.index_stderr()
         self.assertIn("held 1: #7 comment: #7 changed on the tracker since it was queued", result.stderr)
+        self.assertIn("the change may be this very write", result.stderr)
+        self.assertIn("check the issue before sending it again", result.stderr)
         self.assertEqual(self.writes()[tried:], [])
         self.assertEqual(self.outbox()[0]["status"], "held")
         self.assertIn("1 held #7 comment", self.sessions("outbox").stdout)
@@ -988,7 +995,7 @@ class SearchIndexTests(unittest.TestCase):
         self.assertEqual(self.outbox(), [])
         self.sessions("outbox", "drop", "1", "--yes", code=1)
 
-    def test_a_gitlab_close_resends_only_the_part_that_failed(self):
+    def gitlab_issue_3(self, serve_issue=True):
         self.git("remote", "set-url", "origin", "https://gitlab.com/example/demo.git")
         row = {"iid": 3, "title": "Queue stalls", "description": "", "state": "opened", "author": {"username": "ana"},
                "created_at": "2026-12-06T10:00:00Z", "updated_at": "2026-12-06T10:00:00Z", "web_url": "u3"}
@@ -996,15 +1003,104 @@ class SearchIndexTests(unittest.TestCase):
         self.serve("gl_merge_requests", [])
         self.serve("gl_issues_3_notes", [])
         self.run_tool("index")
+        if serve_issue:  # what `glab api projects/:id/issues/3` answers; the fake glab moves its updated_at on a note
+            self.serve("gl_issues_3", [row])
         (self.data / "fail_glab_close").write_text("dial tcp: connect: connection refused")
         self.sessions("decide", "3", "--action", "close", "--text", "done", "--yes", code=3)
+        return row
+
+    def test_a_gitlab_close_resends_only_the_part_that_failed(self):
+        row = self.gitlab_issue_3()
         self.assertEqual(self.outbox()[0]["sent_parts"], 1)
+        # the note that went through moved updated_at: the base is taken after it, so the close is not held for it
+        self.assertEqual(self.outbox()[0]["base_updated"], "2026-12-20T00:00:00Z")
         (self.data / "fail_glab_close").unlink()
-        self.serve("gl_issues_3", [{**row, "state": "closed"}])
+        self.serve("gl_issues_3", [{**row, "state": "closed", "updated_at": "2026-12-20T00:00:00Z"}])
         self.sessions("outbox", "send")
         self.assertEqual(self.writes(), [["issue", "note", "3"], ["issue", "close", "3"], ["issue", "close", "3"]])
         self.assertEqual(self.outbox(), [])
         self.assertEqual(self.issue_tables()[0]["#3"]["state"], "closed")  # the send refreshed the row
+
+    def test_a_gitlab_close_is_held_when_the_issue_cannot_be_read_after_its_note(self):
+        row = self.gitlab_issue_3(serve_issue=False)  # the read after the note fails: the base stays empty
+        self.assertEqual((self.outbox()[0]["sent_parts"], self.outbox()[0]["base_updated"]), (1, ""))
+        (self.data / "fail_glab_close").unlink()
+        self.serve("gl_issues_3", [{**row, "updated_at": "2026-12-20T00:00:00Z"}])
+        result = self.sessions("outbox", "send")
+        self.assertIn("held 1: #3 close", result.stdout)
+        self.assertEqual(self.writes(), [["issue", "note", "3"], ["issue", "close", "3"]])
+
+    def queue_for_an_unindexed_issue(self):
+        """A write of #7 queued while the index does not know the issue yet (no base_updated), then the tracker is back."""
+        self.serve_tasks()
+        self.run_tool("index", "--local")
+        (self.data / "fail_issue_comment").write_text("net/http: TLS handshake timeout")
+        self.sessions("decide", "7", "--action", "comment", "--text", "maybe applied", code=3)
+        (self.data / "fail_issue_comment").unlink()
+        self.assertEqual(self.outbox()[0]["base_updated"], "")
+
+    def test_a_write_queued_for_an_unknown_issue_is_held_not_sent_blind(self):
+        self.queue_for_an_unindexed_issue()
+        tried = len(self.writes())
+        result = self.sessions("outbox", "send")
+        self.assertIn("held 1: #7 comment: #7 was queued without a known state of the issue", result.stdout)
+        self.assertIn("check the issue before sending it again", result.stdout)
+        self.assertEqual(self.writes()[tried:], [])
+        self.assertEqual(self.outbox()[0]["status"], "held")
+
+    def test_held_rows_show_in_every_send_and_in_the_index_footer(self):
+        self.queue_for_an_unindexed_issue()
+        self.sessions("outbox", "send")  # holds it
+        again = self.sessions("outbox", "send").stdout  # a later run still says so, with the row's note
+        self.assertIn("held 1: #7 comment: #7 was queued without a known state", again)
+        self.assertIn("outbox: 0 pending, 1 held", self.run_tool("index"))
+
+    def test_only_index_and_outbox_send_send_queued_writes(self):
+        self.serve_tasks()
+        self.run_tool("index")
+        (self.data / "fail_issue_comment").write_text("connection reset by peer")
+        self.sessions("decide", "7", "--action", "comment", "--text", "later", code=3)
+        (self.data / "fail_issue_comment").unlink()
+        tried = len(self.writes())
+        for command in (["find", "rotation"], ["tasks"], ["dupes", "cache rotation"], ["related", "scripts/cache.py"], ["whats-left"]):
+            out = self.run_tool(*command)
+            self.assertEqual(self.writes()[tried:], [], command)
+            self.assertIn("Queued tracker writes, not sent by a query: outbox: 1 pending, 0 held", out, command)
+        self.assertEqual(len(self.outbox()), 1)
+        self.assertIn("outbox: 1 sent", self.run_tool("index"))
+        self.assertEqual(self.writes()[tried:], [["issue", "comment", "7"]])
+
+    def test_send_without_a_tracker_exits_0_with_a_note(self):
+        bare = Path(self.tmp.name) / "work/bare"
+        bare.mkdir()
+        result = subprocess.run([sys.executable, "-B", str(SESSIONS), "--root", str(bare), "outbox", "send"],
+                                capture_output=True, text=True, env=self.env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("# Outbox: no tracker", result.stdout)
+
+    def test_rebuilding_an_unreadable_index_keeps_the_old_file_aside(self):
+        self.run_tool("index", "--local")
+        self.db().write_bytes(b"this is not a database" * 100)
+        result = subprocess.run([sys.executable, "-B", str(SCRIPT), "--root", str(self.project), "index", "--local", "--rebuild"],
+                                capture_output=True, text=True, env=self.env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        kept = list(self.db().parent.glob("index.db.corrupt-*"))
+        self.assertEqual(len(kept), 1)
+        self.assertIn(str(kept[0]), result.stderr)
+        self.assertEqual(kept[0].stat().st_mode & 0o777, 0o600)
+        self.assertIn(b"not a database", kept[0].read_bytes())
+        self.assertEqual(self.outbox(), [])  # the new index works
+
+    def test_whats_left_no_save_leaves_the_snapshot_of_the_next_run(self):
+        self.whats_left_data()
+        self.run_tool("whats-left")
+        now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.whats_left_data(extra=[gql_issue(14, "Brand new", now)])
+        out = self.run_tool("whats-left", "--no-save")
+        self.assertIn("#14 Brand new (open)", out)
+        self.assertIn("Snapshot not updated (--no-save)", out)
+        self.assertIn("#14 Brand new (open)", self.run_tool("whats-left"))  # the next run still reports it
+        self.assertNotIn("#14 Brand new", self.run_tool("whats-left"))
 
 
 if __name__ == "__main__":

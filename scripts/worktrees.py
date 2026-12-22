@@ -44,6 +44,25 @@ def has_root_owned(path: Path) -> bool:
     return False
 
 
+def live_holders(root: Path) -> set[Path] | None:
+    """The folders that scripts/session_guard.py's records say a live session holds; None when the records cannot be
+    read (then nothing is removed). No records file: no holder."""
+    try:
+        import session_guard
+        common = git(root, 'rev-parse', '--path-format=absolute', '--git-common-dir')
+        if common.returncode != 0:
+            return None
+        folder = Path(common.stdout.strip())
+        if not (folder / session_guard.STATE).exists():
+            return set()
+        text, data = session_guard.read_state(folder)
+        if not text:
+            return None
+        return {Path(path).resolve() for path, holder in data['folders'].items() if session_guard.alive(holder)}
+    except Exception:  # fail safe: unknown holders
+        return None
+
+
 def parse_worktrees(root: Path) -> list[dict]:
     done = git(root, 'worktree', 'list', '--porcelain')
     return worktree_items(done.stdout) if done.returncode == 0 else []
@@ -74,6 +93,7 @@ def inspect_worktrees(root: Path = ROOT) -> list[dict]:
         return []
     main_path = Path(entries[0]['worktree']).resolve()
     base = default_base(root)
+    holders = live_holders(root)
     results = []
     registered = set()
     for entry in entries:
@@ -84,6 +104,7 @@ def inspect_worktrees(root: Path = ROOT) -> list[dict]:
         branch = str(entry.get('branch', '')).removeprefix('refs/heads/') or '(detached)'
         prunable = bool(entry.get('prunable')) or not wt.exists()
         root_owned = False if prunable else has_root_owned(wt)
+        gone = False
         if prunable:
             clean, merged, pushed = True, True, True
         else:
@@ -91,16 +112,19 @@ def inspect_worktrees(root: Path = ROOT) -> list[dict]:
             clean = st.returncode == 0 and not st.stdout.strip()
             merged = git(wt, 'merge-base', '--is-ancestor', 'HEAD', base).returncode == 0
             up = git(wt, 'rev-list', '--count', '@{u}..HEAD')
+            gone = '[gone]' in git(root, 'for-each-ref', '--format=%(upstream:track)', f'refs/heads/{branch}').stdout
             if up.returncode == 0:
                 pushed = up.stdout.strip() == '0'
             else:
                 pushed = merged
         owner = 'root' if root_owned else 'user'
-        removable = (prunable or (clean and merged and pushed)) and not root_owned
+        held: bool | str = False if prunable else 'unknown' if holders is None else wt in holders
+        removable = (prunable or (clean and merged and pushed)) and not root_owned and not held
         results.append({
             'path': str(wt), 'kind': 'prunable' if prunable else 'worktree', 'branch': branch,
             'clean': clean, 'merged': merged, 'pushed': pushed, 'owner': owner,
-            'root_owned': root_owned, 'removable': removable,
+            'root_owned': root_owned, 'removable': removable, 'gone': gone,
+            'held': held,
         })
     prefix = f'{main_path.name}-'
     if main_path.parent.is_dir():
@@ -114,8 +138,29 @@ def inspect_worktrees(root: Path = ROOT) -> list[dict]:
                 'path': str(child.resolve()), 'kind': 'leftover', 'branch': '(unregistered)',
                 'clean': False, 'merged': False, 'pushed': False,
                 'owner': 'root' if root_owned else 'user', 'root_owned': root_owned, 'removable': False,
+                'gone': False, 'held': False,
             })
     return results
+
+
+def describe(item: dict) -> str:
+    """One report line: path, branch and the status fields in parentheses; `upstream-gone` and `held` (a live session
+    works there; `holders-unknown` when the records cannot be read) only when they apply."""
+    flags = [
+        item['kind'],
+        'clean' if item['clean'] else 'dirty',
+        'merged' if item['merged'] else 'unmerged',
+        'pushed' if item['pushed'] else 'unpushed',
+        f"owner={item['owner']}",
+    ]
+    if item.get('gone'):
+        flags.append('upstream-gone')
+    held = item.get('held')
+    if held == 'unknown':
+        flags.append('holders-unknown')
+    elif held:
+        flags.append('held')
+    return f"{item['path']}  [{item['branch']}]  ({', '.join(flags)})"
 
 
 def container_delete_hint(path: str) -> str:
@@ -135,14 +180,7 @@ def main(argv: list[str] | None = None) -> int:
         print('No sibling worktrees found.')
         return 0
     for item in items:
-        flags = [
-            item['kind'],
-            'clean' if item['clean'] else 'dirty',
-            'merged' if item['merged'] else 'unmerged',
-            'pushed' if item['pushed'] else 'unpushed',
-            f"owner={item['owner']}",
-        ]
-        print(f"{item['path']}  [{item['branch']}]  ({', '.join(flags)})")
+        print(describe(item))
         if item['root_owned']:
             print(f"  root-owned files; delete via container: {container_delete_hint(item['path'])}")
     if args.gc:

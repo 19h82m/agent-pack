@@ -2,12 +2,15 @@
 import contextlib
 import io
 import json
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 import day
+import search_index
+import worktrees
 
 
 class Fake:
@@ -16,8 +19,13 @@ class Fake:
     def __init__(self, answers=None):
         self.answers = answers or {}
         self.calls = []
+        self.argvs = []
 
     def __call__(self, argv, cwd, timeout, stdin=None):
+        self.argvs.append(list(argv))
+        argv = list(argv)
+        if '--root' in argv:  # day.py names the project root for every script; the key leaves it out
+            del argv[argv.index('--root'):argv.index('--root') + 2]
         key = ' '.join(Path(part).name if part.endswith('.py') else part for part in argv if part not in ('-B',))
         key = key.split(' ', 1)[1] if key.startswith(Path(day.sys.executable).name) or key.startswith('/') else key
         self.calls.append((key, timeout, stdin))
@@ -46,6 +54,37 @@ def run_day(args, fake, config=None, files=None, fetch=None, env=None):
 
 def status_lines(text):
     return [line for line in text.splitlines() if not line.startswith('  ')]
+
+
+def real_block(title, lines, full=False):
+    """What search_index.block prints (the whats-left blocks), not a copy of its format."""
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        search_index.block(title, lines, full)
+    return out.getvalue()
+
+
+def stale_row(number, status='In progress'):
+    return {'ref': f'#{number}', 'fields': [{'field': 'Status', 'value': status}], 'labels': ['bug'],
+            'updated': '2026-11-01T10:00:00Z', 'title': f'Task {number}'}
+
+
+def worktree_line(path, branch, **state):
+    """What worktrees.py prints for one worktree (its describe())."""
+    item = {'path': path, 'kind': 'worktree', 'branch': branch, 'clean': True, 'merged': False, 'pushed': True,
+            'owner': 'user', 'gone': False, 'held': False, **state}
+    return worktrees.describe(item)
+
+
+def held_rows(*rows):
+    """The held lines of sessions.py outbox send for rows (ref, action, note), from search_index's own printer."""
+    con = sqlite3.connect(':memory:')
+    con.row_factory = sqlite3.Row
+    con.execute(search_index.OUTBOX_SQL)
+    for ref, action, note in rows:
+        con.execute("insert into outbox (ref, action, queued_at, status, note) values (?, ?, 'now', 'held', ?)",
+                    (ref, action, note))
+    return '\n'.join(search_index.held_lines(con)) + '\n'
 
 
 def pack(claude, codex='gpt-6.2-sol'):
@@ -120,6 +159,39 @@ class ModelsTests(unittest.TestCase):
         self.assertIn("  codex: gpt-6.2-sol (not in the client's model list)", out)
 
 
+    def test_a_date_suffix_is_not_a_minor_version(self):
+        page = lambda url, headers: 'claude-sonnet-4-5'  # noqa: E731
+        code, out, _ = run_day(['start', '--only', 'models'], Fake(), files={'agent-pack.json': pack('claude-sonnet-4-20250514')},
+                               fetch=page)
+        self.assertEqual(code, 1)  # 4 (no minor) is behind 4-5; read as 4-20 it would look newer
+        self.assertIn('claude-sonnet-4-20250514 -> claude-sonnet-4-5', out)
+        code, out, _ = run_day(['start', '--only', 'models'], Fake(), files={'agent-pack.json': pack('claude-sonnet-4-5-20250929')},
+                               fetch=page)
+        self.assertEqual(code, 0, out)
+
+    def test_the_models_api_paging_is_capped_and_stops_on_a_repeated_cursor(self):
+        seen = []
+
+        def endless(url, headers):
+            seen.append(url)
+            return json.dumps({'data': [], 'has_more': True, 'last_id': f'id-{len(seen)}'})
+        run_day(['start', '--only', 'models'], Fake(), files={'agent-pack.json': pack('claude-opus-5-5')}, fetch=endless,
+                env={'ANTHROPIC_API_KEY': 'k'})
+        self.assertEqual(len(seen), day.PAGES)
+        seen.clear()
+        run_day(['start', '--only', 'models'], Fake(), files={'agent-pack.json': pack('claude-opus-5-5')},
+                fetch=lambda url, headers: seen.append(url) or json.dumps({'data': [], 'has_more': True, 'last_id': 'same'}),
+                env={'ANTHROPIC_API_KEY': 'k'})
+        self.assertEqual(len(seen), 2)
+
+    def test_the_opencode_sentinel_is_not_compared_with_the_model_list(self):
+        fake = Fake({'opencode models': (0, 'opencode/free-one\n', '')})
+        files = {'agents.json': {'clients': {'opencode': {'model': 'auto-free'}}}, 'agent-pack.json': pack('opus')}
+        _, out, _ = run_day(['start', '--only', 'models'], fake, files=files, fetch=lambda url, headers: '')
+        self.assertNotIn('auto-free', out)
+        self.assertNotIn('opencode models', [c[0] for c in fake.calls])
+
+
 class DayTests(unittest.TestCase):
     def test_default_lists(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -129,13 +201,16 @@ class DayTests(unittest.TestCase):
                              ['outbox', 'worktrees --clean', 'archive-handoffs', 'handoff'])
 
     def test_one_line_per_step_with_status(self):
-        fake = Fake({'search_index.py index': (0, '# synced 3 issues\n', ''),
-                     'search_index.py whats-left': (0, '## Waiting on you\n- #1 x\n', '')})
+        fake = Fake({'search_index.py index': (0, '# Synced: sessions 3 read again.\n# Index: /i/index.db (9 documents).\n'
+                                                  '# Tracker: github, synced now (3 updated items).\n', ''),
+                     'search_index.py whats-left': (0, real_block('Waiting on you', [search_index.task_line(stale_row(1))]), '')})
         code, out, _ = run_day(['start', '--only', 'sync,whats-left'], fake)
         lines = status_lines(out)
-        self.assertEqual(lines[0], 'OK  sync: synced 3 issues')
+        self.assertEqual(lines[0], 'OK  sync: Tracker: github, synced now (3 updated items).')
         self.assertTrue(lines[1].startswith('OK  whats-left: 1 block'))
-        self.assertIn('  ## Waiting on you', out)
+        self.assertIn('  ## Waiting on you (1)', out)
+        self.assertIn('--no-save', ' '.join(fake.argvs[1]))  # the snapshot of a later /ap-whats-left stays
+        self.assertTrue(all('--root' in argv for argv in fake.argvs))
         self.assertEqual(code, 0)
 
     def test_only_keeps_list_order_and_rejects_unknown(self):
@@ -177,29 +252,76 @@ class DayTests(unittest.TestCase):
         self.assertEqual(status_lines(out), ['OK  lint: all clean', 'WARN bad: exit 3: broke'])
         self.assertEqual(code, 1)
 
-    def test_worktrees_clean_dry_run_skips_and_yes_applies(self):
-        dry = 'gc dry-run: 2 removable worktree(s); pass --yes to remove:\n  /a\n  /b\n'
-        fake = Fake({'worktrees.py --gc --yes': (0, 'removed: /a\nremoved: /b\n', ''), 'worktrees.py --gc': (0, dry, '')})
+    def gc_fake(self, *paths):
+        dry = f'gc dry-run: {len(paths)} removable worktree(s); pass --yes to remove:\n' + ''.join(f'  {p}\n' for p in paths)
+        return Fake({'worktrees.py --gc --yes': (0, ''.join(f'removed: {p}\n' for p in paths), ''),
+                     'worktrees.py --gc': (0, dry, '')})
+
+    def test_worktrees_clean_needs_the_id_of_the_list_the_user_saw(self):
+        fake = self.gc_fake('/a', '/b')
         code, out, _ = run_day(['end', '--only', 'worktrees --clean'], fake)
-        self.assertEqual(status_lines(out)[0], 'SKIP worktrees --clean: would remove 2 (rerun with --only '
-                         '"worktrees --clean" --yes after the user\'s yes)')
+        first = status_lines(out)[0]
+        self.assertTrue(first.startswith('SKIP worktrees --clean: would remove 2 (list ID '), first)
+        self.assertIn('--only "worktrees --clean" --yes --expect ', first)
+        shown = first.split('--expect ')[1].rstrip(')')
+        self.assertRegex(shown, r'^[0-9a-f]{8}$')
         self.assertIn('  /a', out)
         self.assertEqual((code, [c[0] for c in fake.calls]), (0, ['worktrees.py --gc']))
+        for args in (['--yes'], ['--yes', '--expect', 'deadbeef']):  # no ID, or the ID of another list: nothing changes
+            fake.calls.clear()
+            code, out, _ = run_day(['end', '--only', 'worktrees --clean', *args], fake)
+            self.assertTrue(status_lines(out)[0].startswith('SKIP worktrees --clean: would remove 2'), out)
+            self.assertIn(shown, out)  # the list as it is now, with its ID
+            self.assertEqual([c[0] for c in fake.calls], ['worktrees.py --gc'])
         fake.calls.clear()
-        code, out, _ = run_day(['end', '--only', 'worktrees --clean', '--yes'], fake)
+        code, out, _ = run_day(['end', '--only', 'worktrees --clean', '--yes', '--expect', shown], fake)
         self.assertEqual(status_lines(out), ['OK  worktrees --clean: removed 2'])
-        self.assertEqual([c[0] for c in fake.calls], ['worktrees.py --gc --yes'])
+        self.assertEqual([c[0] for c in fake.calls], ['worktrees.py --gc', 'worktrees.py --gc --yes'])
 
-    def test_archive_dry_run_skips_and_yes_applies(self):
-        fake = Fake({'sessions.py archive --apply': (0, 'moved a.md\n# 1 handoff(s) moved.\n', ''),
-                     'sessions.py archive': (0, '# 1 handoff(s) to move (dry run; --apply moves them).\nold.md\n', '')})
+    def test_a_list_that_changed_since_the_user_saw_it_is_not_removed(self):
+        shown = status_lines(run_day(['end', '--only', 'worktrees --clean'], self.gc_fake('/a'))[1])[0].split('--expect ')[1].rstrip(')')
+        fake = self.gc_fake('/a', '/new')
+        code, out, _ = run_day(['end', '--only', 'worktrees --clean', '--yes', '--expect', shown], fake)
+        self.assertIn('the list changed', out)
+        self.assertIn('  /new', out)
+        self.assertEqual([c[0] for c in fake.calls], ['worktrees.py --gc'])
+
+    def test_yes_needs_one_named_step_and_expect_goes_with_it(self):
+        for args in (['--yes'], ['--yes', '--only', 'worktrees --clean,archive-handoffs'],
+                     ['--expect', 'abcd1234', '--only', 'outbox'], ['--expect', 'abcd1234']):
+            fake = Fake()
+            code, out, err = run_day(['end', *args], fake)
+            self.assertEqual((code, out, fake.calls), (2, '', []), args)
+            self.assertIn('day:', err)
+
+    def archive_dry_run(self, *files):
+        """What `sessions.py archive` prints, from sessions.print_archive itself."""
+        moves = [({'file': name}, 'finished') for name in files]
+        out = io.StringIO()
+        with patch('sessions.archivable', return_value=(moves, [({'file': 'kept.md'}, 'open items')])), \
+                contextlib.redirect_stdout(out):
+            day.sessions.print_archive(Path('/nonexistent'), False, '2026-12-22')
+        return out.getvalue()
+
+    def test_archive_shows_every_would_move_line_and_needs_the_id(self):
+        dry = self.archive_dry_run('a.md', 'b.md')
+        fake = Fake({'sessions.py archive --apply': (0, 'moved a.md: finished\nmoved b.md: finished\n# 2 handoff(s) moved.\n', ''),
+                     'sessions.py archive': (0, dry, '')})
         code, out, _ = run_day(['end', '--only', 'archive-handoffs'], fake)
-        self.assertTrue(out.startswith('SKIP archive-handoffs: would move 1 handoff(s)'))
+        self.assertTrue(out.startswith('SKIP archive-handoffs: would move 2 handoff(s)'))
+        self.assertIn('  would move a.md: finished', out)  # the first line is not dropped
+        self.assertIn('  would move b.md: finished', out)
+        self.assertNotIn('# 2 handoff(s) to move', out.split('\n', 1)[1])  # nor is the footer listed
+        shown = status_lines(out)[0].split('--expect ')[1].rstrip(')')
         self.assertEqual([c[0] for c in fake.calls], ['sessions.py archive'])
         fake.calls.clear()
         code, out, _ = run_day(['end', '--only', 'archive-handoffs', '--yes'], fake)
-        self.assertTrue(out.startswith('OK  archive-handoffs'))
-        self.assertEqual([c[0] for c in fake.calls], ['sessions.py archive --apply'])
+        self.assertTrue(out.startswith('SKIP archive-handoffs'))
+        self.assertEqual([c[0] for c in fake.calls], ['sessions.py archive'])
+        fake.calls.clear()
+        code, out, _ = run_day(['end', '--only', 'archive-handoffs', '--yes', '--expect', shown], fake)
+        self.assertTrue(out.startswith('OK  archive-handoffs: # 2 handoff(s) moved.'))
+        self.assertEqual([c[0] for c in fake.calls], ['sessions.py archive', 'sessions.py archive --apply'])
 
     def test_nothing_to_remove_is_ok(self):
         fake = Fake({'worktrees.py --gc': (0, 'gc: no eligible merged, clean worktrees to remove.\n', ''),
@@ -217,8 +339,21 @@ class DayTests(unittest.TestCase):
         code, out, _ = run_day(['end', '--only', 'outbox'], fake)
         self.assertTrue(out.startswith('SKIP outbox'))
         self.assertEqual(code, 0)
-        code, out, _ = run_day(['end', '--only', 'outbox'], Fake({'sessions.py outbox send': (0, 'sent 2\n', '')}))
-        self.assertEqual(status_lines(out), ['OK  outbox: sent 2'])
+        code, out, _ = run_day(['end', '--only', 'outbox'], Fake({'sessions.py outbox send': (0, 'sent 2: #7 comment\n', '')}))
+        self.assertEqual(status_lines(out), ['OK  outbox: sent 2: #7 comment'])
+
+    def test_outbox_with_held_rows_warns_and_shows_every_line(self):
+        held = held_rows(('#7', 'comment', '#7 changed on the tracker since it was queued'), ('#9', 'close', 'x'))
+        code, out, _ = run_day(['end', '--only', 'outbox'], Fake({'sessions.py outbox send': (0, held, '')}))
+        self.assertEqual(code, 1)
+        self.assertTrue(out.startswith('WARN outbox: 2 write(s) held for the user'), out)
+        self.assertIn('  held 1: #7 comment: #7 changed on the tracker', out)
+        self.assertIn('  held 2: #9 close: x', out)
+
+    def test_outbox_without_a_tracker_is_a_skip(self):
+        out_text = '# Outbox: no tracker in this project; nothing to send.\n'
+        code, out, _ = run_day(['end', '--only', 'outbox'], Fake({'sessions.py outbox send': (0, out_text, '')}))
+        self.assertEqual((code, status_lines(out)), (0, ['SKIP outbox: no tracker in this project, nothing to send']))
 
     def test_dupes_pairs_ignore_an_issue_matching_itself(self):
         issues = [{'ref': '#1', 'title': 'Fix the login'}, {'ref': '#2', 'title': 'Login fix'},
@@ -238,20 +373,32 @@ class DayTests(unittest.TestCase):
         self.assertEqual(run_day(['start', '--only', 'dupes'], fake)[0], 0)
 
     def test_stale_claims_counts_the_stale_blocks_only(self):
-        report = ('## Waiting on you\n- #9 w\n## Stale work: in progress, no live claim\n- #1 a\n- #2 b\n'
-                  '## Since last time\n- #3 c\n')
+        # whats-left's own format: lines of a block start with the ref, no "- ", and block() ends with "… N more".
+        stale = [search_index.task_line(stale_row(n), f'{n} days') for n in range(1, 13)]
+        report = (real_block('Waiting on you', [search_index.task_line(stale_row(9))])
+                  + real_block('Stale work: in progress, no live claim, no update for 14 days or more', stale)
+                  + real_block('Stale work: Unverified in two or more handoffs', ['- 2 handoffs (newest a.md): x'])
+                  + '## Since last time (2026-12-01)\n#3 c\n')
         fake = Fake({'search_index.py whats-left': (0, report, '')})
         code, out, _ = run_day(['start', '--only', 'whats-left,stale-claims'], fake)
-        self.assertIn('WARN stale-claims: 2 stale item(s)', out)
+        self.assertIn('WARN stale-claims: 11 stale item(s)', out)  # 10 shown + 1 handoff line; "… 2 more" is not an item
         self.assertEqual(len([c for c in fake.calls if c[0].startswith('search_index.py whats-left')]), 1)
         self.assertEqual(code, 1)
+        report = real_block('Waiting on you', [search_index.task_line(stale_row(9))])
+        code, out, _ = run_day(['start', '--only', 'stale-claims'], Fake({'search_index.py whats-left': (0, report, '')}))
+        self.assertIn('OK  stale-claims: no stale work', out)
 
-    def test_worktrees_report_counts_merged_and_dirty(self):
-        text = ('/a  [x]  (worktree, clean, unmerged, pushed, owner=user)\n'
-                '/b  [y]  (worktree, clean, merged, pushed, owner=user)\n'
-                '/c  [z]  (worktree, dirty, unmerged, pushed, owner=user)\n')
+    def test_worktrees_report_counts_merged_gone_and_dirty_by_field(self):
+        text = '\n'.join([worktree_line('/a', 'x'), worktree_line('/b', 'y', merged=True),
+                          worktree_line('/c', 'z', clean=False), worktree_line('/d', 'w', gone=True),
+                          worktree_line('/e', 'fix-merged-x'), worktree_line('/f', 'dirty-branch', held=True)]) + '\n'
         code, out, _ = run_day(['start', '--only', 'worktrees'], Fake({'worktrees.py': (0, text, '')}))
-        self.assertIn('WARN worktrees: 2 worktree(s)', out)
+        self.assertIn('WARN worktrees: 3 worktree(s)', out)  # not /e (a branch named merged) and not /f (a branch named dirty)
+        self.assertIn('  /d  [w]  (worktree, clean, unmerged, pushed, owner=user, upstream-gone)', out)
+        self.assertNotIn('/e', out)
+        code, out, _ = run_day(['start', '--only', 'worktrees'],
+                               Fake({'worktrees.py': (0, worktree_line('/e', 'fix-merged-x') + '\n', '')}))
+        self.assertEqual(status_lines(out)[0][:3], 'OK ')
 
     def test_handoff_warns_on_open_work(self):
         fake = Fake({'git status': (0, ' M a\n', '')})

@@ -1,12 +1,15 @@
 """Tests for scripts/worktrees.py: inspection, safe gc, dirty/unpushed protection and root-owned hint."""
 import contextlib
 import io
+import json
+import os
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import session_guard
 import worktrees
 
 
@@ -75,6 +78,60 @@ class WorktreesTests(unittest.TestCase):
         out = buf.getvalue()
         self.assertIn('docker run --rm', out)
         self.assertIn('no eligible', out)
+
+    def repo_with_worktrees(self, base: Path, *names: str) -> tuple[Path, dict[str, Path]]:
+        repo = base / 'demo'
+        repo.mkdir()
+        _git(repo, 'init', '-b', 'main')
+        _git(repo, 'config', 'user.email', 'ci@example.com')
+        _git(repo, 'config', 'user.name', 'CI')
+        (repo / 'a.txt').write_text('one\n')
+        _git(repo, 'add', 'a.txt')
+        _git(repo, 'commit', '-m', 'init')
+        paths = {}
+        for name in names:
+            paths[name] = base / f'demo-{name}'
+            _git(repo, 'worktree', 'add', '-b', name, str(paths[name]), 'main')
+        return repo, paths
+
+    def test_a_worktree_a_live_session_holds_is_not_removable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, paths = self.repo_with_worktrees(Path(tmp), 'busy', 'free')
+            state = {'folders': {str(paths['busy']): {'pid': os.getpid(), 'start': session_guard.started(os.getpid()),
+                                                      'at': 0, 'session': 's1', 'branch': 'busy'},
+                                 str(paths['free']): {'pid': 2 ** 22 + 12345, 'start': 'long gone', 'at': 0}},
+                     'files': {}}
+            (repo / '.git' / session_guard.STATE).write_text(json.dumps(state))
+            items = {Path(i['path']).name: i for i in worktrees.inspect_worktrees(repo)}
+            self.assertFalse(items['demo-busy']['removable'])  # clean and merged, but a live session holds it
+            self.assertTrue(items['demo-free']['removable'])  # its holder ended
+            self.assertIn('held)', worktrees.describe(items['demo-busy']))
+            self.assertNotIn('held', worktrees.describe(items['demo-free']))
+
+    def test_unreadable_session_records_remove_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, paths = self.repo_with_worktrees(Path(tmp), 'one')
+            (repo / '.git' / session_guard.STATE).write_text('{not json')
+            item = worktrees.inspect_worktrees(repo)[0]
+            self.assertFalse(item['removable'])
+            self.assertIn('holders-unknown', worktrees.describe(item))
+            (repo / '.git' / session_guard.STATE).unlink()  # no records at all: nobody holds it
+            self.assertTrue(worktrees.inspect_worktrees(repo)[0]['removable'])
+
+    def test_a_branch_whose_upstream_is_gone_is_flagged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            remote = base / 'remote.git'
+            subprocess.run(['git', 'init', '--bare', '-b', 'main', str(remote)], check=True, capture_output=True)
+            repo, paths = self.repo_with_worktrees(base, 'topic')
+            _git(repo, 'remote', 'add', 'origin', str(remote))
+            _git(paths['topic'], 'push', '-u', 'origin', 'topic')
+            self.assertFalse(worktrees.inspect_worktrees(repo)[0]['gone'])
+            _git(remote, 'branch', '-D', 'topic')
+            _git(repo, 'fetch', '--prune', 'origin')
+            item = worktrees.inspect_worktrees(repo)[0]
+            self.assertTrue(item['gone'])
+            self.assertIn('upstream-gone', worktrees.describe(item))
 
 
 if __name__ == '__main__':

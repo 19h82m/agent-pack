@@ -8,6 +8,7 @@ WARN, 1 a WARN, 2 a usage or config error. Standard library only.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -29,11 +30,13 @@ DEFAULTS: dict[str, list[Any]] = {
 }
 TIMEOUT = 300
 SYNC_TIMEOUT = 600
-CLEAN_STEPS = ("worktrees --clean", "archive-handoffs")
+DESTRUCTIVE = ("worktrees --clean", "archive-handoffs")  # steps that remove or move things: only with --yes --expect
 
 Runner = Callable[[list[str], Path, int, str | None], tuple[int, str, str]]
 Fetch = Callable[[str, dict[str, str]], str]
-CLAUDE_ID = re.compile(r"claude-(opus|sonnet|haiku|fable)-(\d+)-(\d+)")
+# The minor is one or two digits not followed by another: `claude-sonnet-4-20250514` has a date, not a minor 20.
+CLAUDE_ID = re.compile(r"claude-(opus|sonnet|haiku|fable)-(\d+)(?:-(\d{1,2})(?!\d))?")
+PAGES = 20  # Models API pages read at most
 MODELS_API = "https://api.anthropic.com/v1/models?limit=100"
 MODELS_PAGE = "https://platform.claude.com/docs/en/models/overview.md"
 LISTINGS = {"codex": ["codex", "debug", "models"], "antigravity": ["agy", "models"], "opencode": ["opencode", "models"]}
@@ -61,6 +64,11 @@ def run_command(argv: list[str], cwd: Path, timeout: int, stdin: str | None = No
     return done.returncode, done.stdout, done.stderr
 
 
+def version(found: re.Match[str]) -> tuple[int, int]:
+    """(major, minor) of a CLAUDE_ID match; a minor that is missing (`claude-opus-4-20250514`) is 0."""
+    return int(found.group(2)), int(found.group(3) or 0)
+
+
 def last_line(*texts: str) -> str:
     for text in texts:
         lines = [line.strip() for line in text.splitlines() if line.strip()]
@@ -71,8 +79,9 @@ def last_line(*texts: str) -> str:
 
 class Day:
     def __init__(self, root: Path, yes: bool, runner: Runner, fetch: Fetch = fetch_text,
-                 env: dict[str, str] | None = None) -> None:
+                 env: dict[str, str] | None = None, expect: str | None = None, mode: str = "end") -> None:
         self.root, self.yes, self.runner, self.fetch = root, yes, runner, fetch
+        self.expect, self.mode = expect, mode
         self.env = dict(os.environ) if env is None else env
         self.cache: dict[tuple[str, ...], tuple[int, str, str]] = {}
         self.steps: dict[str, Callable[[], Result]] = {
@@ -82,12 +91,13 @@ class Day:
         }
 
     def run(self, script: str, *args: str, timeout: int = TIMEOUT, stdin: str | None = None) -> tuple[int, str, str]:
-        return self.runner([sys.executable, "-B", str(SCRIPTS / script), *args], self.root, timeout, stdin)
+        return self.runner([sys.executable, "-B", str(SCRIPTS / script), "--root", str(self.root), *args], self.root,
+                           timeout, stdin)
 
     def whats_left_output(self) -> tuple[int, str, str]:
         key = ("whats-left",)
         if key not in self.cache:
-            self.cache[key] = self.run("search_index.py", "whats-left")
+            self.cache[key] = self.run("search_index.py", "whats-left", "--no-save")  # leaves the snapshot of a later /ap-whats-left alone
         return self.cache[key]
 
     def sync(self) -> Result:
@@ -114,7 +124,7 @@ class Day:
         for line in out.splitlines():
             if line.startswith("## "):
                 inside = line.startswith("## Stale work")
-            elif inside and line.startswith("- "):
+            elif inside and line.strip() and not re.match(r"… \d+ more", line):  # block() prints "… N more, --full" last
                 lines.append(line)
         if lines:
             return "WARN", f"{len(lines)} stale item(s)", lines
@@ -156,11 +166,14 @@ class Day:
         code, out, err = self.run("worktrees.py")
         if code != 0:
             return "WARN", f"worktrees failed (exit {code}): {last_line(err, out)}", []
-        flagged = [line for line in out.splitlines()
-                   if line.startswith("/") and re.search(r"\b(dirty|merged)\b", line)]
+        flagged = []
+        for line in out.splitlines():  # worktrees.describe(): `/path  [branch]  (kind, dirty, merged, ..., upstream-gone)`
+            fields = re.search(r"\(([^()]*)\)\s*$", line) if line.startswith("/") else None
+            if fields and {"dirty", "merged", "upstream-gone"} & {part.strip() for part in fields.group(1).split(",")}:
+                flagged.append(line)
         if flagged:
-            return "WARN", f"{len(flagged)} worktree(s) merged or with uncommitted changes", flagged
-        return "OK", "no merged or dirty worktree", []
+            return "WARN", f"{len(flagged)} worktree(s) merged, with an upstream gone or with uncommitted changes", flagged
+        return "OK", "no merged, upstream-gone or dirty worktree", []
 
     def pinned_models(self) -> list[tuple[str, str, str]]:
         """(where, client, model) for every model set in config/agent-pack.json, agents.json and cross-check.json."""
@@ -200,19 +213,19 @@ class Day:
             headers = {"x-api-key": key, "anthropic-version": "2023-06-01"}
             created: dict[str, str] = {}
             url, after = MODELS_API, ""
-            while True:
+            for _ in range(PAGES):
                 page = json.loads(self.fetch(url + (f"&after_id={after}" if after else ""), headers))
                 for item in page.get("data", []):
                     found = CLAUDE_ID.match(str(item.get("id", "")))
                     if found and str(item.get("created_at", "")) >= created.get(found.group(1), ""):
                         created[found.group(1)] = str(item.get("created_at", ""))
-                        newest[found.group(1)] = (int(found.group(2)), int(found.group(3)))
-                if not page.get("has_more") or not page.get("last_id"):
+                        newest[found.group(1)] = version(found)
+                if not page.get("has_more") or not page.get("last_id") or str(page["last_id"]) == after:
                     break
                 after = str(page["last_id"])
         else:
-            for family, major, minor in CLAUDE_ID.findall(self.fetch(MODELS_PAGE, {})):
-                newest[family] = max(newest.get(family, (0, 0)), (int(major), int(minor)))
+            for found in CLAUDE_ID.finditer(self.fetch(MODELS_PAGE, {})):
+                newest[found.group(1)] = max(newest.get(found.group(1), (0, 0)), version(found))
         return newest
 
     def listing(self, client: str) -> set[str] | None:
@@ -242,11 +255,11 @@ class Day:
                 found = CLAUDE_ID.match(model)
                 assert found
                 latest = newest.get(found.group(1))
-                if latest and latest > (int(found.group(2)), int(found.group(3))):
+                if latest and latest > version(found):
                     behind.append(f"{where} {model} -> claude-{found.group(1)}-{latest[0]}-{latest[1]}")
         notes: list[str] = []
         for client in LISTINGS:
-            values = sorted({model for _, c, model in pinned if c == client})
+            values = sorted({model for _, c, model in pinned if c == client and model != "auto-free"})  # OpenCode's sentinel
             if not values:
                 continue
             listed = self.listing(client)
@@ -259,37 +272,46 @@ class Day:
             return "WARN", f"{len(behind)} pinned model(s) behind:", behind + notes
         return "OK", f"Claude aliases follow Claude Code; {len(pins)} pinned up to date", notes
 
+    def confirm(self, step: str, items: list[str], what: str) -> Result | None:
+        """The gate of a destructive step: None when --yes comes with --expect of exactly this dry run's list, else the
+        SKIP that shows the list as it is now and the command that covers it."""
+        key = hashlib.sha256("\n".join(sorted(items)).encode()).hexdigest()[:8]
+        if self.yes and self.expect == key:
+            return None
+        rerun = f'python3 -B scripts/day.py {self.mode} --only "{step}" --yes --expect {key}'
+        why = "the list changed since the one the user saw" if self.yes and self.expect else "ID " + key
+        return "SKIP", f"would {what} (list {why}; after the user's yes for exactly this list run: {rerun})", items
+
     def worktrees_clean(self) -> Result:
-        if self.yes:
-            code, out, err = self.run("worktrees.py", "--gc", "--yes")
-            removed = [line for line in out.splitlines() if line.startswith(("removed:", "pruned:"))]
-            if code != 0:
-                return "WARN", f"worktrees --gc failed (exit {code}): {last_line(err, out)}", removed
-            return "OK", f"removed {len(removed)}", removed
-        code, out, err = self.run("worktrees.py", "--gc")
+        code, out, err = self.run("worktrees.py", "--gc")  # the dry run, also before a --yes
         if code != 0:
             return "WARN", f"worktrees --gc failed (exit {code}): {last_line(err, out)}", []
         found = re.search(r"gc dry-run: (\d+) removable", out)
         if not found:
             return "OK", "nothing to remove", []
         listed = [line for line in out.splitlines() if line.startswith("  /")]
-        return "SKIP", (f"would remove {found.group(1)} (rerun with --only \"worktrees --clean\" --yes after the "
-                        "user's yes)"), listed
+        if gate := self.confirm("worktrees --clean", listed, f"remove {found.group(1)}"):
+            return gate
+        code, out, err = self.run("worktrees.py", "--gc", "--yes")
+        removed = [line for line in out.splitlines() if line.startswith(("removed:", "pruned:"))]
+        if code != 0:
+            return "WARN", f"worktrees --gc failed (exit {code}): {last_line(err, out)}", removed
+        return "OK", f"removed {len(removed)}", removed
 
     def archive(self) -> Result:
-        if self.yes:
-            code, out, err = self.run("sessions.py", "archive", "--apply")
-            if code != 0:
-                return "WARN", f"archive failed (exit {code}): {last_line(err, out)}", []
-            return "OK", last_line(out) or "archived", [line for line in out.splitlines() if line.strip()][:-1]
-        code, out, err = self.run("sessions.py", "archive")
+        code, out, err = self.run("sessions.py", "archive")  # the dry run, also before a --yes
         if code != 0:
             return "WARN", f"archive failed (exit {code}): {last_line(err, out)}", []
         found = re.search(r"(\d+) handoff\(s\) to move", out)
         if not found or found.group(1) == "0":
             return "OK", "no handoff to archive", []
-        return "SKIP", (f"would move {found.group(1)} handoff(s) (rerun with --only archive-handoffs --yes after the "
-                        "user's yes)"), [line for line in out.splitlines() if line.strip()][1:]
+        listed = [line for line in out.splitlines() if line.startswith("would move ")]
+        if gate := self.confirm("archive-handoffs", listed, f"move {found.group(1)} handoff(s)"):
+            return gate
+        code, out, err = self.run("sessions.py", "archive", "--apply")
+        if code != 0:
+            return "WARN", f"archive failed (exit {code}): {last_line(err, out)}", []
+        return "OK", last_line(out) or "archived", [line for line in out.splitlines() if line.strip()][:-1]
 
     def outbox(self) -> Result:
         code, out, err = self.run("sessions.py", "outbox", "send")
@@ -300,6 +322,11 @@ class Day:
             return "WARN", "tracker unreachable, writes kept: " + (text[-1] if text else "nothing more reported"), text
         if code != 0:
             return "WARN", f"outbox send failed (exit {code}): {last_line(err, out)}", text
+        if any(line.startswith("# Outbox: no tracker") for line in text):
+            return "SKIP", "no tracker in this project, nothing to send", []
+        held = [line for line in text if re.match(r"held \d+:", line)]
+        if held:
+            return "WARN", f"{len(held)} write(s) held for the user (sessions.py outbox send --held ID --yes sends one)", text
         return "OK", last_line(out) or "nothing to send", []
 
     def handoff(self) -> Result:
@@ -389,7 +416,9 @@ def main(argv: list[str] | None = None, runner: Runner | None = None, fetch: Fet
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("mode", choices=("start", "end"))
     parser.add_argument("--only", help="comma-separated steps of the mode's list to run, in list order")
-    parser.add_argument("--yes", action="store_true", help="let the steps that remove or move things do it (after the user's yes)")
+    parser.add_argument("--yes", action="store_true", help="let the one step of --only that removes or moves things do it "
+                        "(after the user's yes for the list its dry run printed)")
+    parser.add_argument("--expect", metavar="ID", help="with --yes: the ID of the dry run's list the user said yes to")
     parser.add_argument("--root", type=Path, default=ROOT, help="project root (default: this repository)")
     args = parser.parse_args(argv)
     root = args.root.resolve()
@@ -406,7 +435,15 @@ def main(argv: list[str] | None = None, runner: Runner | None = None, fetch: Fet
                   + ", ".join(step["name"] for step in steps), file=sys.stderr)
             return 2
         steps = [step for step in steps if step["name"] in wanted]
-    day = Day(root, args.yes, runner or run_command, fetch, env)
+    chosen = [step["name"] for step in steps if step["name"] in DESTRUCTIVE]
+    if args.yes and (args.only is None or len(chosen) > 1):
+        print(f"day: --yes needs --only naming the one step it covers, not {'all steps' if args.only is None else ', '.join(chosen)}",
+              file=sys.stderr)
+        return 2
+    if args.expect and not (args.yes and len(chosen) == 1):
+        print("day: --expect goes with --yes and --only naming exactly one of: " + ", ".join(DESTRUCTIVE), file=sys.stderr)
+        return 2
+    day = Day(root, args.yes, runner or run_command, fetch, env, args.expect, args.mode)
     warned = False
     for step in steps:
         status, detail, extra = run_step(day, step)

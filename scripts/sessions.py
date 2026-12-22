@@ -1134,7 +1134,7 @@ def queue_decision(root: Path, number: int, action: str, text: str, label: str, 
     except (OSError, sqlite3.Error) as error:
         print(f"sessions: the tracker is unreachable and the outbox could not store the write: {error}", file=sys.stderr)
         return 1
-    print(f"queued in the outbox: {outbox_id} #{number} {action} (the tracker is unreachable; the next sync sends it;"
+    print(f"queued in the outbox: {outbox_id} #{number} {action} (the tracker is unreachable; `index` or `outbox send` sends it;"
           " sessions.py outbox lists it)")
     return 3
 
@@ -1153,8 +1153,8 @@ def print_outbox(root: Path, op: str, outbox_id: int | None, held: int | None, y
         print(f"sessions: {error}", file=sys.stderr)
         return 1
     if op == "send" and kind == "none":
-        print("sessions: no tracker; nothing sent.", file=sys.stderr)
-        return 1
+        print("# Outbox: no tracker in this project; nothing to send.")
+        return 0
     try:
         with search_index.open_index(root) as (con, main):
             if op == "drop":
@@ -1166,7 +1166,8 @@ def print_outbox(root: Path, op: str, outbox_id: int | None, held: int | None, y
                 return 0
             if op == "send":
                 code, lines = search_index.send_outbox(con, main, kind, 60, fresh=False, held_id=held)
-                for line in lines or ["# Outbox: nothing pending to send."]:
+                earlier = search_index.held_lines(con, {int(m.group(1)) for line in lines if (m := re.match(r"held (\d+):", line))})
+                for line in [*lines, *earlier] or ["# Outbox: nothing pending to send."]:
                     print(line)
                 return code
             rows = con.execute("select * from outbox order by id").fetchall()
