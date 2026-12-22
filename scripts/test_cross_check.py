@@ -2287,7 +2287,7 @@ class ReviewTests(CrossCheckTestCase):
         self.assertIn('1. [blocking] **a.py:3** crashes on empty input', out)
         self.assertIn('2. [blocking] **b.py:9** wrong sum', out)
         self.assertIn('3. [fix before deploy] **c.py** missing test', out)
-        self.assertNotIn('4.', out)   # "None" under Low is no finding
+        self.assertNotIn('\n4. ', out)   # "None" under Low is no finding
         self.assertIn('Standing decisions:', out)
         self.assertNotIn('--base --since', out)
         self.assertNotIn('--base', out.replace('without --base', ''))
@@ -2307,7 +2307,7 @@ class ReviewTests(CrossCheckTestCase):
         self.assertIn('2. [fix before deploy] Queue resumption bypasses the token budget — confirmed\n'
                       '   - `queue_state.py:639` allows it.\n', out)
         self.assertIn('3. [low] The size budget excludes native config — confirmed\n   Should be narrower.', out)
-        self.assertNotIn('4.', out)
+        self.assertNotIn('\n4. ', out)
         self.assertNotIn('no ranked findings parsed', out)
 
     def test_fixup_brief_quotes_the_whole_review_after_the_parsed_list(self):
