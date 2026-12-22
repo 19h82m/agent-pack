@@ -6,7 +6,7 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [2.13.1] - 2026-12-22
 
-- `scripts/worktrees.py --gc` (and so `/ap-day end` step `worktrees --clean`) never lists a locked worktree (`git worktree lock`) as removable, missing or not: the dry run offered it, and after the yes `git worktree remove` refused it, so the step stopped with a WARN halfway through the approved list (found by a live run on a scratch repository). The report line shows `locked`.
+- `scripts/worktrees.py --gc` (and so `/ap-day end` step `worktrees --clean`) never lists a locked worktree (`git worktree lock`) as removable, missing or not: the dry run offered it, and after the yes `git worktree remove` refused it, so the step stopped with a WARN halfway through the approved list (found by a live run on a scratch repository). The report line shows `locked`; `scripts/tidy.py` still lists a locked worktree as kept (`locked`).
 - Tests for invalid `skills.exclude` names (`["Bad"]`, `["a/b"]`, `[1]`, `["../review"]`, `[""]`) in `scripts/test_sync_agents.py` (#259, low finding of its review).
 
 ## [2.13.0] - 2026-12-22
