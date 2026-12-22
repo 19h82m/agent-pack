@@ -529,7 +529,7 @@ handoffs carried) goes to an issue, and the handoff keeps it in Open with `-> #N
 proposes such issues under *For the user* and creates one only on the user's yes; private matters (personal settings,
 other projects, people, machines) stay in the handoff, and in a public repository the draft first passes
 `ci/check_public.py` where the project has it. ap-whats-left reads both: an item naming `#N` follows that issue, an issue
-closed since the oldest handoff is a "likely closed" trace, and open issues no handoff names are listed as the backlog.
+closed since the oldest handoff is a "likely closed" trace, and open issues no handoff names are listed as the backlog. Its first step is `search_index.py whats-left`, which reads the index only: a *Waiting on you* block (label `waiting:user`), a *Stale work* block (in progress on the board without a live claim of `session_guard.py` and not updated for `stale_days` days, `config/tracker.json`, default 7; an Unverified item that two or more handoffs carry, compared after whitespace and case are normalised) and a *Since last time* block (new, closed, status changed and newly commented issues against the snapshot the previous run left in the index table `whats_left_seen`, written at the end of each run unless the tracker was not read; the first run says "first run, nothing to compare"). Each block shows 10 lines, `--full` all.
 ap-one-by-one takes `issues [LABEL]` as a source, moves an item to an issue on the user's yes and closes an issue only on
 the user's yes. config/tracker.json (project-owned, from templates/tracker.json) sets `kind` (auto from the origin URL,
 github, gitlab or none) and `create` (ask, or never to propose none); doctor warns when it is invalid. A project keeps its

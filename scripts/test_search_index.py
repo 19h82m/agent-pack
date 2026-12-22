@@ -8,7 +8,9 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from search_index import field_values, file_key, fts_query, json_values
@@ -430,13 +432,13 @@ class SearchIndexTests(unittest.TestCase):
     def test_a_new_schema_creates_the_issue_tables(self):
         self.run_tool("index", "--local")
         with sqlite3.connect(self.db()) as con:
-            self.assertEqual(con.execute("pragma user_version").fetchone()[0], 2)
+            self.assertEqual(con.execute("pragma user_version").fetchone()[0], 3)
             con.execute("drop table issue")
             con.execute("pragma user_version = 1")  # an index written by the schema before the issue tables
         self.run_tool("index", "--local")
         with sqlite3.connect(self.db()) as con:
             tables = {r[0] for r in con.execute("select name from sqlite_master where type = 'table'")}
-        self.assertLessEqual({"docs", "issue", "issue_label", "issue_assignee", "issue_field", "issue_link"}, tables)
+        self.assertLessEqual({"docs", "issue", "issue_label", "issue_assignee", "issue_field", "issue_link", "whats_left_seen"}, tables)
 
     def test_graphql_pages_fill_the_issue_tables_and_prs_come_from_rest(self):
         self.serve_tasks()
@@ -670,6 +672,77 @@ class SearchIndexTests(unittest.TestCase):
         self.tracker({"waiting_prefix": "blocked-by/", "env_prefix": "on/"})
         self.assertEqual(refs("--waiting", "user"), [])
         self.assertIn("# 0 tasks match", self.run_tool("tasks", "--no-sync", "--env", "prod"))
+
+    def whats_left_data(self, days=(20, 20, 20, 1), extra=()):
+        """Open issues #7 (waiting on the user), #9 and #12 (in progress, claimed #12) and #13 (in progress), updated
+        days[i] days ago; the board says Status."""
+        def when(n):
+            return (datetime.now(UTC) - timedelta(days=n)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.serve("gql_issues", [gql_issue(7, "Wait for the key", when(days[0]), labels=["waiting:user"]),
+                                  gql_issue(9, "Websocket drops", when(days[1])),
+                                  gql_issue(12, "Claimed work", when(days[2])),
+                                  gql_issue(13, "Fresh work", when(days[3])), *extra])
+        self.serve("issues", [])
+        self.board("example", 1, [board_item(9, "in progress"), board_item(12, "In progress"), board_item(13, "In progress")])
+        self.tracker({"projects": [{"owner": "example", "number": 1}], "sync_interval_seconds": 0,
+                      "fields_interval_seconds": 0})
+
+    def test_whats_left_blocks_and_since_last_time(self):
+        self.git("branch", "fix/claimed")
+        self.git("checkout", "-q", "fix/claimed")
+        (self.project / "claimed.txt").write_text("x\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "Work on the claim")
+        self.git("checkout", "-q", "main")
+        self.whats_left_data()  # after the branch work: its commit would carry config/tracker.json away
+        guard = self.project / ".git/agent-pack-sessions.json"
+        guard.write_text(json.dumps({"folders": {}, "files": {}, "claims": {"12": {
+            "branch": "fix/claimed", "folder": str(self.project), "at": time.time()}}}))
+        for name, unverified in (("2026-12-03-a.md", "Retry on  staging"), ("2026-12-04-b.md", "retry on STAGING"),
+                                 ("2026-12-05-c.md", "Only here")):
+            (self.project / "docs/agent-memory/sessions" / name).write_text(
+                f"# H\n\nDate: {name[:10]}\n\n## Unverified\n\n- {unverified}\n")
+        out = self.run_tool("whats-left")
+        self.assertLess(out.index("## Waiting on you (1)"), out.index("## Stale work"))
+        self.assertIn("#7 - · waiting:user", out)
+        self.assertIn("#9 in progress · 20 days", out)  # no claim, no update for 7 days
+        self.assertNotIn("#12 ", out)  # claimed
+        self.assertNotIn("#13 ", out)  # updated yesterday
+        self.assertIn("2 handoffs (newest 2026-12-04-b.md): Retry on staging", out)
+        self.assertNotIn("Only here", out)
+        self.assertIn("first run, nothing to compare", out)
+        self.assertIn("nothing changed", self.run_tool("whats-left"))
+        now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.whats_left_data(extra=[gql_issue(14, "Brand new", now), gql_issue(15, "Gone quickly", now, state="CLOSED",
+                                                                                 closedAt=now)])
+        data = {n["number"]: n for n in json.loads((self.data / "gql_issues.json").read_text())}
+        data[7] = gql_issue(7, "Wait for the key", now, state="CLOSED", labels=["waiting:user"], closedAt=now)
+        data[13] = gql_issue(13, "Fresh work", now, comments={"totalCount": 3, "nodes": []})
+        self.serve("gql_issues", list(data.values()))
+        self.board("example", 1, [board_item(9, "Done"), board_item(12, "In progress"), board_item(13, "In progress")])
+        out = self.run_tool("whats-left")
+        self.assertIn("#14 Brand new (open)", out)
+        self.assertIn("#15 Gone quickly (closed)", out)
+        self.assertRegex(out, r"closed \(\d+\)\n#7 Wait for the key")
+        self.assertIn("#9 Websocket drops: in progress -> Done", out)
+        self.assertIn("#13 Fresh work: +3", out)
+        self.assertNotIn("## Waiting on you", out)  # #7 is closed now
+        with sqlite3.connect(self.db()) as con:
+            self.assertEqual(con.execute("select state from whats_left_seen where ref = '#7'").fetchone()[0], "closed")
+
+    def test_whats_left_cuts_blocks_without_full_and_validates_stale_days(self):
+        self.whats_left_data(extra=[gql_issue(20 + n, f"Waiting {n}", "2026-12-08T10:00:00Z", labels=["waiting:user"])
+                                    for n in range(11)])
+        out = self.run_tool("whats-left")
+        self.assertIn("## Waiting on you (12)", out)
+        self.assertIn("… 2 more, --full", out)
+        self.assertEqual(len([line for line in out.split("## Stale")[0].splitlines() if re.match(r"#\d", line)]), 10)
+        full = self.run_tool("whats-left", "--full")
+        self.assertNotIn("more, --full", full)
+        self.assertIn("Waiting 0", full)
+        self.assertNotIn("Waiting 0", out)
+        self.tracker({"stale_days": "7"})
+        self.run_tool("whats-left", code=2)
 
     def test_bad_arguments_are_refused(self):
         self.run_tool("find", "x", "--kind", "wiki", code=2)

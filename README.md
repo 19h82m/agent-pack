@@ -328,7 +328,7 @@ Use `config/parallel.json` to configure the number of workers, risk matching, te
 
 ### `/ap-whats-left` — Open Items & Issue Reconciliation
 - **Use it to:** Audit what recent handoffs left open alongside open GitHub/GitLab issues (`config/tracker.json`), cross-referencing recent commits, handoffs and closed issues to surface what is already done vs. truly still open.
-- **How it works:** Items with an issue number follow the tracker's state. Other items can be matched against later evidence and marked likely closed for confirmation. Open issues that no handoff mentions appear as the remaining backlog. The command keeps unresolved work visible across separate sessions.
+- **How it works:** Items with an issue number follow the tracker's state. Other items can be matched against later evidence and marked likely closed for confirmation. Open issues that no handoff mentions appear as the remaining backlog. Before that it prints three short blocks from the search index (`scripts/search_index.py whats-left`, `--full` for every line): issues waiting on you (`waiting:user`), stale work (in progress without a live claim and without an update for `stale_days` days, Unverified items two handoffs carry) and what changed since its previous run (new, closed, status changed, new comments). The command keeps unresolved work visible across separate sessions.
 
 ### `/ap-one-by-one` — Interactive Item-by-Item Walkthrough
 - **Use it to:** Work through a list of open items, review findings or decisions one item at a time with explicit user confirmation per item, tracked in Fleet Board's `Runs` block via `scripts/run_progress.py`.
@@ -574,7 +574,7 @@ Automatic sync defers writes when another live session holds the destination che
 | `config/subagents/*.md` | Prompts of shipped subagents (`prompt_file`); pack-owned and updated on upgrade |
 | `docs/agent-memory/` | Shared decisions and working agreements: [index](docs/agent-memory/README.md) and [contract](docs/agent-memory/CONTRACT.md) |
 | `docs/agent-memory/sessions/` | Session handoffs written by `/ap-handoff` |
-| `config/tracker.json` | Issue tracker for `/ap-whats-left`, `/ap-handoff` and `/ap-one-by-one`: `kind` (`auto`, `github`, `gitlab`, `none`) and `create` (`ask`, `never`) |
+| `config/tracker.json` | Issue tracker for `/ap-whats-left`, `/ap-handoff` and `/ap-one-by-one`: `kind` (`auto`, `github`, `gitlab`, `none`) and `create` (`ask`, `never`), and optional `projects`, `stale_days` and the other keys of `docs/configuration.md` |
 | `config/check-levels.json` | Check levels 0-5 of a change: none, one or two reviews, a light or a full cross-check; `scripts/check_levels.py` prints them |
 | `llm-wiki/` | Optional source-backed knowledge base, created on first ingest |
 
