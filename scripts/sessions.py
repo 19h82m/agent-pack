@@ -15,6 +15,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import unicodedata
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -773,8 +774,9 @@ def _ci_rollup(checks: list[dict[str, Any]]) -> str:
     return "pending" if pending else "passing"
 
 
-def _pr_table(root: Path, branches: set[str]) -> tuple[dict[str, dict[str, str]], str]:
-    """The newest PR per head branch (an open one wins) from one `gh pr list` call; (map, note): a note, and an empty map,
+def _pr_table(root: Path, branches: set[str]) -> tuple[dict[str, dict[str, Any]], str]:
+    """The newest PR per head branch (an open one wins, a fork's PR is skipped) from one `gh pr list` call, and the CI of
+    each open one from `gh pr view`; (map, note): a note, and an empty map,
     when there is no GitHub tracker, no gh or gh failed. Never raises."""
     try:
         kind, _why = tracker_kind(root)
@@ -786,15 +788,16 @@ def _pr_table(root: Path, branches: set[str]) -> tuple[dict[str, dict[str, str]]
         return {}, "PR columns are '-': gh is not installed"
     try:
         done = subprocess.run(["gh", "pr", "list", "--state", "all", "--limit", "200", "--json",
-                               "number,headRefName,baseRefName,state,statusCheckRollup"],
+                               "number,headRefName,baseRefName,state,isCrossRepository"],
                               cwd=root, capture_output=True, text=True, timeout=30)
         rows = json.loads(done.stdout) if done.returncode == 0 else None
     except (OSError, subprocess.TimeoutExpired, ValueError):
         rows = None
     if not isinstance(rows, list):
         return {}, "PR columns are '-': gh pr list failed"
-    found: dict[str, dict[str, str]] = {}
-    for row in sorted((r for r in rows if isinstance(r, dict)), key=lambda r: r.get("number", 0)):
+    found: dict[str, dict[str, Any]] = {}
+    for row in sorted((r for r in rows if isinstance(r, dict) and not r.get("isCrossRepository")),
+                      key=lambda r: r.get("number", 0)):
         head = row.get("headRefName")
         if head not in branches:
             continue
@@ -802,7 +805,17 @@ def _pr_table(root: Path, branches: set[str]) -> tuple[dict[str, dict[str, str]]
         if old and old["state"] == "OPEN" and row.get("state") != "OPEN":
             continue
         found[head] = {"pr": f"#{row.get('number')} ({row.get('baseRefName')}, {str(row.get('state')).lower()})",
-                       "state": str(row.get("state")), "ci": _ci_rollup(row.get("statusCheckRollup") or [])}
+                       "state": str(row.get("state")), "number": row.get("number"), "ci": "-"}
+    for pr in found.values():  # the CI rollup is read only for the open PRs of the listed branches
+        if pr["state"] != "OPEN":
+            continue
+        try:
+            view = subprocess.run(["gh", "pr", "view", str(pr["number"]), "--json", "statusCheckRollup"],
+                                  cwd=root, capture_output=True, text=True, timeout=30)
+            checks = json.loads(view.stdout).get("statusCheckRollup") if view.returncode == 0 else None
+        except (OSError, subprocess.TimeoutExpired, ValueError, AttributeError):
+            checks = None
+        pr["ci"] = _ci_rollup(checks or []) if checks is not None else "-"
     return found, ""
 
 
@@ -850,7 +863,8 @@ def handoff_sections(root: Path, days: int = 2) -> tuple[list[str], str]:
     out = ["## Branches and PRs", "", "| Branch @ commit | Worktree | Pushed | PR (base, state) | CI |", "|---|---|---|---|---|"]
     for name, sha, path, pushed in sorted(rows, key=lambda r: (r[2] == "-", r[0])):
         pr = prs.get(name, {"pr": "-", "ci": "-"})
-        out.append(f"| {name} @ {sha} | {path} | {pushed} | {pr['pr']} | {pr['ci']} |")
+        shown = name.replace("|", "\\|")
+        out.append(f"| {shown} @ {sha} | {path} | {pushed} | {pr['pr']} | {pr['ci']} |")
     if note:
         out += ["", f"Note: {note}."]
     out += ["", "## Working tree", "", "| Worktree | State |", "|---|---|"]
@@ -885,6 +899,8 @@ def tracker_config(root: Path) -> dict[str, Any]:
     for key, allowed in (("kind", TRACKER_KINDS), ("create", TRACKER_CREATE)):
         if config[key] not in allowed:
             raise ValueError(f"{TRACKER}: {key} must be one of {', '.join(allowed)}, not {config[key]!r}")
+    if "queue_label" in config and not isinstance(config["queue_label"], str):
+        raise ValueError(f"{TRACKER}: queue_label must be a string")
     return config
 
 
@@ -1010,9 +1026,36 @@ def decide_commands(kind: str, number: int, action: str, text: str, label: str) 
             "close": [["glab", "issue", "note", n, "-m", text], ["glab", "issue", "close", n]]}[action]
 
 
-def print_decide(root: Path, number: int, action: str, text: str | None, yes: bool, dry_run: bool) -> int:
+def public_findings(root: Path, text: str) -> str:
+    """The findings of the project's ci/check_public.py on text ('' when it finds none or the project has no such script)."""
+    script = root / "ci/check_public.py"
+    if not script.is_file():
+        return ""
+    with tempfile.TemporaryDirectory() as folder:
+        draft = Path(folder) / "decision.md"
+        draft.write_text(text, encoding="utf-8")
+        try:
+            done = subprocess.run([sys.executable, "-B", str(script), str(draft)], cwd=root, capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            return f"the public check did not run: {error}"
+    return "" if done.returncode == 0 else (done.stdout + done.stderr).strip()[-400:] or f"exit code {done.returncode}"
+
+
+def print_decide(root: Path, number: int, action: str, text: str | None, yes: bool, dry_run: bool,
+                 text_file: str | None = None, force_public: bool = False) -> int:
     """Write one decision onto an issue: comment (--text is the reason), label (--text is the label; default: queue_label
-    of config/tracker.json) or close (--text is the comment; needs --yes, the user's yes). Prints each call; --dry-run runs none."""
+    of config/tracker.json) or close (--text is the comment; needs --yes, the user's yes). --text-file FILE (- is stdin,
+    utf-8) replaces --text, so the reason never passes through a shell argument. Where the project has ci/check_public.py,
+    the text must pass it (exit 2) unless --force-public. Prints each call; --dry-run runs none."""
+    if text_file:
+        if text is not None:
+            print("sessions: give --text or --text-file, not both.", file=sys.stderr)
+            return 2
+        try:
+            text = (sys.stdin.read() if text_file == "-" else Path(text_file).read_text(encoding="utf-8")).rstrip("\n")
+        except (OSError, UnicodeDecodeError) as error:
+            print(f"sessions: {error}", file=sys.stderr)
+            return 2
     try:
         kind, why = tracker_kind(root)
         label = text or str(tracker_config(root).get("queue_label") or "")
@@ -1029,7 +1072,12 @@ def print_decide(root: Path, number: int, action: str, text: str | None, yes: bo
         print(f"sessions: label needs --text LABEL or queue_label in {TRACKER}.", file=sys.stderr)
         return 2
     if action != "label" and not text:
-        print(f"sessions: {action} needs --text (the reason or the trace).", file=sys.stderr)
+        print(f"sessions: {action} needs --text or --text-file (the reason or the trace).", file=sys.stderr)
+        return 2
+    found = "" if force_public or not text else public_findings(root, text)
+    if found:
+        print(f"sessions: the text fails ci/check_public.py; nothing written (--force-public after the user's yes):\n{found}",
+              file=sys.stderr)
         return 2
     for cmd in decide_commands(kind, number, action, text or "", label):
         print(("would run: " if dry_run else "run: ") + shlex.join(cmd))
@@ -1430,6 +1478,9 @@ def main() -> int:
     decide_parser.add_argument("number", type=int, help="issue number")
     decide_parser.add_argument("--action", required=True, choices=DECIDE_ACTIONS)
     decide_parser.add_argument("--text", help="comment, close comment or label name")
+    decide_parser.add_argument("--text-file", metavar="FILE", help="read the text from FILE (- is stdin, utf-8) instead of --text")
+    decide_parser.add_argument("--force-public", action="store_true",
+                               help="write the text although ci/check_public.py finds something (the user's yes)")
     decide_parser.add_argument("--yes", action="store_true", help="the user's yes; required to close")
     decide_parser.add_argument("--dry-run", action="store_true", help="print the tracker calls and run none")
     resume_parser = commands.add_parser("resume", help="print the Resume text of the newest or a named handoff")
@@ -1462,7 +1513,8 @@ def main() -> int:
         print_handoffs(args.root.absolute(), topic, args.raw)
         return 0
     if args.command == "decide":
-        return print_decide(args.root.absolute(), args.number, args.action, args.text, args.yes, args.dry_run)
+        return print_decide(args.root.absolute(), args.number, args.action, args.text, args.yes, args.dry_run,
+                            args.text_file, args.force_public)
     if args.command == "resume":
         text, detail = resume_text(args.root.absolute(), args.file)
         if text is None:

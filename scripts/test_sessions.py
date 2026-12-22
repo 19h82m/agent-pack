@@ -1031,13 +1031,17 @@ class ProgressTests(unittest.TestCase):
 
 
 FAKE_GH = """#!/bin/sh
-cat <<'JSON'
-[{"number": 3, "headRefName": "feat/old", "baseRefName": "main", "state": "MERGED", "statusCheckRollup": []},
- {"number": 7, "headRefName": "feat/ahead", "baseRefName": "main", "state": "OPEN", "statusCheckRollup": [
-   {"status": "COMPLETED", "conclusion": "SUCCESS"}, {"status": "COMPLETED", "conclusion": "FAILURE"}]},
- {"number": 8, "headRefName": "feat/wt", "baseRefName": "main", "state": "OPEN", "statusCheckRollup": [
-   {"status": "COMPLETED", "conclusion": "SUCCESS"}, {"status": "IN_PROGRESS", "conclusion": ""}]}]
+case "$*" in
+"pr view 7"*) echo '{"statusCheckRollup": [{"status": "COMPLETED", "conclusion": "SUCCESS"}, {"status": "COMPLETED", "conclusion": "FAILURE"}]}';;
+"pr view 8"*) echo '{"statusCheckRollup": [{"status": "COMPLETED", "conclusion": "SUCCESS"}, {"status": "IN_PROGRESS", "conclusion": ""}]}';;
+"pr view"*) exit 1;;
+*) cat <<'JSON'
+[{"number": 3, "headRefName": "feat/old", "baseRefName": "main", "state": "MERGED", "isCrossRepository": false},
+ {"number": 7, "headRefName": "feat/ahead", "baseRefName": "main", "state": "OPEN", "isCrossRepository": false},
+ {"number": 8, "headRefName": "feat/wt", "baseRefName": "main", "state": "OPEN", "isCrossRepository": false}]
 JSON
+;;
+esac
 """
 
 
@@ -1398,3 +1402,65 @@ class DecideTests(unittest.TestCase):
         result = self.decide("7", "--action", "comment", "--text", "x", url="git@example.org:me/repo.git")
         self.assertEqual(result.returncode, 1)
         self.assertEqual(len(self.called()), 1)
+
+    def test_text_file_carries_quotes_and_non_ascii_and_stdin_works(self):
+        reason = 'it\'s "done" $HOME `x` \u2014 \u043d\u0435'
+        path = Path(self.tmp.name) / "reason.txt"
+        path.write_text(reason + "\n", encoding="utf-8")
+        self.assertEqual(self.decide("7", "--action", "comment", "--text-file", str(path)).returncode, 0)
+        self.assertEqual(self.called(), ["issue comment 7 --body " + reason])
+        both = self.decide("7", "--action", "comment", "--text", "x", "--text-file", str(path))
+        self.assertEqual(both.returncode, 2)
+        self.assertEqual(self.decide("7", "--action", "comment", "--text-file", str(path) + ".missing").returncode, 2)
+
+    def test_public_check_refuses_a_finding_unless_forced(self):
+        (self.project / "ci").mkdir()
+        (self.project / "ci/check_public.py").write_text(
+            "import sys\nsys.exit(1 if 'PRIVATE' in open(sys.argv[1], encoding='utf-8').read() else 0)\n")
+        refused = self.decide("7", "--action", "comment", "--text", "see PRIVATE note")
+        self.assertEqual(refused.returncode, 2)
+        self.assertIn("check_public", refused.stderr)
+        self.assertEqual(self.called(), [])
+        self.assertEqual(self.decide("7", "--action", "comment", "--text", "a clean reason").returncode, 0)
+        forced = self.decide("7", "--action", "comment", "--text", "see PRIVATE note", "--force-public")
+        self.assertEqual(forced.returncode, 0, forced.stderr)
+        self.assertEqual(self.called(), ["issue comment 7 --body a clean reason", "issue comment 7 --body see PRIVATE note"])
+
+    def test_queue_label_must_be_a_string(self):
+        result = self.decide("7", "--action", "label", config={"queue_label": 5})
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("queue_label must be a string", result.stderr)
+
+
+class PrTableTests(unittest.TestCase):
+    """_pr_table with a fake gh: no fork PRs, an open PR wins, CI read only for open PRs."""
+
+    def test_fork_skipped_open_wins_and_ci_read_only_for_open(self):
+        import sessions
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / "bin").mkdir()
+            (base / "project").mkdir()
+            subprocess.run(["git", "init", "-q", str(base / "project")], check=True)
+            subprocess.run(["git", "-C", str(base / "project"), "remote", "add", "origin", "git@github.com:me/repo.git"], check=True)
+            rows = [{"number": 5, "headRefName": "feat/a", "baseRefName": "main", "state": "OPEN", "isCrossRepository": False},
+                    {"number": 6, "headRefName": "feat/a", "baseRefName": "main", "state": "MERGED", "isCrossRepository": False},
+                    {"number": 7, "headRefName": "feat/b", "baseRefName": "main", "state": "MERGED", "isCrossRepository": False},
+                    {"number": 8, "headRefName": "feat/c", "baseRefName": "main", "state": "OPEN", "isCrossRepository": True}]
+            (base / "list.json").write_text(json.dumps(rows))
+            (base / "bin/gh").write_text(
+                '#!/bin/sh\necho "$*" >> "$FAKE_CALLS"\n'
+                'case "$*" in\n"pr list"*) cat "$FAKE_LIST";;\n'
+                '"pr view"*) echo \'{"statusCheckRollup": [{"conclusion": "SUCCESS", "status": "COMPLETED"}]}\';;\nesac\n')
+            (base / "bin/gh").chmod(0o755)
+            env = {"PATH": f"{base / 'bin'}:{os.environ['PATH']}", "FAKE_CALLS": str(base / "calls"), "FAKE_LIST": str(base / "list.json")}
+            with mock.patch.dict(os.environ, env):
+                found, note = sessions._pr_table(base / "project", {"feat/a", "feat/b", "feat/c"})
+            self.assertEqual(note, "")
+            self.assertEqual(set(found), {"feat/a", "feat/b"})  # the fork's PR for feat/c is skipped
+            self.assertTrue(found["feat/a"]["pr"].startswith("#5 "))  # open wins over the newer merged one
+            self.assertEqual(found["feat/a"]["ci"], "passing")
+            self.assertEqual(found["feat/b"]["ci"], "-")
+            calls = (base / "calls").read_text().splitlines()
+            self.assertNotIn("statusCheckRollup", calls[0])
+            self.assertEqual([c for c in calls if c.startswith("pr view")], ["pr view 5 --json statusCheckRollup"])

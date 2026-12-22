@@ -328,7 +328,7 @@ Use `config/parallel.json` to configure the number of workers, risk matching, te
 
 ### `/ap-whats-left` — Open Items & Issue Reconciliation
 - **Use it to:** Audit what recent handoffs left open alongside open GitHub/GitLab issues (`config/tracker.json`), cross-referencing recent commits, handoffs and closed issues to surface what is already done vs. truly still open.
-- **How it works:** Items with an issue number follow the tracker's state. Other items can be matched against later evidence and marked likely closed for confirmation. Open issues that no handoff mentions appear as the remaining backlog. Before that it prints three short blocks from the search index (`scripts/search_index.py whats-left`, `--full` for every line): issues waiting on you (`waiting:user`), stale work (in progress without a live claim and without an update for `stale_days` days, Unverified items two handoffs carry) and what changed since its previous run (new, closed, status changed, new comments). The command keeps unresolved work visible across separate sessions.
+- **How it works:** Items with an issue number follow the tracker's state. Other items can be matched against later evidence and marked likely closed for confirmation. Open issues that no handoff mentions appear as the remaining backlog. Before that it prints three short blocks from the search index (`scripts/search_index.py whats-left`, `--full` for every line): issues waiting on you (`waiting:user`), stale work (in progress without a live claim and without an update for `stale_days` days, Unverified items two handoffs carry) and what changed since its previous run (new, closed, status changed, new comments; the snapshot is shared by every worktree of the checkout). The command keeps unresolved work visible across separate sessions.
 
 ### `/ap-one-by-one` — Interactive Item-by-Item Walkthrough
 - **Use it to:** Work through a list of open items, review findings or decisions one item at a time with explicit user confirmation per item, tracked in Fleet Board's `Runs` block via `scripts/run_progress.py`.
@@ -430,6 +430,7 @@ python3 -B scripts/sessions.py handoffs [--topic REGEX]
 python3 -B scripts/sessions.py handoff-facts [--commits N] [--days N] [--format markdown|plain]   # Git state, today's handoffs and the ready-to-paste Branches and PRs / Working tree / Checks sections for /ap-handoff
 python3 -B scripts/sessions.py resume [FILE]                 # Resume text of the newest (or named) handoff, for after /clear
 python3 -B scripts/sessions.py issues [--closed-since YYYY-MM-DD]
+python3 -B scripts/sessions.py decide N --action comment|label|close [--text T | --text-file FILE|-] [--yes] [--dry-run] [--force-public]   # write a /ap-one-by-one decision onto an issue
 python3 -B scripts/sessions.py archive [--apply] [--today YYYY-MM-DD]   # move continued or all-closed handoffs to sessions/archive/ (dry run by default)
 python3 -B scripts/session_guard.py claim N      # take issue N for this branch; unclaim N, status
 python3 -B scripts/sessions.py stats [--since YYYY-MM-DD] [--until YYYY-MM-DD]   # quick Claude Code token summary
@@ -442,6 +443,7 @@ One ranked call answers "has this been discussed, decided or filed?" across issu
 python3 -B scripts/search_index.py find "QUERY" [--kind issue,pr,comment,review,handoff,note,commit,session] [--state open] [--since YYYY-MM-DD] [--limit N]
 python3 -B scripts/search_index.py related PATH       # commits, issues, PRs, notes, handoffs and sessions naming a file or folder
 python3 -B scripts/search_index.py dupes "TITLE"      # issues and PRs with a similar title, before filing a new one (--titles-file FILE [--json]: many titles at once)
+python3 -B scripts/search_index.py whats-left [--full]   # waiting on you, stale work, what changed since the last run (the snapshot is shared by every worktree of the checkout)
 python3 -B scripts/search_index.py index [--rebuild] [--local]   # sync every source; find, related, dupes and tasks sync first anyway
 python3 -B scripts/search_index.py tasks [--state open] [--kind issue|pr|all] [--status S] [--field NAME=VALUE] [--label L] [--waiting WHO] [--env NAME] [--assignee LOGIN] [--milestone M] [--updated-since|--created-since|--closed-since YYYY-MM-DD] [--text WORDS] [--sort updated|created|number] [--limit N] [--format table|json]
 ```
@@ -575,7 +577,7 @@ Automatic sync defers writes when another live session holds the destination che
 | `config/subagents/*.md` | Prompts of shipped subagents (`prompt_file`); pack-owned and updated on upgrade |
 | `docs/agent-memory/` | Shared decisions and working agreements: [index](docs/agent-memory/README.md) and [contract](docs/agent-memory/CONTRACT.md) |
 | `docs/agent-memory/sessions/` | Session handoffs written by `/ap-handoff` |
-| `config/tracker.json` | Issue tracker for `/ap-whats-left`, `/ap-handoff` and `/ap-one-by-one`: `kind` (`auto`, `github`, `gitlab`, `none`) and `create` (`ask`, `never`), and optional `projects`, `queue_label`, `stale_days` and the other keys of `docs/configuration.md` |
+| `config/tracker.json` | Issue tracker for `/ap-whats-left`, `/ap-handoff` and `/ap-one-by-one`: `kind` (`auto`, `github`, `gitlab`, `none`) and `create` (`ask`, `never`), and optional `projects`, `queue_label`, `stale_days`, `claims_command` and the other keys of `docs/configuration.md` |
 | `config/check-levels.json` | Check levels 0-5 of a change: none, one or two reviews, a light or a full cross-check; `scripts/check_levels.py` prints them |
 | `llm-wiki/` | Optional source-backed knowledge base, created on first ingest |
 

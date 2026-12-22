@@ -31,7 +31,11 @@ class CommandTests(unittest.TestCase):
 
     def test_one_by_one_takes_tasks_rows_and_writes_decisions_onto_issues(self):
         command = (ROOT / 'config/commands/ap-one-by-one.md').read_text(encoding='utf-8')
-        for phrase in ('search_index.py tasks', '--waiting', 'sessions.py decide', '--action close', '--yes', 'issues [LABEL]'):
+        for phrase in ('run `python3 -B scripts/search_index.py tasks ARGS`', '`tasks --waiting user`',
+                       'python3 -B scripts/sessions.py decide N --action A --text-file FILE',
+                       '`--action label`', '`--action comment --text-file FILE`',
+                       '`--action close --text-file FILE --yes`', 'python3 -B ci/check_public.py <file>',
+                       '`--force-public`', '`issues [LABEL]`'):
             self.assertIn(phrase, command)
 
     def test_tasks_from_notes_drafts_with_sources_and_writes_nothing_before_the_user_says_where(self):

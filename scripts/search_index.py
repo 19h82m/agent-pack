@@ -72,7 +72,7 @@ create index issue_assignee_ref on issue_assignee (ref);
 create index issue_field_ref on issue_field (ref);
 create index issue_link_ref on issue_link (ref);
 create table whats_left_seen (ref text primary key, state text not null, status text not null default '',
-    comments integer not null default 0, updated text not null default '');
+    comments integer not null default 0);
 """
 # The issue tables are keyed by ref (#N, or !N for a GitLab merge request, as docs.thread): GitLab numbers issues and
 # merge requests apart. issue_link kinds: closed_by_pr, branch, parent, sub_issue.
@@ -202,13 +202,14 @@ def tracker_settings(root: Path) -> dict[str, Any]:
     """The optional keys of config/tracker.json this index reads: projects (owner and number of each GitHub project
     whose fields are read; none: no project fields), waiting_prefix, env_prefix, sync_interval_seconds (queries
     sync the tracker at most this often), fields_interval_seconds (the same for the project fields) and stale_days (whats-left:
-    days without an update after which work in progress without a claim is stale). ValueError when invalid."""
+    days without an update after which work in progress without a claim is stale) and claims_command (whats-left: a command that
+    prints the live claims as JSON, instead of the pack's registry). ValueError when invalid."""
     config = sessions.tracker_config(root)
     settings = {"projects": config.get("projects") or [], "waiting_prefix": config.get("waiting_prefix", "waiting:"),
                 "env_prefix": config.get("env_prefix", "env:"),
                 "sync_interval_seconds": config.get("sync_interval_seconds", 60),
                 "fields_interval_seconds": config.get("fields_interval_seconds", 600),
-                "stale_days": config.get("stale_days", 7)}
+                "stale_days": config.get("stale_days", 7), "claims_command": config.get("claims_command", "")}
     projects = settings["projects"]
     if not isinstance(projects, list) or not all(
             isinstance(p, dict) and isinstance(p.get("owner"), str) and type(p.get("number")) is int for p in projects):
@@ -216,6 +217,8 @@ def tracker_settings(root: Path) -> dict[str, Any]:
     for key in ("waiting_prefix", "env_prefix"):
         if not isinstance(settings[key], str) or not settings[key]:
             raise ValueError(f"{sessions.TRACKER}: {key} must be a non-empty string")
+    if not isinstance(settings["claims_command"], str):
+        raise ValueError(f"{sessions.TRACKER}: claims_command must be a string")
     for key in ("sync_interval_seconds", "fields_interval_seconds", "stale_days"):
         if type(settings[key]) is not int or settings[key] < 0:
             raise ValueError(f"{sessions.TRACKER}: {key} must be a whole number of 0 or more")
@@ -950,8 +953,8 @@ def cmd_dupes(con: sqlite3.Connection, root: Path, args: argparse.Namespace) -> 
     titles = [args.title] if args.title else []
     if args.titles_file:
         try:
-            lines = (sys.stdin.read() if args.titles_file == "-" else Path(args.titles_file).read_text()).splitlines()
-        except OSError as error:
+            lines = (sys.stdin.read() if args.titles_file == "-" else Path(args.titles_file).read_text(encoding="utf-8")).splitlines()
+        except (OSError, UnicodeDecodeError) as error:
             print(f"search_index: {error}", file=sys.stderr)
             return 2
         titles += [line.strip() for line in lines if line.strip()]
@@ -1117,8 +1120,24 @@ def days_since(stamp: str) -> int | None:
         return None
 
 
-def live_claims(root: Path) -> dict[str, Any] | None:
-    """The issue claims that have not ended (by number), or None when the pack's claim registry cannot be read."""
+def live_claims(root: Path, command: str = "") -> dict[str, Any] | None:
+    """The issue claims that have not ended (by number), or None when they cannot be read: from `claims_command` of
+    config/tracker.json when set (its stdout is JSON: a list of issue numbers, or objects with number and alive), else from
+    the pack's claim registry."""
+    if command:
+        try:
+            done = subprocess.run(command, shell=True, cwd=root, capture_output=True, text=True, timeout=60)
+            data = json.loads(done.stdout) if done.returncode == 0 else None
+        except (OSError, subprocess.TimeoutExpired, ValueError):
+            return None
+        if not isinstance(data, list):
+            return None
+        claims: dict[str, Any] = {}
+        for item in data:
+            number = item.get("number") if isinstance(item, dict) else item
+            if type(number) is int and not (isinstance(item, dict) and item.get("alive") is False):
+                claims[str(number)] = item
+        return claims
     try:
         from session_guard import active_claims  # here: only whats-left needs it
         return active_claims(root)
@@ -1129,7 +1148,7 @@ def live_claims(root: Path) -> dict[str, Any] | None:
 def stale_work(con: sqlite3.Connection, root: Path, settings: dict[str, Any]) -> tuple[list[str], list[str]]:
     """(in progress without a live claim and not updated for stale_days, Unverified items carried by two or more
     handoffs), each as lines."""
-    claims = live_claims(root)
+    claims = live_claims(root, settings["claims_command"])
     quiet = []
     for row in sorted(task_rows(con, task_args(status="In progress"), settings), key=lambda r: r["updated"]):
         age = days_since(row["updated"])
@@ -1168,14 +1187,18 @@ def since_last(con: sqlite3.Connection) -> tuple[str | None, dict[str, list[str]
     return row["synced_at"], changes
 
 
-def save_seen(con: sqlite3.Connection) -> None:
-    """Replace the snapshot that the next whats-left compares with: each issue's state, Status, comment count, update."""
+def save_seen(con: sqlite3.Connection) -> bool:
+    """Replace the snapshot that the next whats-left compares with: each issue's state, Status and comment count. False,
+    and the old snapshot stays, when the index holds no issue (a sync that read none must not move the "since" time)."""
     rows = task_rows(con, task_args(state="all"), {"waiting_prefix": "", "env_prefix": ""})
+    if not rows:
+        return False
     with con:
         con.execute("delete from whats_left_seen")
-        con.executemany("insert into whats_left_seen values (?, ?, ?, ?, ?)",
-                        [(r["ref"], r["state"], status_of(r), r["comments"], r["updated"]) for r in rows])
+        con.executemany("insert into whats_left_seen (ref, state, status, comments) values (?, ?, ?, ?)",
+                        [(r["ref"], r["state"], status_of(r), r["comments"]) for r in rows])
         state_set(con, "whats_left", "run")
+    return True
 
 
 def cmd_whats_left(con: sqlite3.Connection, root: Path, args: argparse.Namespace) -> int:
@@ -1199,10 +1222,10 @@ def cmd_whats_left(con: sqlite3.Connection, root: Path, args: argparse.Namespace
             print(f"## Since last time ({previous})\nnothing changed")
         for name, lines in found:
             block(f"Since last time ({previous}): {name.lower()}", lines, args.full)
-    if tracker is None or not tracker.startswith(("Tracker unreachable", "Tracker: not read")):
-        save_seen(con)
-    else:
-        print("# Snapshot not updated: the tracker was not read.")
+    unread = (args.no_sync or tracker is None or tracker.startswith(("Tracker unreachable", "Tracker: not read", "Not synced"))
+              or "not synced" in tracker)
+    if unread or not save_seen(con):
+        print("# Snapshot not updated: the tracker was not read or synced, or holds no issue.")
     footer(con, root, tracker)
     return 0
 

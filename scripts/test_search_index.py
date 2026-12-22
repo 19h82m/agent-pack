@@ -782,6 +782,47 @@ class SearchIndexTests(unittest.TestCase):
         self.assertEqual(list(json_values('[{"a": 1}]\n[]\n[{"a": 2}, {"a": 3}]\n')), [{"a": 1}, {"a": 2}, {"a": 3}])
         self.assertEqual(list(json_values('{"data": 1}')), [{"data": 1}])
 
+    def test_a_failed_issue_sync_or_no_sync_leaves_the_whats_left_snapshot_alone(self):
+        self.whats_left_data()
+        self.run_tool("whats-left")
+        with sqlite3.connect(self.db()) as con:
+            before = (con.execute("select * from whats_left_seen order by ref").fetchall(),
+                      con.execute("select synced_at from sync_state where key = 'whats_left'").fetchone())
+        now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.whats_left_data(extra=[gql_issue(14, "Brand new", now)])
+        (self.data / "fail_cursor").write_text("")  # the issue tables cannot be read
+        out = self.run_tool("whats-left")
+        self.assertIn("Snapshot not updated", out)
+        self.assertNotIn("#14 Brand new", out)
+        (self.data / "fail_cursor").unlink()
+        self.assertIn("Snapshot not updated", self.run_tool("whats-left", "--no-sync"))
+        with sqlite3.connect(self.db()) as con:
+            after = (con.execute("select * from whats_left_seen order by ref").fetchall(),
+                     con.execute("select synced_at from sync_state where key = 'whats_left'").fetchone())
+        self.assertEqual(after, before)
+        self.assertIn("#14 Brand new (open)", self.run_tool("whats-left"))  # a good sync still reports it, once
+
+    def test_claims_command_replaces_the_pack_claim_registry(self):
+        self.whats_left_data()
+        settings = {"projects": [{"owner": "example", "number": 1}], "sync_interval_seconds": 0, "fields_interval_seconds": 0}
+        self.tracker({**settings, "claims_command": "echo '[9, 12]'"})
+        out = self.run_tool("whats-left")
+        self.assertNotIn("#9 ", out)  # claimed through the command
+        self.tracker({**settings, "claims_command": 'echo \'[{"number": 9, "alive": false}]\''})
+        self.assertIn("#9 in progress · 20 days", self.run_tool("whats-left"))
+        self.tracker({**settings, "claims_command": "exit 3"})
+        self.assertIn("20 days, claims not read", self.run_tool("whats-left"))
+        self.tracker({**settings, "claims_command": 5})
+        self.run_tool("whats-left", code=2)
+
+    def test_dupes_titles_file_is_read_as_utf8(self):
+        self.run_tool("index")
+        titles = Path(self.tmp.name) / "titles.txt"
+        titles.write_bytes("Cache rotation \u2014 \u043d\u0435\n".encode())
+        self.assertIn("#7 issue open", self.run_tool("dupes", "--titles-file", str(titles), "--no-sync"))
+        titles.write_bytes(b"\xff\xfe bad\n")
+        self.run_tool("dupes", "--titles-file", str(titles), "--no-sync", code=2)
+
 
 if __name__ == "__main__":
     unittest.main()
