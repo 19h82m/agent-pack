@@ -3,6 +3,8 @@
 and always-on context, one line per project. Each project's own sync_agents.py --check and check_memory.py run in
 it (with -B, so no project file is written; the sync check opens a lock file in the system temp directory), so an
 older project is judged by its own pack version."""
+from __future__ import annotations
+
 import argparse
 import json
 import os
@@ -10,6 +12,7 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any
 
 from bootstrap import pack_version
 from doctor import context_tokens, release
@@ -19,21 +22,21 @@ MARKER = 'config/agent-pack.version'
 COLUMNS = ('project', 'pack', 'sync', 'memory', 'context')
 
 
-def is_project(path):
+def is_project(path: Path) -> bool:
     return (path / MARKER).is_file() and (path / 'scripts/sync_agents.py').is_file()
 
 
-def default_dirs(cwd):
+def default_dirs(cwd: Path) -> list[Path]:
     """The current folder, or its parent when the current folder is itself a project (its siblings)."""
     return [cwd.parent if is_project(cwd) else cwd]
 
 
-def find_projects(dirs):
+def find_projects(dirs: list[Path]) -> list[Path]:
     found = {child.resolve() for folder in dirs for child in folder.iterdir() if child.is_dir() and is_project(child)}
     return sorted(found, key=lambda path: (path.name, str(path)))
 
 
-def run(root, script, *args, timeout=120):
+def run(root: Path, script: str, *args: str, timeout: int = 120) -> tuple[int | None, str]:
     """(exit code, stderr) of the project's own script; -B and PYTHONDONTWRITEBYTECODE keep __pycache__ out."""
     env = {**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'}
     try:
@@ -44,7 +47,7 @@ def run(root, script, *args, timeout=120):
     return result.returncode, result.stderr
 
 
-def row(root, pack):
+def row(root: Path, pack: str) -> dict[str, Any]:
     try:
         installed = json.loads((root / 'config/agent-pack.lock.json').read_text()).get('pack_version')
     except (OSError, ValueError):
@@ -52,7 +55,8 @@ def row(root, pack):
     installed = installed or pack_version(root) or '?'
     newer = release(pack) and release(installed) and release(installed) < release(pack)
     code, _ = run(root, 'sync_agents.py', '--check')
-    sync = {0: 'ok', 1: 'DRIFT'}.get(code, 'ERROR')
+    states: dict[int | None, str] = {0: 'ok', 1: 'DRIFT'}
+    sync = states.get(code, 'ERROR')
     code, err = run(root, 'check_memory.py')
     lines = [line for line in err.splitlines() if line.strip()]
     warnings = sum(line.startswith('warning: ') for line in lines)
@@ -66,13 +70,13 @@ def row(root, pack):
             'problem': sync != 'ok' or bool(code)}
 
 
-def collect(dirs, pack=None):
+def collect(dirs: list[Path], pack: str | None = None) -> list[dict[str, Any]]:
     pack = pack or pack_version(ROOT)
     with ThreadPoolExecutor(max_workers=8) as pool:
         return list(pool.map(lambda root: row(root, pack), find_projects(dirs)))
 
 
-def main(argv=None):
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dir', action='append', type=Path, metavar='DIR',
                         help='folder whose subfolders are projects (repeatable; default: the current folder, or its '
