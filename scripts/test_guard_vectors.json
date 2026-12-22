@@ -508,5 +508,45 @@
       "publish"
     ],
     "source": "issue 247 / #235 decisions"
+  },
+  {
+    "command": "psql -c \"DELETE FROM users -- WHERE id = 1\"",
+    "classes": [
+      "destructive SQL"
+    ],
+    "source": "issue 247 (Python-only tests)"
+  },
+  {
+    "command": "psql --command=\"DROP TABLE users\"",
+    "classes": [
+      "destructive SQL"
+    ],
+    "source": "issue 247 (Python-only tests)"
+  },
+  {
+    "command": "echo DELETE FROM users | psql",
+    "classes": [
+      "destructive SQL"
+    ],
+    "source": "issue 247 (Python-only tests)"
+  },
+  {
+    "command": "psql -c 'DELETE FROM `WHERE`'",
+    "classes": [
+      "destructive SQL"
+    ],
+    "source": "issue 247 (Python-only tests)"
+  },
+  {
+    "command": "kubectl exec db -- psql -c \"TRUNCATE t\"",
+    "classes": [
+      "destructive SQL"
+    ],
+    "source": "issue 247 (Python-only tests)"
+  },
+  {
+    "command": "git push origin feature-x 3>log",
+    "classes": [],
+    "source": "issue 247 (Python-only tests)"
   }
 ]
