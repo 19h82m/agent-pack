@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import functools
+import io
 import json
 import os
 import re
@@ -463,6 +464,7 @@ class Handoff(TypedDict):
     date: str
     branch: str
     commit: str
+    continues: str
     title: str
     sections: dict[str, list[str]]
 
@@ -502,8 +504,9 @@ def handoffs(root: Path) -> Iterator[Handoff]:
         found = lambda field, head=head: cast(str, (re.search(rf"^{field}:[ \t]*(\S.*)$", head, re.M) or [None, ""])[1]).strip()
         branch, _, commit = found("Branch").partition(" @ ")
         title = next((line[2:] for line in head.splitlines() if line.startswith("# ")), path.stem)
-        yield {"file": path.name, "date": found("Date") or path.name[:10], "branch": branch.strip(),
-               "commit": (commit.split() or [""])[0], "title": title, "sections": sections}
+        header_date = found("Date")
+        yield {"file": path.name, "date": header_date if re.fullmatch(r"\d{4}-\d{2}-\d{2}", header_date) else path.name[:10], "branch": branch.strip(),
+               "commit": (commit.split() or [""])[0], "continues": found("Continues"), "title": title, "sections": sections}
 
 
 def print_handoffs(root: Path, topic: re.Pattern[str] | None, raw: bool) -> None:
@@ -523,6 +526,91 @@ def print_handoffs(root: Path, topic: re.Pattern[str] | None, raw: bool) -> None
         text = "\n".join(lines)
         print((text if raw else redact(text)) + "\n")
     print(f"# {len(matches)} of {len(every)} handoffs match {topic.pattern!r}." if topic else f"# {len(every)} handoffs.")
+
+
+def continued_name(value: str) -> str:
+    """The handoff file name a Continues: line names (a path, with or without .md); "" when it names none."""
+    name = Path(value.strip().strip("`<>")).name
+    return name if not name or name.endswith(".md") else name + ".md"
+
+
+def carried(old: Handoff, new: Handoff) -> str:
+    """"" when each Open and Unverified item of old names an issue or has its text in new, else the first item that does not."""
+    flat = lambda text: " ".join(text.split())
+    body = flat(" ".join(item for items in new["sections"].values() for item in items))
+    for item in old["sections"].get("Open", []) + old["sections"].get("Unverified", []):
+        if not mentions(item) and flat(item) not in body:
+            return item
+    return ""
+
+
+def archivable(root: Path, today: str) -> tuple[list[tuple[Handoff, str]], list[tuple[Handoff, str]]]:
+    """The handoffs of sessions/ that can move to sessions/archive/, each with the reason, and those kept with the reason.
+    Never one dated today or later (by file name). A later handoff (by date, then listing order) names it in Continues:
+    and carries over each of its Open and Unverified items (an issue number, or the item's text), or every item names an
+    issue and all those issues are closed (at least one item; unknown or open issue, or no tracker answer: kept)."""
+    everything = list(handoffs(root))
+    order = {h["file"]: n for n, h in enumerate(everything)}
+    key = lambda h: (h["file"][:10], order[h["file"]])
+    continuers: dict[str, list[Handoff]] = {}
+    for h in everything:
+        name = continued_name(h["continues"]) if h["continues"] else ""
+        if name in order and key(everything[order[name]]) < key(h):
+            continuers.setdefault(name, []).append(h)
+    found: list[tuple[Handoff, str]] = []
+    kept: dict[str, str] = {}
+    pending: list[Handoff] = []
+    for h in (h for h in everything if h["file"][:10] < today):
+        later = continuers.get(h["file"], [])
+        missing = [(c, carried(h, c)) for c in later]
+        ok = next((c for c, gap in missing if not gap), None)
+        if ok:
+            found.append((h, f"continued by {ok['file']}"))
+            continue
+        if missing:
+            kept[h["file"]] = f"{missing[0][0]['file']} continues it but does not carry over: {missing[0][1][:60]}"
+        pending.append(h)
+    items = {id(h): h["sections"].get("Open", []) + h["sections"].get("Unverified", []) for h in pending}
+    pending = [h for h in pending if items[id(h)] and all(mentions(i) for i in items[id(h)])]
+    if pending:
+        since = min(h["file"][:10] for h in pending)
+        got = read_tracker(root, since, sys.stderr)
+        if not isinstance(got, int):
+            closed = {str(i["number"]) for i in got[2]}
+            for h in pending:
+                if all(mentions(i) <= closed for i in items[id(h)]):
+                    found.append((h, "all its Open and Unverified issues are closed"))
+    done = {h["file"] for h, _ in found}
+    left = [(h, kept[h["file"]]) for h in everything if h["file"] in kept and h["file"] not in done]
+    return sorted(found, key=lambda pair: pair[0]["file"]), left
+
+
+def print_archive(root: Path, apply: bool, today: str) -> int:
+    """Dry run, or with apply move (git mv when tracked) each archivable handoff into sessions/archive/."""
+    folder = root / MEMORY / "sessions"
+    moves, kept = archivable(root, today)
+    for h, why in kept:
+        print(f"kept {h['file']}: {why}")
+    count = 0
+    for h, why in moves:
+        source, target = folder / h["file"], folder / "archive" / h["file"]
+        if target.exists():
+            print(f"kept {h['file']}: archive/{h['file']} exists", file=sys.stderr)
+        elif not apply:
+            print(f"would move {h['file']}: {why}")
+            count += 1
+        else:
+            target.parent.mkdir(exist_ok=True)
+            tracked = subprocess.run(["git", "-C", str(root), "ls-files", "--error-unmatch", "--", str(source)],
+                                     capture_output=True).returncode == 0
+            moved = tracked and subprocess.run(["git", "-C", str(root), "mv", str(source), str(target)],
+                                               capture_output=True).returncode == 0
+            if not moved:
+                source.rename(target)
+            print(f"moved {h['file']}: {why}")
+            count += 1
+    print(f"# {count} handoff(s) {'moved' if apply else 'to move (dry run; --apply moves them)'}.")
+    return 0
 
 
 def resume_text(root: Path, name: str | None = None) -> tuple[str | None, str]:
@@ -1176,6 +1264,10 @@ def main() -> int:
     facts_parser = commands.add_parser("handoff-facts", help="print deterministic Git facts and today's handoffs for /ap-handoff")
     facts_parser.add_argument("--commits", type=int, default=10, metavar="N",
                               help="number of recent commits to list (default 10; 0 omits commits)")
+    archive_parser = commands.add_parser("archive", help="move handoffs that a later one continues, or whose issues are all "
+                                         "closed, into sessions/archive/ (dry run unless --apply)")
+    archive_parser.add_argument("--apply", action="store_true", help="move the files (git mv when tracked)")
+    archive_parser.add_argument("--today", metavar="YYYY-MM-DD", help="treat this date as today (default: local date)")
     stats_parser = commands.add_parser("stats", help="Claude Code tokens per model, main session and subagent type")
     stats_parser.add_argument("--since", metavar="YYYY-MM-DD", help="first day to count (local time)")
     stats_parser.add_argument("--until", metavar="YYYY-MM-DD", help="last day to count (local time)")
@@ -1198,6 +1290,10 @@ def main() -> int:
             return 1
         print(text if args.raw else redact(text))
         return 0
+    if args.command == "archive":
+        if args.today and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", args.today):
+            parser.error("--today must be YYYY-MM-DD")
+        return print_archive(args.root.absolute(), args.apply, args.today or datetime.now().strftime("%Y-%m-%d"))
     if args.command == "handoff-facts":
         if args.commits < 0:
             parser.error("--commits must be 0 or more")

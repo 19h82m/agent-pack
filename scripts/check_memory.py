@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Validate shared Markdown memory without modifying files."""
 import argparse
+import json
 import re
 import subprocess
 import sys
@@ -217,9 +218,65 @@ def prose_lines(text: str) -> Iterator[tuple[int, str]]:
             yield number, line if fence is None else ''
 
 
+HANDOFF_NAME = re.compile(r'(\d{4}-\d{2}-\d{2})-.+\.md')
+HANDOFF_ISSUE = re.compile(r'(?<![\w/&#.-])#(\d{1,7})(?!\w)')  # sessions.py MENTION
+HANDOFF_LINES = 100  # config/commands/ap-handoff.md step 6: about 100 lines, about 120 with the data sections
+HANDOFF_DATA_LINES = 120
+
+
+def tracker_enabled(root: Path | str | None) -> bool:
+    """False when config/tracker.json says kind none, or kind auto and origin is neither GitHub nor GitLab (or root is
+    unknown): then no Open item needs an issue."""
+    if root is None:
+        return False
+    try:
+        data = json.loads((Path(root) / 'config/tracker.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        data = None  # no file: the default kind is auto
+    kind = data.get('kind', 'auto') if isinstance(data, dict) else 'auto'
+    if kind != 'auto':
+        return kind != 'none'
+    url = (git(root, 'remote', 'get-url', 'origin') or '').strip().lower()  # as sessions.py tracker_kind
+    return 'github' in url or 'gitlab' in url
+
+
+def handoff_warnings(path: Path, tracker: bool) -> list[tuple[int, str]]:
+    """(line, message) for a handoff: an Open item without an issue number, no Resume, or over the length limit."""
+    try:
+        text = path.read_text(encoding='utf-8')
+    except (OSError, UnicodeError):
+        return []
+    found: list[tuple[int, str]] = []
+    section = ''
+    items: list[tuple[int, str]] = []  # line and text of each top-level Open bullet with its continuation lines
+    for number, line in prose_lines(text):
+        if line.startswith('## '):
+            section = line[3:].strip()
+            continue
+        if section != 'Open' or not line.strip():
+            continue
+        bullet = re.match(r'(?:[-*]|\d+\.)\s+(.*)', line)
+        if bullet and not line[:1].isspace():
+            items.append((number, bullet[1]))
+        elif items:
+            items[-1] = (items[-1][0], items[-1][1] + ' ' + line.strip())
+    if tracker:
+        for number, item in items:
+            if item.strip() != 'None.' and not HANDOFF_ISSUE.search(item):
+                found.append((number, 'Open item without an issue: add `-> #N` (or the issue number in its text)'))
+    body = re.search(r'^## Resume[ \t]*\n(.*?)(?=^## |\Z)', text, re.M | re.S)
+    if not body or body[1].strip() in ('', 'None.'):
+        found.append((1, 'missing or empty ## Resume section'))
+    limit = HANDOFF_DATA_LINES if re.search(r'^## Data (?:changes|state)\b', text, re.M) else HANDOFF_LINES
+    if len(text.splitlines()) > limit:
+        found.append((1, f'{len(text.splitlines())} lines; keep a handoff under about {limit} (ap-handoff step 6)'))
+    return found
+
+
 def inspect_memory(directory: Path | str, *, today: date | None = None,
-                   root: Path | str | None = None) -> tuple[list[str], list[str]]:
-    """Errors and warnings; with root, also warn about Paths globs that match no file of that repository."""
+                   root: Path | str | None = None, handoff_since: date | None = None) -> tuple[list[str], list[str]]:
+    """Errors and warnings; with root, also warn about Paths globs that match no file of that repository. Handoffs
+    in sessions/ (not archive/) dated handoff_since (default: today) or later get the checks of handoff_warnings."""
     directory = Path(directory)
     today = today or date.today()
     errors: list[str] = []
@@ -436,6 +493,18 @@ def inspect_memory(directory: Path | str, *, today: date | None = None,
             if not successors:
                 break
             current = successors[0]
+    tracker = tracker_enabled(root)
+    for path in sorted((directory / 'sessions').glob('*.md')):
+        named = HANDOFF_NAME.fullmatch(path.name)
+        if not named:
+            continue
+        try:
+            dated = parse_date(named[1])
+        except ValueError:
+            continue
+        if dated >= (handoff_since or today):
+            for number, message in handoff_warnings(path, tracker):
+                warn(path, number, message)
     return errors, warnings
 
 
@@ -464,11 +533,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument('--directory', type=Path, default=ROOT / 'docs/agent-memory')
     parser.add_argument('--root', type=Path, default=ROOT, help='repository whose files Paths globs must match (default: this one)')
     parser.add_argument('--today', type=parse_date, help='calendar date for review warnings (YYYY-MM-DD; default: local date)')
-    parser.add_argument('--warnings-as-errors', action='store_true', help='also fail on overdue reviews or declared conflicts')
+    parser.add_argument('--handoff-since', type=parse_date, metavar='YYYY-MM-DD',
+                        help='warn about handoffs in sessions/ dated this day or later (default: --today, so only a '
+                             'new handoff warns and old ones stay quiet)')
+    parser.add_argument('--warnings-as-errors', action='store_true', help='also fail on overdue reviews, declared conflicts or handoff warnings')
     parser.add_argument('--staged', action='store_true', help='also refuse added lines of the staged diff (in --root) that '
                         'hold a private key or a known token shape (commit hook)')
     args = parser.parse_args(argv)
-    errors, warnings = inspect_memory(args.directory, today=args.today, root=args.root)
+    errors, warnings = inspect_memory(args.directory, today=args.today, root=args.root, handoff_since=args.handoff_since)
     if args.staged:
         found = staged_secrets(args.root)
         if found is None:

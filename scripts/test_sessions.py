@@ -1134,3 +1134,113 @@ class HandoffFactsTests(unittest.TestCase):
                 self.assertIsNone(res)
                 self.assertIn(expected, why)
 
+
+
+class ArchiveTests(unittest.TestCase):
+    """sessions.py archive with a fake gh on PATH (no network)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.project, self.bin = base / "project", base / "bin"
+        self.bin.mkdir()
+        self.project.mkdir()
+        subprocess.run(["git", "init", "-q", str(self.project)], check=True)
+        subprocess.run(["git", "-C", str(self.project), "remote", "add", "origin", "git@github.com:me/repo.git"], check=True)
+        gh = self.bin / "gh"
+        gh.write_text('#!/bin/sh\necho "$@" >> "$FAKE_OUT.args"\ncat "$FAKE_OUT"\n')
+        gh.chmod(0o755)
+        self.out = base / "out.json"
+        self.folder = self.project / "docs/agent-memory/sessions"
+        self.folder.mkdir(parents=True)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def handoff(self, name, open_items="None.", unverified="None.", continues=""):
+        extra = f"Continues: {continues}\n" if continues else ""
+        (self.folder / name).write_text(
+            f"# T\n\nDate: {name[:10]}\n{extra}\n## Open\n\n{open_items}\n\n## Unverified\n\n{unverified}\n\n## Resume\n\nGo.\n")
+
+    def run_archive(self, *args, closed=()):
+        self.out.write_text(json.dumps([{"number": n, "title": "T", "labels": [], "updatedAt": "2026-12-20T00:00:00Z",
+                                         "closedAt": "2026-12-20T00:00:00Z", "url": f"u{n}"} for n in closed]))
+        env = {"PATH": f"{self.bin}:/usr/bin:/bin", "FAKE_OUT": str(self.out), "HOME": self.tmp.name}
+        result = subprocess.run([sys.executable, "-B", str(SCRIPT), "--root", str(self.project), "archive",
+                                 "--today", "2026-12-22", *args], capture_output=True, text=True, env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def test_continued_and_all_closed_handoffs_move_but_open_unknown_and_todays_stay(self):
+        self.handoff("2026-12-18-first.md", "- Task -> #1")
+        self.handoff("2026-12-19-second.md", continues="2026-12-18-first")
+        self.handoff("2026-12-20-closed.md", "- A -> #5\n- B, see #6", "- C -> #5")
+        self.handoff("2026-12-20-mixed.md", "- A -> #5\n- B -> #9")
+        self.handoff("2026-12-20-bare.md", "- A -> #5\n- no issue here")
+        self.handoff("2026-12-20-carry.md", "- A -> #5\n- carried text")
+        self.handoff("2026-12-20-empty.md")
+        self.handoff("2026-12-22-today.md", "- A -> #5\n- carried text", continues="2026-12-20-bare.md")
+        self.handoff("2026-12-21-carrier.md", "- A -> #5\n- carried text", continues="2026-12-20-carry.md")
+        self.handoff("2026-12-22-today-closed.md", "- A -> #5")
+        dry = self.run_archive(closed=(5, 6))
+        self.assertEqual(re.findall(r"^would move (\S+):", dry, re.M),
+                         ["2026-12-18-first.md", "2026-12-20-carry.md", "2026-12-20-closed.md"])
+        self.assertIn("continued by 2026-12-19-second.md", dry)
+        self.assertIn("kept 2026-12-20-bare.md: 2026-12-22-today.md continues it but does not carry over: no issue here", dry)
+        args = Path(f"{self.out}.args").read_text()
+        self.assertIn("--state closed", args)
+        self.assertIn("closed:>=2026-12-20", args)
+        self.assertIn("# 3 handoff(s) to move (dry run", dry)
+        self.assertEqual(len(list(self.folder.glob("*.md"))), 10)  # nothing moved
+        applied = self.run_archive("--apply", closed=(5, 6))
+        self.assertIn("# 3 handoff(s) moved.", applied)
+        self.assertEqual(sorted(p.name for p in (self.folder / "archive").glob("*.md")),
+                         ["2026-12-18-first.md", "2026-12-20-carry.md", "2026-12-20-closed.md"])
+        self.assertTrue((self.folder / "2026-12-20-bare.md").exists())
+        self.assertTrue((self.folder / "2026-12-22-today-closed.md").exists())
+        self.assertTrue((self.folder / "2026-12-20-mixed.md").exists())
+        # the handoffs listing no longer reads the archived ones
+        self.assertNotIn("2026-12-18-first.md", subprocess.run(
+            [sys.executable, "-B", str(SCRIPT), "--root", str(self.project), "handoffs"], capture_output=True, text=True).stdout)
+
+    def test_tracked_files_move_with_git_mv_and_a_failing_tracker_keeps_issue_handoffs(self):
+        self.handoff("2026-12-18-first.md", "- Task -> #1")
+        self.handoff("2026-12-19-second.md", continues="2026-12-18-first.md")
+        self.handoff("2026-12-17-issues.md", "- A -> #5")
+        git = ["git", "-C", str(self.project), "-c", "user.name=T", "-c", "user.email=t@example.com"]
+        subprocess.run([*git, "add", "."], check=True)
+        subprocess.run([*git, "commit", "-q", "-m", "x"], check=True)
+        (self.bin / "gh").write_text('#!/bin/sh\necho boom >&2\nexit 1\n')
+        self.run_archive("--apply")
+        status = subprocess.run([*git, "status", "--porcelain"], capture_output=True, text=True).stdout
+        self.assertIn("R  docs/agent-memory/sessions/2026-12-18-first.md -> docs/agent-memory/sessions/archive/2026-12-18-first.md", status)
+        self.assertTrue((self.folder / "2026-12-19-second.md").exists())
+        self.assertTrue((self.folder / "2026-12-17-issues.md").exists())  # the tracker failed: unknown state, kept
+
+    def test_a_cycle_or_a_backward_reference_never_archives_the_newer_handoff(self):
+        self.handoff("2026-12-18-a.md", continues="2026-12-19-b.md")
+        self.handoff("2026-12-19-b.md", continues="2026-12-18-a.md")
+        self.handoff("2026-12-20-c.md", continues="2026-12-21-d.md")
+        self.handoff("2026-12-21-d.md")
+        dry = self.run_archive()
+        self.assertEqual(re.findall(r"^would move (\S+):", dry, re.M), ["2026-12-18-a.md"])
+        self.assertIn("continued by 2026-12-19-b.md", dry)
+        self.assertIn("# 1 handoff(s)", dry)
+
+    def test_an_existing_archive_file_is_reported_and_not_counted(self):
+        self.handoff("2026-12-18-first.md")
+        self.handoff("2026-12-19-second.md", continues="2026-12-18-first.md")
+        (self.folder / "archive").mkdir()
+        (self.folder / "archive/2026-12-18-first.md").write_text("old\n")
+        result = subprocess.run([sys.executable, "-B", str(SCRIPT), "--root", str(self.project), "archive",
+                                 "--today", "2026-12-22"], capture_output=True, text=True)
+        self.assertNotIn("would move", result.stdout)
+        self.assertIn("# 0 handoff(s) to move", result.stdout)
+        self.assertIn("archive/2026-12-18-first.md exists", result.stderr)
+
+    def test_a_bad_header_date_falls_back_to_the_file_name_date(self):
+        self.handoff("2026-12-18-first.md")
+        text = (self.folder / "2026-12-18-first.md").read_text().replace("Date: 2026-12-18", "Date: yesterday")
+        (self.folder / "2026-12-18-first.md").write_text(text)
+        self.handoff("2026-12-19-second.md", continues="2026-12-18-first.md")
+        self.assertIn("would move 2026-12-18-first.md", self.run_archive())
