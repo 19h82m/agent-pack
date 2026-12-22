@@ -36,7 +36,7 @@ The index repeats Status and Updated so agents can select relevant current notes
 
 ## Automated check
 
-Run `python3 -B scripts/check_memory.py` from the repository, or pass `--directory PATH` for an isolated memory directory. Exit 0 means valid; exit 1 reports errors with file and line. The checker reads files only and uses the Python standard library. CI and the optional commit hook run it.
+Run `python3 -B scripts/check_memory.py` from the repository, or pass `--directory PATH` for an isolated memory directory. Exit 0 means valid; exit 1 reports errors with file and line. The checker reads files only and uses the Python standard library. CI and the optional commit hook run it. It also warns (an error only with `--warnings-as-errors`) about a handoff in `sessions/` dated today or later (`--handoff-since YYYY-MM-DD` moves the cut-off) whose Open item names no issue (when the project has a tracker), that lacks a `## Resume`, or that is over the length limit; `scripts/sessions.py archive` moves finished handoffs to `sessions/archive/`.
 
 Use the four-column index table in [README.md](README.md), with one `[Title](topic.md)` link per note in this directory. Every note needs a first-line title and the metadata block before its first section. Dates must be real ISO calendar dates, Created must not exceed Updated, and Validation needs at least one `- YYYY-MM-DD: evidence or reason` entry dated within that range. This applies to every status; for candidates the entry may describe what remains unverified. Keep each entry on one line. Blank values and template placeholders are rejected. Fenced examples do not count as evidence.
 

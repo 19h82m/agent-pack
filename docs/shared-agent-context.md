@@ -25,7 +25,8 @@ synchronize private chats or session histories, credentials, account settings or
   already reads them in the AGENTS.md block, so each loads once. Otherwise CLAUDE.md should not import AGENTS.md. Claude
   Code reads on-demand rules from the AGENTS.md index when CLAUDE.md points it there.
 - **Skills:** canonical in .agents/skills/, which Codex, OpenCode and Antigravity discover natively. Sync creates the
-  .claude/skills link to it.
+  .claude/skills link to it. A pack skill the project replaces with its own is listed in `skills.exclude` of
+  config/agent-pack.json: bootstrap does not copy it and sync does not generate it.
 - **Commands:** config/commands/NAME.md with optional description frontmatter only. Each becomes one generated skill
   .agents/skills/NAME/ with disable-model-invocation: true and a Codex agents/openai.yaml that disables implicit
   invocation, so Claude and Antigravity run it as /NAME and Codex as $NAME, never on their own. OpenCode runs commands
@@ -568,7 +569,7 @@ cost far less, dominate the share. A reply is written once per content block wit
 handoffs reads only
 the dated handoffs (sessions/YYYY-MM-DD-*.md, never native histories) and prints each one's file, date, branch and
 commit, title, Goal, the items of Open, Unverified, Done and Decisions (None. is left out) and Next step; --topic REGEX
-(case-insensitive, NFC) keeps those whose file name, title or Goal match, and the last line counts them. handoff-facts [--commits N] (default 10; 0 omits commits) prints deterministic, read-only Git state (`--no-optional-locks`: date, branch, full HEAD SHA, working-tree status, staged and unstaged diff stats, recent commits and today's handoffs, masked unless `--raw`; exit 1 if Git state cannot be read) so `/ap-handoff` collects exact identifiers mechanically instead of re-summarizing them from memory. issues
+(case-insensitive, NFC) keeps those whose file name, title or Goal match, and the last line counts them. handoff-facts [--commits N] (default 10; 0 omits commits) prints deterministic, read-only Git state (`--no-optional-locks`: date, branch, full HEAD SHA, working-tree status, staged and unstaged diff stats, recent commits and today's handoffs, masked unless `--raw`; exit 1 if Git state cannot be read) so `/ap-handoff` collects exact identifiers mechanically instead of re-summarizing them from memory. archive [--apply] [--today YYYY-MM-DD] moves into sessions/archive/ (`git mv` when tracked; a dry run unless --apply) the handoffs dated before today that a later one names in `Continues:` and carries over (each Open and Unverified item names an issue or is repeated there), or whose Open and Unverified items all name issues the tracker reports closed; a clash with an existing archive file or an unread tracker keeps the handoff. issues
 [--closed-since YYYY-MM-DD] prints the tracker's open issues (or those closed on or after the date) through `gh` or
 `glab`, one line each with number, title, labels, date and URL, masked like the rest, and ends with a `# Tracker:` line
 naming the source; no origin remote, an unknown host, kind none, or a failing or logged-out tool is said in that line

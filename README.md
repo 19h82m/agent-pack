@@ -249,7 +249,7 @@ All clients can use the pack's shared guidance in addition to the commands liste
 | `ap-karpathy-llm-wiki` | Source-backed knowledge curation, retrieval and evidence validation. |
 | `ap-ui-mockup` | Text mockups for UI proposals: draw the closest existing element's real frame, mark states and buttons, list numbered open decisions, and compare screenshots after building. |
 
-Skills organize reusable instructions. Permanent project rules live under `.agents/rules/`. The shared command sources live under `config/commands/` and are generated as the appropriate native invocation format.
+Skills organize reusable instructions. Permanent project rules live under `.agents/rules/`. The shared command sources live under `config/commands/` and are generated as the appropriate native invocation format. A project that has its own skill for the same task lists the pack's in `skills.exclude` of `config/agent-pack.json`: it is then not copied or generated, and an unchanged earlier copy is removed ([configuration](docs/configuration.md#configagent-packjson)).
 
 ### Create a project-specific subagent
 
@@ -429,6 +429,7 @@ python3 -B scripts/sessions.py handoffs [--topic REGEX]
 python3 -B scripts/sessions.py handoff-facts [--commits N]   # deterministic Git state and today's handoffs for /ap-handoff
 python3 -B scripts/sessions.py resume [FILE]                 # Resume text of the newest (or named) handoff, for after /clear
 python3 -B scripts/sessions.py issues [--closed-since YYYY-MM-DD]
+python3 -B scripts/sessions.py archive [--apply] [--today YYYY-MM-DD]   # move continued or all-closed handoffs to sessions/archive/ (dry run by default)
 python3 -B scripts/session_guard.py claim N      # take issue N for this branch; unclaim N, status
 python3 -B scripts/sessions.py stats [--since YYYY-MM-DD] [--until YYYY-MM-DD]   # quick Claude Code token summary
 ```
@@ -569,7 +570,7 @@ Automatic sync defers writes when another live session holds the destination che
 | `.agents/rules/**/*.md` | Claude Code via `.claude/rules/` links; generated `AGENTS.md` block for Codex, OpenCode and Antigravity |
 | `.agents/skills/` | Codex, OpenCode and Antigravity directly; Claude Code via `.claude/skills` link |
 | `config/commands/*.md` | Explicit-only skills for Claude and Antigravity (`/NAME`) and Codex (`$NAME`), unless `invocation.auto_commands` enables auto-invocation; `opencode.json` commands for OpenCode. `config/commands/NAME/` holds on-demand reference docs (e.g., `/ap-parallel --queue`, `/ap-cross-check --manual`). |
-| `config/agent-pack.json` | MCP servers (Antigravity: only entries with `"antigravity": true`), shared subagents for all four clients, and project Codex/OpenCode settings under `clients` |
+| `config/agent-pack.json` | MCP servers (Antigravity: only entries with `"antigravity": true`), shared subagents for all four clients, project Codex/OpenCode settings under `clients`, and `skills.exclude` (pack skills the project leaves out) |
 | `config/subagents/*.md` | Prompts of shipped subagents (`prompt_file`); pack-owned and updated on upgrade |
 | `docs/agent-memory/` | Shared decisions and working agreements: [index](docs/agent-memory/README.md) and [contract](docs/agent-memory/CONTRACT.md) |
 | `docs/agent-memory/sessions/` | Session handoffs written by `/ap-handoff` |
