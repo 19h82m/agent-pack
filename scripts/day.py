@@ -1,0 +1,308 @@
+#!/usr/bin/env python3
+"""/ap-day: run the start or end of the day as an ordered list of steps, one status line each.
+
+No logic of its own: every step runs an existing pack script (or a project's own command from config/tracker.json
+"day") and prints `OK`, `WARN` or `SKIP` with a short detail. A failing step never stops the others. Exit code: 0 no
+WARN, 1 a WARN, 2 a usage or config error. Standard library only.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+from collections.abc import Callable
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import sessions
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT / "scripts"
+DEFAULTS: dict[str, list[Any]] = {
+    "start": ["sync", "whats-left", "dupes", "stale-claims", "worktrees"],
+    "end": ["outbox", "worktrees --clean", "archive-handoffs", "handoff"],
+}
+TIMEOUT = 300
+SYNC_TIMEOUT = 600
+CLEAN_STEPS = ("worktrees --clean", "archive-handoffs")
+
+Runner = Callable[[list[str], Path, int, str | None], tuple[int, str, str]]
+Result = tuple[str, str, list[str]]  # status (OK, WARN, SKIP), detail, extra lines printed below the status line
+
+
+class Timeout(Exception):
+    pass
+
+
+def run_command(argv: list[str], cwd: Path, timeout: int, stdin: str | None = None) -> tuple[int, str, str]:
+    """Run one command without a shell; (exit code, stdout, stderr). Raises Timeout. The tests replace this."""
+    try:
+        done = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=timeout, input=stdin, check=False)
+    except subprocess.TimeoutExpired:
+        raise Timeout(f"no answer in {timeout} s") from None
+    except OSError as error:
+        return 127, "", str(error)
+    return done.returncode, done.stdout, done.stderr
+
+
+def last_line(*texts: str) -> str:
+    for text in texts:
+        lines = [line.strip() for line in text.splitlines() if line.strip()]
+        if lines:
+            return lines[-1]
+    return ""
+
+
+class Day:
+    def __init__(self, root: Path, yes: bool, runner: Runner) -> None:
+        self.root, self.yes, self.runner = root, yes, runner
+        self.cache: dict[tuple[str, ...], tuple[int, str, str]] = {}
+        self.steps: dict[str, Callable[[], Result]] = {
+            "sync": self.sync, "whats-left": self.whats_left, "dupes": self.dupes, "stale-claims": self.stale_claims,
+            "worktrees": self.worktrees, "worktrees --clean": self.worktrees_clean, "outbox": self.outbox,
+            "archive-handoffs": self.archive, "handoff": self.handoff,
+        }
+
+    def run(self, script: str, *args: str, timeout: int = TIMEOUT, stdin: str | None = None) -> tuple[int, str, str]:
+        return self.runner([sys.executable, "-B", str(SCRIPTS / script), *args], self.root, timeout, stdin)
+
+    def whats_left_output(self) -> tuple[int, str, str]:
+        key = ("whats-left",)
+        if key not in self.cache:
+            self.cache[key] = self.run("search_index.py", "whats-left")
+        return self.cache[key]
+
+    def sync(self) -> Result:
+        code, out, err = self.run("search_index.py", "index", timeout=SYNC_TIMEOUT)
+        footer = [line for line in out.splitlines() if line.startswith("#")]
+        if code != 0:
+            return "WARN", f"index failed (exit {code}): {last_line(err, out)}", []
+        return "OK", (footer[-1].lstrip("# ").strip() if footer else "index synced"), []
+
+    def whats_left(self) -> Result:
+        code, out, err = self.whats_left_output()
+        if code != 0:
+            return "WARN", f"whats-left failed (exit {code}): {last_line(err, out)}", []
+        blocks = [line for line in out.splitlines() if line.startswith("## ")]
+        body = [line for line in out.splitlines() if line.strip()]
+        return "OK", f"{len(blocks)} block(s)" if blocks else "nothing to report", body
+
+    def stale_claims(self) -> Result:
+        code, out, err = self.whats_left_output()
+        if code != 0:
+            return "WARN", f"whats-left failed (exit {code}): {last_line(err, out)}", []
+        lines: list[str] = []
+        inside = False
+        for line in out.splitlines():
+            if line.startswith("## "):
+                inside = line.startswith("## Stale work")
+            elif inside and line.startswith("- "):
+                lines.append(line)
+        if lines:
+            return "WARN", f"{len(lines)} stale item(s)", lines
+        return "OK", "no stale work", []
+
+    def dupes(self) -> Result:
+        code, out, err = self.run("search_index.py", "tasks", "--state", "open", "--format", "json", "--limit", "1000")
+        if code != 0:
+            return "WARN", f"tasks failed (exit {code}): {last_line(err, out)}", []
+        try:
+            issues = {str(row["ref"]): " ".join(str(row["title"]).split()) for row in json.loads(out)}
+        except (ValueError, KeyError, TypeError):
+            return "WARN", "tasks printed no JSON list of issues", []
+        if len(issues) < 2:
+            return "OK", f"{len(issues)} open issue(s), nothing to compare", []
+        titles = "\n".join(issues.values()) + "\n"
+        code, out, err = self.run("search_index.py", "dupes", "--titles-file", "-", "--json", "--state", "open",
+                                  stdin=titles)
+        if code != 0:
+            return "WARN", f"dupes failed (exit {code}): {last_line(err, out)}", []
+        try:
+            found = json.loads(out)
+        except ValueError:
+            return "WARN", "dupes printed no JSON", []
+        by_title = {title: ref for ref, title in issues.items()}
+        pairs: dict[tuple[str, str], str] = {}
+        for entry in found:
+            own = by_title.get(entry.get("title", ""))
+            for match in entry.get("matches", []):
+                other = match["ref"]
+                if own and other != own and other in issues:
+                    pairs[tuple(sorted((own, other)))] = match["title"]  # type: ignore[assignment]
+        if not pairs:
+            return "OK", f"{len(issues)} open issues, no matching titles", []
+        lines = [f"- {a} and {b}: {issues[a][:60]} / {issues[b][:60]}" for a, b in sorted(pairs)]
+        return "WARN", f"{len(pairs)} pair(s) of open issues with matching titles", lines
+
+    def worktrees(self) -> Result:
+        code, out, err = self.run("worktrees.py")
+        if code != 0:
+            return "WARN", f"worktrees failed (exit {code}): {last_line(err, out)}", []
+        flagged = [line for line in out.splitlines()
+                   if line.startswith("/") and re.search(r"\b(dirty|merged)\b", line)]
+        if flagged:
+            return "WARN", f"{len(flagged)} worktree(s) merged or with uncommitted changes", flagged
+        return "OK", "no merged or dirty worktree", []
+
+    def worktrees_clean(self) -> Result:
+        if self.yes:
+            code, out, err = self.run("worktrees.py", "--gc", "--yes")
+            removed = [line for line in out.splitlines() if line.startswith(("removed:", "pruned:"))]
+            if code != 0:
+                return "WARN", f"worktrees --gc failed (exit {code}): {last_line(err, out)}", removed
+            return "OK", f"removed {len(removed)}", removed
+        code, out, err = self.run("worktrees.py", "--gc")
+        if code != 0:
+            return "WARN", f"worktrees --gc failed (exit {code}): {last_line(err, out)}", []
+        found = re.search(r"gc dry-run: (\d+) removable", out)
+        if not found:
+            return "OK", "nothing to remove", []
+        listed = [line for line in out.splitlines() if line.startswith("  /")]
+        return "SKIP", (f"would remove {found.group(1)} (rerun with --only \"worktrees --clean\" --yes after the "
+                        "user's yes)"), listed
+
+    def archive(self) -> Result:
+        if self.yes:
+            code, out, err = self.run("sessions.py", "archive", "--apply")
+            if code != 0:
+                return "WARN", f"archive failed (exit {code}): {last_line(err, out)}", []
+            return "OK", last_line(out) or "archived", [line for line in out.splitlines() if line.strip()][:-1]
+        code, out, err = self.run("sessions.py", "archive")
+        if code != 0:
+            return "WARN", f"archive failed (exit {code}): {last_line(err, out)}", []
+        found = re.search(r"(\d+) handoff\(s\) to move", out)
+        if not found or found.group(1) == "0":
+            return "OK", "no handoff to archive", []
+        return "SKIP", (f"would move {found.group(1)} handoff(s) (rerun with --only archive-handoffs --yes after the "
+                        "user's yes)"), [line for line in out.splitlines() if line.strip()][1:]
+
+    def outbox(self) -> Result:
+        code, out, err = self.run("sessions.py", "outbox", "send")
+        text = [line for line in (out + err).splitlines() if line.strip()]
+        if code == 2 and "invalid choice" in err:
+            return "SKIP", "sessions.py has no outbox subcommand yet", []
+        if code == 3:
+            return "WARN", "tracker unreachable, writes kept: " + (text[-1] if text else "nothing more reported"), text
+        if code != 0:
+            return "WARN", f"outbox send failed (exit {code}): {last_line(err, out)}", text
+        return "OK", last_line(out) or "nothing to send", []
+
+    def handoff(self) -> Result:
+        reasons: list[str] = []
+        code, out, _ = self.runner(["git", "status", "--porcelain"], self.root, TIMEOUT, None)
+        if code == 0 and out.strip():
+            reasons.append("uncommitted changes")
+        code, out, _ = self.runner(["git", "rev-list", "--count", "HEAD", "--not", "--remotes"], self.root, TIMEOUT, None)
+        if code == 0 and out.strip() not in ("", "0"):
+            reasons.append(f"{out.strip()} commit(s) not on any remote")
+        open_items = todays_open_items(self.root)
+        if open_items:
+            reasons.append(f"{open_items} open item(s) in today's handoffs")
+        if reasons:
+            return "WARN", "work is open (" + ", ".join(reasons) + "): run the shared ap-handoff command", []
+        return "OK", "no open work", []
+
+
+def todays_open_items(root: Path) -> int:
+    """Bullets under `## Open` in today's handoffs that name no issue (`-> #N`) and are not "None"."""
+    count = 0
+    today = datetime.now().strftime("%Y-%m-%d")
+    for path in sorted((root / "docs/agent-memory/sessions").glob(f"{today}-*.md")):
+        inside = False
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            if line.startswith("## "):
+                inside = line.strip() == "## Open"
+            elif inside and line.lstrip().startswith("- "):
+                item = line.lstrip()[2:].strip().rstrip(".").lower()
+                if item not in ("none", "") and "-> #" not in line:
+                    count += 1
+    return count
+
+
+def parse_config(root: Path, mode: str) -> list[dict[str, Any]]:
+    """The steps of a mode from config/tracker.json "day": {name, command or None, argv}; ValueError when invalid."""
+    day = sessions.tracker_config(root).get("day", {})
+    if not isinstance(day, dict):
+        raise ValueError(f"{sessions.TRACKER}: day must be an object with start and end lists")
+    for key in day:
+        if key not in DEFAULTS:
+            raise ValueError(f"{sessions.TRACKER}: day has no mode {key!r} (use start or end)")
+    items = day.get(mode, DEFAULTS[mode])
+    if not isinstance(items, list):
+        raise ValueError(f"{sessions.TRACKER}: day.{mode} must be a list")
+    known = set(Day(root, False, run_command).steps)
+    steps: list[dict[str, Any]] = []
+    for item in items:
+        if isinstance(item, str):
+            name = " ".join(item.split())
+            if name not in known:
+                raise ValueError(f"{sessions.TRACKER}: day.{mode}: unknown step {item!r} (built in: {', '.join(sorted(known))}; "
+                                 'a project command is {"name": "x", "command": ["prog", "arg"]})')
+            steps.append({"name": name, "command": None})
+        elif isinstance(item, dict):
+            given: Any = item.get("name")
+            command: Any = item.get("command")
+            if not isinstance(given, str) or not given.strip():
+                raise ValueError(f"{sessions.TRACKER}: day.{mode}: a step object needs a non-empty string name")
+            if not (isinstance(command, list) and command and all(isinstance(part, str) and part for part in command)):
+                raise ValueError(f"{sessions.TRACKER}: day.{mode}: step {given!r} needs command as a non-empty list of strings")
+            steps.append({"name": " ".join(given.split()), "command": command})
+        else:
+            raise ValueError(f"{sessions.TRACKER}: day.{mode}: each step is a string or an object, not {item!r}")
+    names = [step["name"] for step in steps]
+    for name in names:
+        if names.count(name) > 1:
+            raise ValueError(f"{sessions.TRACKER}: day.{mode}: step {name!r} appears twice")
+    return steps
+
+
+def run_step(day: Day, step: dict[str, Any]) -> Result:
+    try:
+        if step["command"]:
+            code, out, err = day.runner(step["command"], day.root, TIMEOUT, None)
+            detail = last_line(out, err)
+            return ("OK", detail or "done", []) if code == 0 else ("WARN", f"exit {code}: {detail}".rstrip(": "), [])
+        return day.steps[step["name"]]()
+    except Timeout as error:
+        return "WARN", f"timeout: {error}", []
+    except Exception as error:  # a step never stops the rest
+        return "WARN", f"crashed: {type(error).__name__}: {error}", []
+
+
+def main(argv: list[str] | None = None, runner: Runner | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("mode", choices=("start", "end"))
+    parser.add_argument("--only", help="comma-separated steps of the mode's list to run, in list order")
+    parser.add_argument("--yes", action="store_true", help="let the steps that remove or move things do it (after the user's yes)")
+    parser.add_argument("--root", type=Path, default=ROOT, help="project root (default: this repository)")
+    args = parser.parse_args(argv)
+    root = args.root.resolve()
+    try:
+        steps = parse_config(root, args.mode)
+    except ValueError as error:
+        print(f"day: {error}", file=sys.stderr)
+        return 2
+    if args.only is not None:
+        wanted = [name.strip() for name in args.only.split(",") if name.strip()]
+        unknown = [name for name in wanted if name not in {step["name"] for step in steps}]
+        if unknown or not wanted:
+            print(f"day: unknown step {', '.join(unknown) or '(none named)'}; the {args.mode} list is: "
+                  + ", ".join(step["name"] for step in steps), file=sys.stderr)
+            return 2
+        steps = [step for step in steps if step["name"] in wanted]
+    day = Day(root, args.yes, runner or run_command)
+    warned = False
+    for step in steps:
+        status, detail, extra = run_step(day, step)
+        warned = warned or status == "WARN"
+        print(f"{status:<3} {step['name']}: {detail}")
+        for line in extra:
+            print(f"  {line}")
+    return 1 if warned else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

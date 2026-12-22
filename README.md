@@ -266,6 +266,7 @@ Defined in `config/commands/*.md` and invoked as `/NAME` in Claude Code, OpenCod
 | `/ap-preflight` | Run declared CI checks (`config/ci-checks.json`), verify test freshness (`--status`), check conflicts (`--conflicts`), external review gates (`--review-needed`) and PR checks (`--check-pr --wait`) |
 | `/ap-handoff` | Write a structured session handoff to `docs/agent-memory/sessions/` before `/clear` or switching clients/models |
 | `/ap-whats-left` | Reconcile open items from handoffs and GitHub/GitLab issues against recent commits and closed issues |
+| `/ap-day` | Start or end the day with one status line per configured step (`scripts/day.py start|end`, `day` in `config/tracker.json`): sync, whats-left, duplicate and stale scans, worktrees, outbox, archive, handoff check; steps that remove things ask first. `/ap-whats-left` stays the read-only report |
 | `/ap-one-by-one` | Walk through a list of open items or review findings one item at a time with explicit confirmation |
 | `/ap-usage` | Update the append-only token usage ledger (`reports/usage/`) and break down cost, rework share and `/ap-parallel` first-pass rates |
 | `/ap-brainstorm` | Before building something new or unclear: one question at a time, 2-3 approaches with a recommendation, a short design doc, one approval, then hand-off to `/ap-tasks-from-notes`; writes no code |
