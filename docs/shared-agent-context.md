@@ -636,7 +636,7 @@ reviews, a session, a note, a handoff or a commit) with kind, state, date, title
 `sessions.py show ID`, and takes --kind, --state (an issue's or PR's open, closed or merged, which comments and reviews
 inherit; a note's Status), --since and --limit. related PATH lists the commits, issues, PRs, notes, handoffs and sessions
 that name a file or folder (backticked paths, touched files, inline review comments) and the issues those commits and
-notes name; dupes TITLE ranks issues and PRs by title only. find, related and dupes sync first (find only the sources
+notes name; dupes TITLE ranks issues and PRs by title only (`--titles-file FILE`, `-` for stdin, checks one title per line in one sync; `--json` prints each title with its matches, which `/ap-tasks-from-notes` uses before it creates issues and then proposes `waiting_prefix` / `env_prefix` labels). find, related and dupes sync first (find only the sources
 its --kind reads; --no-sync skips it); when the tracker is unreachable they answer from the index and a # line says how
 old its issues and PRs are, or that it has none yet. The last # lines name the index, its size and the tracker state;
 a status read there is checked on the tracker before a merge or close.

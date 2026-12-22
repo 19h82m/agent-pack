@@ -338,6 +338,21 @@ class SearchIndexTests(unittest.TestCase):
         self.assertTrue(dupes.startswith("#7 issue open"), dupes)
         self.assertNotIn("#8", dupes.split("\n# ")[0])
 
+    def test_dupes_titles_file_and_json(self):
+        self.run_tool("index")
+        titles = Path(self.tmp.name) / "titles.txt"
+        titles.write_text("Cache rotation is broken\n\nZebra unrelated quokka\n")
+        data = json.loads(self.run_tool("dupes", "--titles-file", str(titles), "--json", "--no-sync"))
+        self.assertEqual([item["title"] for item in data], ["Cache rotation is broken", "Zebra unrelated quokka"])
+        self.assertEqual(data[0]["matches"][0]["ref"], "#7")
+        self.assertEqual(data[0]["matches"][0]["state"], "open")
+        self.assertEqual(data[1]["matches"], [])
+        text = self.run_tool("dupes", "--titles-file", str(titles), "--no-sync")
+        self.assertIn("## Cache rotation is broken", text)
+        self.assertIn("#7 issue open", text)
+        self.run_tool("dupes", "--no-sync", code=2)
+        self.run_tool("dupes", "--titles-file", str(titles) + ".missing", "--no-sync", code=2)
+
     def test_worktrees_share_the_main_checkout_index(self):
         tree = Path(self.tmp.name) / "work/demo-tree"
         self.git("worktree", "add", "-q", str(tree))

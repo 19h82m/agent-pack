@@ -345,7 +345,7 @@ Use `config/parallel.json` to configure the number of workers, risk matching, te
 
 ### `/ap-tasks-from-notes` — Requirements & Tasks from Raw Notes
 - **Use it to:** Turn meeting notes, transcripts, chat exports, emails or PR comments into a source-cited draft of tasks, requirements, decisions and open questions — creating issues, queue files or docs only after you confirm what to keep and where to put it.
-- **Output:** A reviewable draft that preserves source references, separates actionable tasks and requirements from decisions and open questions, and makes the proposed destination explicit. The confirmed task list can serve as the input for a parallel queue.
+- **Output:** A reviewable draft that preserves source references, separates actionable tasks and requirements from decisions and open questions, and makes the proposed destination explicit. Before it creates issues it shows close existing issues next to each draft (`search_index.py dupes`: new issue, comment on the existing one, or skip) and proposes `waiting:<who>` / `env:<name>` labels where the notes say so. The confirmed task list can serve as the input for a parallel queue.
 
 ---
 
@@ -441,7 +441,7 @@ One ranked call answers "has this been discussed, decided or filed?" across issu
 ```bash
 python3 -B scripts/search_index.py find "QUERY" [--kind issue,pr,comment,review,handoff,note,commit,session] [--state open] [--since YYYY-MM-DD] [--limit N]
 python3 -B scripts/search_index.py related PATH       # commits, issues, PRs, notes, handoffs and sessions naming a file or folder
-python3 -B scripts/search_index.py dupes "TITLE"      # issues and PRs with a similar title, before filing a new one
+python3 -B scripts/search_index.py dupes "TITLE"      # issues and PRs with a similar title, before filing a new one (--titles-file FILE [--json]: many titles at once)
 python3 -B scripts/search_index.py index [--rebuild] [--local]   # sync every source; find, related, dupes and tasks sync first anyway
 python3 -B scripts/search_index.py tasks [--state open] [--kind issue|pr|all] [--status S] [--field NAME=VALUE] [--label L] [--waiting WHO] [--env NAME] [--assignee LOGIN] [--milestone M] [--updated-since|--created-since|--closed-since YYYY-MM-DD] [--text WORDS] [--sort updated|created|number] [--limit N] [--format table|json]
 ```

@@ -947,11 +947,32 @@ def cmd_find(con: sqlite3.Connection, root: Path, args: argparse.Namespace) -> i
 
 
 def cmd_dupes(con: sqlite3.Connection, root: Path, args: argparse.Namespace) -> int:
+    titles = [args.title] if args.title else []
+    if args.titles_file:
+        try:
+            lines = (sys.stdin.read() if args.titles_file == "-" else Path(args.titles_file).read_text()).splitlines()
+        except OSError as error:
+            print(f"search_index: {error}", file=sys.stderr)
+            return 2
+        titles += [line.strip() for line in lines if line.strip()]
+    if not titles:
+        print("search_index: dupes needs a TITLE or --titles-file FILE with one title per line", file=sys.stderr)
+        return 2
     tracker = refresh(con, root, args, ["issue", "pr"])
-    rows, how = search(con, args.title, ["issue", "pr"], args.state, None, column="title")
-    for row in rows[:args.limit]:
-        print_row(con, row, "")
-    print(f"# {len(rows)} issues and PRs with a similar title ({how}); showing {min(len(rows), args.limit)}, closest first.")
+    found = [(title, *search(con, title, ["issue", "pr"], args.state, None, column="title")) for title in titles]
+    if args.json:
+        print(json.dumps([{"title": title, "matches": [
+            {"ref": row["ref"], "kind": row["kind"], "state": row["state"], "updated": (row["updated"] or "")[:10],
+             "title": row["title"], "url": row["url"] or ""} for row in rows[:args.limit]]}
+            for title, rows, _ in found], indent=1, ensure_ascii=False))
+        print(f"# {len(titles)} titles checked; showing at most {args.limit} each. {tracker or ''}", file=sys.stderr)
+        return 0
+    for title, rows, how in found:
+        if len(titles) > 1:
+            print(f"## {one_line(title, 70)}")
+        for row in rows[:args.limit]:
+            print_row(con, row, "")
+        print(f"# {len(rows)} issues and PRs with a similar title ({how}); showing {min(len(rows), args.limit)}, closest first.")
     footer(con, root, tracker)
     return 0
 
@@ -1202,7 +1223,9 @@ def main() -> int:
     related = commands.add_parser("related", help="commits, issues, PRs, notes, handoffs and sessions naming a file")
     related.add_argument("path", help="a file or folder, relative to the project root")
     dupes = commands.add_parser("dupes", help="issues and PRs whose title is close to this one")
-    dupes.add_argument("title")
+    dupes.add_argument("title", nargs="?", help="a title; or use --titles-file")
+    dupes.add_argument("--titles-file", metavar="FILE", help="check each line of FILE (- is stdin) as a title, in one sync")
+    dupes.add_argument("--json", action="store_true", help="print JSON: per title its matches (ref, kind, state, updated, title, url)")
     dupes.add_argument("--state", help="only issues and PRs in this state (open, closed, merged)")
     tasks = commands.add_parser("tasks", help="issues and PRs filtered by state, project fields, labels and dates")
     tasks.add_argument("--state", default="open", choices=("open", "closed", "merged", "gone", "all"),
