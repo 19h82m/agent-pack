@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import functools
+import hashlib
 import json
 import os
 import re
@@ -588,10 +589,17 @@ def archivable(root: Path, today: str) -> tuple[list[tuple[Handoff, str]], list[
     return sorted(found, key=lambda pair: pair[0]["file"]), left
 
 
-def print_archive(root: Path, apply: bool, today: str) -> int:
-    """Dry run, or with apply move (git mv when tracked) each archivable handoff into sessions/archive/."""
+def print_archive(root: Path, apply: bool, today: str, expect: str | None = None) -> int:
+    """Dry run, or with apply move (git mv when tracked) each archivable handoff into sessions/archive/. With expect (the
+    ID scripts/day.py computes over the dry run's `would move` lines) nothing moves unless the list is exactly that one."""
     folder = root / MEMORY / "sessions"
     moves, kept = archivable(root, today)
+    if apply and expect is not None:
+        lines = [f"would move {h['file']}: {why}" for h, why in moves if not (folder / "archive" / h["file"]).exists()]
+        now = hashlib.sha256("\n".join(sorted(lines)).encode()).hexdigest()[:8]
+        if now != expect:
+            print(f"archive: the list changed since the one approved (ID {expect}, now {now}); nothing moved.", file=sys.stderr)
+            return 2
     for h, why in kept:
         print(f"kept {h['file']}: {why}")
     count = 0
@@ -1591,6 +1599,8 @@ def main() -> int:
     archive_parser = commands.add_parser("archive", help="move handoffs that a later one continues, or whose issues are all "
                                          "closed, into sessions/archive/ (dry run unless --apply)")
     archive_parser.add_argument("--apply", action="store_true", help="move the files (git mv when tracked)")
+    archive_parser.add_argument("--expect", metavar="ID", help="with --apply: the ID of the dry run's list the user said yes to; "
+                                "nothing moves when the list is not exactly that one")
     archive_parser.add_argument("--today", metavar="YYYY-MM-DD", help="treat this date as today (default: local date)")
     stats_parser = commands.add_parser("stats", help="Claude Code tokens per model, main session and subagent type")
     stats_parser.add_argument("--since", metavar="YYYY-MM-DD", help="first day to count (local time)")
@@ -1624,7 +1634,7 @@ def main() -> int:
     if args.command == "archive":
         if args.today and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", args.today):
             parser.error("--today must be YYYY-MM-DD")
-        return print_archive(args.root.absolute(), args.apply, args.today or datetime.now().strftime("%Y-%m-%d"))
+        return print_archive(args.root.absolute(), args.apply, args.today or datetime.now().strftime("%Y-%m-%d"), args.expect)
     if args.command == "handoff-facts":
         if args.commits < 0:
             parser.error("--commits must be 0 or more")

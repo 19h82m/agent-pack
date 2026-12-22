@@ -184,6 +184,14 @@ class ModelsTests(unittest.TestCase):
                 env={'ANTHROPIC_API_KEY': 'k'})
         self.assertEqual(len(seen), 2)
 
+    def test_a_models_page_without_a_cursor_ends_the_paging(self):
+        seen = []
+        _, out, _ = run_day(['start', '--only', 'models'], Fake(), files={'agent-pack.json': pack('claude-opus-5-5')},
+                            fetch=lambda url, headers: seen.append(url) or json.dumps({'data': [], 'has_more': True}),
+                            env={'ANTHROPIC_API_KEY': 'test-key'})
+        self.assertEqual(len(seen), 1)
+        self.assertNotIn('crashed', out)  # it ends the paging, it does not fail on the missing cursor
+
     def test_the_opencode_sentinel_is_not_compared_with_the_model_list(self):
         fake = Fake({'opencode models': (0, 'opencode/free-one\n', '')})
         files = {'agents.json': {'clients': {'opencode': {'model': 'auto-free'}}}, 'agent-pack.json': pack('opus')}
@@ -276,7 +284,17 @@ class DayTests(unittest.TestCase):
         fake.calls.clear()
         code, out, _ = run_day(['end', '--only', 'worktrees --clean', '--yes', '--expect', shown], fake)
         self.assertEqual(status_lines(out), ['OK  worktrees --clean: removed 2'])
-        self.assertEqual([c[0] for c in fake.calls], ['worktrees.py --gc', 'worktrees.py --gc --yes'])
+        self.assertEqual([c[0] for c in fake.calls], ['worktrees.py --gc', 'worktrees.py --gc --yes --expect ' + shown])
+        self.assertEqual(fake.argvs[-1][-2:], ['--expect', shown])  # the applying command validates the list itself
+
+    def test_a_failed_dry_run_or_apply_of_a_destructive_step_is_a_warn(self):
+        shown = status_lines(run_day(['end', '--only', 'worktrees --clean'], self.gc_fake('/a'))[1])[0].split('--expect ')[1].rstrip(')')
+        fake = Fake({'worktrees.py --gc --yes': (1, '', 'boom\n'), 'worktrees.py --gc': (0, self.gc_fake('/a').answers['worktrees.py --gc'][1], '')})
+        code, out, _ = run_day(['end', '--only', 'worktrees --clean', '--yes', '--expect', shown], fake)
+        self.assertEqual((code, status_lines(out)[0][:5]), (1, 'WARN '))
+        fake = Fake({'worktrees.py --gc': (1, '', 'boom\n')})
+        code, out, _ = run_day(['end', '--only', 'worktrees --clean', '--yes', '--expect', shown], fake)
+        self.assertEqual((code, status_lines(out)[0][:5], [c[0] for c in fake.calls]), (1, 'WARN ', ['worktrees.py --gc']))
 
     def test_a_list_that_changed_since_the_user_saw_it_is_not_removed(self):
         shown = status_lines(run_day(['end', '--only', 'worktrees --clean'], self.gc_fake('/a'))[1])[0].split('--expect ')[1].rstrip(')')
@@ -288,6 +306,8 @@ class DayTests(unittest.TestCase):
 
     def test_yes_needs_one_named_step_and_expect_goes_with_it(self):
         for args in (['--yes'], ['--yes', '--only', 'worktrees --clean,archive-handoffs'],
+                     ['--yes', '--only', 'outbox'], ['--yes', '--only', 'outbox,worktrees --clean'],
+                     ['--yes', '--expect', 'abcd1234', '--only', 'outbox'],
                      ['--expect', 'abcd1234', '--only', 'outbox'], ['--expect', 'abcd1234']):
             fake = Fake()
             code, out, err = run_day(['end', *args], fake)
@@ -321,7 +341,13 @@ class DayTests(unittest.TestCase):
         fake.calls.clear()
         code, out, _ = run_day(['end', '--only', 'archive-handoffs', '--yes', '--expect', shown], fake)
         self.assertTrue(out.startswith('OK  archive-handoffs: # 2 handoff(s) moved.'))
-        self.assertEqual([c[0] for c in fake.calls], ['sessions.py archive', 'sessions.py archive --apply'])
+        self.assertEqual([c[0] for c in fake.calls], ['sessions.py archive', 'sessions.py archive --apply --expect ' + shown])
+        for failing in ({'sessions.py archive --apply': (1, '', 'boom\n'), 'sessions.py archive': (0, dry, '')},
+                        {'sessions.py archive': (1, '', 'boom\n')}):
+            fake = Fake(failing)
+            code, out, _ = run_day(['end', '--only', 'archive-handoffs', '--yes', '--expect', shown], fake)
+            self.assertEqual((code, status_lines(out)[0][:5]), (1, 'WARN '))
+        self.assertEqual([c[0] for c in fake.calls], ['sessions.py archive'])  # a failed dry run: no applying call
 
     def test_nothing_to_remove_is_ok(self):
         fake = Fake({'worktrees.py --gc': (0, 'gc: no eligible merged, clean worktrees to remove.\n', ''),

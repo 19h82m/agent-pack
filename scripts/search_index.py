@@ -22,6 +22,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -132,12 +133,21 @@ def connect(root: Path, rebuild: bool = False) -> sqlite3.Connection:
     path.parent.chmod(0o700)
     kept: list[tuple[Any, ...]] = []
     if rebuild:
+        # Copy the file and its -wal/-shm under one unique name before reading: committed outbox rows may be only in the
+        # WAL, and opening a damaged database can delete it. The copies go when the outbox was read.
+        aside = path.with_name(f"{path.name}.corrupt-{datetime.now(UTC).strftime('%Y%m%dT%H%M%S%f')}-{os.getpid()}")
+        copies = []
+        for suffix in ("", "-wal", "-shm"):
+            source = path.with_name(path.name + suffix)
+            if source.exists():
+                copies.append(aside.with_name(aside.name + suffix))
+                shutil.copy2(source, copies[-1])
+                copies[-1].chmod(0o600)
         try:
             kept = saved_outbox(path)
+            for copy in copies:
+                copy.unlink()
         except sqlite3.Error as error:  # keep what cannot be read: the user may recover its queued writes by hand
-            aside = path.with_name(f"{path.name}.corrupt-{datetime.now(UTC).strftime('%Y%m%dT%H%M%S')}")
-            path.rename(aside)
-            aside.chmod(0o600)
             print(f"search_index: the outbox of the old index could not be read ({error}); the old index file is kept as"
                   f" {aside}", file=sys.stderr)
         for leftover in (path, path.with_name(path.name + "-wal"), path.with_name(path.name + "-shm")):
@@ -819,6 +829,12 @@ def outbox_summary(con: sqlite3.Connection) -> str:
     return f"outbox: {left} pending, {held} held (sessions.py outbox)" if left or held else ""
 
 
+def queued_note(con: sqlite3.Connection, tracker: str | None) -> str:
+    """The outbox summary for a diagnostic line of a JSON query (stdout stays JSON), or '' when none or already in tracker."""
+    queued = outbox_summary(con)
+    return f" Queued tracker writes, not sent by a query: {queued}." if queued and "outbox:" not in (tracker or "") else ""
+
+
 def flush_outbox(con: sqlite3.Connection, root: Path, kind: str, timeout: int) -> str:
     """After a successful sync of `index`: send the pending outbox rows; their lines on stderr, a note for the footer, or ''."""
     before = con.execute("select count(*) from outbox where status = 'pending'").fetchone()[0]
@@ -1206,7 +1222,8 @@ def cmd_dupes(con: sqlite3.Connection, root: Path, args: argparse.Namespace) -> 
             {"ref": row["ref"], "kind": row["kind"], "state": row["state"], "updated": (row["updated"] or "")[:10],
              "title": row["title"], "url": row["url"] or ""} for row in rows[:args.limit]]}
             for title, rows, _ in found], indent=1, ensure_ascii=False))
-        print(f"# {len(titles)} titles checked; showing at most {args.limit} each. {tracker or ''}", file=sys.stderr)
+        print(f"# {len(titles)} titles checked; showing at most {args.limit} each. {tracker or ''}{queued_note(con, tracker)}",
+              file=sys.stderr)
         return 0
     for title, rows, how in found:
         if len(titles) > 1:
@@ -1310,7 +1327,8 @@ def cmd_tasks(con: sqlite3.Connection, root: Path, args: argparse.Namespace) -> 
     rows = task_rows(con, args, settings)
     if args.format == "json":
         print(json.dumps(rows[:args.limit], indent=1, ensure_ascii=False))
-        print(f"# {len(rows)} tasks match; showing {min(len(rows), args.limit)}. {tracker or ''}", file=sys.stderr)
+        print(f"# {len(rows)} tasks match; showing {min(len(rows), args.limit)}. {tracker or ''}{queued_note(con, tracker)}",
+              file=sys.stderr)
         return 0
     for row in rows[:args.limit]:
         status = ", ".join(f["value"] for f in row["fields"] if f["field"].casefold() == "status") or "-"

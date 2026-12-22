@@ -292,7 +292,7 @@ class Day:
         listed = [line for line in out.splitlines() if line.startswith("  /")]
         if gate := self.confirm("worktrees --clean", listed, f"remove {found.group(1)}"):
             return gate
-        code, out, err = self.run("worktrees.py", "--gc", "--yes")
+        code, out, err = self.run("worktrees.py", "--gc", "--yes", "--expect", self.expect or "")
         removed = [line for line in out.splitlines() if line.startswith(("removed:", "pruned:"))]
         if code != 0:
             return "WARN", f"worktrees --gc failed (exit {code}): {last_line(err, out)}", removed
@@ -308,7 +308,7 @@ class Day:
         listed = [line for line in out.splitlines() if line.startswith("would move ")]
         if gate := self.confirm("archive-handoffs", listed, f"move {found.group(1)} handoff(s)"):
             return gate
-        code, out, err = self.run("sessions.py", "archive", "--apply")
+        code, out, err = self.run("sessions.py", "archive", "--apply", "--expect", self.expect or "")
         if code != 0:
             return "WARN", f"archive failed (exit {code}): {last_line(err, out)}", []
         return "OK", last_line(out) or "archived", [line for line in out.splitlines() if line.strip()][:-1]
@@ -436,9 +436,8 @@ def main(argv: list[str] | None = None, runner: Runner | None = None, fetch: Fet
             return 2
         steps = [step for step in steps if step["name"] in wanted]
     chosen = [step["name"] for step in steps if step["name"] in DESTRUCTIVE]
-    if args.yes and (args.only is None or len(chosen) > 1):
-        print(f"day: --yes needs --only naming the one step it covers, not {'all steps' if args.only is None else ', '.join(chosen)}",
-              file=sys.stderr)
+    if args.yes and (args.only is None or len(steps) != 1 or len(chosen) != 1):
+        print("day: --yes needs --only naming exactly one step, one of: " + ", ".join(DESTRUCTIVE), file=sys.stderr)
         return 2
     if args.expect and not (args.yes and len(chosen) == 1):
         print("day: --expect goes with --yes and --only naming exactly one of: " + ", ".join(DESTRUCTIVE), file=sys.stderr)

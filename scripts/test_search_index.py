@@ -1061,11 +1061,13 @@ class SearchIndexTests(unittest.TestCase):
         (self.data / "fail_issue_comment").write_text("connection reset by peer")
         self.sessions("decide", "7", "--action", "comment", "--text", "later", code=3)
         (self.data / "fail_issue_comment").unlink()
-        tried = len(self.writes())
+        self.tracker({"sync_interval_seconds": 0})  # a query syncs the tracker every time: it may read, never write
+        tried, before = len(self.writes()), len(self.calls())
         for command in (["find", "rotation"], ["tasks"], ["dupes", "cache rotation"], ["related", "scripts/cache.py"], ["whats-left"]):
             out = self.run_tool(*command)
             self.assertEqual(self.writes()[tried:], [], command)
             self.assertIn("Queued tracker writes, not sent by a query: outbox: 1 pending, 0 held", out, command)
+        self.assertGreater(len(self.calls()), before)  # the queries did read from the tracker
         self.assertEqual(len(self.outbox()), 1)
         self.assertIn("outbox: 1 sent", self.run_tool("index"))
         self.assertEqual(self.writes()[tried:], [["issue", "comment", "7"]])
@@ -1090,6 +1092,34 @@ class SearchIndexTests(unittest.TestCase):
         self.assertEqual(kept[0].stat().st_mode & 0o777, 0o600)
         self.assertIn(b"not a database", kept[0].read_bytes())
         self.assertEqual(self.outbox(), [])  # the new index works
+
+    def test_rebuilding_an_unreadable_index_keeps_its_wal_with_it(self):
+        self.run_tool("index", "--local")
+        db = self.db()
+        db.write_bytes(b"this is not a database" * 100)
+        for suffix in ("-wal", "-shm"):
+            db.with_name(db.name + suffix).write_bytes(b"committed rows" + suffix.encode())
+        self.run_tool("index", "--local", "--rebuild")
+        kept = sorted(p.name for p in db.parent.glob("index.db.corrupt-*"))
+        self.assertEqual(len(kept), 3, kept)
+        stem = kept[0]
+        self.assertEqual(kept, [stem, stem + "-shm", stem + "-wal"])
+        self.assertIn(b"committed rows-wal", (db.parent / (stem + "-wal")).read_bytes())
+
+    def test_json_queries_report_queued_writes_on_stderr_and_keep_stdout_json(self):
+        self.serve_tasks()
+        self.run_tool("index")
+        (self.data / "fail_issue_comment").write_text("connection reset by peer")
+        self.sessions("decide", "7", "--action", "comment", "--text", "later", code=3)
+        (self.data / "fail_issue_comment").unlink()
+        tried = len(self.writes())
+        for command in (["tasks", "--format", "json"], ["dupes", "cache rotation", "--json"]):
+            result = subprocess.run([sys.executable, "-B", str(SCRIPT), "--root", str(self.project), *command],
+                                    capture_output=True, text=True, env=self.env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            json.loads(result.stdout)
+            self.assertIn("outbox: 1 pending, 0 held", result.stderr, command)
+        self.assertEqual(self.writes()[tried:], [])
 
     def test_whats_left_no_save_leaves_the_snapshot_of_the_next_run(self):
         self.whats_left_data()
