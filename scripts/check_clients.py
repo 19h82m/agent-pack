@@ -12,10 +12,12 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
+from typing import Any, cast
 
-from clients import CLIENTS as CLIENT_TABLE
+from clients import CLIENTS
 from sync_agents import sync_pack
 
+CLIENT_TABLE = cast('dict[str, dict[str, Any]]', CLIENTS)
 SKILL = 'pack-smoke-skill'
 AGENT = 'pack-smoke-agent'
 READONLY_AGENT = 'pack-smoke-readonly'
@@ -28,7 +30,7 @@ ANTIGRAVITY_MIN = CLIENT_TABLE['antigravity']['min_version']
 EXECUTABLES = {name: meta['executable'] for name, meta in CLIENT_TABLE.items() if meta['executable'] != name}
 
 
-def fixture(project):
+def fixture(project: Path) -> None:
     for relative in ['.agents/rules', '.agents/skills/' + SKILL, 'config/commands', 'src', 'docs']:
         (project / relative).mkdir(parents=True, exist_ok=True)
     (project / 'AGENTS.md').write_text('# Isolated client smoke test\n')
@@ -51,7 +53,7 @@ def fixture(project):
         sync_pack(project)
 
 
-def command(args, project, timeout, env=None):
+def command(args: list[str], project: Path, timeout: float, env: dict[str, str] | None = None) -> str:
     # Some clients exit before buffered pipe output drains; use a regular file.
     with tempfile.TemporaryFile(mode='w+', encoding='utf-8') as output:
         result = subprocess.run(args, cwd=project, env=env, stdout=output, stderr=subprocess.DEVNULL, timeout=timeout)
@@ -61,22 +63,24 @@ def command(args, project, timeout, env=None):
         return output.read()
 
 
-def codex_skills(executable, project, timeout):
+def codex_skills(executable: str, project: Path, timeout: float) -> Any:
     """Initialize stdio RPC and list skills, without creating a thread/turn."""
     process = subprocess.Popen([executable, 'app-server', '--listen', 'stdio://'], cwd=project,
                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    assert process.stdin and process.stdout  # both are PIPEs
+    stdin, stdout = process.stdin, process.stdout
     selector = selectors.DefaultSelector()
-    selector.register(process.stdout, selectors.EVENT_READ)
+    selector.register(stdout, selectors.EVENT_READ)
     pending = b''
     deadline = time.monotonic() + timeout
-    def send(message):
-        process.stdin.write((json.dumps(message) + '\n').encode())
-        process.stdin.flush()
+    def send(message: dict[str, Any]) -> None:
+        stdin.write((json.dumps(message) + '\n').encode())
+        stdin.flush()
     try:
         send({'id': 1, 'method': 'initialize', 'params': {'clientInfo': {'name': 'agent_pack_check', 'version': '1.0'}}})
         while time.monotonic() < deadline:
-            for key, _ in selector.select(max(0, deadline - time.monotonic())):
-                chunk = os.read(key.fileobj.fileno(), 65536)
+            for _key, _ in selector.select(max(0, deadline - time.monotonic())):
+                chunk = os.read(stdout.fileno(), 65536)
                 if not chunk:
                     raise RuntimeError('Codex app-server closed before discovery completed')
                 pending += chunk
@@ -101,11 +105,11 @@ def codex_skills(executable, project, timeout):
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait()
-        process.stdin.close()
-        process.stdout.close()
+        stdin.close()
+        stdout.close()
 
 
-def discovered(skills, project, path_key, name=SKILL):
+def discovered(skills: Any, project: Path, path_key: str, name: str = SKILL) -> bool:
     expected = (project / '.agents/skills' / name / 'SKILL.md').resolve()
     if not isinstance(skills, list):
         return False
@@ -114,7 +118,7 @@ def discovered(skills, project, path_key, name=SKILL):
                and Path(item[path_key]).resolve() == expected for item in skills)
 
 
-def client_version(executable, project, timeout):
+def client_version(executable: str, project: Path, timeout: float) -> str | None:
     try:
         result = subprocess.run([executable, '--version'], cwd=project, capture_output=True,
                                 text=True, timeout=timeout)
@@ -128,15 +132,15 @@ def client_version(executable, project, timeout):
 LOGIN = {'claude': ['auth', 'status'], 'codex': ['login', 'status'], 'opencode': ['auth', 'list']}
 
 
-def readiness(client, project, timeout=20):
+def readiness(client: str, project: Path, timeout: float = 20) -> dict[str, Any]:
     """Whether a client can run here, without a model call: {'installed', 'version', 'logged_in' (None when it cannot
     tell)}. OpenCode's logged_in tells whether it stores a credential; its free models work without one."""
     executable = shutil.which(EXECUTABLES.get(client, client))
-    found = {'installed': bool(executable), 'version': None, 'logged_in': None}
+    found: dict[str, Any] = {'installed': bool(executable), 'version': None, 'logged_in': None}
     if not executable:
         return found
 
-    def output(args):
+    def output(args: list[str]) -> tuple[int | None, str]:
         try:
             result = subprocess.run([executable, *args], cwd=project, capture_output=True, text=True, timeout=timeout,
                                     stdin=subprocess.DEVNULL)
@@ -160,12 +164,12 @@ def readiness(client, project, timeout=20):
     return found
 
 
-def release(version):
+def release(version: str | None) -> tuple[int, ...] | None:
     match = re.search(r'(\d+)\.(\d+)\.(\d+)', version or '')
     return tuple(map(int, match.groups())) if match else None
 
 
-def too_old(client, version):
+def too_old(client: str, version: str | None) -> str | None:
     """Why a client's version is below the oldest one the pack supports, or None. A version that cannot be read counts as
     too old for Antigravity only, whose limits in /ap-cross-check depend on it."""
     if client not in ('opencode', 'antigravity'):
@@ -175,13 +179,14 @@ def too_old(client, version):
     return f"{name} {'.'.join(map(str, minimum))} or newer is needed" if (release(version) or unknown) < minimum else None
 
 
-def probe(client, project, timeout):
+def probe(client: str, project: Path, timeout: float) -> dict[str, Any]:
     executable = shutil.which(EXECUTABLES.get(client, client))
     checks = {'skill_discovery': 'pending' if client in ('codex', 'antigravity') else 'manual',
               'subagent_discovery': 'pending' if client == 'opencode' else 'manual',
               'subagent_execution': 'manual'}
-    result = {'client': client, 'version': None, 'checks': checks}
-    def report(status, detail):
+    result: dict[str, Any] = {'client': client, 'version': None, 'checks': checks}
+
+    def report(status: str, detail: str) -> dict[str, Any]:
         for name, value in checks.items():
             if value == 'pending' or status == 'unavailable':
                 checks[name] = status
@@ -231,7 +236,7 @@ def probe(client, project, timeout):
         return report('fail', 'Unexpected discovery response: ' + type(error).__name__)
 
 
-def main(argv=None):
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--client', choices=['all', 'codex', 'opencode', 'antigravity', 'claude'], default='all')
     parser.add_argument('--timeout', type=float, default=15)

@@ -7,15 +7,19 @@ import shutil
 import stat
 import tempfile
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 BACKUPS = '.agents/sync-backups'
+# A file's content, a symlink as ('symlink', target), or None for a path that must not exist.
+Target = str | tuple[str, str] | None
 FIXED = {'AGENTS.md', '.mcp.json', 'opencode.json', '.codex/config.toml', '.codex/hooks.json', '.agents/mcp_config.json',
          '.agents/hooks.json', '.agents/agent-pack-state.json', '.claude/skills', '.claude/commands', '.opencode/commands'}
 
 
-def safe_path(root, relative):
+def safe_path(root: Path, relative: str) -> Path:
     """Allow pack-owned paths only; never traverse a symlink parent."""
     path = Path(relative)
     if path.is_absolute() or '..' in path.parts or str(path) != relative:
@@ -29,7 +33,7 @@ def safe_path(root, relative):
     return check_parents(root, root / path)
 
 
-def check_parents(root, destination):
+def check_parents(root: Path, destination: Path) -> Path:
     """Refuse a destination reached through a symlinked directory below root."""
     for parent in destination.parents:
         if parent == root:
@@ -39,7 +43,7 @@ def check_parents(root, destination):
     return destination
 
 
-def fingerprint(path):
+def fingerprint(path: Path) -> dict[str, Any] | None:
     if path.is_symlink():
         return {'kind': 'symlink', 'target': str(path.readlink())}
     if not path.exists():
@@ -53,7 +57,7 @@ def fingerprint(path):
     raise ValueError(f'Unsupported file type: {path}')
 
 
-def target_fingerprint(target):
+def target_fingerprint(target: Target) -> dict[str, Any] | None:
     if target is None:
         return None
     if isinstance(target, tuple):
@@ -61,7 +65,7 @@ def target_fingerprint(target):
     return {'kind': 'file', 'sha256': hashlib.sha256(target.encode('utf-8')).hexdigest(), 'mode': 0o644}
 
 
-def private_dirs(path):
+def private_dirs(path: str | Path) -> Path:
     """Create the folder and its missing parents private (0700) whatever the umask; an existing folder keeps its mode."""
     path = Path(path)
     for folder in [*reversed(path.parents), path]:
@@ -75,7 +79,7 @@ def private_dirs(path):
     return path
 
 
-def atomic_bytes(path, data, mode=None):
+def atomic_bytes(path: Path, data: bytes, mode: int | None = None) -> None:
     """Replace path atomically; mode None means a new file as the user's umask allows (0666 minus umask)."""
     if mode is None:
         mask = os.umask(0)
@@ -93,18 +97,18 @@ def atomic_bytes(path, data, mode=None):
             os.unlink(name)
 
 
-def save_manifest(folder, manifest):
+def save_manifest(folder: Path, manifest: dict[str, Any]) -> None:
     atomic_bytes(folder / 'manifest.json', (json.dumps(manifest, indent=2) + '\n').encode(), 0o600)
 
 
-def remove(path):
+def remove(path: Path) -> None:
     if path.is_symlink() or path.is_file():
         path.unlink()
     elif path.exists():
         shutil.rmtree(path)
 
 
-def copy_node(source, destination):
+def copy_node(source: Path, destination: Path) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
     if source.is_symlink():
         destination.symlink_to(source.readlink())
@@ -114,7 +118,7 @@ def copy_node(source, destination):
         shutil.copy2(source, destination)
 
 
-def install_target(path, target):
+def install_target(path: Path, target: Target) -> None:
     if target is None:
         remove(path)
     elif isinstance(target, tuple):
@@ -125,17 +129,19 @@ def install_target(path, target):
         atomic_bytes(path, target.encode('utf-8'), 0o644)
 
 
-def backup_base(root):
+def backup_base(root: Path) -> Path:
     base = root / BACKUPS
     if (root / '.agents').is_symlink() or base.is_symlink():
         raise ValueError('Backup directory must not be a symlink')
     return base
 
 
-def apply_with_backup(root, targets, started=None):
+def apply_with_backup(root: Path, targets: dict[Path, Target],
+                      started: Callable[[str], object] | None = None) -> str | None:
     """Back up every changed destination before the first project mutation; started(run_id), when given, runs once
     the archive is saved and before the first write, so a caller can record the ID where a killed run is found."""
-    entries, work = [], []
+    entries: list[dict[str, Any]] = []
+    work: list[tuple[Path, Target]] = []
     for path, target in sorted(targets.items()):
         relative = str(path.relative_to(root))
         safe_path(root, relative)
@@ -186,7 +192,7 @@ def apply_with_backup(root, targets, started=None):
     return run_id
 
 
-def prune(root, keep_last, older_than_days, apply=False):
+def prune(root: Path, keep_last: int, older_than_days: int, apply: bool = False) -> list[str]:
     """Return (and with apply, delete) runs beyond keep_last that are older than older_than_days."""
     if keep_last < 0 or older_than_days < 0:
         raise ValueError('--keep and --older-than must not be negative')
@@ -213,7 +219,7 @@ def prune(root, keep_last, older_than_days, apply=False):
     return selected
 
 
-def rollback(root, run_id):
+def rollback(root: Path, run_id: str) -> list[str]:
     """Validate the entire archive and all destinations before restoring any."""
     if not re.fullmatch(r'\d{8}T\d{6}Z-[0-9a-f]{12}', run_id):
         raise ValueError('Invalid backup ID')

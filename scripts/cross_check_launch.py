@@ -6,8 +6,10 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import agent_runners as ar
 from cross_check_common import APART, CLAUDE_TOOLS, NO_FREE_MODEL, TOKEN_KINDS, TRIGGER_OF, RunError
@@ -20,13 +22,14 @@ from sync_backups import atomic_bytes
 START_PREFIX = 'cross-check-start-'
 
 
-def command(repo, config, agent, worktree, output, prompt_file=None, session=None, keep=False, model=None):
+def command(repo: Path, config: dict[str, Any], agent: str, worktree: Path, output: Path, prompt_file: Path | None = None,
+            session: str | None = None, keep: bool = False, model: str | None = None) -> list[str]:
     """The argument list of one read-only run of agent on worktree; session: continue that session of the agent, with
     the same restrictions; keep: save a new session, so later rounds can continue it (Codex's --ephemeral otherwise);
     model: in place of the settings' one (the free model OpenCode's auto-free tries)."""
     section = {**config[agent], **({'model': model} if model else {})}
     if agent == 'claude':
-        extra = []
+        extra: list[str] = []
         for item in config.get('extra_read_dirs') or []:
             path = Path(item).expanduser()
             path = path if path.is_absolute() else repo / path
@@ -43,7 +46,7 @@ def command(repo, config, agent, worktree, output, prompt_file=None, session=Non
                          keep=keep)
 
 
-def free_order(models, state):
+def free_order(models: list[str], state: dict[str, Any] | None) -> list[str]:
     """The free models an OpenCode run tries, in order: without a state all of them; with a round's state (free_state of
     launch) those that did not refuse their model earlier in the round, from the one whose limit the round waited for."""
     left = [model for model in models if model not in (state or {}).get('refused', ())]
@@ -51,8 +54,10 @@ def free_order(models, state):
     return left[start:] + left[:start]
 
 
-def launch(repo, config, agent, worktree, text, log, on_start=None, session=None, keep=False, free_state=None,
-           stopped=None, start=None):
+def launch(repo: Path, config: dict[str, Any], agent: str, worktree: Path, text: str, log: str | Path,
+           on_start: Callable[..., Any] | None = None, session: str | None = None, keep: bool = False,
+           free_state: dict[str, Any] | None = None, stopped: Callable[[], bool] | None = None,
+           start: str | Path | None = None) -> tuple[Any, str, dict[str, Any] | None, list[str]]:
     """One read-only run of agent on worktree with the prompt text: (result, answer, usage, files the run changed). An
     agent of APART starts in a new empty folder, never in the worktree; the worktree's files are compared before and
     after its run, since it is not sandboxed. OpenCode with auto-free tries the free models (free_order(), free_state
@@ -62,13 +67,16 @@ def launch(repo, config, agent, worktree, text, log, on_start=None, session=None
     continues a session only while that folder exists), or in start, the folder a continued session began in, which
     the caller made again; launch removes it exactly once, also when it fails before the agent runs."""
     home = Path(start) if start else None
-    scratch = None
+    scratch: Path | None = None
+    result: Any = None
     try:
         before = tree_state(worktree) if agent in APART else None
         head = head_of(worktree) if agent in APART else None
         scratch = Path(tempfile.mkdtemp(prefix='cross-check-'))
         output = scratch / 'final.md'
-        cwd, stdin, extra, prompt_file = worktree, text, None, None
+        cwd, extra, prompt_file = worktree, None, None
+        stdin: str | None = text
+        used: dict[str, Any] | None = None
         if agent in APART:
             cwd = home = home or Path(tempfile.mkdtemp(prefix=START_PREFIX))
         if agent == 'antigravity':
@@ -82,7 +90,11 @@ def launch(repo, config, agent, worktree, text, log, on_start=None, session=None
             extra = ar.opencode_env(worktree, scratch / 'config')
         # OpenCode's auto-free: the free models in their order, the next one after a refused model or a limit.
         free = agent == 'opencode' and config[agent]['model'] == ar.AUTO_FREE
-        models, result, skipped, used, limited, attempts = [None], None, [], None, [], []
+        models: Sequence[str | None] = [None]
+        skipped: list[dict[str, Any]] = []
+        limited: list[Any] = []
+        attempts: list[tuple[Any, dict[str, Any]]] = []
+        result = None
         if free:
             listed, result = ar.opencode_models(config['env_allowlist'])
             models = free_order(listed, free_state)
@@ -151,13 +163,14 @@ def launch(repo, config, agent, worktree, text, log, on_start=None, session=None
             except OSError as error:
                 print(f'warning: could not remove cross-check start folder {home}: {error}', file=sys.stderr)
     after = tree_state(worktree) if before is not None else None
-    changed = sorted(name for name in {*before, *after} if before.get(name) != after.get(name)) if after != before else []
+    changed = sorted(name for name in {*before, *after} if before.get(name) != after.get(name)) if before is not None and after is not None and after != before else []
     if before is not None and head_of(worktree) != head:
         changed.insert(0, 'HEAD')  # a commit leaves the tree clean, so tree_state alone misses it
     return result, answer, used, changed
 
 
-def record_runs(repo, config, agent, result, spent, status, **fields):
+def record_runs(repo: Path, config: dict[str, Any], agent: str, result: Any, spent: dict[str, Any] | None, status: str,
+                **fields: Any) -> str | None:
     """Write the usage record (run_usage.py) of each attempt of one launch(): the last one with status, an earlier one
     (a free model that gave way) with its own error. spent: what a single attempt used by itself, the totals of a
     continued session taken off. result may be the RunError of a stopped launch, whose attempts count as they ended. Returns the record id of the attempt that gave result, or None."""
@@ -173,21 +186,21 @@ def record_runs(repo, config, agent, result, spent, status, **fields):
     return found
 
 
-def changed_text(changed):
+def changed_text(changed: list[str]) -> str:
     return ', '.join(changed[:10]) + (f' and {len(changed) - 10} more' if len(changed) > 10 else '')
 
 
-def head_of(worktree):
+def head_of(worktree: Path) -> str:
     return subprocess.run(['git', '-C', str(worktree), 'rev-parse', 'HEAD'], capture_output=True, text=True,
                           check=True).stdout.strip()
 
 
-def tree_state(worktree):
+def tree_state(worktree: Path) -> dict[str, Any]:
     """The files of a worktree that differ from its commit, with their status, mode and content, to see whether an agent
     changed any."""
     listed = subprocess.run(['git', '-C', str(worktree), 'status', '--porcelain', '-z', '--no-renames', '--untracked-files=all',
                              '--ignored'], capture_output=True, check=True).stdout
-    state = {}
+    state: dict[str, Any] = {}
     for entry in filter(None, listed.split(b'\0')):
         path = worktree / os.fsdecode(entry[3:])
         found = (path.lstat().st_mode, os.readlink(path) if path.is_symlink() else path.read_bytes() if path.is_file() else None
@@ -196,28 +209,28 @@ def tree_state(worktree):
     return state
 
 
-def claude_answer(stdout):
+def claude_answer(stdout: str) -> str:
     """Claude Code's final message: the "result" of its JSON output (the whole output when it is not JSON)."""
     data = ar.claude_result(stdout)
     return data['result'] if isinstance(data, dict) and isinstance(data.get('result'), str) else stdout
 
 
-def over_budget(stdout):
+def over_budget(stdout: str) -> bool:
     """Whether Claude Code stopped at --max-budget-usd."""
     data = ar.claude_result(stdout)
     return isinstance(data, dict) and data.get('subtype') == 'error_max_budget_usd'
 
 
-def run_usage(result, seconds):
+def run_usage(result: Any, seconds: float) -> dict[str, Any]:
     """What one agent run used: its time, and what its client reports. steps: Claude Code's turns, the commands Codex
     ran (from its --json events) or the tools Antigravity or OpenCode called. tokens are None when the client says nothing;
     only Claude Code and OpenCode give a cost. Tokens by
     kind as Claude Code counts them: input without the cached part, cache read, cache write, output (Codex's
     input_tokens include cached_input_tokens and cache_write_input_tokens, which Codex 0.171 reports)."""
     used = ar.usage(result) or {}
-    kinds = {}
+    kinds: dict[str, int] = {}
     if result.argv[0] == 'claude':
-        data = ar.claude_result(result.stdout) or {}
+        data: Any = ar.claude_result(result.stdout) or {}
         steps = data.get('num_turns')
         counts = data.get('usage') if isinstance(data.get('usage'), dict) else {}
         kinds = {kind: counts[key] for kind, key in TOKEN_KINDS.items() if isinstance(counts.get(key), int)}

@@ -4,6 +4,7 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+- Typing (#253): eight more modules are in `local_ci.TYPED` and checked by mypy: `check_clients.py`, `clear_handoff.py`, `cross_check_common.py`, `cross_check_launch.py`, `cross_check_prompts.py`, `cross_check_worktree.py`, `notify.py` and `sync_backups.py` (annotations only, no change in behavior; `RunError` declares its `attempts`). Tests: none new.
 - Handoff hygiene (#261): `scripts/check_memory.py` warns (never fails) about a handoff in `docs/agent-memory/sessions/` (not `archive/`) dated today or later (`--handoff-since YYYY-MM-DD` moves the cut-off; old handoffs stay quiet) whose Open item has no `-> #N` or issue number (only when `config/tracker.json` is not `kind: none`), that has no or an empty `## Resume`, or that is longer than about 100 lines (120 with `## Data changes` / `## Data state`). Handoffs get an optional `Continues: <file>` header line (`/ap-handoff` template), and `sessions.py archive [--apply]` moves into `sessions/archive/` (`git mv` when tracked; dry run by default) a handoff that a later one names in `Continues:`, or whose Open and Unverified items all name issues the tracker reports closed; never a handoff dated today or later, and an unknown state, an unreadable tracker or an item without an issue keeps it. `sessions.py handoffs` and the memory documents read only the top of `sessions/`, so archived handoffs leave them. Tests: 7 new (check_memory 2, sessions 5).
 
 ## [2.12.1] - 2026-12-22
