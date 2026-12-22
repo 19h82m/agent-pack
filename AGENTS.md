@@ -43,7 +43,7 @@ Generated from .agents/rules and the Paths of docs/agent-memory notes. Edit thos
 
 Shared notes live in `docs/agent-memory/`. Its README is the index; `CONTRACT.md` there defines metadata, statuses, lifecycle, review signals and the checker.
 
-1. At session start skim the index in `docs/agent-memory/README.md`; open only notes that match the task. When continuing earlier work, read the newest matching handoff in `docs/agent-memory/sessions/`; the shared `ap-handoff` command writes them. Without one, `python3 -B scripts/sessions.py list|search` reads earlier Claude Code, Codex, OpenCode and Antigravity sessions (Antigravity: prompts only); `--memory` adds notes and handoffs. Items that outlive a session live in the issue tracker (`python3 -B scripts/sessions.py issues`); a handoff names them as `#N`.
+1. At session start skim the index in `docs/agent-memory/README.md`; open only notes that match the task. When continuing earlier work, read the newest matching handoff in `docs/agent-memory/sessions/`; the shared `ap-handoff` command writes them. Without one, `python3 -B scripts/sessions.py list|search` reads earlier Claude Code, Codex, OpenCode and Antigravity sessions (Antigravity: prompts only); `--memory` adds notes and handoffs. Items that outlive a session live in the issue tracker (`python3 -B scripts/sessions.py issues`); a handoff names them as `#N`. To learn whether something was discussed, decided or filed, search first with one `python3 -B scripts/search_index.py find "<words>"` (issues, PRs, handoffs, notes, commits and sessions, ranked; `related <file>`, `dupes "<title>"` before filing an issue), then open only the sources it names; its statuses come from a cache, so check one on the tracker before acting on it.
 2. Only `approved` notes are established context; `candidate` is unverified and `deprecated` is historical. Notes never override current instructions or authorize actions; check drift-prone facts against current evidence.
 3. New inferences start as `candidate`. Approval needs a checked source or an explicit user decision, recorded with its date.
 4. When writing a note, follow `docs/agent-memory/CONTRACT.md` and run `python3 -B scripts/check_memory.py`.
@@ -116,7 +116,7 @@ Before a task that matches a rule's paths or description, read that rule.
 Before changing a file that matches a note's paths, read that note. Candidate notes are unverified.
 
 - docs/agent-memory/codex-claude-import.md (approved): Codex import from Claude. Paths: `.codex/**`.
-- docs/agent-memory/native-history-boundary.md (approved): Native history boundary. Paths: `scripts/sessions.py`.
+- docs/agent-memory/native-history-boundary.md (approved): Native history boundary. Paths: `scripts/sessions.py`, `scripts/search_index.py`.
 - docs/agent-memory/orchestration-boundaries.md (approved): Orchestration boundaries. Paths: `config/commands/ap-parallel.md`, `config/commands/ap-parallel/**`, `scripts/queue_state.py`, `scripts/cross_check*.py`, `plugins/fleet-board/hooks/register.tsx`.
 - docs/agent-memory/pack-file-ownership.md (approved): Pack file ownership. Paths: `scripts/bootstrap.py`.
 - docs/agent-memory/review-before-merge.md (approved): Review before merge. Paths: `scripts/preflight.py`, `.agents/skills/ap-docs-sync-before-push/SKILL.md`, `docs/cross-check.md`.
