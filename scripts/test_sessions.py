@@ -4,6 +4,7 @@ import io
 import json
 import os
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -1027,6 +1028,89 @@ class ProgressTests(unittest.TestCase):
         self.assertEqual(mentions("Refs #1\nPart of #2\nsee #3\nCloses #4", references=False), {"4"})
         self.assertEqual(closing_numbers("fixes #5, Resolved: #6; closes #70", ["x (#8)"]), {"5", "6", "70", "8"})
 
+
+
+FAKE_GH = """#!/bin/sh
+cat <<'JSON'
+[{"number": 3, "headRefName": "feat/old", "baseRefName": "main", "state": "MERGED", "statusCheckRollup": []},
+ {"number": 7, "headRefName": "feat/ahead", "baseRefName": "main", "state": "OPEN", "statusCheckRollup": [
+   {"status": "COMPLETED", "conclusion": "SUCCESS"}, {"status": "COMPLETED", "conclusion": "FAILURE"}]},
+ {"number": 8, "headRefName": "feat/wt", "baseRefName": "main", "state": "OPEN", "statusCheckRollup": [
+   {"status": "COMPLETED", "conclusion": "SUCCESS"}, {"status": "IN_PROGRESS", "conclusion": ""}]}]
+JSON
+"""
+
+
+class HandoffSectionsTests(unittest.TestCase):
+    """handoff-facts also prints the Branches and PRs, Working tree and Checks sections for /ap-handoff."""
+
+    def git(self, repo, *args):
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                       check=True, capture_output=True)
+
+    def make_repo(self, tmp):
+        origin, repo, wt = Path(tmp) / "origin.git", Path(tmp) / "repo", Path(tmp) / "wt"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
+        subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+        (repo / "config").mkdir()
+        (repo / "config/tracker.json").write_text('{"kind": "github"}\n')
+        (repo / "a.txt").write_text("1\n")
+        self.git(repo, "add", "-A")
+        self.git(repo, "commit", "-q", "-m", "initial")
+        self.git(repo, "remote", "add", "origin", str(origin))
+        self.git(repo, "push", "-q", "-u", "origin", "main")
+        self.git(repo, "worktree", "add", "-q", "-b", "feat/wt", str(wt))
+        self.git(wt, "push", "-q", "-u", "origin", "feat/wt")
+        (wt / "dirty.txt").write_text("x\n")
+        self.git(repo, "checkout", "-q", "-b", "feat/ahead")
+        self.git(repo, "push", "-q", "-u", "origin", "feat/ahead")
+        (repo / "a.txt").write_text("2\n")
+        self.git(repo, "commit", "-q", "-am", "ahead")
+        self.git(repo, "branch", "feat/local-only")
+        return repo, wt
+
+    def run_facts(self, repo, path, *extra):
+        env = {**os.environ, "PATH": path}
+        return subprocess.run([sys.executable, "-B", str(SCRIPT), "--root", str(repo), "handoff-facts", *extra],
+                              capture_output=True, text=True, env=env)
+
+    def test_branch_rows_push_state_pr_and_ci_columns(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, wt = self.make_repo(tmp)
+            bin_dir = Path(tmp) / "bin"
+            bin_dir.mkdir()
+            (bin_dir / "gh").write_text(FAKE_GH)
+            (bin_dir / "gh").chmod(0o755)
+            done = self.run_facts(repo, f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+            self.assertEqual(done.returncode, 0, done.stderr)
+            out = done.stdout
+            self.assertRegex(out, rf"\| feat/ahead @ [0-9a-f]+ \| {re.escape(str(repo))} \| ahead 1 \| #7 \(main, open\) \| failing \|")
+            self.assertRegex(out, rf"\| feat/wt @ [0-9a-f]+ \| {re.escape(str(wt))} \| pushed \| #8 \(main, open\) \| pending \|")
+            self.assertRegex(out, r"\| feat/local-only @ [0-9a-f]+ \| - \| no upstream \| - \| - \|")
+            self.assertIn("## Working tree", out)
+            self.assertNotIn("Note:", out)
+            self.assertIn(f"| {wt} | 1 changed or untracked files |", out)
+            self.assertIn(f"| {repo} | clean |", out)
+            self.assertIn("## Checks", out)
+            # --days 0 drops the branches that are neither in a worktree nor recent; worktree branches stay.
+            old = self.run_facts(repo, f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "--days", "0")
+            self.assertNotIn("feat/local-only", old.stdout)
+            self.assertIn("feat/ahead @", old.stdout)
+            # --format plain keeps the old output without the new sections.
+            plain = self.run_facts(repo, f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "--format", "plain")
+            self.assertNotIn("## Branches and PRs", plain.stdout)
+            self.assertIn("Branch: feat/ahead @", plain.stdout)
+
+    def test_missing_gh_leaves_dashes_and_a_note(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, _wt = self.make_repo(tmp)
+            only_git = Path(tmp) / "only-git"
+            only_git.mkdir()
+            (only_git / "git").symlink_to(shutil.which("git"))
+            done = self.run_facts(repo, str(only_git))
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertRegex(done.stdout, r"\| feat/ahead @ [0-9a-f]+ \|.* \| ahead 1 \| - \| - \|")
+            self.assertIn("Note: PR columns are '-': gh is not installed.", done.stdout)
 
 class HandoffFactsTests(unittest.TestCase):
     """sessions.py handoff-facts prints exact branch, HEAD SHA, status, diff stats, commits and today's handoffs."""

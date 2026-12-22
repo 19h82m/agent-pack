@@ -324,7 +324,7 @@ Use `config/parallel.json` to configure the number of workers, risk matching, te
 ### `/ap-handoff` — Cross-Client Session Continuity
 - **Use it to:** Write a structured, dated handoff (`docs/agent-memory/sessions/YYYY-MM-DD-<topic>.md`) before `/clear`, switching clients (e.g., Claude Code → Codex or Antigravity), or ending a session.
 - **What it saves:** Full branch and commit, working-tree state, goal, active work, pending branches and PRs, actions for the user, completed changes, checks actually run, decisions, open and unverified items, and a compact Resume. During work on a shared database or other environment, the handoff identifies data changes and remaining verification separately.
-- **Key features:** Collects deterministic Git state via `scripts/sessions.py handoff-facts`, records decisions vs. open questions separately, proposes promoting long-lived open items to tracker issues (`-> #N`), and integrates with `scripts/new_session.py` for optional automatic next-session launch.
+- **Key features:** Collects deterministic Git state and the Branches and PRs, Working tree and Checks sections (PR and CI state through `gh`) via `scripts/sessions.py handoff-facts`, records decisions vs. open questions separately, proposes promoting long-lived open items to tracker issues (`-> #N`), and integrates with `scripts/new_session.py` for optional automatic next-session launch.
 
 ### `/ap-whats-left` — Open Items & Issue Reconciliation
 - **Use it to:** Audit what recent handoffs left open alongside open GitHub/GitLab issues (`config/tracker.json`), cross-referencing recent commits, handoffs and closed issues to surface what is already done vs. truly still open.
@@ -427,7 +427,7 @@ python3 -B scripts/sessions.py [--client all|claude|codex|opencode|antigravity] 
 python3 -B scripts/sessions.py show ID [--tools]
 python3 -B scripts/sessions.py [--memory] search PATTERN [--limit N]
 python3 -B scripts/sessions.py handoffs [--topic REGEX]
-python3 -B scripts/sessions.py handoff-facts [--commits N]   # deterministic Git state and today's handoffs for /ap-handoff
+python3 -B scripts/sessions.py handoff-facts [--commits N] [--days N] [--format markdown|plain]   # Git state, today's handoffs and the ready-to-paste Branches and PRs / Working tree / Checks sections for /ap-handoff
 python3 -B scripts/sessions.py resume [FILE]                 # Resume text of the newest (or named) handoff, for after /clear
 python3 -B scripts/sessions.py issues [--closed-since YYYY-MM-DD]
 python3 -B scripts/sessions.py archive [--apply] [--today YYYY-MM-DD]   # move continued or all-closed handoffs to sessions/archive/ (dry run by default)
