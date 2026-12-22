@@ -4,6 +4,8 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+## [2.13.0] - 2026-12-22
+
 - Haiku price in the usage ledger (user decision 2026-12-22): 0.5 / 2.5 / 0.05 (input, output, cache read per 1M tokens) instead of Haiku 4.5's 1 / 5 / 0.1. Haiku 5.5 is priced by prompt length (0.1 / 0.5 / 0.01 up to 100,000 tokens, five times that above); the ledger does not split requests by length, so it counts the higher price as an upper bound. A project's own `config/usage.json` keeps its prices until the project changes them.
 
 - Claude Code models are family aliases instead of pinned IDs (user decision 2026-12-22): `config/agent-pack.json` (`models.claude` of the six subagents), `templates/agents.json`, `templates/cross-check.json` and the pack's own `config/agents.json` / `config/cross-check.json` say `opus`, `sonnet` and `haiku` instead of `claude-opus-5-5`, `claude-sonnet-5-5` and `claude-haiku-5-5`, so a new Claude model (Opus 5.6 and Sonnet 5.6 replaced 5.5) arrives with a Claude Code update and no config change; generated `.claude/agents/*.md` say `model: "opus"` and so on. To hold a model on one machine set `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL` or `ANTHROPIC_DEFAULT_HAIKU_MODEL`; a full ID still works. The model guard, the price lookup (family by substring) and the cross-check model check already took an alias; two new tests cover the guard tier and the price family from an alias and the sync test now expects aliases. A project's own `config/agents.json` and `config/cross-check.json` are project-owned: an upgrade shows them as REVIEW and the project switches them itself.
