@@ -451,6 +451,48 @@ class PackTests(unittest.TestCase):
         self.assertFalse((self.root / '.agents/skills/review').exists())
         self.assertNotIn('commands', json.loads((self.root / 'opencode.json').read_text()))
 
+    def test_excluded_command_skills_are_not_generated_and_unchanged_copies_are_removed(self):
+        (self.root / "config/commands/review.md").write_text("Review.\n")
+        (self.root / "config/commands/audit.md").write_text("Audit.\n")
+        sa.sync_pack(self.root)
+        self.assertTrue((self.root / ".agents/skills/review/SKILL.md").is_file())
+        self.configure({"skills": {"exclude": ["review"]}})
+        sa.sync_pack(self.root)
+        self.assertFalse((self.root / ".agents/skills/review").exists())
+        self.assertTrue((self.root / ".agents/skills/audit/SKILL.md").is_file())
+        self.assertNotIn("review", (self.root / "opencode.json").read_text())
+        self.assertEqual(sa.sync_pack(self.root, check=True), [])
+
+    def test_an_edited_generated_copy_of_an_excluded_skill_is_kept_and_reported(self):
+        (self.root / "config/commands/review.md").write_text("Review.\n")
+        sa.sync_pack(self.root)
+        skill = self.root / ".agents/skills/review/SKILL.md"
+        skill.write_text(skill.read_text() + "Project edit.\n")
+        self.configure({"skills": {"exclude": ["review"]}})
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            sa.sync_pack(self.root)
+        self.assertIn("Project edit.", skill.read_text())
+        self.assertIn("skill review is left out", err.getvalue())
+        self.assertNotIn(".agents/skills/review/SKILL.md", json.loads((self.root / sa.STATE).read_text()))
+        self.assertEqual(sa.sync_pack(self.root, check=True), [])
+
+    def test_exclude_is_validated_and_refused_for_a_command_the_model_starts(self):
+        (self.root / "config/commands/review.md").write_text("Review.\n")
+        self.configure({"skills": {"exclude": "review"}})
+        with self.assertRaisesRegex(ValueError, "skills.exclude must be a list"):
+            sa.sync_pack(self.root)
+        self.configure({"skills": {"other": 1}})
+        with self.assertRaisesRegex(ValueError, "skills supports exclude only"):
+            sa.sync_pack(self.root)
+        self.configure({"skills": {"exclude": ["review"]}, "invocation": {"auto_commands": ["review"]}})
+        with self.assertRaisesRegex(ValueError, "starts: review"):
+            sa.sync_pack(self.root)
+
+    def test_unknown_excluded_names_are_listed(self):
+        (self.root / "config/commands/review.md").write_text("Review.\n")
+        self.configure({"skills": {"exclude": ["review", "missing"]}})
+        self.assertEqual(sa.unknown_excluded(self.root, self.root), ["missing"])
+
     def test_auto_commands_may_be_started_by_the_model(self):
         (self.root / 'config/commands/review.md').write_text('---\ndescription: Review\n---\nReview.\n')
         (self.root / 'config/commands/ship.md').write_text('---\ndescription: Ship\n---\nShip.\n')

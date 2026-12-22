@@ -25,7 +25,8 @@ synchronize private chats or session histories, credentials, account settings or
   already reads them in the AGENTS.md block, so each loads once. Otherwise CLAUDE.md should not import AGENTS.md. Claude
   Code reads on-demand rules from the AGENTS.md index when CLAUDE.md points it there.
 - **Skills:** canonical in .agents/skills/, which Codex, OpenCode and Antigravity discover natively. Sync creates the
-  .claude/skills link to it.
+  .claude/skills link to it. A pack skill the project replaces with its own is listed in `skills.exclude` of
+  config/agent-pack.json: bootstrap does not copy it and sync does not generate it.
 - **Commands:** config/commands/NAME.md with optional description frontmatter only. Each becomes one generated skill
   .agents/skills/NAME/ with disable-model-invocation: true and a Codex agents/openai.yaml that disables implicit
   invocation, so Claude and Antigravity run it as /NAME and Codex as $NAME, never on their own. OpenCode runs commands
