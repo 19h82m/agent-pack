@@ -9,8 +9,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest import mock
 from pathlib import Path
+from unittest import mock
 
 from sessions import agy_id, claude_text, redact, section_items, typed
 
