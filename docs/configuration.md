@@ -264,9 +264,11 @@ it changes; a level whose `check` it changes takes no other run settings (`steps
 
 `scripts/irreversible_guard.py` runs before every shell command (Claude Code `Bash`, Codex `Bash`, OpenCode `shell`,
 Antigravity `run_command`) and holds a command that matches one of these classes for a person: Claude Code asks
-(`ask`, which reaches the prompt in auto mode and under allow rules), Antigravity asks every time (`force_ask`), and
-Codex and OpenCode, whose hooks cannot ask, refuse it with a reason that tells the agent to hand the command to the
-user. Everything else passes without a word. A project's file may name only the keys it changes; a key it leaves out
+(`ask`, which reaches the prompt under allow rules), Antigravity asks every time (`force_ask`), and Codex, OpenCode
+and Claude Code in auto mode, where a hook cannot ask, refuse it with a reason that tells the agent to hand the
+command to the user. In auto mode a hook's `ask` goes to the auto mode classifier, not to a person: observed live in
+Claude Code 2.1.352 (2026-12-22), where `git push --dry-run origin HEAD:main` ran with no prompt, so the guard reads
+`permission_mode` from the event and refuses there. Everything else passes without a word. A project's file may name only the keys it changes; a key it leaves out
 takes the value of `templates/guard.json`. An invalid file counts as absent, with one stderr line, and doctor warns
 about it. Wrappers (`sudo -u x`, `env -i`, `nice -n 10`, `command --`), `sh -c` strings, `docker exec` and
 `kubectl exec ... --` commands, redirections and comment lines are read through; variables, `eval` of built strings

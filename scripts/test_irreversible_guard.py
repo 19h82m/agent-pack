@@ -253,6 +253,22 @@ class IrreversibleGuardTests(unittest.TestCase):
         self.assertEqual(output['hookSpecificOutput']['permissionDecision'], 'ask')
         self.assertIn('push to the default branch', output['hookSpecificOutput']['permissionDecisionReason'])
 
+    def test_claude_code_in_auto_mode_gets_a_deny_that_hands_the_command_to_the_user(self):
+        # A hook's ask goes to the auto mode classifier there, not to a person (Claude Code 2.1.352, 2026-12-22).
+        event = {'hook_event_name': 'PreToolUse', 'tool_name': 'Bash', 'permission_mode': 'auto',
+                 'tool_input': {'command': 'git push --dry-run origin HEAD:main'}, 'cwd': str(self.repo)}
+        git(self.repo, 'switch', '-q', '-c', 'feature')
+        said = self.run_hook(event)[0]['hookSpecificOutput']
+        self.assertEqual(said['permissionDecision'], 'deny')
+        self.assertIn('push to the default branch', said['permissionDecisionReason'])
+        self.assertIn('let them run it', said['permissionDecisionReason'])
+        for mode in ('default', 'acceptEdits', 'plan', 'bypassPermissions', None):
+            with self.subTest(mode=mode):
+                other = {**event, 'permission_mode': mode} if mode else {k: v for k, v in event.items()
+                                                                        if k != 'permission_mode'}
+                self.assertEqual(self.run_hook(other)[0]['hookSpecificOutput']['permissionDecision'], 'ask')
+        self.assertEqual(self.run_hook({**event, 'tool_input': {'command': 'git status'}})[0], {})
+
     def test_codex_and_opencode_get_a_deny_that_hands_the_command_to_the_user(self):
         codex = {'hook_event_name': 'PreToolUse', 'session_id': 's', 'tool_name': 'Bash',
                  'tool_input': {'command': 'twine upload dist/*'}, 'cwd': str(self.repo)}
