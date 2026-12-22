@@ -3,6 +3,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import date
 from pathlib import Path
 
 from check_memory import check_memory, inspect_memory, matches, scoped_notes, staged_secrets
@@ -195,6 +196,39 @@ class MemoryTests(unittest.TestCase):
         self.assertIn('2026-10-26-x.md:3: looks like a credential', self.errors())
         (self.directory / 'sessions/2026-10-26-x.md').write_text('Authorization: Bearer <user-token>\npassword: <secret>\n')
         self.assertEqual(self.errors(), '')
+
+    def handoff_warnings(self, text, name='2026-12-22-x.md', tracker=None, since=None, folder='sessions'):
+        root = self.directory / 'repo'
+        (root / 'config').mkdir(parents=True, exist_ok=True)
+        (root / 'config/tracker.json').write_text(tracker or '{"kind": "github"}')
+        target = self.directory / folder
+        target.mkdir(parents=True, exist_ok=True)
+        (target / name).write_text(text)
+        _, warnings = inspect_memory(self.directory, today=date(2026, 12, 22), root=root, handoff_since=since)
+        return [w for w in warnings if name in w]
+
+    def test_new_handoff_warns_about_open_without_issue_missing_resume_and_length(self):
+        good = '# H\n\n## Open\n\n- Fix it -> #12\n- Other, see #7\n- None.\n\n## Resume\n\nGo on.\n'
+        self.assertEqual(self.handoff_warnings(good), [])
+        bad = self.handoff_warnings('# H\n\n## Open\n\n- Fix it\n  more\n\n## Unverified\n\n- Not open\n')
+        self.assertEqual(len(bad), 2)
+        self.assertIn('x.md:5: Open item without an issue', bad[0])
+        self.assertIn('missing or empty ## Resume', bad[1])
+        self.assertEqual(len(self.handoff_warnings('# H\n\n## Resume\n\n\n## Open\n\nNone.\n')), 1)
+        long = good + 'line\n' * 100
+        self.assertIn('lines; keep a handoff under about 100', ''.join(self.handoff_warnings(long)))
+        data = long.replace('## Resume', '## Data changes\n\nNone.\n\n## Resume')
+        self.assertEqual(self.handoff_warnings(good + 'line\n' * 105 + '## Data state\n\nNone.\n'), [])
+        self.assertIn('about 120', ''.join(self.handoff_warnings(data + 'line\n' * 20)))
+
+    def test_handoff_checks_skip_old_archived_tracker_none_and_fenced_text(self):
+        bad = '# H\n\n## Open\n\n- Fix it\n'
+        self.assertEqual(self.handoff_warnings(bad, name='2026-12-21-x.md'), [])  # older than the cut-off
+        self.assertEqual(len(self.handoff_warnings(bad, name='2026-12-21-x.md', since=date(2026, 12, 21))), 2)
+        self.assertEqual(self.handoff_warnings(bad, folder='sessions/archive'), [])
+        self.assertEqual(len(self.handoff_warnings(bad, tracker='{"kind": "none"}')), 1)  # only the Resume
+        fenced = '# H\n\n## Resume\n\nGo.\n\n```\n## Open\n\n- in a fence\n```\n'
+        self.assertEqual(self.handoff_warnings(fenced), [])
 
     def test_staged_scan_reports_only_added_lines_with_a_private_key_or_a_known_token(self):
         repo = self.directory / 'repo'
