@@ -219,19 +219,25 @@ def prose_lines(text: str) -> Iterator[tuple[int, str]]:
 
 
 HANDOFF_NAME = re.compile(r'(\d{4}-\d{2}-\d{2})-.+\.md')
+HANDOFF_ISSUE = re.compile(r'(?<![\w/&#.-])#(\d{1,7})(?!\w)')  # sessions.py MENTION
 HANDOFF_LINES = 100  # config/commands/ap-handoff.md step 6: about 100 lines, about 120 with the data sections
 HANDOFF_DATA_LINES = 120
 
 
 def tracker_enabled(root: Path | str | None) -> bool:
-    """False when config/tracker.json says kind none (or root is unknown): then no Open item needs an issue."""
+    """False when config/tracker.json says kind none, or kind auto and origin is neither GitHub nor GitLab (or root is
+    unknown): then no Open item needs an issue."""
     if root is None:
         return False
     try:
         data = json.loads((Path(root) / 'config/tracker.json').read_text(encoding='utf-8'))
     except (OSError, ValueError):
-        return True  # no file: the default kind is auto
-    return not (isinstance(data, dict) and data.get('kind') == 'none')
+        data = None  # no file: the default kind is auto
+    kind = data.get('kind', 'auto') if isinstance(data, dict) else 'auto'
+    if kind != 'auto':
+        return kind != 'none'
+    url = (git(root, 'remote', 'get-url', 'origin') or '').strip().lower()  # as sessions.py tracker_kind
+    return 'github' in url or 'gitlab' in url
 
 
 def handoff_warnings(path: Path, tracker: bool) -> list[tuple[int, str]]:
@@ -256,7 +262,7 @@ def handoff_warnings(path: Path, tracker: bool) -> list[tuple[int, str]]:
             items[-1] = (items[-1][0], items[-1][1] + ' ' + line.strip())
     if tracker:
         for number, item in items:
-            if item.strip() != 'None.' and not re.search(r'#\d+', item):
+            if item.strip() != 'None.' and not HANDOFF_ISSUE.search(item):
                 found.append((number, 'Open item without an issue: add `-> #N` (or the issue number in its text)'))
     body = re.search(r'^## Resume[ \t]*\n(.*?)(?=^## |\Z)', text, re.M | re.S)
     if not body or body[1].strip() in ('', 'None.'):
@@ -530,7 +536,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument('--handoff-since', type=parse_date, metavar='YYYY-MM-DD',
                         help='warn about handoffs in sessions/ dated this day or later (default: --today, so only a '
                              'new handoff warns and old ones stay quiet)')
-    parser.add_argument('--warnings-as-errors', action='store_true', help='also fail on overdue reviews or declared conflicts')
+    parser.add_argument('--warnings-as-errors', action='store_true', help='also fail on overdue reviews, declared conflicts or handoff warnings')
     parser.add_argument('--staged', action='store_true', help='also refuse added lines of the staged diff (in --root) that '
                         'hold a private key or a known token shape (commit hook)')
     args = parser.parse_args(argv)

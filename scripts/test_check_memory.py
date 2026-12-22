@@ -227,6 +227,13 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(len(self.handoff_warnings(bad, name='2026-12-21-x.md', since=date(2026, 12, 21))), 2)
         self.assertEqual(self.handoff_warnings(bad, folder='sessions/archive'), [])
         self.assertEqual(len(self.handoff_warnings(bad, tracker='{"kind": "none"}')), 1)  # only the Resume
+        # a fragment of a path or URL is no issue number; auto kind needs a GitHub or GitLab origin
+        self.assertEqual(len(self.handoff_warnings('# H\n\n## Open\n\n- see file.md#12\n\n## Resume\n\nGo.\n')), 1)
+        auto = self.handoff_warnings(bad, tracker='{"kind": "auto"}')
+        self.assertEqual(len(auto), 1)  # the repo has no origin: only the Resume
+        subprocess.run(['git', 'init', '-q', str(self.directory / 'repo')], check=True)
+        subprocess.run(['git', '-C', str(self.directory / 'repo'), 'remote', 'add', 'origin', 'git@github.com:me/r.git'], check=True)
+        self.assertEqual(len(self.handoff_warnings(bad, tracker='{"kind": "auto"}')), 2)
         fenced = '# H\n\n## Resume\n\nGo.\n\n```\n## Open\n\n- in a fence\n```\n'
         self.assertEqual(self.handoff_warnings(fenced), [])
 
