@@ -643,7 +643,7 @@ def claims_of_edit(top: Path, common: Path, mine: dict[str, Any], found: dict[st
     with state(common) as data:
         asked = {number: dict(item) for number, item in data['claims'].items()
                  if branch and item.get('branch') == branch and number in data['transfers']}
-    base = base_of(top)
+    base = base_of(top) if asked else ''   # an edit without negotiations costs no extra git calls
     ended = {number: item for number, item in asked.items() if claim_ended(top, item, base, found)}
     with state(common) as data:
         own = [number for number, item in data['claims'].items() if branch and item.get('branch') == branch]
