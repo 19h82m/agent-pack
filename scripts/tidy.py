@@ -155,7 +155,7 @@ def make_plan(start: Path, fetch: bool = True) -> dict:
     if warning:
         plan['warnings'].append(warning)
     for w in inspect_worktrees(root):
-        if not w['removable']:
+        if not w['removable'] and not w.get('locked'):  # a locked one is reported as kept
             continue
         entry = by_path.get(w['path'], {})
         head = str(entry.get('HEAD', ''))

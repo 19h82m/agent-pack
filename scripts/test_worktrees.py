@@ -152,6 +152,26 @@ class WorktreesTests(unittest.TestCase):
             self.assertNotIn(str(paths['free'].resolve()), listed)
             self.assertIn(str(paths['busy'].resolve()), listed)  # the held registration survives
 
+    def test_a_locked_worktree_is_never_removable_missing_or_not(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, paths = self.repo_with_worktrees(Path(tmp), 'free', 'kept', 'gonekept')
+            _git(repo, 'worktree', 'lock', str(paths['kept']))
+            _git(repo, 'worktree', 'lock', str(paths['gonekept']), '--reason', 'usb disk')
+            subprocess.run(['rm', '-rf', str(paths['gonekept'])], check=True)
+            items = {Path(i['path']).name: i for i in worktrees.inspect_worktrees(repo)}
+            self.assertTrue(items['demo-free']['removable'])
+            self.assertFalse(items['demo-kept']['removable'])
+            self.assertFalse(items['demo-gonekept']['removable'])
+            self.assertIn('locked', worktrees.describe(items['demo-gonekept']))
+            eligible = [i for i in items.values() if i['removable']]
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(worktrees.main(['--root', str(repo), '--gc', '--yes', '--expect', worktrees.list_id(eligible)]), 0)
+            listed = subprocess.run(['git', '-C', str(repo), 'worktree', 'list', '--porcelain'], check=True,
+                                    capture_output=True, text=True).stdout
+            self.assertNotIn(str(paths['free'].resolve()), listed)
+            self.assertIn(str(paths['kept'].resolve()), listed)
+            self.assertIn(str(paths['gonekept'].resolve()), listed)
+
     def test_a_prunable_worktree_is_kept_when_the_holder_records_are_unreadable(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo, paths = self.repo_with_worktrees(Path(tmp), 'gone')

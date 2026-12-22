@@ -4,6 +4,11 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+## [2.13.1] - 2026-12-22
+
+- `scripts/worktrees.py --gc` (and so `/ap-day end` step `worktrees --clean`) never lists a locked worktree (`git worktree lock`) as removable, missing or not: the dry run offered it, and after the yes `git worktree remove` refused it, so the step stopped with a WARN halfway through the approved list (found by a live run on a scratch repository). The report line shows `locked`; `scripts/tidy.py` still lists a locked worktree as kept (`locked`).
+- Tests for invalid `skills.exclude` names (`["Bad"]`, `["a/b"]`, `[1]`, `["../review"]`, `[""]`) in `scripts/test_sync_agents.py` (#259, low finding of its review).
+
 ## [2.13.0] - 2026-12-22
 
 - Haiku price in the usage ledger (user decision 2026-12-22): 0.5 / 2.5 / 0.05 (input, output, cache read per 1M tokens) instead of Haiku 4.5's 1 / 5 / 0.1. Haiku 5.5 is priced by prompt length (0.1 / 0.5 / 0.01 up to 100,000 tokens, five times that above); the ledger does not split requests by length, so it counts the higher price as an upper bound. A project's own `config/usage.json` keeps its prices until the project changes them.
