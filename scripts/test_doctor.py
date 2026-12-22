@@ -291,6 +291,29 @@ class DoctorTests(DoctorTestCase):
         self.assertEqual(self.levels('usage'),
                          [('WARN', 'config/usage.json: large_output_chars must be a positive integer')])
 
+    def test_an_excluded_skill_is_named_once_and_a_left_copy_warns(self):
+        (self.root / 'config/agent-pack.json').write_text('{"skills": {"exclude": ["ap-ui-mockup", "ap-usage"]}}')
+        (self.root / '.agents/skills/ap-usage').mkdir(parents=True)
+        (self.root / '.agents/skills/ap-usage/SKILL.md').write_text('---\nname: ap-usage\ndescription: x\n---\n')
+        found = self.levels('skills')
+        self.assertEqual(found[0], ('OK', 'ap-ui-mockup is excluded (skills.exclude)'))
+        self.assertEqual(found[1][0], 'WARN')
+        self.assertIn('ap-usage is excluded but a copy is still', found[1][1])
+        self.assertEqual(len(found), 2)
+
+    def test_an_excluded_name_no_skill_has_warns_and_a_command_folder_counts_as_a_copy(self):
+        (self.root / 'config/agent-pack.json').write_text(
+            '{"skills": {"exclude": ["ap-ui-mockup", "ap-no-such-skill", "ap-handoff"]}}')
+        (self.root / bootstrap.LOCK).write_text(json.dumps({'source': str(sa.ROOT)}))
+        (self.root / 'config/commands/ap-handoff').mkdir(parents=True)
+        (self.root / 'config/commands/ap-handoff/data.md').write_text('Data.\n')
+        found = self.levels('skills')
+        self.assertEqual(found[0], ('OK', 'ap-ui-mockup is excluded (skills.exclude)'))
+        self.assertEqual(found[1][0], 'WARN')
+        self.assertIn('ap-no-such-skill, which neither the pack nor the project has', found[1][1])
+        self.assertEqual(found[2][0], 'WARN')
+        self.assertIn('ap-handoff is excluded but a copy is still', found[2][1])
+
     def test_invalid_check_levels_warn(self):
         self.assertEqual(self.levels('check levels'), [])
         (self.root / 'config').mkdir(exist_ok=True)
