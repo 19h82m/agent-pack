@@ -376,6 +376,47 @@ def context_warn_percent(config):
 
 
 NEW_SESSION_MODES = ("manual", "propose", "auto")
+SKILL_NAME = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
+
+
+def skills_exclude(config):
+    """The pack skills the project leaves out (skills.exclude, project-owned), after checking the skills object."""
+    skills = config.get("skills", {})
+    if not isinstance(skills, dict) or set(skills) - {"exclude"}:
+        raise ValueError("skills supports exclude only")
+    names = skills.get("exclude", [])
+    if not isinstance(names, list) or not all(isinstance(n, str) and SKILL_NAME.fullmatch(n) for n in names):
+        raise ValueError("skills.exclude must be a list of skill names (lowercase letters, digits and hyphens)")
+    return list(dict.fromkeys(names))
+
+
+def excluded_skills(root):
+    """skills.exclude of the project at root; none when its configuration is absent or unreadable (sync reports that)."""
+    try:
+        return skills_exclude(json.loads((Path(root) / "config/agent-pack.json").read_text()))
+    except (OSError, ValueError, AttributeError):
+        return []
+
+
+def known_skills(base):
+    """Skill names a pack or project at base has: skill folders and shared commands."""
+    base = Path(base)
+    return ({p.parent.name for p in (base / ".agents/skills").glob("*/SKILL.md")}
+            | {p.stem for p in (base / "config/commands").glob("*.md")})
+
+
+def unknown_excluded(root, pack):
+    """skills.exclude names that neither the project nor the pack has."""
+    known = known_skills(root) | known_skills(pack)
+    return [name for name in excluded_skills(root) if name not in known]
+
+
+def in_excluded_skill(rel, names):
+    """Whether the project path rel belongs to one of the excluded skills (its folder or its command source)."""
+    parts = Path(rel).parts
+    return len(parts) > 2 and any(
+        (parts[:2] == (".agents", "skills") and parts[2] == name)
+        or (parts[:2] == ("config", "commands") and parts[2] in (name, name + ".md")) for name in names)
 
 
 def auto_commands(config, names):
@@ -403,9 +444,9 @@ def desired(root, pack=None, kept=()):
     if not isinstance(config, dict):
         raise ValueError("Agent-pack configuration must be an object")
     if not all(isinstance(config.get(key, {}), dict) for key in ("mcpServers", "agents", "clients", "context",
-                                                                 "invocation", "sessions")):
-        raise ValueError("mcpServers, agents, clients, context, invocation and sessions must be objects")
-    if set(config) - {"mcpServers", "agents", "clients", "context", "invocation", "sessions"}:
+                                                                 "invocation", "sessions", "skills")):
+        raise ValueError("mcpServers, agents, clients, context, invocation, sessions and skills must be objects")
+    if set(config) - {"mcpServers", "agents", "clients", "context", "invocation", "sessions", "skills"}:
         raise ValueError("Unknown agent-pack configuration keys")
     guard_settings(config)
     context_warn_percent(config)
@@ -479,6 +520,11 @@ def desired(root, pack=None, kept=()):
     commands = {}
     paths = sorted((root / "config/commands").glob("*.md"))
     auto = auto_commands(config, {path.stem for path in paths})
+    left_out = set(skills_exclude(config))
+    if required := sorted(auto & left_out):
+        raise ValueError("skills.exclude names a command that invocation.auto_commands starts: " + ", ".join(required)
+                         + "; remove it from one of them")
+    paths = [path for path in paths if path.stem not in left_out]
     for path in paths:
         name = path.stem
         if not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", name):
@@ -668,6 +714,14 @@ def _sync_pack(root, *, check, migrate, preview=False, backups=None, hook_event=
             if rel not in previous:
                 raise ValueError(f"Unmanaged file would be overwritten: {rel}; preserve/migrate it first")
     stale = set(previous) - set(files)
+    # A generated skill the project now leaves out goes away unless it was edited: that copy stays, as the project's own.
+    for name in excluded_skills(root):
+        own = {rel for rel in stale if in_excluded_skill(rel, [name])}
+        if any((root / rel).exists() and digest((root / rel).read_text()) != previous[rel] for rel in own):
+            stale -= own
+            if not check:
+                print(f"warning: skill {name} is left out (skills.exclude) but its generated copy was edited; it is kept "
+                      f"in .agents/skills/{name}, delete it by hand when it is no longer needed", file=sys.stderr)
     for rel in stale:
         path = root / rel
         if path.exists() and digest(path.read_text()) != previous[rel]:
