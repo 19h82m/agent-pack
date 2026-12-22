@@ -16,6 +16,7 @@ from pathlib import Path
 from search_index import field_values, file_key, fts_query, json_values
 
 SCRIPT = Path(__file__).with_name("search_index.py")
+SESSIONS = Path(__file__).with_name("sessions.py")
 SECRET = "ghp_" + "b" * 36
 FAKE_GH = r'''#!/usr/bin/env python3
 import json, os, re, sys
@@ -26,6 +27,23 @@ with (data / "calls.log").open("a") as log:
 if (data / "fail").exists():
     sys.exit("error connecting to api.github.com")
 args = sys.argv[2:]
+if sys.argv[1] == "issue":  # a write of sessions.py decide: fail_issue_<verb> holds the error, else it changes the node
+    fail = data / f"fail_issue_{args[0]}"
+    if fail.exists():
+        sys.exit(fail.read_text())
+    clock = data / "clock"
+    tick = int(clock.read_text()) + 1 if clock.exists() else 1
+    clock.write_text(str(tick))
+    nodes = json.loads((data / "gql_issues.json").read_text())
+    for node in nodes:
+        if node["number"] == int(args[1]):
+            node["updatedAt"] = f"2026-12-15T10:{tick:02d}:00Z"
+            if args[0] == "edit":
+                node["labels"]["nodes"].append({"name": args[3]})
+            elif args[0] == "close":
+                node.update(state="CLOSED", stateReason="COMPLETED")
+    (data / "gql_issues.json").write_text(json.dumps(nodes))
+    sys.exit()
 if args[0] == "graphql":
     query = next((a for a in args if a.startswith("query=")), "")
     value = lambda name: next((a.split("=", 1)[1] for a in args if a.startswith(name + "=")), "")
@@ -61,6 +79,11 @@ if args[0] == "graphql":
             sys.exit("gh: boom on a later page")
         found = [n for n in nodes if n["updatedAt"] >= value("since")]
         print(json.dumps({"data": {"rateLimit": rate, "repository": {"issues": page(found, int(value("cursor") or 0), 2, "")}}}))
+    elif "issue(number" in query:
+        if (data / "fail_refresh").exists():
+            sys.exit((data / "fail_refresh").read_text())
+        node = next((n for n in nodes if n["number"] == int(value("number"))), None)
+        print(json.dumps({"data": {"rateLimit": rate, "repository": {"issue": node}}}))
     else:
         print((data / "reviews.json").read_text())
     sys.exit()
@@ -79,6 +102,14 @@ from pathlib import Path
 data = Path(os.environ["FAKE_GH_DATA"])
 with (data / "calls.log").open("a") as log:
     log.write(json.dumps(sys.argv[1:]) + "\n")
+if sys.argv[1] == "issue":  # a write of sessions.py decide: fail_glab_<verb> holds the error
+    fail = data / f"fail_glab_{sys.argv[2]}"
+    if not fail.exists() and sys.argv[2] == "note":  # a note changes the issue, as on GitLab: updated_at moves on
+        issue_file = data / f"gl_issues_{sys.argv[3]}.json"
+        if issue_file.exists():
+            rows = json.loads(issue_file.read_text())
+            issue_file.write_text(json.dumps([{**r, "updated_at": "2026-12-20T00:00:00Z"} for r in rows]))
+    sys.exit(fail.read_text() if fail.exists() else None)
 endpoint = next(a for a in sys.argv[2:] if a.startswith("projects/"))
 name = "gl_" + endpoint.split("?")[0].removeprefix("projects/:id/").replace("/", "_")
 rows = json.loads((data / (name + ".json")).read_text())
@@ -822,6 +853,284 @@ class SearchIndexTests(unittest.TestCase):
         self.assertIn("#7 issue open", self.run_tool("dupes", "--titles-file", str(titles), "--no-sync"))
         titles.write_bytes(b"\xff\xfe bad\n")
         self.run_tool("dupes", "--titles-file", str(titles), "--no-sync", code=2)
+
+    # Write-through and outbox of sessions.py decide (#264).
+
+    def sessions(self, *args, code=0):
+        result = subprocess.run([sys.executable, "-B", str(SESSIONS), "--root", str(self.project), *args],
+                                capture_output=True, text=True, env=self.env)
+        self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+        return result
+
+    def outbox(self):
+        with sqlite3.connect(self.db()) as con:
+            con.row_factory = sqlite3.Row
+            return [dict(r) for r in con.execute("select * from outbox order by id")]
+
+    def writes(self):
+        return [c[:3] for c in self.calls() if c[0] == "issue"]
+
+    def test_decide_writes_through_the_issue_row_and_keeps_its_fields(self):
+        self.serve_tasks()
+        self.run_tool("index")
+        self.sessions("decide", "7", "--action", "label", "--text", "urgent")
+        self.sessions("decide", "9", "--action", "close", "--text", "done in abc", "--yes")
+        issues, children = self.issue_tables()
+        self.assertIn(("#7", "urgent"), children["issue_label"])
+        self.assertEqual(issues["#7"]["updated"], "2026-12-15T10:01:00Z")
+        self.assertIn(("#7", "example/1", "Status", "Ready"), children["issue_field"])  # the board fields stay
+        self.assertIn(("#7", "parent", "#3"), children["issue_link"])
+        self.assertEqual((issues["#9"]["state"], issues["#9"]["state_reason"]), ("closed", "completed"))
+        self.assertIn("#9 issue closed", self.run_tool("find", "websocket", "--no-sync"))
+        self.sessions("decide", "7", "--action", "comment", "--text", "x", "--dry-run")
+        self.assertEqual(len(self.writes()), 2)  # a dry run writes nothing, and reads nothing either
+        self.assertEqual(self.issue_tables()[0]["#7"]["updated"], "2026-12-15T10:01:00Z")
+
+    def test_a_failed_refresh_still_succeeds_with_a_warning(self):
+        self.serve_tasks()
+        self.run_tool("index")
+        (self.data / "fail_refresh").write_text("gh: boom")
+        result = self.sessions("decide", "7", "--action", "label", "--text", "urgent")
+        self.assertIn("the index row of #7 was not refreshed", result.stderr)
+        self.assertNotIn(("#7", "urgent"), self.issue_tables()[1]["issue_label"])
+        self.assertEqual(self.outbox(), [])
+
+    def test_an_unreachable_tracker_queues_the_write_and_another_failure_does_not(self):
+        self.serve_tasks()
+        self.run_tool("index")
+        (self.data / "fail_issue_comment").write_text("error connecting to api.github.com")
+        result = self.sessions("decide", "7", "--action", "comment", "--text", "not now", code=3)
+        self.assertIn("queued in the outbox: 1 #7 comment", result.stdout)
+        row = self.outbox()[0]
+        self.assertEqual((row["ref"], row["action"], row["text"], row["status"], row["base_updated"], row["sent_parts"]),
+                         ("#7", "comment", "not now", "pending", "2026-12-06T10:00:00Z", 0))
+        self.sessions("decide", "99", "--action", "comment", "--text", "x", code=3)
+        self.assertEqual(self.outbox()[1]["base_updated"], "")  # not in the index: no change check is possible
+        (self.data / "fail_issue_comment").write_text(
+            "GraphQL: Could not resolve to an issue or pull request with the number of 98. (repository.issue)")
+        self.sessions("decide", "98", "--action", "comment", "--text", "x", code=1)
+        (self.data / "fail_issue_comment").write_text("HTTP 403: Resource not accessible by integration")
+        self.sessions("decide", "7", "--action", "comment", "--text", "x", code=1)
+        self.assertEqual(len(self.outbox()), 2)
+        listed = self.sessions("outbox").stdout
+        self.assertIn("1 pending #7 comment · queued ", listed)
+        self.assertIn("# Outbox: 2 pending, 0 held.", listed)
+
+    def test_a_sync_sends_the_pending_writes_oldest_first_and_deletes_them(self):
+        self.serve_tasks()
+        self.run_tool("index")
+        (self.data / "fail_issue_comment").write_text("dial tcp: lookup api.github.com: no such host")
+        (self.data / "fail_issue_edit").write_text("API rate limit exceeded for user")
+        self.sessions("decide", "7", "--action", "comment", "--text", "first", code=3)
+        self.sessions("decide", "7", "--action", "label", "--text", "urgent", code=3)  # the same issue, the same base
+        self.sessions("decide", "9", "--action", "label", "--text", "later", code=3)
+        for name in ("fail_issue_comment", "fail_issue_edit"):
+            (self.data / name).unlink()
+        result = self.index_stderr()
+        self.assertEqual(self.writes()[-3:], [["issue", "comment", "7"], ["issue", "edit", "7"], ["issue", "edit", "9"]])
+        self.assertIn("outbox: 3 sent, 0 pending, 0 held", result.stdout)
+        self.assertEqual(self.outbox(), [])
+        labels = self.issue_tables()[1]["issue_label"]
+        self.assertLessEqual({("#7", "urgent"), ("#9", "later")}, set(labels))
+        self.assertIn("# Outbox: empty.", self.sessions("outbox").stdout)
+
+    def test_a_write_whose_issue_changed_is_held_until_the_users_yes(self):
+        self.serve_tasks()
+        self.run_tool("index")
+        (self.data / "fail_issue_comment").write_text("connection reset by peer")
+        self.sessions("decide", "7", "--action", "comment", "--text", "not now", code=3)
+        (self.data / "fail_issue_comment").unlink()
+        nodes = json.loads((self.data / "gql_issues.json").read_text())
+        nodes[0]["updatedAt"] = "2026-12-10T10:00:00Z"  # someone else changed #7 meanwhile
+        self.serve("gql_issues", nodes)
+        tried = len(self.writes())  # the failed attempt of decide
+        result = self.index_stderr()
+        self.assertIn("held 1: #7 comment: #7 changed on the tracker since it was queued", result.stderr)
+        self.assertIn("the change may be this very write", result.stderr)
+        self.assertIn("check the issue before sending it again", result.stderr)
+        self.assertEqual(self.writes()[tried:], [])
+        self.assertEqual(self.outbox()[0]["status"], "held")
+        self.assertIn("1 held #7 comment", self.sessions("outbox").stdout)
+        self.sessions("outbox", "send")  # held writes are not sent without --held
+        self.assertEqual(self.writes()[tried:], [])
+        self.sessions("outbox", "send", "--held", "1", code=2)
+        self.sessions("outbox", "send", "--held", "1", "--yes")
+        self.assertEqual(self.writes()[tried:], [["issue", "comment", "7"]])
+        self.assertEqual(self.outbox(), [])
+
+    def test_an_unreachable_send_stops_and_keeps_the_rest(self):
+        self.serve_tasks()
+        self.run_tool("index")
+        (self.data / "fail_issue_comment").write_text("net/http: TLS handshake timeout")
+        self.sessions("decide", "7", "--action", "comment", "--text", "one", code=3)
+        (self.data / "fail_issue_edit").write_text("HTTP 502: Bad Gateway")
+        self.sessions("decide", "9", "--action", "label", "--text", "two", code=3)
+        (self.data / "fail_issue_edit").unlink()
+        tried = len(self.writes())
+        result = self.index_stderr()  # the sync works, the comment still does not
+        self.assertIn("the tracker is still unreachable", result.stderr)
+        self.assertEqual(self.writes()[tried:], [["issue", "comment", "7"]])
+        self.assertEqual([r["status"] for r in self.outbox()], ["pending", "pending"])
+        (self.data / "fail").write_text("")  # now the tracker cannot be read at all
+        self.sessions("outbox", "send", code=3)
+        (self.data / "fail").unlink()
+        (self.data / "fail_issue_comment").unlink()
+        self.sessions("outbox", "send")
+        self.assertEqual(self.writes()[-2:], [["issue", "comment", "7"], ["issue", "edit", "9"]])
+        self.assertEqual(self.outbox(), [])
+
+    def test_the_outbox_survives_a_schema_change_and_a_rebuild(self):
+        self.run_tool("index", "--local")
+        (self.data / "fail").write_text("")
+        self.sessions("decide", "7", "--action", "comment", "--text", "kept", code=3)
+        with sqlite3.connect(self.db()) as con:
+            con.execute("pragma user_version = 1")
+        self.run_tool("index", "--local")
+        self.assertEqual([r["text"] for r in self.outbox()], ["kept"])
+        self.run_tool("index", "--local", "--rebuild")
+        self.assertEqual([(r["id"], r["text"]) for r in self.outbox()], [(1, "kept")])
+        self.sessions("outbox", "drop", "1", code=2)
+        self.assertEqual(len(self.outbox()), 1)
+        self.sessions("outbox", "drop", "1", "--yes")
+        self.assertEqual(self.outbox(), [])
+        self.sessions("outbox", "drop", "1", "--yes", code=1)
+
+    def gitlab_issue_3(self, serve_issue=True):
+        self.git("remote", "set-url", "origin", "https://gitlab.com/example/demo.git")
+        row = {"iid": 3, "title": "Queue stalls", "description": "", "state": "opened", "author": {"username": "ana"},
+               "created_at": "2026-12-06T10:00:00Z", "updated_at": "2026-12-06T10:00:00Z", "web_url": "u3"}
+        self.serve("gl_issues", [row])
+        self.serve("gl_merge_requests", [])
+        self.serve("gl_issues_3_notes", [])
+        self.run_tool("index")
+        if serve_issue:  # what `glab api projects/:id/issues/3` answers; the fake glab moves its updated_at on a note
+            self.serve("gl_issues_3", [row])
+        (self.data / "fail_glab_close").write_text("dial tcp: connect: connection refused")
+        self.sessions("decide", "3", "--action", "close", "--text", "done", "--yes", code=3)
+        return row
+
+    def test_a_gitlab_close_resends_only_the_part_that_failed(self):
+        row = self.gitlab_issue_3()
+        self.assertEqual(self.outbox()[0]["sent_parts"], 1)
+        # the note that went through moved updated_at: the base is taken after it, so the close is not held for it
+        self.assertEqual(self.outbox()[0]["base_updated"], "2026-12-20T00:00:00Z")
+        (self.data / "fail_glab_close").unlink()
+        self.serve("gl_issues_3", [{**row, "state": "closed", "updated_at": "2026-12-20T00:00:00Z"}])
+        self.sessions("outbox", "send")
+        self.assertEqual(self.writes(), [["issue", "note", "3"], ["issue", "close", "3"], ["issue", "close", "3"]])
+        self.assertEqual(self.outbox(), [])
+        self.assertEqual(self.issue_tables()[0]["#3"]["state"], "closed")  # the send refreshed the row
+
+    def test_a_gitlab_close_is_held_when_the_issue_cannot_be_read_after_its_note(self):
+        row = self.gitlab_issue_3(serve_issue=False)  # the read after the note fails: the base stays empty
+        self.assertEqual((self.outbox()[0]["sent_parts"], self.outbox()[0]["base_updated"]), (1, ""))
+        (self.data / "fail_glab_close").unlink()
+        self.serve("gl_issues_3", [{**row, "updated_at": "2026-12-20T00:00:00Z"}])
+        result = self.sessions("outbox", "send")
+        self.assertIn("held 1: #3 close", result.stdout)
+        self.assertEqual(self.writes(), [["issue", "note", "3"], ["issue", "close", "3"]])
+
+    def queue_for_an_unindexed_issue(self):
+        """A write of #7 queued while the index does not know the issue yet (no base_updated), then the tracker is back."""
+        self.serve_tasks()
+        self.run_tool("index", "--local")
+        (self.data / "fail_issue_comment").write_text("net/http: TLS handshake timeout")
+        self.sessions("decide", "7", "--action", "comment", "--text", "maybe applied", code=3)
+        (self.data / "fail_issue_comment").unlink()
+        self.assertEqual(self.outbox()[0]["base_updated"], "")
+
+    def test_a_write_queued_for_an_unknown_issue_is_held_not_sent_blind(self):
+        self.queue_for_an_unindexed_issue()
+        tried = len(self.writes())
+        result = self.sessions("outbox", "send")
+        self.assertIn("held 1: #7 comment: #7 was queued without a known state of the issue", result.stdout)
+        self.assertIn("check the issue before sending it again", result.stdout)
+        self.assertEqual(self.writes()[tried:], [])
+        self.assertEqual(self.outbox()[0]["status"], "held")
+
+    def test_held_rows_show_in_every_send_and_in_the_index_footer(self):
+        self.queue_for_an_unindexed_issue()
+        self.sessions("outbox", "send")  # holds it
+        again = self.sessions("outbox", "send").stdout  # a later run still says so, with the row's note
+        self.assertIn("held 1: #7 comment: #7 was queued without a known state", again)
+        self.assertIn("outbox: 0 pending, 1 held", self.run_tool("index"))
+
+    def test_only_index_and_outbox_send_send_queued_writes(self):
+        self.serve_tasks()
+        self.run_tool("index")
+        (self.data / "fail_issue_comment").write_text("connection reset by peer")
+        self.sessions("decide", "7", "--action", "comment", "--text", "later", code=3)
+        (self.data / "fail_issue_comment").unlink()
+        self.tracker({"sync_interval_seconds": 0})  # a query syncs the tracker every time: it may read, never write
+        tried, before = len(self.writes()), len(self.calls())
+        for command in (["find", "rotation"], ["tasks"], ["dupes", "cache rotation"], ["related", "scripts/cache.py"], ["whats-left"]):
+            out = self.run_tool(*command)
+            self.assertEqual(self.writes()[tried:], [], command)
+            self.assertIn("Queued tracker writes, not sent by a query: outbox: 1 pending, 0 held", out, command)
+        self.assertGreater(len(self.calls()), before)  # the queries did read from the tracker
+        self.assertEqual(len(self.outbox()), 1)
+        self.assertIn("outbox: 1 sent", self.run_tool("index"))
+        self.assertEqual(self.writes()[tried:], [["issue", "comment", "7"]])
+
+    def test_send_without_a_tracker_exits_0_with_a_note(self):
+        bare = Path(self.tmp.name) / "work/bare"
+        bare.mkdir()
+        result = subprocess.run([sys.executable, "-B", str(SESSIONS), "--root", str(bare), "outbox", "send"],
+                                capture_output=True, text=True, env=self.env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("# Outbox: no tracker", result.stdout)
+
+    def test_rebuilding_an_unreadable_index_keeps_the_old_file_aside(self):
+        self.run_tool("index", "--local")
+        self.db().write_bytes(b"this is not a database" * 100)
+        result = subprocess.run([sys.executable, "-B", str(SCRIPT), "--root", str(self.project), "index", "--local", "--rebuild"],
+                                capture_output=True, text=True, env=self.env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        kept = list(self.db().parent.glob("index.db.corrupt-*"))
+        self.assertEqual(len(kept), 1)
+        self.assertIn(str(kept[0]), result.stderr)
+        self.assertEqual(kept[0].stat().st_mode & 0o777, 0o600)
+        self.assertIn(b"not a database", kept[0].read_bytes())
+        self.assertEqual(self.outbox(), [])  # the new index works
+
+    def test_rebuilding_an_unreadable_index_keeps_its_wal_with_it(self):
+        self.run_tool("index", "--local")
+        db = self.db()
+        db.write_bytes(b"this is not a database" * 100)
+        for suffix in ("-wal", "-shm"):
+            db.with_name(db.name + suffix).write_bytes(b"committed rows" + suffix.encode())
+        self.run_tool("index", "--local", "--rebuild")
+        kept = sorted(p.name for p in db.parent.glob("index.db.corrupt-*"))
+        self.assertEqual(len(kept), 3, kept)
+        stem = kept[0]
+        self.assertEqual(kept, [stem, stem + "-shm", stem + "-wal"])
+        self.assertIn(b"committed rows-wal", (db.parent / (stem + "-wal")).read_bytes())
+
+    def test_json_queries_report_queued_writes_on_stderr_and_keep_stdout_json(self):
+        self.serve_tasks()
+        self.run_tool("index")
+        (self.data / "fail_issue_comment").write_text("connection reset by peer")
+        self.sessions("decide", "7", "--action", "comment", "--text", "later", code=3)
+        (self.data / "fail_issue_comment").unlink()
+        tried = len(self.writes())
+        for command in (["tasks", "--format", "json"], ["dupes", "cache rotation", "--json"]):
+            result = subprocess.run([sys.executable, "-B", str(SCRIPT), "--root", str(self.project), *command],
+                                    capture_output=True, text=True, env=self.env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            json.loads(result.stdout)
+            self.assertIn("outbox: 1 pending, 0 held", result.stderr, command)
+        self.assertEqual(self.writes()[tried:], [])
+
+    def test_whats_left_no_save_leaves_the_snapshot_of_the_next_run(self):
+        self.whats_left_data()
+        self.run_tool("whats-left")
+        now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.whats_left_data(extra=[gql_issue(14, "Brand new", now)])
+        out = self.run_tool("whats-left", "--no-save")
+        self.assertIn("#14 Brand new (open)", out)
+        self.assertIn("Snapshot not updated (--no-save)", out)
+        self.assertIn("#14 Brand new (open)", self.run_tool("whats-left"))  # the next run still reports it
+        self.assertNotIn("#14 Brand new", self.run_tool("whats-left"))
 
 
 if __name__ == "__main__":

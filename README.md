@@ -266,6 +266,7 @@ Defined in `config/commands/*.md` and invoked as `/NAME` in Claude Code, OpenCod
 | `/ap-preflight` | Run declared CI checks (`config/ci-checks.json`), verify test freshness (`--status`), check conflicts (`--conflicts`), external review gates (`--review-needed`) and PR checks (`--check-pr --wait`) |
 | `/ap-handoff` | Write a structured session handoff to `docs/agent-memory/sessions/` before `/clear` or switching clients/models |
 | `/ap-whats-left` | Reconcile open items from handoffs and GitHub/GitLab issues against recent commits and closed issues |
+| `/ap-day` | Start or end the day with one status line per configured step (`scripts/day.py start|end`, `day` in `config/tracker.json`): sync, whats-left, duplicate and stale scans, worktrees, outbox, archive, handoff check; steps that remove things ask first. `/ap-whats-left` stays the read-only report |
 | `/ap-one-by-one` | Walk through a list of open items or review findings one item at a time with explicit confirmation |
 | `/ap-usage` | Update the append-only token usage ledger (`reports/usage/`) and break down cost, rework share and `/ap-parallel` first-pass rates |
 | `/ap-brainstorm` | Before building something new or unclear: one question at a time, 2-3 approaches with a recommendation, a short design doc, one approval, then hand-off to `/ap-tasks-from-notes`; writes no code |
@@ -430,8 +431,9 @@ python3 -B scripts/sessions.py handoffs [--topic REGEX]
 python3 -B scripts/sessions.py handoff-facts [--commits N] [--days N] [--format markdown|plain]   # Git state, today's handoffs and the ready-to-paste Branches and PRs / Working tree / Checks sections for /ap-handoff
 python3 -B scripts/sessions.py resume [FILE]                 # Resume text of the newest (or named) handoff, for after /clear
 python3 -B scripts/sessions.py issues [--closed-since YYYY-MM-DD]
-python3 -B scripts/sessions.py decide N --action comment|label|close [--text T | --text-file FILE|-] [--yes] [--dry-run] [--force-public]   # write a /ap-one-by-one decision onto an issue
-python3 -B scripts/sessions.py archive [--apply] [--today YYYY-MM-DD]   # move continued or all-closed handoffs to sessions/archive/ (dry run by default)
+python3 -B scripts/sessions.py decide N --action comment|label|close [--text T | --text-file FILE|-] [--yes] [--dry-run] [--force-public]   # write a /ap-one-by-one decision onto an issue and refresh its index row; exit 3: tracker unreachable, queued in the outbox
+python3 -B scripts/sessions.py outbox [send [--held ID --yes] | drop ID --yes]   # the queued tracker writes; only `search_index.py index` and `outbox send` send them (never a query), a write whose issue changed or was unknown is held for the user and shown again by every `outbox send`
+python3 -B scripts/sessions.py archive [--apply [--expect ID]] [--today YYYY-MM-DD]   # move continued or all-closed handoffs to sessions/archive/ (dry run by default; with `--expect ID`, `--apply` moves nothing and exits 2 unless the list is the one with that ID)
 python3 -B scripts/session_guard.py claim N      # take issue N for this branch; unclaim N, status
 python3 -B scripts/sessions.py stats [--since YYYY-MM-DD] [--until YYYY-MM-DD]   # quick Claude Code token summary
 ```
@@ -443,14 +445,14 @@ One ranked call answers "has this been discussed, decided or filed?" across issu
 python3 -B scripts/search_index.py find "QUERY" [--kind issue,pr,comment,review,handoff,note,commit,session] [--state open] [--since YYYY-MM-DD] [--limit N]
 python3 -B scripts/search_index.py related PATH       # commits, issues, PRs, notes, handoffs and sessions naming a file or folder
 python3 -B scripts/search_index.py dupes "TITLE"      # issues and PRs with a similar title, before filing a new one (--titles-file FILE [--json]: many titles at once)
-python3 -B scripts/search_index.py whats-left [--full]   # waiting on you, stale work, what changed since the last run (the snapshot is shared by every worktree of the checkout)
+python3 -B scripts/search_index.py whats-left [--full] [--no-save]   # (--no-save keeps the snapshot of the next run) waiting on you, stale work, what changed since the last run (the snapshot is shared by every worktree of the checkout)
 python3 -B scripts/search_index.py index [--rebuild] [--local]   # sync every source; find, related, dupes and tasks sync first anyway
 python3 -B scripts/search_index.py tasks [--state open] [--kind issue|pr|all] [--status S] [--field NAME=VALUE] [--label L] [--waiting WHO] [--env NAME] [--assignee LOGIN] [--milestone M] [--updated-since|--created-since|--closed-since YYYY-MM-DD] [--text WORDS] [--sort updated|created|number] [--limit N] [--format table|json]
 ```
 
 `tasks` lists issues (or PRs) from the index's issue tables: state, labels, assignees, milestone, dates, comment count, project fields (GitHub: every field of the projects named in `config/tracker.json` `projects`; none named, none stored; read at most every `fields_interval_seconds`, default 600, and queries sync at most every `sync_interval_seconds`, default 60; `index` always syncs) and links (closing PRs, linked branches, parent, sub-issues). `--waiting user` and `--env staging` match the labels `waiting:user` and `env:staging` (prefixes `waiting_prefix` and `env_prefix` in `config/tracker.json`).
 
-The index is a derived cache in `~/.cache/agent-pack/<project>-<hash>/index.db` (SQLite FTS5, mode 600, outside Git, shared by the project's worktrees), never a source of truth: a status used for a merge or close is checked on the tracker. Every text is masked by `scripts/redact.py` before it is stored; only user and assistant text of sessions is indexed, not tool input or output. Each query first syncs incrementally (the tracker by its last `updated` time, files by size and mtime, Git from the last indexed commit); when the tracker is unreachable it answers from the index and says how old it is. Linux only; `--no-sync` answers without syncing.
+The index is a derived cache in `~/.cache/agent-pack/<project>-<hash>/index.db` (SQLite FTS5, mode 600, outside Git, shared by the project's worktrees), never a source of truth: a status used for a merge or close is checked on the tracker. Every text is masked by `scripts/redact.py` before it is stored; only user and assistant text of sessions is indexed, not tool input or output. Each query first syncs incrementally (the tracker by its last `updated` time, files by size and mtime, Git from the last indexed commit); when the tracker is unreachable it answers from the index and says how old it is. Linux only; `--no-sync` answers without syncing. Its one non-derived table, `outbox`, holds the `sessions.py decide` writes made while the tracker was unreachable; it survives `index --rebuild` and is sent by `index` and `sessions.py outbox send` only, never by a query (#264). Deleting the index file loses the queued writes (a rebuild of an unreadable index keeps the old file and its `-wal` / `-shm` aside as `index.db.corrupt-<time>-<pid>`); the JSON modes of `tasks` and `dupes` report queued writes on stderr.
 
 ---
 

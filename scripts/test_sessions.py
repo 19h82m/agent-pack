@@ -1,5 +1,6 @@
 """Native session reading against fixture Claude Code, Codex, OpenCode and Antigravity homes."""
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -1291,6 +1292,29 @@ class ArchiveTests(unittest.TestCase):
         self.assertNotIn("2026-12-18-first.md", subprocess.run(
             [sys.executable, "-B", str(SCRIPT), "--root", str(self.project), "handoffs"], capture_output=True, text=True).stdout)
 
+    def test_apply_with_expect_moves_nothing_when_the_list_changed(self):
+        self.handoff("2026-12-18-first.md", "- Task -> #1")
+        self.handoff("2026-12-19-second.md", continues="2026-12-18-first")
+        dry = self.run_archive()
+        listed = [line for line in dry.splitlines() if line.startswith("would move ")]
+        key = hashlib.sha256("\n".join(sorted(listed)).encode()).hexdigest()[:8]
+        self.handoff("2026-12-20-late.md", "- A -> #5")  # eligible after the user saw the list
+        self.handoff("2026-12-21-later.md", continues="2026-12-20-late")
+        env = {"PATH": f"{self.bin}:/usr/bin:/bin", "FAKE_OUT": str(self.out), "HOME": self.tmp.name}
+        self.out.write_text("[]")
+
+        def apply(expect):
+            return subprocess.run([sys.executable, "-B", str(SCRIPT), "--root", str(self.project), "archive", "--today",
+                                   "2026-12-22", "--apply", "--expect", expect], capture_output=True, text=True, env=env)
+        changed = apply(key)
+        self.assertEqual(changed.returncode, 2, changed.stdout + changed.stderr)
+        self.assertIn("the list changed", changed.stderr)
+        self.assertEqual(len(list(self.folder.glob("*.md"))), 4)  # nothing moved
+        now = [line for line in self.run_archive().splitlines() if line.startswith("would move ")]
+        again = apply(hashlib.sha256("\n".join(sorted(now)).encode()).hexdigest()[:8])
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertEqual(len(list((self.folder / "archive").glob("*.md"))), 2)
+
     def test_tracked_files_move_with_git_mv_and_a_failing_tracker_keeps_issue_handoffs(self):
         self.handoff("2026-12-18-first.md", "- Task -> #1")
         self.handoff("2026-12-19-second.md", continues="2026-12-18-first.md")
@@ -1364,7 +1388,11 @@ class DecideTests(unittest.TestCase):
                               capture_output=True, text=True, env=env)
 
     def called(self):
-        return [line.split(" ", 1)[1] for line in self.calls.read_text().splitlines()] if self.calls.exists() else []
+        """The tracker writes; not the api reads of the write-through (they fail here: the fake prints nothing), whose
+        multi-line GraphQL query spans several lines of the log."""
+        lines = self.calls.read_text().splitlines() if self.calls.exists() else []
+        return [call for line in lines if line.startswith(str(self.bin))
+                and not (call := line.split(" ", 1)[1]).startswith("api ")]
 
     def test_github_comment_label_and_close_build_the_right_calls(self):
         self.assertEqual(self.decide("7", "--action", "comment", "--text", "not now: waits on X").returncode, 0)

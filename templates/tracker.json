@@ -1,4 +1,8 @@
 {
   "kind": "auto",
-  "create": "ask"
+  "create": "ask",
+  "day": {
+    "start": ["sync", "whats-left", "dupes", "stale-claims", "worktrees", "models"],
+    "end": ["outbox", "worktrees --clean", "archive-handoffs", "handoff"]
+  }
 }

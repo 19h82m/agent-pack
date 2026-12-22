@@ -4,7 +4,14 @@ messages and Claude Code, Codex, OpenCode and Antigravity sessions: one ranked c
 Issues and PRs also fill issue tables (labels, assignees, project fields, links) that `tasks` filters.
 
 The index is a derived cache (SQLite FTS5 under ~/.cache/agent-pack/<project>/index.db, mode 600), never a source of
-truth: delete it or run `index --rebuild` at any time. Every indexed text is masked by scripts/redact.py first."""
+truth: delete it or run `index --rebuild` at any time. Every indexed text is masked by scripts/redact.py first.
+
+One table is not derived: `outbox` holds the tracker writes of `sessions.py decide` made while the tracker was
+unreachable (#264), unmasked since they are sent as written. It survives a schema change and `index --rebuild` (of an index that cannot be
+read the old file is kept aside as index.db.corrupt-<time>), but not deleting the index. Only `index` and
+`sessions.py outbox send` send the pending rows, oldest first, never a query (find, tasks, whats-left ...), which only
+says how many are queued; a row whose issue changed since it was queued, or whose issue was unknown then, is held for
+the user (`sessions.py outbox`)."""
 from __future__ import annotations
 
 import argparse
@@ -15,11 +22,12 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -80,6 +88,13 @@ ISSUE_CHILDREN = {"issue_label": ("label",), "issue_assignee": ("login",), "issu
 # issue_field is not here: sync_project_fields owns it, so re-putting an issue never wipes its fields.
 ISSUE_COLUMNS = ("ref", "number", "kind", "title", "body", "state", "state_reason", "author", "milestone", "created",
                  "updated", "closed_at", "comments", "last_comment_at", "url")
+# Not part of SCHEMA_SQL: kept across a schema change and a rebuild. sent_parts: the calls of the action already sent (a
+# GitLab close is a note, then the close); base_updated: the issue's updated in the index when queued ('' unknown).
+OUTBOX_SQL = """create table if not exists outbox (id integer primary key autoincrement, ref text not null,
+    action text not null, text text not null default '', label text not null default '', queued_at text not null,
+    base_updated text not null default '', status text not null default 'pending', sent_parts integer not null default 0,
+    note text not null default '')"""
+OUTBOX_COLUMNS = ("id", "ref", "action", "text", "label", "queued_at", "base_updated", "status", "sent_parts", "note")
 Doc = dict[str, Any]
 Children = dict[str, list[tuple[Any, ...]]]  # child table name: its rows without ref
 
@@ -116,7 +131,25 @@ def connect(root: Path, rebuild: bool = False) -> sqlite3.Connection:
     path = index_path(root)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.parent.chmod(0o700)
+    kept: list[tuple[Any, ...]] = []
     if rebuild:
+        # Copy the file and its -wal/-shm under one unique name before reading: committed outbox rows may be only in the
+        # WAL, and opening a damaged database can delete it. The copies go when the outbox was read.
+        aside = path.with_name(f"{path.name}.corrupt-{datetime.now(UTC).strftime('%Y%m%dT%H%M%S%f')}-{os.getpid()}")
+        copies = []
+        for suffix in ("", "-wal", "-shm"):
+            source = path.with_name(path.name + suffix)
+            if source.exists():
+                copies.append(aside.with_name(aside.name + suffix))
+                shutil.copy2(source, copies[-1])
+                copies[-1].chmod(0o600)
+        try:
+            kept = saved_outbox(path)
+            for copy in copies:
+                copy.unlink()
+        except sqlite3.Error as error:  # keep what cannot be read: the user may recover its queued writes by hand
+            print(f"search_index: the outbox of the old index could not be read ({error}); the old index file is kept as"
+                  f" {aside}", file=sys.stderr)
         for leftover in (path, path.with_name(path.name + "-wal"), path.with_name(path.name + "-shm")):
             leftover.unlink(missing_ok=True)
     con = sqlite3.connect(path, timeout=60)
@@ -127,11 +160,39 @@ def connect(root: Path, rebuild: bool = False) -> sqlite3.Connection:
     if con.execute("pragma user_version").fetchone()[0] != SCHEMA:
         with con:
             for (kind, name) in con.execute("select type, name from sqlite_master where type in ('table', 'trigger')"
-                                            " and name not like 'sqlite_%' and name not like 'docs_fts_%'").fetchall():
+                                            " and name not like 'sqlite_%' and name not like 'docs_fts_%'"
+                                            " and name != 'outbox'").fetchall():
                 con.execute(f"drop {kind} if exists {name}")
             con.executescript(SCHEMA_SQL)
             con.execute(f"pragma user_version = {SCHEMA}")
+    with con:
+        con.execute(OUTBOX_SQL)
+        con.executemany(f"insert into outbox ({', '.join(OUTBOX_COLUMNS)}) values ({', '.join('?' * len(OUTBOX_COLUMNS))})",
+                        kept)
     return con
+
+
+def saved_outbox(path: Path) -> list[tuple[Any, ...]]:
+    """The outbox rows of the index at path, read before a rebuild deletes it ([] without one); sqlite3.Error when the
+    file cannot be read."""
+    if not path.exists():
+        return []
+    with contextlib.closing(sqlite3.connect(path, timeout=60)) as old:
+        if not old.execute("select 1 from sqlite_master where name = 'outbox'").fetchone():
+            return []
+        return old.execute(f"select {', '.join(OUTBOX_COLUMNS)} from outbox order by id").fetchall()
+
+
+@contextlib.contextmanager
+def open_index(root: Path) -> Iterator[tuple[sqlite3.Connection, Path]]:
+    """The index of root's main checkout under its lock, for another script (sessions.py): (connection, main root)."""
+    mask = os.umask(0o077)
+    try:
+        main = main_root(root.absolute())
+        with locked(main), contextlib.closing(connect(main)) as con:
+            yield con, main
+    finally:
+        os.umask(mask)
 
 
 def fold(value: str | None) -> str | None:
@@ -236,15 +297,24 @@ def json_values(text: str) -> Iterator[Any]:
         yield from value if isinstance(value, list) else [value]
 
 
+class Unreachable(RuntimeError):
+    """The tracker could not be reached: the tool did not run or time out, or said network or rate limit."""
+
+
+def failed(message: str, output: str) -> RuntimeError:
+    """Unreachable when the tool's output says the tracker could not be reached, else RuntimeError."""
+    return (Unreachable if sessions.UNREACHABLE.search(output) else RuntimeError)(message)
+
+
 def api(root: Path, tool: str, args: list[str], timeout: int) -> list[Any]:
     cmd = [tool, "api", *args]
     try:
         done = subprocess.run(cmd, cwd=root, capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as error:
-        raise RuntimeError(f"{tool}: {error}") from None
+        raise Unreachable(f"{tool}: {error}") from None
     if done.returncode:
         last = (done.stderr or done.stdout).strip().splitlines()[-1:] or [f"exit {done.returncode}"]
-        raise RuntimeError(f"{tool} api failed: {last[0]}")
+        raise failed(f"{tool} api failed: {last[0]}", done.stderr or done.stdout)
     try:
         return list(json_values(done.stdout))
     except ValueError:
@@ -277,16 +347,20 @@ FIELD_VALUES = """fieldValues(first: 20) { nodes {
   ... on ProjectV2ItemFieldIterationValue { title FIELD } } }""".replace("FIELD", "field { ... on ProjectV2FieldCommon { name } }")
 # shortcut: per issue the first 20 labels and sub-issues, 10 assignees and closing PRs and 5 branches, per project
 # item 20 field values; upgrade trigger: an issue or item with more.
+ISSUE_NODE = """number title body state stateReason createdAt updatedAt closedAt url author { login } milestone { title }
+      labels(first: 20) { nodes { name } } assignees(first: 10) { nodes { login } }
+      comments(last: 1) { totalCount nodes { createdAt } }
+      closedByPullRequestsReferences(first: 10, includeClosedPrs: true) { nodes { number } }
+      linkedBranches(first: 5) { nodes { ref { name } } } parent { number } subIssues(first: 20) { nodes { number } }"""
 ISSUES_QUERY = """query($owner: String!, $repo: String!, $cursor: String, $since: DateTime) { rateLimit { cost remaining }
   repository(owner: $owner, name: $repo) {
   issues(first: 50, after: $cursor, orderBy: {field: UPDATED_AT, direction: ASC}, filterBy: {since: $since}) {
     pageInfo { hasNextPage endCursor }
-    nodes { number title body state stateReason createdAt updatedAt closedAt url author { login } milestone { title }
-      labels(first: 20) { nodes { name } } assignees(first: 10) { nodes { login } }
-      comments(last: 1) { totalCount nodes { createdAt } }
-      closedByPullRequestsReferences(first: 10, includeClosedPrs: true) { nodes { number } }
-      linkedBranches(first: 5) { nodes { ref { name } } } parent { number } subIssues(first: 20) { nodes { number } } }
-  } } }"""
+    nodes { ISSUE_NODE }
+  } } }""".replace("ISSUE_NODE", ISSUE_NODE)
+# One issue with the same fields, for the write-through of sessions.py decide (#264).
+ISSUE_QUERY = """query($owner: String!, $repo: String!, $number: Int!) { rateLimit { cost remaining }
+  repository(owner: $owner, name: $repo) { issue(number: $number) { ISSUE_NODE } } }""".replace("ISSUE_NODE", ISSUE_NODE)
 OPEN_QUERY = """query($owner: String!, $repo: String!, $cursor: String) { rateLimit { cost remaining }
   repository(owner: $owner, name: $repo) { issues(states: OPEN, first: 100, after: $cursor) {
     pageInfo { hasNextPage endCursor } nodes { number } } } }"""
@@ -311,18 +385,19 @@ def graphql(root: Path, args: list[str], timeout: int, usage: dict[str, Any]) ->
     try:
         done = subprocess.run(["gh", "api", "graphql", *args], cwd=root, capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as error:
-        raise RuntimeError(f"gh: {error}") from None
+        raise Unreachable(f"gh: {error}") from None
     try:
         page = json.loads(done.stdout) if done.stdout.strip() else None
     except ValueError:
         page = None
     errors = page.get("errors") if isinstance(page, dict) else None
     if errors:
-        kind = ScopeError if all(isinstance(e, dict) and e.get("type") in SCOPE_ERRORS for e in errors) else RuntimeError
-        raise kind(f"gh api graphql: {str(errors)[:200]}")
+        if all(isinstance(e, dict) and e.get("type") in SCOPE_ERRORS for e in errors):
+            raise ScopeError(f"gh api graphql: {str(errors)[:200]}")
+        raise failed(f"gh api graphql: {str(errors)[:200]}", str(errors))
     if done.returncode or not isinstance(page, dict) or not isinstance(page.get("data"), dict):
         last = (done.stderr or done.stdout).strip().splitlines()[-1:] or ["no data"]
-        raise RuntimeError(f"gh api graphql: {last[0][:200]}")
+        raise failed(f"gh api graphql: {last[0][:200]}", done.stderr or done.stdout)
     rate = page["data"].get("rateLimit") or {}
     usage.update(calls=usage["calls"] + 1, cost=usage["cost"] + int(rate.get("cost") or 0),
                  left=rate.get("remaining", usage["left"]))
@@ -578,32 +653,206 @@ def sync_gitlab(con: sqlite3.Connection, root: Path, timeout: int) -> int:
         query = f"projects/:id/{endpoint}?scope=all&per_page=100&order_by=updated_at&sort=asc"
         rows = api(root, "glab", ["--paginate", query + since_arg(con, key, "updated_after")], timeout)
         for r in rows:
-            thread = f"{mark}{r.get('iid')}"
-            state = {"opened": "open"}.get(str(r.get("state")), r.get("state"))
-            put(con, {"kind": kind, "ref": thread, "title": r.get("title"), "body": r.get("description"),
-                      "state": state, "author": (r.get("author") or {}).get("username"), "created": r.get("created_at"),
-                      "updated": r.get("updated_at"), "url": r.get("web_url")})
-            notes = api(root, "glab", ["--paginate", f"projects/:id/{endpoint}/{r.get('iid')}/notes?per_page=100"], timeout)
-            con.execute("delete from docs where kind = 'comment' and thread = ?", (thread,))  # deleted notes go too
-            for n in notes:
-                if not n.get("system"):
-                    put(con, {"kind": "comment", "ref": f"{thread}:c{n.get('id')}", "thread": thread,
-                              "body": n.get("body"), "author": (n.get("author") or {}).get("username"),
-                              "created": n.get("created_at"), "updated": n.get("updated_at")})
-            row, children = rest_issue(r, kind, thread, state)
-            said = [str(n.get("created_at") or "") for n in notes if not n.get("system")]
-            row.update(comments=len(said), last_comment_at=max(said, default=""))
-            put_issue(con, row, children)
-            count += 1 + len(notes)
+            count += put_gitlab_item(con, root, timeout, r, endpoint, kind, mark)
         value = newest(rows, "updated_at", state_value(con, key))
         if value:
             state_set(con, key, value)
     return count
 
 
-def sync_tracker(con: sqlite3.Connection, root: Path, timeout: int, wait: bool = False) -> str:
+def put_gitlab_item(con: sqlite3.Connection, root: Path, timeout: int, r: dict[str, Any], endpoint: str, kind: str,
+                    mark: str) -> int:
+    """One GitLab issue or merge request with its non-system notes into docs and the issue tables; the items read."""
+    thread = f"{mark}{r.get('iid')}"
+    state = {"opened": "open"}.get(str(r.get("state")), r.get("state"))
+    put(con, {"kind": kind, "ref": thread, "title": r.get("title"), "body": r.get("description"),
+              "state": state, "author": (r.get("author") or {}).get("username"), "created": r.get("created_at"),
+              "updated": r.get("updated_at"), "url": r.get("web_url")})
+    notes = api(root, "glab", ["--paginate", f"projects/:id/{endpoint}/{r.get('iid')}/notes?per_page=100"], timeout)
+    con.execute("delete from docs where kind = 'comment' and thread = ?", (thread,))  # deleted notes go too
+    for n in notes:
+        if not n.get("system"):
+            put(con, {"kind": "comment", "ref": f"{thread}:c{n.get('id')}", "thread": thread,
+                      "body": n.get("body"), "author": (n.get("author") or {}).get("username"),
+                      "created": n.get("created_at"), "updated": n.get("updated_at")})
+    row, children = rest_issue(r, kind, thread, state)
+    said = [str(n.get("created_at") or "") for n in notes if not n.get("system")]
+    row.update(comments=len(said), last_comment_at=max(said, default=""))
+    put_issue(con, row, children)
+    return 1 + len(notes)
+
+
+# Write-through and outbox (#264) -------------------------------------------------------------------------------
+
+
+def refresh_issue(con: sqlite3.Connection, root: Path, kind: str, number: int, timeout: int) -> None:
+    """Read one issue again from the tracker into its document and issue row (labels, assignees, links; the project
+    fields stay as they are). Raises Unreachable, or RuntimeError when it cannot be read."""
+    if kind == "github":
+        usage: dict[str, Any] = {"calls": 0, "cost": 0, "left": "?"}
+        args = [*REPO_ARGS, "-F", f"number={number}", "-f", f"query={ISSUE_QUERY}"]
+        node = (graphql(root, args, timeout, usage).get("repository") or {}).get("issue")
+        if not isinstance(node, dict):
+            raise RuntimeError(f"#{number} not found")
+        row, children = issue_node(node)
+        with con:
+            put(con, {"kind": "issue", "ref": row["ref"], "title": row["title"], "body": row["body"], "state": row["state"],
+                      "author": row["author"], "created": row["created"], "updated": row["updated"], "url": row["url"]})
+            put_issue(con, row, children)
+    elif kind == "gitlab":
+        found = api(root, "glab", [f"projects/:id/issues/{number}"], timeout)
+        if not found or not isinstance(found[0], dict):
+            raise RuntimeError(f"#{number} not found")
+        with con:
+            put_gitlab_item(con, root, timeout, found[0], "issues", "issue", "#")
+
+
+def write_through(root: Path, number: int) -> str:
+    """After a successful tracker write: refresh issue number in root's index under its lock; '' or why it failed."""
+    try:
+        kind = sessions.tracker_kind(root)[0]
+        with open_index(root) as (con, main):
+            refresh_issue(con, main, kind, number, 60)
+    except (RuntimeError, ValueError, OSError, sqlite3.Error) as error:
+        return str(error)
+    return ""
+
+
+def queue_write(root: Path, ref: str, action: str, text: str, label: str, sent_parts: int) -> int:
+    """Store a tracker write that could not be sent; its outbox id. base_updated is the issue's updated in the index;
+    after calls that went through (sent_parts: a GitLab close is a note, then the close) it is the issue read again, as
+    the note itself changed it, or '' (held) when it cannot be read."""
+    with open_index(root) as (con, main):
+        if sent_parts:
+            base = rebase(con, main, sessions.tracker_kind(root)[0], int(ref.lstrip("#")), 20)
+        else:
+            base = issue_updated(con, ref)
+        with con:
+            cursor = con.execute("insert into outbox (ref, action, text, label, queued_at, base_updated, sent_parts)"
+                                 " values (?, ?, ?, ?, ?, ?, ?)", (ref, action, text, label, now(), base, sent_parts))
+        return int(cursor.lastrowid or 0)
+
+
+def rebase(con: sqlite3.Connection, root: Path, kind: str, number: int, timeout: int) -> str:
+    """The issue's updated after reading it again (a write of ours changed it), or '' when it cannot be read."""
+    try:
+        refresh_issue(con, root, kind, number, timeout)
+    except (RuntimeError, ValueError, OSError, sqlite3.Error):
+        return ""
+    return issue_updated(con, f"#{number}")
+
+
+def issue_updated(con: sqlite3.Connection, ref: str) -> str:
+    row = con.execute("select updated from issue where ref = ?", (ref,)).fetchone()
+    return str(row[0]) if row else ""
+
+
+def send_outbox(con: sqlite3.Connection, root: Path, kind: str, timeout: int, fresh: bool,
+                held_id: int | None = None) -> tuple[int, list[str]]:
+    """Send the pending outbox rows oldest first (or the held row held_id, the user's yes), through the calls of
+    sessions.decide_commands. fresh: the index was just synced; else each issue is read again first. A row whose issue
+    changed since it was queued (updated differs from base_updated) is held, not sent; a call the tracker refuses holds
+    it too. Unreachable again: stop, the rest stays. A sent row is deleted and its issue read again.
+    Returns (0 ok, 1 an error, 3 unreachable; the lines to print)."""
+    where = "id = ? and status = 'held'" if held_id is not None else "status = 'pending'"
+    ids = [r[0] for r in con.execute(f"select id from outbox where {where} order by id",
+                                     () if held_id is None else (held_id,))]
+    if held_id is not None and not ids:
+        return 1, [f"outbox: no held write {held_id}"]
+    code, lines = 0, list[str]()
+    for outbox_id in ids:
+        row = con.execute("select * from outbox where id = ?", (outbox_id,)).fetchone()  # a send before may rebase it
+        ref, number = row["ref"], int(row["ref"].lstrip("#"))
+        if not fresh:
+            try:
+                refresh_issue(con, root, kind, number, timeout)
+            except Unreachable as error:
+                return 3, [*lines, f"outbox: the tracker is still unreachable ({error}); {row['id']} and later stay"]
+            except RuntimeError as error:
+                lines.append(f"outbox {row['id']}: {ref} not read ({error}); kept")
+                code = 1
+                continue
+        current = issue_updated(con, ref)
+        if held_id is None and (not row["base_updated"] or current != row["base_updated"]):
+            if row["base_updated"]:
+                note = (f"{ref} changed on the tracker since it was queued (updated {row['base_updated']}, now"
+                        f" {current or 'not in the index'}); the change may be this very write (a call that timed out can"
+                        " still land), so check the issue before sending it again")
+            else:
+                note = (f"{ref} was queued without a known state of the issue, and a call that timed out can still land;"
+                        " check the issue before sending it again")
+            note += f"; send it with sessions.py outbox send --held {row['id']} --yes"
+            with con:
+                con.execute("update outbox set status = 'held', note = ? where id = ?", (note, row["id"]))
+            lines.append(f"held {row['id']}: {ref} {row['action']}: {note}")
+            continue
+        calls = sessions.decide_commands(kind, number, row["action"], row["text"], row["label"])
+        for part in range(row["sent_parts"], len(calls)):
+            status, why = sessions.tracker_call(root, calls[part])
+            if status == "ok":
+                continue
+            base = rebase(con, root, kind, number, timeout) if part > row["sent_parts"] else row["base_updated"]
+            with con:  # the calls that went through changed the issue themselves
+                con.execute("update outbox set sent_parts = ?, base_updated = ?, note = ?, status = ? where id = ?",
+                            (part, base, why, "pending" if status == "unreachable" and held_id is None else "held",
+                             row["id"]))
+            if status == "unreachable":
+                return 3, [*lines, f"outbox: the tracker is still unreachable ({why}); {row['id']} and later stay"]
+            lines.append(f"held {row['id']}: {ref} {row['action']}: {why}; drop it or send it with --held {row['id']} --yes")
+            code = 1
+            break
+        else:
+            with con:
+                con.execute("delete from outbox where id = ?", (row["id"],))
+            lines.append(f"sent {row['id']}: {ref} {row['action']}")
+            try:
+                refresh_issue(con, root, kind, number, timeout)
+            except RuntimeError as error:
+                lines.append(f"outbox: the index row of {ref} was not refreshed ({error}); the next sync fixes it")
+                continue
+            if current and (new := issue_updated(con, ref)) != current:
+                with con:  # the later writes of this issue saw it before this, our own, change
+                    con.execute("update outbox set base_updated = ? where ref = ? and status = 'pending'"
+                                " and base_updated = ?", (new, ref, current))
+    return code, lines
+
+
+def held_lines(con: sqlite3.Connection, skip: Collection[int] = ()) -> list[str]:
+    """One line per held outbox row (a write waiting for the user), except the ids in skip."""
+    return [f"held {r['id']}: {r['ref']} {r['action']}: {r['note']}" for r in
+            con.execute("select * from outbox where status = 'held' order by id") if r["id"] not in skip]
+
+
+def outbox_summary(con: sqlite3.Connection) -> str:
+    """'outbox: N pending, M held' for the footer, or '' when nothing is queued."""
+    left, held = (con.execute(f"select count(*) from outbox where status = '{s}'").fetchone()[0] for s in ("pending", "held"))
+    return f"outbox: {left} pending, {held} held (sessions.py outbox)" if left or held else ""
+
+
+def queued_note(con: sqlite3.Connection, tracker: str | None) -> str:
+    """The outbox summary for a diagnostic line of a JSON query (stdout stays JSON), or '' when none or already in tracker."""
+    queued = outbox_summary(con)
+    return f" Queued tracker writes, not sent by a query: {queued}." if queued and "outbox:" not in (tracker or "") else ""
+
+
+def flush_outbox(con: sqlite3.Connection, root: Path, kind: str, timeout: int) -> str:
+    """After a successful sync of `index`: send the pending outbox rows; their lines on stderr, a note for the footer, or ''."""
+    before = con.execute("select count(*) from outbox where status = 'pending'").fetchone()[0]
+    if not before:
+        return outbox_summary(con)
+    total = con.execute("select count(*) from outbox").fetchone()[0]
+    _, lines = send_outbox(con, root, kind, timeout, fresh=True)
+    for line in lines:
+        print(f"search_index: {line}", file=sys.stderr)
+    left, held = (con.execute(f"select count(*) from outbox where status = '{s}'").fetchone()[0] for s in ("pending", "held"))
+    return (f"outbox: {total - con.execute('select count(*) from outbox').fetchone()[0]} sent, {left} pending,"
+            f" {held} held (sessions.py outbox)")
+
+
+def sync_tracker(con: sqlite3.Connection, root: Path, timeout: int, wait: bool = False, send: bool = False) -> str:
     """Sync the tracker and describe it for the # footer; a failure keeps the index and says how old it is. With wait,
-    a sync less than sync_interval_seconds after the last one is skipped."""
+    a sync less than sync_interval_seconds after the last one is skipped. Only with send (`index`) are the queued
+    writes sent; a query only says how many are queued."""
     try:
         kind, why = sessions.tracker_kind(root)
         settings = tracker_settings(root)
@@ -622,7 +871,10 @@ def sync_tracker(con: sqlite3.Connection, root: Path, timeout: int, wait: bool =
     except RuntimeError as error:
         return f"Tracker unreachable ({error}); {tracker_age(con)}"
     note = sync_issue_tables(con, root, timeout, settings, not wait) if kind == "github" else ""
-    return f"Tracker: {kind}, synced now ({count} updated items)" + (f"; {note}" if note else "") + "."
+    # The issue rows are what the outbox compares with; without them fresh, it waits for the next sync.
+    sent = "" if not send or note.startswith("issue tables not synced") else flush_outbox(con, root, kind, timeout)
+    return (f"Tracker: {kind}, synced now ({count} updated items)" + (f"; {note}" if note else "")
+            + (f"; {sent}" if sent else "") + ".")
 
 
 def seconds_since(con: sqlite3.Connection, key: str) -> float | None:
@@ -909,6 +1161,8 @@ def footer(con: sqlite3.Connection, root: Path, tracker: str | None) -> None:
           " acting on it (merge, close).")
     if tracker:
         print("# " + tracker)
+    if (queued := outbox_summary(con)) and "outbox:" not in (tracker or ""):
+        print(f"# Queued tracker writes, not sent by a query: {queued}; `index` or `sessions.py outbox send` sends them.")
     if text := incomplete():
         print(text)
 
@@ -926,7 +1180,7 @@ def refresh(con: sqlite3.Connection, root: Path, args: argparse.Namespace, kinds
 def cmd_index(con: sqlite3.Connection, root: Path, args: argparse.Namespace) -> int:
     started = time.monotonic()
     counts = sync_local(con, root)
-    tracker = None if args.local else sync_tracker(con, root, args.timeout)
+    tracker = None if args.local else sync_tracker(con, root, args.timeout, send=True)
     con.execute("pragma optimize")
     size = sum(p.stat().st_size for p in index_path(root).parent.glob("index.db*"))
     print("# Synced: " + "; ".join(f"{name} {n} read again" for name, n in counts.items())
@@ -968,7 +1222,8 @@ def cmd_dupes(con: sqlite3.Connection, root: Path, args: argparse.Namespace) -> 
             {"ref": row["ref"], "kind": row["kind"], "state": row["state"], "updated": (row["updated"] or "")[:10],
              "title": row["title"], "url": row["url"] or ""} for row in rows[:args.limit]]}
             for title, rows, _ in found], indent=1, ensure_ascii=False))
-        print(f"# {len(titles)} titles checked; showing at most {args.limit} each. {tracker or ''}", file=sys.stderr)
+        print(f"# {len(titles)} titles checked; showing at most {args.limit} each. {tracker or ''}{queued_note(con, tracker)}",
+              file=sys.stderr)
         return 0
     for title, rows, how in found:
         if len(titles) > 1:
@@ -1072,7 +1327,8 @@ def cmd_tasks(con: sqlite3.Connection, root: Path, args: argparse.Namespace) -> 
     rows = task_rows(con, args, settings)
     if args.format == "json":
         print(json.dumps(rows[:args.limit], indent=1, ensure_ascii=False))
-        print(f"# {len(rows)} tasks match; showing {min(len(rows), args.limit)}. {tracker or ''}", file=sys.stderr)
+        print(f"# {len(rows)} tasks match; showing {min(len(rows), args.limit)}. {tracker or ''}{queued_note(con, tracker)}",
+              file=sys.stderr)
         return 0
     for row in rows[:args.limit]:
         status = ", ".join(f["value"] for f in row["fields"] if f["field"].casefold() == "status") or "-"
@@ -1224,7 +1480,9 @@ def cmd_whats_left(con: sqlite3.Connection, root: Path, args: argparse.Namespace
             block(f"Since last time ({previous}): {name.lower()}", lines, args.full)
     unread = (args.no_sync or tracker is None or tracker.startswith(("Tracker unreachable", "Tracker: not read", "Not synced"))
               or "not synced" in tracker)
-    if unread or not save_seen(con):
+    if args.no_save:
+        print("# Snapshot not updated (--no-save): the next whats-left compares with the one before this.")
+    elif unread or not save_seen(con):
         print("# Snapshot not updated: the tracker was not read or synced, or holds no issue.")
     footer(con, root, tracker)
     return 0
@@ -1269,6 +1527,7 @@ def main() -> int:
     left = commands.add_parser("whats-left", help="waiting on you, stale work and what changed since the previous run")
     left.add_argument("--full", action="store_true", help=f"every line (default: {CAP} per block)")
     left.add_argument("--no-sync", action="store_true", help="answer from the index without syncing first")
+    left.add_argument("--no-save", action="store_true", help="do not replace the snapshot the next run compares with")
     for sub in (find, related, dupes, tasks):
         sub.add_argument("--limit", type=int, default={dupes: 5, tasks: 50}.get(sub, 10), metavar="N",
                          help="lines to show")

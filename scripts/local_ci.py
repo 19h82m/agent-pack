@@ -36,7 +36,7 @@ TYPED = ('scripts/agent_model_guard.py', 'scripts/agent_runners.py', 'scripts/au
          'scripts/check_memory.py', 'scripts/clear_handoff.py', 'scripts/cli.py', 'scripts/clients.py',
          'scripts/context_watch.py', 'scripts/cross_check_common.py', 'scripts/cross_check_config.py',
          'scripts/cross_check_launch.py', 'scripts/cross_check_prompts.py', 'scripts/cross_check_worktree.py',
-         'scripts/dependency_cooldown.py', 'scripts/irreversible_guard.py', 'scripts/new_session.py',
+         'scripts/day.py', 'scripts/dependency_cooldown.py', 'scripts/irreversible_guard.py', 'scripts/new_session.py',
          'scripts/note_context.py', 'scripts/notify.py', 'scripts/output_redact.py', 'scripts/preflight.py',
          'scripts/projects.py', 'scripts/queue_state.py', 'scripts/queue_workflow.py', 'scripts/redact.py',
          'scripts/review_coverage.py', 'scripts/review_package.py', 'scripts/run_progress.py', 'scripts/run_usage.py',
