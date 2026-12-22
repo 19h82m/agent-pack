@@ -10,6 +10,7 @@ import posixpath
 import re
 import shutil
 import subprocess
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -23,11 +24,14 @@ from sync_agents import (
     STATE,
     commands,
     desired,
+    excluded_skills,
+    in_excluded_skill,
     digest,
     legacy_codex_hook,
     lock_state,
     refuse_legacy_layout,
     sync_pack,
+    unknown_excluded,
     upgrade_first,
 )
 from sync_backups import BACKUPS, atomic_bytes, check_parents
@@ -117,9 +121,9 @@ def git_ignored(source, paths):
     return set(filter(None, done.stdout.split('\0')))
 
 
-def pack_paths(source):
-    """Relative paths of every pack file or link, without caches, env, local files, files Git ignores or generated
-    command skills."""
+def pack_paths(source, exclude=()):
+    """Relative paths of every pack file or link, without caches, env, local files, files Git ignores, generated
+    command skills or the skills a project leaves out (skills.exclude)."""
     commands = {path.stem for path in (source / 'config/commands').glob('*.md')}
     paths = []
     for tree in PACK_TREES:
@@ -129,7 +133,7 @@ def pack_paths(source):
                 continue
             if rel.parts[:2] == ('.agents', 'skills') and rel.parts[2] in commands:
                 continue  # sync generates these from config/commands
-            if any(fnmatch.fnmatch(str(rel), pattern) for pattern in PACK_ONLY):
+            if any(fnmatch.fnmatch(str(rel), pattern) for pattern in PACK_ONLY) or in_excluded_skill(rel, exclude):
                 continue
             if path.is_symlink() or path.is_file():
                 paths.append(str(rel))
@@ -195,7 +199,7 @@ def shadowed(source, target):
         if node(target, rel) is not None:
             names.setdefault(posixpath.basename(rel), []).append(rel)
     result = {}
-    for rel in pack_paths(source):
+    for rel in pack_paths(source, excluded_skills(target)):
         others = [other for other in names.get(posixpath.basename(rel), []) if other != rel]
         if rel.startswith(RULES + '/') and others:
             result[rel] = others[0]
@@ -247,7 +251,7 @@ def unmanaged_outputs(source, target, kept=()):
     # Sync deletes listed outputs it no longer generates (an agent removed from config/agent-pack.json, a command the
     # project deleted), and stops when one was edited.
     for rel, value in known.items() if wanted is not None else ():
-        if rel in wanted or node(target, rel) is None or not (target / rel).exists():
+        if rel in wanted or node(target, rel) is None or not (target / rel).exists() or in_excluded_skill(rel, excluded_skills(target)):
             continue
         try:
             edited = value is None or digest((target / rel).read_text()) != value
@@ -270,7 +274,7 @@ def inventory(source, target):
     """Classify every pack path as new, same, project-owned, shadowed, conflict or replaced (link migration)."""
     plan = []
     skipped = shadowed(source, target)
-    for rel in pack_paths(source):
+    for rel in pack_paths(source, excluded_skills(target)):
         pack_rel(rel)
         if rel in skipped:
             status = 'shadowed'
@@ -441,6 +445,7 @@ def print_inventory(plan):
               'add': 'ADD (new in the pack)', 'update': 'UPDATE (changed in the pack)',
               'delete': 'DELETE (removed from the pack)', 'kept': 'KEPT (changed only in the project)',
               'review': 'REVIEW (pack changed a project-owned file; merge by hand)',
+              'left-out': 'KEPT (edited copy of a skill left out by skills.exclude; delete it by hand)',
               'shadowed': 'SKIPPED (the project has a rule with this name in another folder)',
               'legacy-hook': "LEGACY HOOK (archived in a sync backup; the pack's Codex hook replaces it)",
               'conflict': 'CONFLICT (resolve before migrating)'}
@@ -491,7 +496,7 @@ def write_lock(source, target, kept=None, owned_base=None):
     When owned_base is given (an upgrade), a project-owned file whose pack copy changed keeps its old base and is
     recorded in pending_reviews until the project matches the pack copy or accepts it with --accept-review. A file the
     project does not have (derived from another, or deleted) has nothing to merge and records the pack hash."""
-    files = {rel: pack_hash(source, rel) for rel in pack_paths(source)
+    files = {rel: pack_hash(source, rel) for rel in pack_paths(source, excluded_skills(target))
              if rel not in PROJECT_OWNED and local_hash(pack_destination(target, rel)) == pack_hash(source, rel)}
     files.update(kept or {})
     owned, pending = {}, {}
@@ -552,7 +557,8 @@ def upgrade_plan(source, target):
     """Three-way compare: lock hash (base), the project's file (local) and the newer pack (upstream)."""
     lock = load_lock(target)
     base = lock['files']
-    wanted = set(pack_paths(source))
+    left_out = excluded_skills(target)
+    wanted = set(pack_paths(source, left_out))
     skipped = shadowed(source, target)
     # Old locks also list skills generated from config/commands; sync owns those.
     state = node(target, STATE)
@@ -576,7 +582,13 @@ def upgrade_plan(source, target):
             status = 'kept'
         else:
             status = 'conflict'
+        if status == 'conflict' and rel not in wanted and in_excluded_skill(rel, left_out):
+            status = 'left-out'  # an edited copy of a skill the project leaves out stays, as its own
         plan.append((status, rel))
+    # A skill with one edited file stays whole.
+    kept_skills = {Path(rel).parts[2] for status, rel in plan if status == 'left-out'}
+    plan = [('left-out' if status == 'delete' and in_excluded_skill(rel, kept_skills) else status, rel)
+            for status, rel in plan]
     for rel, old in lock.get('project_owned', {}).items():
         upstream, local = pack_hash(source, rel), node_hash(node(target, rel))
         if upstream != old and local is not None and local != upstream:  # an absent file has nothing to merge
@@ -809,6 +821,8 @@ def bootstrap(target=None, preview=False, upgrade=False, accept_review=None, rec
     # files the pack is about to copy are read from the pack.
     if pack_destination(root, 'config/agent-pack.json').is_file() and pack_destination(root, 'AGENTS.md').is_file():
         desired(root, pack=ROOT)
+    for name in unknown_excluded(root, ROOT):
+        print(f"warning: skills.exclude names {name}, which neither the pack nor the project has", file=sys.stderr)
     fresh = not upgrade and (not root.exists() or not any(root.iterdir()))
     plan, base = upgrade_plan(ROOT, root) if upgrade else (inventory(ROOT, root), {})
     # An edited shipped prompt that the upgrade keeps is the project's copy; check that one too.

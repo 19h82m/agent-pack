@@ -280,6 +280,62 @@ class ExistingProjectTests(unittest.TestCase):
             code = bootstrap.bootstrap(self.project, preview, upgrade=True)
         return code, out.getvalue()
 
+    def exclude(self, *names):
+        config = json.loads((self.project / 'config/agent-pack.json').read_text())
+        config['skills'] = {'exclude': list(names)}
+        (self.project / 'config/agent-pack.json').write_text(json.dumps(config, indent=2) + '\n')
+
+    def install_with_exclude(self, *names):
+        (self.project / 'config').mkdir()
+        (self.project / 'config/agent-pack.json').write_text('{}\n')
+        self.exclude(*names)
+        self.assertEqual(self.run_bootstrap()[0], 0)
+
+    def test_excluded_skills_are_not_copied_or_generated(self):
+        # ap-ui-mockup is a plain skill folder, ap-usage a shared command that sync turns into a skill.
+        self.install_with_exclude('ap-ui-mockup', 'ap-usage')
+        for rel in ('.agents/skills/ap-ui-mockup', '.agents/skills/ap-usage', 'config/commands/ap-usage.md'):
+            self.assertFalse((self.project / rel).exists(), rel)
+        self.assertTrue((self.project / '.agents/skills/ap-whats-left/SKILL.md').is_file())
+        lock = json.loads((self.project / bootstrap.LOCK).read_text())['files']
+        self.assertFalse([rel for rel in lock if 'ap-ui-mockup' in rel or 'ap-usage' in rel])
+        self.assertNotIn('ap-usage', (self.project / 'opencode.json').read_text())
+
+    def test_upgrade_removes_unchanged_copies_of_a_skill_now_excluded(self):
+        self.assertEqual(self.run_bootstrap()[0], 0)
+        self.assertTrue((self.project / '.agents/skills/ap-ui-mockup/SKILL.md').is_file())
+        self.assertTrue((self.project / '.agents/skills/ap-usage/SKILL.md').is_file())
+        self.exclude('ap-ui-mockup', 'ap-usage')
+        self.assertEqual(self.run_upgrade()[0], 0)
+        for rel in ('.agents/skills/ap-ui-mockup', '.agents/skills/ap-usage', 'config/commands/ap-usage.md'):
+            self.assertFalse((self.project / rel).exists(), rel)
+        self.assertEqual(self.run_upgrade()[0], 0)  # nothing left to do
+
+    def test_upgrade_keeps_and_reports_an_edited_copy_of_an_excluded_skill(self):
+        self.assertEqual(self.run_bootstrap()[0], 0)
+        plain = self.project / '.agents/skills/ap-ui-mockup/SKILL.md'
+        plain.write_text(plain.read_text() + '\nProject edit.\n')
+        generated = self.project / '.agents/skills/ap-usage/SKILL.md'
+        generated.write_text(generated.read_text() + '\nProject edit.\n')
+        self.exclude('ap-ui-mockup', 'ap-usage')
+        code, out = self.run_upgrade(preview=True)
+        self.assertEqual(code, 0, out)
+        self.assertIn('KEPT (edited copy of a skill left out', out)
+        self.assertIn('.agents/skills/ap-ui-mockup/SKILL.md', out)
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(self.run_upgrade()[0], 0)
+        self.assertIn('Project edit.', plain.read_text())
+        self.assertIn('Project edit.', generated.read_text())
+        self.assertIn('skill ap-usage is left out', err.getvalue())
+        self.assertFalse((self.project / 'config/commands/ap-usage.md').exists())
+        lock = json.loads((self.project / bootstrap.LOCK).read_text())['files']
+        self.assertFalse([rel for rel in lock if 'ap-ui-mockup' in rel])
+
+    def test_unknown_excluded_name_warns_and_does_not_stop(self):
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.install_with_exclude('ap-no-such-skill')
+        self.assertIn('skills.exclude names ap-no-such-skill', err.getvalue())
+
     def test_pack_tests_stay_in_the_pack_and_an_upgrade_removes_old_copies(self):
         paths = bootstrap.pack_paths(self.source)
         self.assertIn('scripts/bootstrap.py', paths)

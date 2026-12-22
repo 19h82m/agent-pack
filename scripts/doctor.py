@@ -25,6 +25,7 @@ from sync_agents import (
     ROOT,
     claude_imports_agents,
     context_warn_percent,
+    excluded_skills,
     json_text,
     load_rules,
     sync_pack,
@@ -125,12 +126,24 @@ def checks(root, timeout=10):
         guard_config(root)
     except ValueError as error:
         results.append(('WARN', 'irreversible guard', f'{error}; the guard uses templates/guard.json'))
+    results += excluded_skill_lines(root)
     results += skill_shell(root)
     removable = [item['path'] for item in inspect_worktrees(root) if item['removable']]
     if removable:
         results.append(('WARN', 'worktrees', f"{len(removable)} merged clean worktree(s) can be removed "
                                              f"(run python3 -B scripts/worktrees.py --gc --yes): {', '.join(removable)}"))
     return results
+
+
+def excluded_skill_lines(root):
+    """One line per skill the project leaves out (skills.exclude): OK when it is absent, WARN when a copy is still there."""
+    lines = []
+    for name in excluded_skills(root):
+        left = (root / '.agents/skills' / name).exists() or (root / f'config/commands/{name}.md').exists()
+        lines.append(('WARN', 'skills', f'{name} is excluded but a copy is still in the project (edited, kept by sync or '
+                                        'bootstrap; delete it by hand when it is no longer needed)')
+                     if left else ('OK', 'skills', f'{name} is excluded (skills.exclude)'))
+    return lines
 
 
 def skill_shell(root):
