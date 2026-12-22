@@ -116,6 +116,13 @@ def after_bash(event: dict[str, Any], root: Path) -> dict[str, Any]:
                                    'additionalContext': note}}
 
 
+def added_placeholders(new: Any, old: Any) -> int | None:
+    """How many placeholders new adds over old; None when new is not text."""
+    if not isinstance(new, str):
+        return None
+    return placeholders(new) - (placeholders(old) if isinstance(old, str) else 0)
+
+
 def before_edit(event: dict[str, Any]) -> dict[str, Any]:
     """The PreToolUse result for Edit, Write, MultiEdit or NotebookEdit: ask when the new text adds the placeholder,
     else {}. A NotebookEdit counts the cell it replaces as empty."""
@@ -123,26 +130,23 @@ def before_edit(event: dict[str, Any]) -> dict[str, Any]:
     if event.get('tool_name') not in ('Edit', 'Write', 'MultiEdit', 'NotebookEdit') or not isinstance(given, dict):
         return {}
     path = str(given.get('file_path') or given.get('notebook_path') or '')
+    added: int | None
     if event['tool_name'] == 'Edit':
-        new, old = given.get('new_string'), given.get('old_string')
-    elif event['tool_name'] == 'MultiEdit':
+        added = added_placeholders(given.get('new_string'), given.get('old_string'))
+    elif event['tool_name'] == 'MultiEdit':   # counted per edit, never on joined strings
         edits = given.get('edits')
         edits = [edit for edit in edits if isinstance(edit, dict)] if isinstance(edits, list) else []
-        new = sum(placeholders(edit['new_string']) for edit in edits if isinstance(edit.get('new_string'), str))
-        old = sum(placeholders(edit['old_string']) for edit in edits if isinstance(edit.get('old_string'), str))
+        added = (sum(placeholders(edit['new_string']) for edit in edits if isinstance(edit.get('new_string'), str))
+                 - sum(placeholders(edit['old_string']) for edit in edits if isinstance(edit.get('old_string'), str)))
     elif event['tool_name'] == 'NotebookEdit':
-        new, old = given.get('new_source'), ''
+        added = added_placeholders(given.get('new_source'), '')
     else:
-        new, old = given.get('content'), ''
         try:
             old = Path(path).read_text(encoding='utf-8', errors='replace') if path and Path(path).is_file() else ''
         except OSError:
             old = ''
-    if event['tool_name'] != 'MultiEdit':   # MultiEdit holds counts summed per edit already
-        if not isinstance(new, str):
-            return {}
-        new, old = placeholders(new), placeholders(old) if isinstance(old, str) else 0
-    if new <= old:
+        added = added_placeholders(given.get('content'), old)
+    if added is None or added <= 0:
         return {}
     reason = (f'The new text for {path or "this file"} adds the redaction placeholder [REDACTED]: output_redact.py '
               'masked a secret in earlier tool output, so this would write the placeholder where the real value '
