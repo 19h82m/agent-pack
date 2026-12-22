@@ -5,8 +5,10 @@ import fcntl
 import os
 import threading
 import time
+from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from cross_check_common import REVIEW_NAME, WORKTREE_LOCK_WAIT, RunError, git
 from cross_check_config import reports_dir, worktrees_dir
@@ -15,13 +17,13 @@ from cross_check_status import alive, process_started, read_status
 # Worktrees
 
 
-def listed_worktrees(repo):
+def listed_worktrees(repo: str | Path) -> list[Path]:
     return [Path(line[len('worktree '):]) for line in git(repo, 'worktree', 'list', '--porcelain').splitlines()
             if line.startswith('worktree ')]
 
 
 @contextlib.contextmanager
-def worktree_lock(repo):
+def worktree_lock(repo: str | Path) -> Iterator[None]:
     """One run at a time adds or removes its worktree. Two runs of one repository at once (threads or processes) raced:
     one run's `git worktree prune` or `rmdir` of the shared folders removed what the other's `git worktree add` had just
     made (`.git/worktrees/<run>` before its `locked` file, or `.git/worktrees` itself), and that run failed."""
@@ -42,13 +44,13 @@ def worktree_lock(repo):
             fcntl.flock(handle, fcntl.LOCK_UN)
 
 
-def remove_worktree(repo, base, path):
+def remove_worktree(repo: str | Path, base: Path, path: Path) -> None:
     """Remove a worktree this script made; never one outside base."""
     with worktree_lock(repo):
         unlocked_remove_worktree(repo, base, path)
 
 
-def unlocked_remove_worktree(repo, base, path):
+def unlocked_remove_worktree(repo: str | Path, base: Path, path: Path) -> None:
     if path.parent.resolve() != base.resolve():
         raise RunError(f'refusing to remove a worktree outside {base}: {path}')
     # Also a listed worktree whose folder is gone. No `git worktree prune`: it would remove the half made entry of a
@@ -61,12 +63,12 @@ def unlocked_remove_worktree(repo, base, path):
         pass  # missing, or another run's worktree is in it
 
 
-def add_worktree(repo, base, run, sha, patch=None):
+def add_worktree(repo: str | Path, base: Path, run: str, sha: str, patch: Path | None = None) -> Path:
     with worktree_lock(repo):
         return unlocked_add_worktree(repo, base, run, sha, patch)
 
 
-def unlocked_add_worktree(repo, base, run, sha, patch):
+def unlocked_add_worktree(repo: str | Path, base: Path, run: str, sha: str, patch: Path | None) -> Path:
     path = base / run
     unlocked_remove_worktree(repo, base, path)
     if path.exists():
@@ -84,7 +86,7 @@ def unlocked_add_worktree(repo, base, run, sha, patch):
     return path
 
 
-def review_name(now=None):
+def review_name(now: datetime | None = None) -> str:
     """The worktree name of one review: its time, the pid and start time of the process that runs it (so that clean
     leaves the worktree of a live review, as of a live run) and the thread."""
     pid = os.getpid()
@@ -92,10 +94,10 @@ def review_name(now=None):
             f"{threading.get_ident() % 10000}")
 
 
-def clean(repo, config):
+def clean(repo: Path, config: dict[str, Any]) -> list[Path]:
     """Remove the worktrees of runs and reviews that no process runs any more; a live one's worktree stays."""
     base, reports = worktrees_dir(repo, config), reports_dir(repo, config)
-    removed = []
+    removed: list[Path] = []
     for path in listed_worktrees(repo):
         if path.parent.resolve() == base.resolve():
             status_file = reports / path.name / 'status.json'
