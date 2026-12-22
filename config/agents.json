@@ -1,7 +1,7 @@
 {
   "clients": {
     "claude": {
-      "model": "claude-opus-5-5",
+      "model": "opus",
       "effort": "medium"
     },
     "codex": {
