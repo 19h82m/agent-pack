@@ -17,9 +17,10 @@ redirections 2>&1, >&2, 1>&2, >/dev/null, 2>/dev/null and &>/dev/null block. One
 into simple commands, and it passes only when every one is on the read-only list below: a wrapper (env, time, sudo,
 xargs, ...), a VAR=value word, a substitution, a variable, an unknown program and a PowerShell command are blocked,
 and so is input the hook cannot read or parse: when unsure, the guard holds. A read-only line that runs git is still
-blocked while the git config that git reads (the repository's, the user's or the system's, from the event's cwd after
-the line's cd commands) sets a key that runs a program (GIT_PROGRAM_KEYS: core.pager, core.fsmonitor, diff.external,
-textconv, filters, gpg programs, ...), or while GIT_EXTERNAL_DIFF or GIT_PAGER is set. AGENT_PACK_SKILL_SHELL_GUARD=0
+blocked while the git config that git reads (the repository's, the user's or the system's, in the event's cwd and
+every folder a cd of the line names) sets a key that runs a program (GIT_PROGRAM_KEYS: core.pager, core.fsmonitor,
+diff.external, textconv, filters, gpg programs, ...), while the repository has a post-index-change hook or
+submodules, or while GIT_EXTERNAL_DIFF or GIT_PAGER is set; a cd it cannot follow holds git. AGENT_PACK_SKILL_SHELL_GUARD=0
 in Claude Code's environment turns it off.
 
 Observed live (Claude Code 2.1.352, 2026-12-22): the event carries cwd, tool_name "Bash", tool_input.command,
@@ -85,7 +86,7 @@ GIT_BLOCKED = ('--textconv', '--filters', '--ext-diff', '--output')
 # git config keys (as `git config --get-regexp` prints them) that make a read-only git command run a program; a
 # command that may run git is blocked while one of them is set (any value: core.fsmonitor=true starts git's own daemon,
 # and that is held too), and so is git while GIT_EXTERNAL_DIFF or GIT_PAGER is set.
-GIT_PROGRAM_KEYS = (r'^(core\.(pager|fsmonitor)|pager\..*|diff\.external|diff\..*\.(textconv|command)'
+GIT_PROGRAM_KEYS = (r'^(core\.(pager|fsmonitor|alternaterefscommand)|pager\..*|diff\.external|diff\..*\.(textconv|command)'
                     r'|filter\..*\.(clean|smudge|process)|gpg\.(.*\.)?program|log\.showsignature)$')
 GIT_PROGRAM_ENV = ('GIT_EXTERNAL_DIFF', 'GIT_PAGER')
 # git's global options that take the next word, kept for the config lookup of the same repository.
@@ -373,20 +374,58 @@ def why_blocked(command: str, tool: str = 'Bash') -> str | None:
     return None
 
 
+def git_lookup(prefix: list[str], folder: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    """git with the command's global options and args, run in folder; OSError or SubprocessError when it cannot run."""
+    return subprocess.run(['git', *prefix, *args], cwd=folder, capture_output=True, text=True, timeout=5)
+
+
+def git_risk_in(prefix: list[str], folder: Path) -> str | None:
+    """Why git with these global options may run a program in folder, or None: the git config it reads sets a key of
+    GIT_PROGRAM_KEYS, a post-index-change hook exists (git status and git diff may write the index), or the repository
+    has submodules (their own config is not read here). A lookup that fails holds git."""
+    try:
+        found = git_lookup(prefix, folder, 'config', '--null', '--get-regexp', GIT_PROGRAM_KEYS)
+        paths = git_lookup(prefix, folder, 'rev-parse', '--git-path', 'hooks/post-index-change', '--git-path', 'modules')
+    except (OSError, subprocess.SubprocessError) as error:
+        return f'the git config could not be read ({type(error).__name__})'
+    if found.returncode == 0:
+        keys = sorted({item.split('\n', 1)[0] for item in found.stdout.split('\0') if item})
+        return f'the git config sets {", ".join(keys)}, which runs a program'
+    if found.returncode != 1 or found.stdout:
+        return 'the git config could not be read'
+    if paths.returncode != 0:
+        return None   # not a repository: git reads no repository config or hooks there
+    hook_path, modules = (folder / line for line in paths.stdout.splitlines()[:2])
+    if hook_path.exists():
+        return 'the repository has a post-index-change hook, which git status and git diff may run'
+    if modules.exists():
+        return "the repository has submodules, whose own git config the guard does not read"
+    return None
+
+
 def git_config_risk(command: str, cwd: str) -> str | None:
     """Why the git commands of a read-only command line may still run a program, or None: GIT_EXTERNAL_DIFF or
-    GIT_PAGER is set, or the git config each git command reads (from cwd after the line's cd commands, with its -C,
-    --git-dir and --work-tree) sets a key of GIT_PROGRAM_KEYS. A cd the guard cannot follow, a lookup that fails or
-    a git that is not installed holds the command."""
-    folder = Path(cwd)
+    GIT_PAGER is set, or git_risk_in() finds a risk for a folder a git command may run in (cwd and every folder a cd of
+    the line names, joined to each folder found so far, since a cd in a pipeline, after || or & does not carry over),
+    with that command's -C, --git-dir and --work-tree. A cd the guard cannot follow (no folder, -, .., a symlink, or
+    CDPATH set) holds git."""
+    folders = [Path(cwd)]
+    unfollowed = False
     for words in simple_commands(command):
         if words[0] == 'cd':
-            if len(words) != 2 or words[1] == '-':
-                return 'git after a cd the guard cannot follow'
-            folder = folder / os.path.expanduser(words[1])
+            name = os.path.expanduser(words[1]) if len(words) == 2 else ''
+            if not name or name == '-' or '..' in Path(name).parts or os.environ.get('CDPATH'):
+                unfollowed = True
+                continue
+            targets = [base / name for base in folders if (base / name).is_dir()]   # a failed cd stays put
+            if any(target.resolve() != Path(os.path.normpath(target)) for target in targets):
+                unfollowed = True   # a symlink: the shell's logical cd and the file system disagree on ..
+            folders += [target for target in targets if target not in folders]
             continue
         if words[0] != 'git':
             continue
+        if unfollowed:
+            return 'git after a cd the guard cannot follow'
         named = [name for name in GIT_PROGRAM_ENV if os.environ.get(name)]
         if named:
             return f'{named[0]} is set, so git runs that program'
@@ -396,17 +435,10 @@ def git_config_risk(command: str, cwd: str) -> str | None:
             take = 2 if rest[0] in GIT_PATH_OPTIONS else 1
             prefix += rest[:take]
             rest = rest[take:]
-        try:
-            found = subprocess.run(['git', *prefix, 'config', '--null', '--get-regexp', GIT_PROGRAM_KEYS],
-                                   cwd=folder, capture_output=True, text=True, timeout=5)
-        except (OSError, subprocess.SubprocessError) as error:
-            return f'the git config could not be read ({type(error).__name__})'
-        if found.returncode == 1 and not found.stdout:
-            continue   # no such key
-        if found.returncode != 0:
-            return 'the git config could not be read'
-        keys = sorted({item.split('\n', 1)[0] for item in found.stdout.split('\0') if item})
-        return f'the git config sets {", ".join(keys)}, which runs a program'
+        for folder in folders:
+            why = git_risk_in(prefix, folder)
+            if why:
+                return why
     return None
 
 

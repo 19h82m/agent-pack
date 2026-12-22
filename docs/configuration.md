@@ -308,11 +308,13 @@ PowerShell entry of the skill's `allowed-tools` pre-approves them. Two pack chec
   `command`, `exec`, `eval`, `source`, ...), a `VAR=value` or `VAR+=value` word in front of a program, a program given by path, every other program, every
   PowerShell command, an empty command, and input it cannot read or parse: when unsure, the guard holds. A line that
   passes but runs git is still blocked while the git config that git reads (the repository's, the user's or the
-  system's, from the event's `cwd` after the line's `cd` commands, with its `-C`, `--git-dir` and `--work-tree`) sets
-  `core.pager`, `pager.*`, `core.fsmonitor`, `diff.external`, `diff.*.textconv`, `diff.*.command`,
-  `filter.*.clean`/`smudge`/`process`, `gpg.program`, `gpg.*.program` or `log.showSignature`, or while
-  `GIT_EXTERNAL_DIFF` or `GIT_PAGER` is set; a `cd` it cannot follow (`cd`, `cd -`) or a config it cannot read holds
-  git too. `AGENT_PACK_SKILL_SHELL_GUARD=0` turns it off. Only
+  system's, with its `-C`, `--git-dir` and `--work-tree`, in the event's `cwd` and in every folder a `cd` of the line
+  names, since a `cd` in a pipeline or after `||` or `&` does not carry over) sets `core.pager`, `pager.*`,
+  `core.fsmonitor`, `core.alternateRefsCommand`, `diff.external`, `diff.*.textconv`, `diff.*.command`,
+  `filter.*.clean`/`smudge`/`process`, `gpg.program`, `gpg.*.program` or `log.showSignature`, while the repository has
+  a `post-index-change` hook or submodules (whose own config it does not read), or while `GIT_EXTERNAL_DIFF` or
+  `GIT_PAGER` is set; a `cd` it cannot follow (`cd`, `cd -`, `..`, a symlink, `CDPATH` set) or a config it cannot
+  read holds git too. `AGENT_PACK_SKILL_SHELL_GUARD=0` turns it off. Only
   Claude Code has this event; other clients run no load-time skill commands of this kind.
   Observed live (Claude Code 2.1.352, 2026-12-22): Claude Code checks a load-time command with its own permissions
   first and fires the hook only for a command it would run. One it would not run (`rm x`, `ls $HOME`, `git diff

@@ -289,17 +289,75 @@ class HookTests(unittest.TestCase):
         code, _, err = self.run_hook(self.event('git log -1'))
         self.assertEqual(code, 2)
         self.assertIn('GIT_PAGER is set', err)
+        del os.environ['GIT_PAGER']
+        os.environ['GIT_EXTERNAL_DIFF'] = 'x'
+        code, _, err = self.run_hook(self.event('git diff'))
+        self.assertEqual(code, 2)
+        self.assertIn('GIT_EXTERNAL_DIFF is set', err)
 
     def test_the_config_of_the_folder_git_runs_in_is_read(self):
         subprocess.run(['git', 'init', '-q', str(self.repo / 'sub')], check=True)
         subprocess.run(['git', '-C', str(self.repo / 'sub'), 'config', 'core.pager', 'less'], check=True)
         self.assertEqual(self.run_hook(self.event('git status'))[0], 0)
-        for command in ('cd sub && git status', 'git -C sub status', 'cd docs; cd ../sub; git log'):
+        for command in ('cd sub && git status', 'git -C sub status', 'cd docs; cd sub; git log', 'git -C . -C sub log',
+                        f'git --git-dir={self.repo}/sub/.git log', f'git --git-dir {self.repo}/sub/.git log',
+                        'cd sub | git log', 'cd sub || git log', 'cd sub & git log'):
             code, _, err = self.run_hook(self.event(command))
             self.assertEqual(code, 2, command)
             self.assertIn('core.pager', err, command)
-        for command in ('cd - && git status', 'cd && git status', 'git -C missing status'):
+        for command in ('cd - && git status', 'cd && git status', 'cd docs/.. && git status', 'git -C missing status'):
             self.assertEqual(self.run_hook(self.event(command))[0], 2, command)
+
+    def test_a_cd_that_may_not_carry_over_keeps_the_start_folder_checked(self):
+        self.git_config('core.pager', 'less')
+        for command in ('cd /tmp | git log', 'false && cd /tmp; git log', 'cd docs || git status', 'cd ~ & git log'):
+            code, _, err = self.run_hook(self.event(command))
+            self.assertEqual(code, 2, command)
+            self.assertIn('core.pager', err, command)
+
+    def test_a_cd_the_guard_cannot_follow_holds_git(self):
+        (self.repo / 'link').symlink_to(self.repo / 'docs')
+        for command in ('cd link && git status', 'cd docs/.. && git status'):
+            code, _, err = self.run_hook(self.event(command))
+            self.assertEqual(code, 2, command)
+            self.assertIn('cannot follow', err, command)
+        self.assertEqual(self.run_hook(self.event('cd link && ls'))[0], 0)
+        os.environ['CDPATH'] = str(self.repo)
+        self.assertEqual(self.run_hook(self.event('cd docs && git status'))[0], 2)
+        del os.environ['CDPATH']
+        self.assertEqual(self.run_hook(self.event('cd docs && git status'))[0], 0)
+        self.assertEqual(self.run_hook(self.event('cd docs; cd sub; git status'))[0], 0)   # docs/sub does not exist
+
+    def test_hooks_submodules_and_more_keys_hold_git(self):
+        hook = self.repo / '.git/hooks/post-index-change'
+        hook.write_text('#!/bin/sh\n')
+        code, _, err = self.run_hook(self.event('git status'))
+        self.assertEqual(code, 2)
+        self.assertIn('post-index-change hook', err)
+        hook.unlink()
+        (self.repo / '.git/modules').mkdir()
+        code, _, err = self.run_hook(self.event('git diff'))
+        self.assertEqual(code, 2)
+        self.assertIn('submodules', err)
+        (self.repo / '.git/modules').rmdir()
+        self.git_config('core.alternateRefsCommand', 'x')
+        code, _, err = self.run_hook(self.event('git log --alternate-refs'))
+        self.assertEqual(code, 2)
+        self.assertIn('core.alternaterefscommand', err)
+        self.git_config('--unset', 'core.alternateRefsCommand')
+        os.environ.update({'GIT_CONFIG_COUNT': '1', 'GIT_CONFIG_KEY_0': 'diff.x.textconv', 'GIT_CONFIG_VALUE_0': 'cat'})
+        code, _, err = self.run_hook(self.event('git diff'))
+        self.assertEqual(code, 2)
+        self.assertIn('diff.x.textconv', err)
+
+    def test_a_lookup_that_cannot_run_holds_git(self):
+        for error in (FileNotFoundError('git'), subprocess.TimeoutExpired('git', 5)):
+            with patch.object(guard.subprocess, 'run', side_effect=error):
+                code, _, err = self.run_hook(self.event('git status'))
+            self.assertEqual(code, 2, error)
+            self.assertIn('could not be read', err, error)
+        with patch.object(guard.subprocess, 'run', side_effect=AssertionError('no lookup without git')):
+            self.assertEqual(self.run_hook(self.event('ls && cd docs')), (0, '{}\n', ''))
 
     def test_the_opt_out_lets_every_command_run(self):
         os.environ['AGENT_PACK_SKILL_SHELL_GUARD'] = '0'
