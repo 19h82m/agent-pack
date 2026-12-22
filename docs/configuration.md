@@ -211,6 +211,7 @@ Optional code-size budget: `scripts/size_budget.py --max-lines N` counts lines a
 | `sync_interval_seconds` | `60` | `find`, `related`, `dupes` and `tasks` sync the tracker at most this often (`0`: every query); `index` always syncs |
 | `fields_interval_seconds` | `600` | the open-issue check and the project fields are read at most this often (`0`: on every sync); `index` always reads them. A board read costs about 1 GraphQL point per 100 items |
 | `stale_days` | `7` | `search_index.py whats-left` (and so `/ap-whats-left`) calls work stale when its board Status is `In progress`, no live claim of `session_guard.py` holds it and it has had no update for this many days (a whole number, `0`: every unclaimed one) |
+| `queue_label` | none | the label `sessions.py decide N --action label` adds (and `/ap-one-by-one` uses for a queued issue) when no `--text` names one; no default, so the pack never invents a label name |
 | `waiting_prefix` | `waiting:` | label prefix that `search_index.py tasks --waiting WHO` matches (`waiting:user`, `waiting:ci`) |
 | `env_prefix` | `env:` | label prefix that `search_index.py tasks --env NAME` matches (`env:staging`) |
 

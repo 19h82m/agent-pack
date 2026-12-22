@@ -1244,3 +1244,73 @@ class ArchiveTests(unittest.TestCase):
         (self.folder / "2026-12-18-first.md").write_text(text)
         self.handoff("2026-12-19-second.md", continues="2026-12-18-first.md")
         self.assertIn("would move 2026-12-18-first.md", self.run_archive())
+
+
+class DecideTests(unittest.TestCase):
+    """sessions.py decide with a fake gh and glab on PATH (no network)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.project, self.bin = base / "project", base / "bin"
+        self.project.mkdir()
+        self.bin.mkdir()
+        subprocess.run(["git", "init", "-q", str(self.project)], check=True)
+        self.calls = base / "calls"
+        for tool in ("gh", "glab"):
+            fake = self.bin / tool
+            fake.write_text('#!/bin/sh\necho "$0 $*" >> "$FAKE_CALLS"\n[ -n "$FAKE_FAIL" ] && exit 1\nexit 0\n')
+            fake.chmod(0o755)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def decide(self, *args, url="git@github.com:me/repo.git", fail="", config=None):
+        subprocess.run(["git", "-C", str(self.project), "remote", "remove", "origin"], capture_output=True)
+        subprocess.run(["git", "-C", str(self.project), "remote", "add", "origin", url], check=True)
+        if config is not None:
+            (self.project / "config").mkdir(exist_ok=True)
+            (self.project / "config/tracker.json").write_text(json.dumps(config))
+        env = {"PATH": f"{self.bin}:/usr/bin:/bin", "FAKE_CALLS": str(self.calls), "FAKE_FAIL": fail, "HOME": self.tmp.name}
+        return subprocess.run([sys.executable, "-B", str(SCRIPT), "--root", str(self.project), "decide", *args],
+                              capture_output=True, text=True, env=env)
+
+    def called(self):
+        return [line.split(" ", 1)[1] for line in self.calls.read_text().splitlines()] if self.calls.exists() else []
+
+    def test_github_comment_label_and_close_build_the_right_calls(self):
+        self.assertEqual(self.decide("7", "--action", "comment", "--text", "not now: waits on X").returncode, 0)
+        self.assertEqual(self.decide("7", "--action", "label", "--text", "queued").returncode, 0)
+        self.assertEqual(self.decide("7", "--action", "close", "--text", "done in abc", "--yes").returncode, 0)
+        self.assertEqual(self.called(), ["issue comment 7 --body not now: waits on X", "issue edit 7 --add-label queued",
+                                         "issue close 7 --comment done in abc"])
+
+    def test_gitlab_close_notes_then_closes(self):
+        result = self.decide("7", "--action", "close", "--text", "done", "--yes", url="git@gitlab.com:me/repo.git")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.called(), ["issue note 7 -m done", "issue close 7"])
+
+    def test_close_without_yes_is_refused_and_writes_nothing(self):
+        result = self.decide("7", "--action", "close", "--text", "done")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("--yes", result.stderr)
+        self.assertEqual(self.called(), [])
+
+    def test_dry_run_prints_the_call_and_writes_nothing(self):
+        result = self.decide("7", "--action", "close", "--text", "done", "--yes", "--dry-run")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("would run: gh issue close 7 --comment done", result.stdout)
+        self.assertEqual(self.called(), [])
+
+    def test_label_defaults_to_queue_label_and_needs_one(self):
+        self.assertEqual(self.decide("7", "--action", "label", config={"queue_label": "ready"}).returncode, 0)
+        self.assertEqual(self.called(), ["issue edit 7 --add-label ready"])
+        (self.project / "config/tracker.json").write_text("{}")
+        self.assertEqual(self.decide("7", "--action", "label").returncode, 2)
+        self.assertEqual(self.decide("7", "--action", "comment").returncode, 2)
+
+    def test_a_failing_tool_is_an_error_and_no_tracker_writes_nothing(self):
+        self.assertEqual(self.decide("7", "--action", "comment", "--text", "x", fail="1").returncode, 1)
+        result = self.decide("7", "--action", "comment", "--text", "x", url="git@example.org:me/repo.git")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(len(self.called()), 1)

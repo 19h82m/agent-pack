@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """List, show and search this project's native Claude Code, Codex, OpenCode and Antigravity sessions (Antigravity: the
-user's prompts only), and with --memory its memory notes and handoffs. Read-only; prints to stdout."""
+user's prompts only), and with --memory its memory notes and handoffs. Read-only; prints to stdout, except `decide`, which writes one
+/ap-one-by-one decision onto a tracker issue."""
 from __future__ import annotations
 
 import argparse
@@ -10,6 +11,7 @@ import json
 import os
 import re
 import sqlite3
+import shlex
 import subprocess
 import sys
 import unicodedata
@@ -878,6 +880,59 @@ def print_issues(root: Path, closed_since: str | None, raw: bool) -> int:
     return 0
 
 
+# Decisions of /ap-one-by-one written onto the issue.
+
+DECIDE_ACTIONS = ("comment", "label", "close")
+
+
+def decide_commands(kind: str, number: int, action: str, text: str, label: str) -> list[list[str]]:
+    """The gh or glab calls that write one decision onto issue number: a comment, a label or a close with a comment."""
+    n = str(number)
+    if kind == "github":
+        return {"comment": [["gh", "issue", "comment", n, "--body", text]],
+                "label": [["gh", "issue", "edit", n, "--add-label", label]],
+                "close": [["gh", "issue", "close", n, "--comment", text]]}[action]
+    return {"comment": [["glab", "issue", "note", n, "-m", text]],
+            "label": [["glab", "issue", "update", n, "--label", label]],
+            "close": [["glab", "issue", "note", n, "-m", text], ["glab", "issue", "close", n]]}[action]
+
+
+def print_decide(root: Path, number: int, action: str, text: str | None, yes: bool, dry_run: bool) -> int:
+    """Write one decision onto an issue: comment (--text is the reason), label (--text is the label; default: queue_label
+    of config/tracker.json) or close (--text is the comment; needs --yes, the user's yes). Prints each call; --dry-run runs none."""
+    try:
+        kind, why = tracker_kind(root)
+        label = text or str(tracker_config(root).get("queue_label") or "")
+    except ValueError as error:
+        print(f"sessions: {error}", file=sys.stderr)
+        return 1
+    if kind == "none":
+        print(f"sessions: no tracker ({why}); nothing written.", file=sys.stderr)
+        return 1
+    if action == "close" and not yes:
+        print("sessions: close needs --yes, the user's yes for this issue.", file=sys.stderr)
+        return 2
+    if action == "label" and not label:
+        print(f"sessions: label needs --text LABEL or queue_label in {TRACKER}.", file=sys.stderr)
+        return 2
+    if action != "label" and not text:
+        print(f"sessions: {action} needs --text (the reason or the trace).", file=sys.stderr)
+        return 2
+    for cmd in decide_commands(kind, number, action, text or "", label):
+        print(("would run: " if dry_run else "run: ") + shlex.join(cmd))
+        if dry_run:
+            continue
+        try:
+            result = subprocess.run(cmd, cwd=root, capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            print(f"sessions: {cmd[0]}: {error}", file=sys.stderr)
+            return 1
+        if result.returncode:
+            print(f"sessions: {cmd[0]} failed: {(result.stderr or result.stdout).strip()[-200:]}", file=sys.stderr)
+            return 1
+    return 0
+
+
 # Issue progress: where the work on each open issue stands, from Git and the tracker.
 
 # #N that is not inside a word, a URL or a path (abc#12, a-#12, a.#12, .../pull/5#12) and not the start of a longer number (#2 vs #25).
@@ -1258,6 +1313,12 @@ def main() -> int:
     issues_parser.add_argument("--base", metavar="BRANCH",
                                help="with --progress or --closes: the branch the work must reach (default: pr_base, else the default branch)")
     issues_parser.add_argument("--ref", metavar="REF", help="with --closes: the end of the range BASE..REF (default HEAD)")
+    decide_parser = commands.add_parser("decide", help="write a /ap-one-by-one decision onto an issue: comment, label or close")
+    decide_parser.add_argument("number", type=int, help="issue number")
+    decide_parser.add_argument("--action", required=True, choices=DECIDE_ACTIONS)
+    decide_parser.add_argument("--text", help="comment, close comment or label name")
+    decide_parser.add_argument("--yes", action="store_true", help="the user's yes; required to close")
+    decide_parser.add_argument("--dry-run", action="store_true", help="print the tracker calls and run none")
     resume_parser = commands.add_parser("resume", help="print the Resume text of the newest or a named handoff")
     resume_parser.add_argument("file", nargs="?", help="handoff file name in docs/agent-memory/sessions/ or a path")
     facts_parser = commands.add_parser("handoff-facts", help="print deterministic Git facts and today's handoffs for /ap-handoff")
@@ -1282,6 +1343,8 @@ def main() -> int:
             parser.exit(2, f"sessions: invalid pattern: {error}\n")
         print_handoffs(args.root.absolute(), topic, args.raw)
         return 0
+    if args.command == "decide":
+        return print_decide(args.root.absolute(), args.number, args.action, args.text, args.yes, args.dry_run)
     if args.command == "resume":
         text, detail = resume_text(args.root.absolute(), args.file)
         if text is None:

@@ -332,6 +332,7 @@ Use `config/parallel.json` to configure the number of workers, risk matching, te
 
 ### `/ap-one-by-one` — Interactive Item-by-Item Walkthrough
 - **Use it to:** Work through a list of open items, review findings or decisions one item at a time with explicit user confirmation per item, tracked in Fleet Board's `Runs` block via `scripts/run_progress.py`.
+- **Lists and issues:** besides an earlier answer, handoffs, `issues [LABEL]` or a file, it takes `tasks ARGS` (for example `tasks --waiting user`, passed to `scripts/search_index.py tasks`). For an item that is an issue it writes the user's answer onto the issue with `python3 -B scripts/sessions.py decide N --action comment|label|close --text ... [--yes] [--dry-run]` (GitHub or GitLab): queue adds a label, skip leaves a comment with the reason, close needs the user's yes (`--yes`).
 
 ### `/ap-usage` — Token Usage Ledger & Rework Efficiency Reports
 - **Use it to:** Maintain an append-only daily token/cost ledger in `reports/usage/` (`scripts/usage_ledger.py`) and generate comparative period reports with concrete cost levers.
@@ -574,7 +575,7 @@ Automatic sync defers writes when another live session holds the destination che
 | `config/subagents/*.md` | Prompts of shipped subagents (`prompt_file`); pack-owned and updated on upgrade |
 | `docs/agent-memory/` | Shared decisions and working agreements: [index](docs/agent-memory/README.md) and [contract](docs/agent-memory/CONTRACT.md) |
 | `docs/agent-memory/sessions/` | Session handoffs written by `/ap-handoff` |
-| `config/tracker.json` | Issue tracker for `/ap-whats-left`, `/ap-handoff` and `/ap-one-by-one`: `kind` (`auto`, `github`, `gitlab`, `none`) and `create` (`ask`, `never`), and optional `projects`, `stale_days` and the other keys of `docs/configuration.md` |
+| `config/tracker.json` | Issue tracker for `/ap-whats-left`, `/ap-handoff` and `/ap-one-by-one`: `kind` (`auto`, `github`, `gitlab`, `none`) and `create` (`ask`, `never`), and optional `projects`, `queue_label`, `stale_days` and the other keys of `docs/configuration.md` |
 | `config/check-levels.json` | Check levels 0-5 of a change: none, one or two reviews, a light or a full cross-check; `scripts/check_levels.py` prints them |
 | `llm-wiki/` | Optional source-backed knowledge base, created on first ingest |
 
