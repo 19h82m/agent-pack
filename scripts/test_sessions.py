@@ -764,6 +764,7 @@ class ProgressTests(unittest.TestCase):
     def github(self):
         self.git("remote", "add", "origin", "git@github.com:me/repo.git")
         self.stub("pr_list", [])
+        self.stub("pr_view", {"commits": []})
 
     def states(self, *args, **kwargs):
         out = self.run_issues("--progress", *args, **kwargs)
@@ -781,7 +782,7 @@ class ProgressTests(unittest.TestCase):
         self.commit("Land the change (#33)")                    # in main, issue still open
         self.work("g13-t252", "Work on #36")                    # the name g13-t252 is no issue number for #252
         self.work("odd", "Mentions abc#35 and https://github.com/me/repo/pull/35 and #350")
-        self.stub("pr_list", [{"number": 7, "body": "Closes #32", "baseRefName": "main", "commits": [],
+        self.stub("pr_list", [{"number": 7, "body": "Closes #32", "baseRefName": "main",
                                "statusCheckRollup": [{"status": "COMPLETED", "conclusion": "SUCCESS"},
                                                      {"status": "IN_PROGRESS", "conclusion": ""}]}])
         self.issues(2, 25, 30, 31, 32, 33, 34, 35, 36, 252)
@@ -803,7 +804,7 @@ class ProgressTests(unittest.TestCase):
         self.git("checkout", "-q", "main")
         self.issues(34, 40, 41, 42)
         checks = {40: [{"status": "COMPLETED", "conclusion": "FAILURE"}], 41: [], 42: [{"state": "SUCCESS"}]}
-        self.stub("pr_list", [{"number": 50 + n, "body": f"Fixes #{n}", "baseRefName": "main", "commits": [], "statusCheckRollup": rows}
+        self.stub("pr_list", [{"number": 50 + n, "body": f"Fixes #{n}", "baseRefName": "main", "statusCheckRollup": rows}
                               for n, rows in checks.items()])
         self.assertEqual(self.states(), {"#34": "in progress (scratch)", "#40": "PR #90 open (failing)",
                                          "#41": "PR #91 open (no checks)", "#42": "PR #92 open (green)"})
@@ -811,9 +812,13 @@ class ProgressTests(unittest.TestCase):
     def test_a_pr_whose_commit_names_the_issue_counts_and_refs_lines_do_not(self):
         self.github()
         self.issues(5, 6)
-        self.stub("pr_list", [{"number": 3, "body": "No keyword", "baseRefName": "main", "statusCheckRollup": [],
-                               "commits": [{"messageHeadline": "Fix it (#5)", "messageBody": "Refs #6"}]}])
+        self.stub("pr_list", [{"number": 3, "body": "No keyword", "baseRefName": "main", "statusCheckRollup": []}])
+        self.stub("pr_view", {"commits": [{"messageHeadline": "Fix it (#5)", "messageBody": "Refs #6"}]})
         self.assertEqual(self.states(), {"#5": "PR #3 open (no checks)", "#6": "not started"})
+        # commits in gh pr list exceed GitHub's node limit, so they come from gh pr view, one pull request at a time
+        calls = self.calls.read_text().splitlines()
+        self.assertIn("pr list --state open --limit 100 --json number,body,baseRefName,statusCheckRollup", "\n".join(calls))
+        self.assertTrue(any(line.endswith("pr view 3 --json commits") for line in calls), calls)
 
     def test_closed_since_marks_issues_closed_without_reading_git(self):
         self.github()
@@ -998,7 +1003,7 @@ class ProgressTests(unittest.TestCase):
         self.assertIn("# Incomplete: list may be truncated (limit 200); issues not read.", out)
         self.assertIn("# Incomplete: list may be truncated (limit 200)", self.run_issues("--check-closed", "7", code=1))
         self.issues(1, 2)
-        self.stub("pr_list", [{"number": n, "body": "", "baseRefName": "main", "commits": [], "statusCheckRollup": []} for n in range(100)])
+        self.stub("pr_list", [{"number": n, "body": "", "baseRefName": "main", "statusCheckRollup": []} for n in range(100)])
         out = self.run_issues("--progress", code=1)
         self.assertIn("# Incomplete: open pull requests not read (list may be truncated (limit 100))", out)
         self.stub("pr_list", [])

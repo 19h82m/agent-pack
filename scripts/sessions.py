@@ -912,11 +912,13 @@ def open_pull_requests(root: Path, kind: str) -> list[dict[str, Any]]:
     checks. GitLab: only the description and the head pipeline are read. Raises RuntimeError when the tool fails."""
     found: list[dict[str, Any]] = []
     if kind == "github":
-        fields = "number,body,baseRefName,statusCheckRollup,commits"
+        # commits per pull request: in gh pr list they make GitHub count 100 x 100 x 100 author nodes, over its limit
+        fields = "number,body,baseRefName,statusCheckRollup"
         for row in tracker_json(root, ["gh", "pr", "list", "--state", "open", "--limit", "100", "--json", fields], 100):
+            commits = tracker_json(root, ["gh", "pr", "view", str(row.get("number")), "--json", "commits"]).get("commits")
             found.append({"number": row.get("number"), "base": row.get("baseRefName", ""),
                           "checks": checks_state(row.get("statusCheckRollup")),
-                          "closes": closing_numbers(row.get("body") or "", commit_texts(row.get("commits")))})
+                          "closes": closing_numbers(row.get("body") or "", commit_texts(commits))})
     else:
         for row in tracker_json(root, ["glab", "mr", "list", "--output", "json", "--per-page", "100"], 100):
             pipeline = row.get("head_pipeline") or row.get("pipeline") or {}
