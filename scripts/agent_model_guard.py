@@ -18,18 +18,19 @@ import os
 import re
 import sys
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 TIERS = ("haiku", "sonnet", "opus")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 
 
-def strength(model):
+def strength(model: str) -> int:
     value = model.lower()
     return next((rank for rank, tier in enumerate(TIERS) if tier in value), len(TIERS))
 
 
-def configured_model(name, root):
+def configured_model(name: str, root: Path) -> str | None:
     """The `model:` of .claude/agents/<name>.md in root, or None."""
     if not NAME.fullmatch(name):
         return None
@@ -48,7 +49,7 @@ def configured_model(name, root):
     return None
 
 
-def reason(event, root=None):
+def reason(event: dict[str, Any], root: Path | None = None) -> str | None:
     """Why this Agent call is denied, or None to allow it."""
     if os.environ.get("AGENT_PACK_MODEL_GUARD") == "0":
         return None
@@ -73,7 +74,7 @@ def reason(event, root=None):
             f"{model}, say so and use a general-purpose agent with that model.")
 
 
-def main():
+def main() -> int:
     if sys.argv[1:] != ["--hook"]:
         print(__doc__.strip(), file=sys.stderr)
         return 2

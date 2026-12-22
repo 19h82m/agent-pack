@@ -41,14 +41,14 @@ PACK_FILES = ('.claude/settings.json', 'config/agent-pack.json', 'docs/shared-ag
               'docs/agent-memory/README.md', 'docs/agent-memory/CONTRACT.md', '.github/workflows/agent-pack.yml',
               'config/agent-pack.version', 'config/cross-check.json',
               'config/parallel.json', 'config/agents.json', 'config/ci-checks.json', 'config/tracker.json',
-              'config/usage.json', 'config/check-levels.json', 'docs/cross-check.md', 'docs/configuration.md', '.opencode/plugins/agent-pack-context/index.ts',
-              '.opencode/plugins/agent-pack-session-guard/index.ts',
+              'config/usage.json', 'config/check-levels.json', 'config/guard.json', 'docs/cross-check.md', 'docs/configuration.md', '.opencode/plugins/agent-pack-context/index.ts',
+              '.opencode/plugins/agent-pack-session-guard/index.ts', '.opencode/plugins/agent-pack-irreversible-guard/index.ts',
               'AGENTS.md', 'CLAUDE.md', '.gitignore', '.pre-commit-config.yaml')
 # Copied only when absent; an existing project keeps its own and merges pack changes by hand.
 PROJECT_OWNED = ('AGENTS.md', 'CLAUDE.md', '.gitignore', 'config/agent-pack.json', 'docs/agent-memory/README.md',
                  '.claude/settings.json', '.pre-commit-config.yaml', 'config/cross-check.json', 'config/parallel.json',
                  'config/agents.json', 'config/ci-checks.json', 'config/tracker.json', 'config/usage.json',
-                 'config/check-levels.json')
+                 'config/check-levels.json', 'config/guard.json')
 # A project-owned file an upgrade does not add to a project that has the file it is otherwise derived from: such a
 # project keeps working as before and copies the template when it wants the new settings.
 DERIVED_OWNED = {'config/agents.json': 'config/cross-check.json'}
@@ -77,6 +77,13 @@ HOOKS = (('.claude/settings.json', 'PostToolUse', 'scripts/sync_agents.py',
            for event in ('PreToolUse', 'SessionStart')),
          ('.claude/settings.json', 'PreToolUse', 'scripts/agent_model_guard.py',
           'python3 "${CLAUDE_PROJECT_DIR}/scripts/agent_model_guard.py" --hook'),
+         ('.claude/settings.json', 'PreToolUse', 'scripts/irreversible_guard.py',
+          'python3 "${CLAUDE_PROJECT_DIR}/scripts/irreversible_guard.py" --hook'),
+         ('.claude/settings.json', 'PreSkillShellCommand', 'scripts/skill_shell_guard.py',
+          'python3 "${CLAUDE_PROJECT_DIR}/scripts/skill_shell_guard.py" --hook'),
+         *(('.claude/settings.json', event, 'scripts/output_redact.py',
+            'python3 "${CLAUDE_PROJECT_DIR}/scripts/output_redact.py" --hook')
+           for event in ('PostToolUse', 'PreToolUse')),
          ('.claude/settings.json', 'SubagentStop', 'scripts/run_usage.py',
           'python3 "${CLAUDE_PROJECT_DIR}/scripts/run_usage.py" --hook'),
          *(('.claude/settings.json', event, 'scripts/notify.py', 'python3 "${CLAUDE_PROJECT_DIR}/scripts/notify.py" --hook')
@@ -85,7 +92,12 @@ HOOKS = (('.claude/settings.json', 'PostToolUse', 'scripts/sync_agents.py',
             'python3 "${CLAUDE_PROJECT_DIR}/scripts/context_watch.py" --hook')
            for event in ('PostToolUse', 'UserPromptSubmit')))
 GUARD_TOOLS = (*EDITS, 'Bash')
-GUARD_MATCHER = '|'.join(GUARD_TOOLS)
+# The guards whose matcher must give every one of these tools, by hook event and script.
+GUARD_HOOK_TOOLS = {('PreToolUse', 'scripts/session_guard.py'): GUARD_TOOLS,
+                    ('PreToolUse', 'scripts/irreversible_guard.py'): ('Bash',),
+                    ('PreSkillShellCommand', 'scripts/skill_shell_guard.py'): ('Bash', 'PowerShell'),
+                    ('PostToolUse', 'scripts/output_redact.py'): ('Bash',),
+                    ('PreToolUse', 'scripts/output_redact.py'): EDITS}
 LEGACY_HOOKS = ('sync_claude_rules.py', '.cursor/hooks/bootstrap_claude_memory.py')
 IGNORED = ('__pycache__', '*.pyc', '.env', '.env.*', '*.local.*')
 
@@ -289,11 +301,12 @@ def cross_check_reports(root):
     return (found if isinstance(found, str) and found.strip() else 'reports/cross-check').strip().rstrip('/')
 
 
-def guard_hook_covers(groups):
-    """Whether the session guard runs for every editing tool and Bash, even with separate matcher groups."""
+def guard_hook_covers(groups, script, tools):
+    """Whether a guard script runs for every one of tools (the session guard: every editing tool and Bash), even with
+    separate matcher groups."""
     covered = set()
     for group in groups if isinstance(groups, list) else []:
-        if not isinstance(group, dict) or not any('scripts/session_guard.py' in command and '--hook' in command
+        if not isinstance(group, dict) or not any(script in command and '--hook' in command
                                                   for command in commands(group.get('hooks', []))):
             continue
         matcher = group.get('matcher', '')
@@ -301,10 +314,10 @@ def guard_hook_covers(groups):
             if matcher in ('', '*'):
                 return True
             try:
-                covered.update(tool for tool in GUARD_TOOLS if re.fullmatch(matcher, tool))
+                covered.update(tool for tool in tools if re.fullmatch(matcher, tool))
             except re.error:
                 continue
-    return covered == set(GUARD_TOOLS)
+    return covered == set(tools)
 
 
 def integration_gaps(source, root):
@@ -330,12 +343,17 @@ def integration_gaps(source, root):
             if not ignored:
                 gaps.append(f'.gitignore: add {reports}/*/* and !{reports}/*/final-result.md (cross-check keeps only '
                             'final-result.md in Git)')
-    from context_watch import missing_clear_hooks, transition
+    from clear_handoff import stop_hook_installed
+    from context_watch import auto_clear, missing_clear_hooks, transition
     config_root = root if (root / 'config/agent-pack.json').is_file() else source
     if (root / '.claude/settings.json').is_file() and transition(config_root) == 'clear':
         for event in missing_clear_hooks(root):
             gaps.append(f'.claude/settings.json: add a synchronous {event} hook with matcher clear and command '
                         'python3 "${CLAUDE_PROJECT_DIR}/scripts/clear_handoff.py" --hook')
+    if (root / '.claude/settings.json').is_file() and auto_clear(config_root):
+        if not stop_hook_installed(root):
+            gaps.append('.claude/settings.json: add a synchronous Stop hook with command '
+                        'python3 "${CLAUDE_PROJECT_DIR}/scripts/auto_clear.py" --hook (context.transition is auto_clear)')
     for rel, event, script, wanted in HOOKS:
         path = pack_destination(root, rel)
         if not path.is_file():
@@ -344,13 +362,13 @@ def integration_gaps(source, root):
             groups = json.loads(path.read_text()).get('hooks', {}).get(event, [])
         except (ValueError, AttributeError):
             groups = []
-        is_guard = event == 'PreToolUse' and script == 'scripts/session_guard.py'
-        present = (guard_hook_covers(groups) if is_guard else
+        tools = GUARD_HOOK_TOOLS.get((event, script))
+        present = (guard_hook_covers(groups, script, tools) if tools else
                    any(script in command and '--hook' in command for command in commands(groups)))
         if not present:
             extra = ' and "async": true' if event == 'SubagentStop' else ''  # it waits for the transcript
-            if is_guard:
-                extra = f' and matcher {GUARD_MATCHER}'
+            if tools:
+                extra = f" and matcher {'|'.join(tools)}"
             gaps.append(f'{rel}: add a {event} hook with command {wanted}{extra}')
     settings = pack_destination(root, '.claude/settings.json')
     try:

@@ -99,7 +99,8 @@
       "docs/agent-pack-changelog.md"
     ],
     "claim_from_branch": true,
-    "claim_hours": 24
+    "claim_hours": 24,
+    "transfer_answer_minutes": 30
   },
   "context": {
     "window_tokens": 400000,
@@ -109,6 +110,7 @@
   },
   "invocation": {
     "auto_commands": [
+      "ap-brainstorm",
       "ap-handoff",
       "ap-one-by-one",
       "ap-parallel",

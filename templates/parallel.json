@@ -14,6 +14,7 @@
   "max_lines": 6,
   "max_task_starts": 3,
   "max_fixup_rounds": 2,
+  "budget": {"task_tokens": null, "run_tokens": null},
   "autostart": "clear-and-held",
   "fill_slots": true,
   "review_each_task": true,

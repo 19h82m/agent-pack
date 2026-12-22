@@ -87,6 +87,15 @@ class CommandTests(unittest.TestCase):
         queue = (ROOT / 'config/commands/ap-parallel/queue.md').read_text(encoding='utf-8')
         self.assertIn('it reviews what tasks left unreviewed (every task with `review_each_task` false), unless step 7a requires the whole range again', queue)
 
+    def test_worker_briefs_name_the_changelog_file_and_integration_reads_it(self):
+        command = (ROOT / 'config/commands/ap-parallel.md').read_text(encoding='utf-8')
+        queue = (ROOT / 'config/commands/ap-parallel/queue.md').read_text(encoding='utf-8')
+        self.assertIn('`<run folder>/<group>-changelog.md`', command.split('## 6. End')[0])
+        self.assertIn('replaces that file with the full, final text', command)
+        self.assertIn('read the `<run folder>/<group>-changelog.md` files of the merged groups', command.split('## 6. End')[1])
+        self.assertEqual(queue.count('<run folder>/<ID>-changelog.md'), 4)   # both briefs, publication and the integration step
+        self.assertIn('the handoff names the files', queue)
+
     def test_queue_mode_reviews_low_tasks_on_the_cheap_step(self):
         queue = (ROOT / 'config/commands/ap-parallel/queue.md').read_text(encoding='utf-8')
         self.assertIn('one review on `parallel.review-low` (cheaper models; `parallel.review` when the project\'s `config/agents.json` exists but lacks that step;', queue)

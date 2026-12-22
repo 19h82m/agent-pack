@@ -18,11 +18,13 @@ At session start read docs/agent-memory/README.md, then only notes relevant to t
 | Session handoff | agent-memory (always on) | ap-handoff (shared command) |
 | Open items | agent-memory (always on) | ap-whats-left (what handoffs left open), ap-one-by-one (walk through a list one item at a time); shared commands |
 | Token usage reports | — | ap-usage (shared command: scripts/usage_ledger.py appends complete days to reports/usage/, breaks down the period since the last usage report and writes a new one; Claude Code in dollars, Codex and OpenCode in tokens, Antigravity not counted) |
+| Designing something new or unclear | — | ap-brainstorm (shared command, auto-invocable: one question at a time, 2-3 approaches, a short design doc and one approval, then ap-tasks-from-notes; writes no code) |
 | Tasks from notes | — | ap-tasks-from-notes (shared command: meeting notes or transcripts, chat exports, emails or comments to a draft of tasks, requirements, decisions and open questions with sources; created only after the user confirms and says where) |
 | Parallel work on a plan | — | ap-parallel (shared command: waves of independent groups, one background subagent and worktree per group in Claude Code, one board of status and questions; `--queue`: a long list unattended on line branches, risky tasks held for cross-check, questions at the end, settings config/parallel.json; docs/shared-agent-context.md) |
 | All sessions and what waits for the user | — | fleet-board Claude Code plugin of agent-pack (installed per user from the pack's plugins/, not copied into projects; docs/fleet-board.md) |
 | Checking another agent's answer | — | ap-cross-check (shared command: Claude Code and Codex, Antigravity or OpenCode in rounds via scripts/cross_check.py, the second agent and its ordered fallbacks per step in config/agents.json, else one read-only check; docs/cross-check.md) |
 | Pre-push CI checks | docs-and-skills-sync (always on) | ap-preflight (shared command: runs declared CI checks from config/ci-checks.json via scripts/preflight.py) |
+| UI proposals | — | ap-ui-mockup (text mockup of a new or changed screen, window, dialog, tab, table, form, footer buttons or loading / empty / error state, also for analysis only and before building) |
 | Wiki | llm-wiki (scoped) | ap-karpathy-llm-wiki |
 
 Run python3 scripts/sync_agents.py after editing rules, commands or config/agent-pack.json. python3 -B scripts/doctor.py gives a health report that leaves project files unchanged. Before finishing, run `sync_agents.py --check` as step 4 of ap-docs-sync-before-push says; before every push, follow that whole skill.

@@ -16,7 +16,8 @@ The detailed behaviour stays in the linked pages; this page is the map. After an
 | `config/tracker.json` | project | the issue tracker of handoffs and `/ap-one-by-one` | [below](#configtrackerjson) |
 | `config/usage.json` | project | the usage record of each agent run: on or off, what counts as a large output, how input is sorted by source | [below](#configusagejson) |
 | `config/check-levels.json` | project | the check levels 0-5 of a change: which review or cross-check each runs, who decides it, and the lighter review of a fixup | [below](#configcheck-levelsjson) |
-| `.claude/settings.json` | project | Claude Code hooks (sync, notify, context watch, model guard) and permissions | [shared context](shared-agent-context.md) |
+| `config/guard.json` | project | what the irreversible-action gate holds for a person: pushes to the default branch, force pushes, publish, deploy, outbound messages, destructive SQL | [below](#configguardjson) |
+| `.claude/settings.json` | project | Claude Code hooks (sync, notify, context watch, model guard, irreversible-action gate, skill shell guard, output redaction) and permissions | [shared context](shared-agent-context.md) |
 | `config/subagents/*.md`, `config/commands/` | pack | the shipped subagent prompts and shared commands; replaced on upgrade | a project's own prompt goes inline (`prompt`) or in a file outside `config/subagents/` |
 | `config/agent-pack.version`, `config/agent-pack.lock.json` | pack, bootstrap | the pack version and the installed files | not settings |
 
@@ -77,7 +78,7 @@ the order or drop an agent in `steps`.
 | `context` → `always_on_warn_percent` | 5 | doctor and `projects` warn when the always-on rules and AGENTS.md take more than this share of the context window |
 | `context` → `window_tokens` | 400000 | planning reference in tokens for the handoff hook and doctor's context share; provider limits are separate; `AGENT_PACK_CONTEXT_WINDOW` overrides it |
 | `context` → `handoff_at_percent` | `[40, 45]` | prepare and transition marks (160k and 180k at 400k); from the second the agent finishes only the active step and waits for running work; `AGENT_PACK_HANDOFF_AT` overrides it |
-| `context` → `transition` | `new_session` when absent; `clear` in new pack installs | `clear` arms the handoff and asks for interactive `/clear` or OpenCode `/new` at the second mark; `new_session` follows `invocation.new_session` and the configured launcher; `manual` leaves the transition to the user |
+| `context` → `transition` | `new_session` when absent; `clear` in new pack installs | three modes. `auto_clear` (mode 1): as `clear`, and the Claude Code Stop hook `scripts/auto_clear.py` then types `/clear` and `Continue` itself in the same tmux pane (guards and fallback below); `new_session` (mode 2) follows `invocation.new_session` and the configured launcher; `clear` (mode 3) arms the handoff and asks for interactive `/clear` or OpenCode `/new` at the second mark. `manual` leaves the transition to the user. Codex, OpenCode and Antigravity treat `auto_clear` as `clear`; `AGENT_PACK_AUTO_CLEAR=0` turns the typing off |
 | `context` → `subagent_handoff_at_tokens` | 200000 | tokens in a Claude Code, Codex, OpenCode or Antigravity subagent's own context at which the hook tells it once (OpenCode: on every model request from then on), unless its final commit is already made, to finish the step without committing and end with `STATUS: PARTIAL` and a handoff; `AGENT_PACK_SUBAGENT_HANDOFF_AT` overrides it |
 | `sessions` → `same_folder` | `block` | a second live Claude Code, Codex or OpenCode session that edits, or changes with git, the checkout or worktree another one holds: `block` refuses and gives the command for a worktree of its own, `warn` only says so, `off` ([shared context](shared-agent-context.md#parallel-sessions)) |
 | `sessions` → `same_file` | `warn` | a file another worktree of the repository changed too: `warn` names it once before the edit or the commit (in OpenCode with the tool's result), `off` |
@@ -86,6 +87,7 @@ the order or drop an agent in `steps`.
 | `sessions` → `ignore_paths` | `[]` | globs of files never named, such as a changelog that every branch adds a line to |
 | `sessions` → `claim_from_branch` | `true` | an edit on a branch whose name starts with an issue number (`fix/123-title`) claims that issue |
 | `sessions` → `claim_hours` | 24 | hours without an edit or a commit on its branch after which the claim of an issue ends |
+| `sessions` → `transfer_answer_minutes` | 30 | minutes the holder of an issue has to answer a `transfer-request`; after that the requester is told to ask the user with both reasons, and nothing is granted by itself |
 
 ### Context handoff tuning
 
@@ -93,9 +95,19 @@ For new installs the clear workflow uses `"context": {"window_tokens": 400000, "
 
 At the first mark, prepare the handoff without interrupting the task. At the second, finish the active step, check that background work is idle, and arm the exact handoff. For Claude Code, run `/clear` and send `Continue`; the clear hooks relay Resume in the same process and worktree. For Codex CLI and Antigravity CLI, run `/clear`. For OpenCode 2.4.4+, run `/new` in the same worktree. In these three clients, send the printed `Continue AP-…` phrase as the first prompt. It selects a single prepared handoff in the same Git worktree and client, including when several sessions run in parallel. In Codex approve the updated project hook in `/hooks`.
 
+With `"transition": "auto_clear"` (Claude Code in tmux) nobody types: after the agent arms the handoff it ends its turn, and the Stop hook starts a detached sender that checks again that no work is in flight, types `/clear` (it sends Enter only when the prompt still shows exactly that text after a last check of the foreground process; otherwise it sends nothing more, erases nothing and leaves the text in the prompt with a tmux message), waits at most 60 seconds until the SessionStart clear hook has loaded the handoff (it writes an ack file `<marker>.loaded` after returning the context; a marker that just vanishes counts as a failure), then types `Continue` the same way. Claude Code has no hook output that clears the context or submits a prompt (hooks reference, 2026-12-22), so the sender uses `tmux send-keys`. It refuses, with one line in the session or in the tmux status line and the manual workflow left, when `AGENT_PACK_AUTO_CLEAR=0`, when `TMUX` or `TMUX_PANE` is not set, when the pane does not run this Claude Code process as the terminal's foreground process group, when the turn still runs or the prompt line is not empty or not recognised (a `❯` prompt line is expected; anything after it, a pipe or blanks included, is your input; it waits up to 20 seconds for that before typing anything; a key you type in the fraction of a second between its last look at the screen and Enter can still mix into the line), when the marker is older than 30 minutes (checked again, with a 60 second margin, before `/clear`), or when work is in flight (the hook then runs again at the next turn end). The pack's `.claude/settings.json` carries the Stop hook; an existing project that sets `auto_clear` adds it (until it does, arming reports the manual `/clear` and `Continue`) (the upgrade's MANUAL MERGE list names it). The three modes are per project: a project that sets nothing keeps its current behavior, and `invocation.new_session` keeps working for `new_session`.
+
 The marker expires after 30 minutes. Re-arm if the saved file changes or if a reset or hook fails. The manual fallback is `python3 -B scripts/sessions.py resume <file>`. With a single configured mark, clear mode transitions at that mark. Other main-session transitions and the headless review and cross-check workflows keep their existing behavior.
 
 The watch uses the last recorded request's fresh input, cache reads, cache writes and output tokens. Use `/ap-usage` to compare per-request context bands and account for cache rebuilding, then compare end-to-end spend and quality on completed tasks before tuning this reference or the percentages. Treat provider quota and cumulative token spend as separate measurements.
+
+### Statusline (opt-in)
+
+`scripts/statusline.py` is a Claude Code statusline that shows context use against the `handoff_at_percent` marks (`AGENT_PACK_HANDOFF_AT` counts too) and the prompt-cache state, for example `ctx 37% (handoff 40) · cache 1h warm, 42m left · hit 91%`. Green below the first mark, yellow from it, red from the second. The cache part needs Claude Code 2.1.251 or later and is left out before that. Nothing installs it; add it to `.claude/settings.local.json` (or `.claude/settings.json`) yourself:
+
+```json
+{"statusLine": {"type": "command", "command": "python3 \"${CLAUDE_PROJECT_DIR}/scripts/statusline.py\""}}
+```
 
 ## config/agents.json
 
@@ -136,6 +148,7 @@ Each key is described in `config/commands/ap-parallel/queue.md`, section 7.1.
 | `risky` (`paths`, `keywords`) | migrations, SQL, CI, Docker, deploy; security words | a matching task is RISKY: built on a held branch, never pushed until your cross-check |
 | `max_lines` | 6 | lines (worktrees) that run at once |
 | `max_task_starts`, `max_fixup_rounds` | 3, 2 | after that a task becomes `needs_decision` instead of looping |
+| `budget` (`task_tokens`, `run_tokens`) | null, null (off) | new tokens (fresh input, cache writes, output) of the recorded agent runs of a task or of the whole run; reached: claim is refused and the task is `needs_decision`, and `release --status running` out of `needs_decision` is refused until the budget is raised; no recorded usage: not enforced. A task that fails the same way twice in a row (`release --error` / `--failing-test`) stops the same way |
 | `autostart` | `clear-and-held` | what starts without asking after the approval (`clear`, `off`) |
 | `fill_slots` | true | open a new line for a waiting independent task when a slot is free |
 | `review_each_task` | true | review every task commit by its risk tier (low: one review on `parallel.review-low`; false: no task is reviewed) |
@@ -185,6 +198,8 @@ Merge these keys into the project's `config/parallel.json`; `python3 -B scripts/
 | `timeout_seconds` | 900 | longest run of each `install` step and `command` of a check that does not set its own |
 | `review_before_merge` | not set: off (the pack and new projects: `code`) | `code`, `all` or `off`: before the push, `preflight.py --review-needed [--base BRANCH]` (this checkout's HEAD against `origin/<pr_base>` or the named base, fetched; it prints the merge base and head) and before the merge `--review-needed <PR>` (the PR's base and head) say whether the branch gets an external review (`cross_check.py review` on the `queue.task-review` chain, step 7a of the ap-docs-sync-before-push skill); `code` skips a branch that changes only documentation (`docs/**`, `llm-wiki/**`, top-level `*.md` other than AGENTS.md, CLAUDE.md and GEMINI.md). The review runs before the push, so its fixups are pushed with the branch and CI runs once; a blocking or fix-before-deploy finding blocks the push, or the merge, until fixed. Read from the project's own file as the PR's base branch has it (without a PR number `origin/<pr_base>`, or the branch `--base` names): a branch cannot turn off its own review, a change applies after it merges, and the pack template's value does not turn it on in an existing project. A review by the author's own client (no independent one answered) counts, marked `not independent`. An explicit `null` counts as not set |
 | `no_runner_wait_minutes` | `{}` | check-name prefix → minutes: `preflight.py --check-pr` stops counting such a check as not green when GitHub cancelled it or it is still queued that many minutes after it was queued (a hosted runner that never came); a started one blocks until it ends, and one that failed still blocks. The pack sets `{}`: since 2026-12-11 its macOS job no longer runs on pull requests, only on workflow_dispatch before a release |
+
+Optional code-size budget: `scripts/size_budget.py --max-lines N` counts lines added minus removed between the merge base and HEAD (`--base`, default `pr_base`, else the remote default branch, else `main`), leaving out tests (`test_*.py`, `*_test.*`, `*.spec.*`, `*.test.*` by file name; any `tests` or `__tests__` directory), docs (top-level `docs/` and `*.md`), lockfiles, the adapters `sync_agents.py` generates (its fixed files and generated agent and skill files; a project's own files under `.codex/` and the agent folders count) and binary files, plus any `--exclude GLOB` (repeatable; matched against the whole path, where `*` also crosses `/`). A failing git command (such as a missing object) exits 2 with git's error instead of counting 0 lines. Above N it exits 1 unless a commit of the branch has the trailer `Size-Budget: <reason>` (exit 0, the reason is printed). It is off until a project adds it to `checks`, for example `{"name": "size-budget", "command": "python3 -B scripts/size_budget.py --max-lines 400"}`; the pack's own file does not.
 
 ## config/tracker.json
 
@@ -239,10 +254,122 @@ it changes; a level whose `check` it changes takes no other run settings (`steps
 | `subagent_model` | `1` `sonnet`, else null | the model of the `ap-reviewer` subagent when no external agent answers; null: its own |
 | `rounds` | `4` 0, `5` 2 | cross-check rounds after round 0 |
 | `needs_reason` | `4` true, else false | the command refuses the level without `--reason` |
+| `guard_mutation` | `3`, `4`, `5` true, else false | true: the review prompt (`review --level N`) and every round prompt of a cross-check (`start --level N`) and a fixup's review with an explicit level (`review --fixup --level N`, also a continued session) ask the reviewer to list each guard the diff adds and name the test that would fail without it, by reading only; a guard with no such test is a finding with a proposed test |
 | `decides` | `5` `user`, else `agent` | who chooses the level |
 | `merge` | `5` `user`, else `project` | `user`: the merge always waits for the user; `project`: the project's rules |
 | `fixup` | `step` `parallel.review-low`, `subagent_model` `sonnet`, `max_rounds` 2, `same_reviewer` false | the review of a fixup's own diff (`review --fixup --since <reviewed head>`) at every level; after `max_rounds` of them per change the user decides |
 | `same_reviewer` | false | true: reviews with `--level` or `--fixup` save the reviewer's session, and `--continue <the earlier --output>` reviews the fixup in it, with that review's model; it knows the change already, but each step carries its whole earlier context. A session that cannot go on gives way to a new one on the fixup's step |
+
+## config/guard.json
+
+`scripts/irreversible_guard.py` runs before every shell command (Claude Code `Bash`, Codex `Bash`, OpenCode `shell`,
+Antigravity `run_command`) and holds a command that matches one of these classes for a person: Claude Code asks
+(`ask`, which reaches the prompt in auto mode and under allow rules), Antigravity asks every time (`force_ask`), and
+Codex and OpenCode, whose hooks cannot ask, refuse it with a reason that tells the agent to hand the command to the
+user. Everything else passes without a word. A project's file may name only the keys it changes; a key it leaves out
+takes the value of `templates/guard.json`. An invalid file counts as absent, with one stderr line, and doctor warns
+about it. Wrappers (`sudo -u x`, `env -i`, `nice -n 10`, `command --`), `sh -c` strings, `docker exec` and
+`kubectl exec ... --` commands, redirections and comment lines are read through; variables, `eval` of built strings
+and SQL read from a file are not. `scripts/test_guard_vectors.json` holds the probe commands of the guard's reviews
+(command, expected classes, source); `scripts/test_irreversible_guard.py` runs every one, so a new bypass found in a
+review becomes a vector there.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `push_to_default_branch` | true | hold `git push` to a branch of `default_branches` or the remote's HEAD branch, and a push without a refspec from such a branch, `--all`, `--mirror`, `:` (matching) and a wildcard refspec; `--repo` names the remote |
+| `default_branches` | `main`, `master` | the branches a push to which is held, besides the remote's HEAD |
+| `force_push` | true | hold `git push --force`, `-f` and `+refspec`; `--force-with-lease` to another branch passes |
+| `publish` | `npm publish`, `pnpm publish`, `yarn publish`, `twine upload`, `uv publish`, `gh release create`, `gh release upload`, `gh release edit`, `gh release delete`, `cargo publish` | commands held as publish: the program, then the other words as its leading subcommand words, with only options and their values in between (`kubectl --context prod apply`, not `cargo test publish`); a `--dry-run` option (alone or `=client`, `server`, `true`, `1`, `yes`) before any `--` passes |
+| `deploy` | `kubectl apply`, `kubectl delete`, `terraform apply`, `terraform destroy`, `helm upgrade`, `helm install` | commands held as deploy, matched like `publish` |
+| `outbound` | `sendmail`, `msmtp` | commands held as outbound messages, matched like `publish` |
+| `sql_clients` | `psql`, `mysql`, `mariadb`, `sqlite3`, `sqlcmd`, `duckdb`, `clickhouse-client` | the SQL is checked only in a command line that runs one of them as a program (also under a wrapper or `docker exec`), so a commit message about `DROP TABLE` or `rg psql` passes |
+| `destructive_sql` | `\bDROP\s+[A-Z]`, `\bTRUNCATE\b` | regular expressions (any case) held in a word, a simple command or a here-document of such a line, outside SQL string literals and comments |
+| `sql_without_where` | `\bDELETE\s+FROM\b` | regular expressions held when no `WHERE` follows in the same statement (up to `;`, within one word, simple command or here-document) |
+
+## Load-time shell in skills
+
+A skill or command runs an inline `` !`cmd` `` (at the start of a line or after whitespace) and every line of a
+```` ```! ```` block while it loads, before Claude reads it; PreToolUse hooks do not see these commands, and a Bash or
+PowerShell entry of the skill's `allowed-tools` pre-approves them. Two pack checks cover that path:
+
+- `scripts/skill_shell_guard.py --hook`, a Claude Code `PreSkillShellCommand` hook (matcher `Bash|PowerShell`), lets a
+  command run only when every simple command in it only reads: `cat`, `head`, `tail`, `ls`, `cd`, `echo`, `printf`
+  (not `-v`), `wc`, `grep`, `rg` (not `--pre`), `find` (not `-exec`, `-delete`, `-fprint`), `fd` (not `-x`), `sort`
+  (not `-o` or `--compress-program`), `jq`, `date` (not `-s`) and similar, read-only `git` subcommands (`status`,
+  `log`, `diff`, `show`, `rev-parse`, `ls-files`, `branch --show-current`, ...; not the global `-p`, `--paginate`,
+  `-c`, `--config-env` or `--exec-path`, nor `--textconv`, `--filters`, `--ext-diff` or `--output`), read-only `gh`
+  (`pr view`, `pr diff`, `pr list`, `issue view`, `repo view`, `run view`, ...) and `<program> --version`. A blocked
+  long option also matches its abbreviations and `--option=value` (`--out=x` for `--output`). Hard shell forms are
+  refused, not parsed, also inside quotes: a backslash, a `#` after a line's first non-blank character (a line that
+  starts with `#` is a comment and is skipped), a carriage return, any control character or blank other than space, tab and newline (a form feed, a non-breaking space or a zero-width character), and every `<` or `>` except the exact redirections
+  `2>&1`, `>&2`, `1>&2`, `>/dev/null`, `2>/dev/null` and `&>/dev/null` written after whitespace and followed by
+  whitespace, `;`, `|`, `&&` or the line end (so `10>/dev/null`, `2 >&1`, `ls>/dev/null` and `< file` input block).
+  One shlex tokenizer then splits the command line by line (blank lines are skipped; a quote that spans lines is
+  blocked). It blocks (exit 2; the skill loads with `[not run: blocked by hook: <reason>]` in the command's place) the
+  forms above, a subshell, a brace expansion, `$`, backticks and
+  process substitution, a wrapper in front of a program (`env`, `time`, `nice`, `nohup`, `sudo`, `xargs`, `timeout`,
+  `command`, `exec`, `eval`, `source`, ...), a `VAR=value` or `VAR+=value` word in front of a program, a program given by path, every other program, every
+  PowerShell command, an empty command, and input it cannot read or parse: when unsure, the guard holds. A line that
+  passes but runs git is still blocked while the git config that git reads (the repository's, the user's or the
+  system's, with its `-C`, `--git-dir` and `--work-tree`, in the event's `cwd` and in every folder a `cd` of the line
+  names, since a `cd` in a pipeline or after `||` or `&` does not carry over) sets `core.pager`, `pager.*`,
+  `core.fsmonitor`, `core.alternateRefsCommand`, `diff.external`, `diff.*.textconv`, `diff.*.command`,
+  `filter.*.clean`/`smudge`/`process`, `gpg.program`, `gpg.*.program` or `log.showSignature`, while the repository has
+  a `post-index-change` hook or submodules (whose own config it does not read), or while `GIT_EXTERNAL_DIFF` or
+  `GIT_PAGER` is set; a `cd` it cannot follow (`cd`, `cd -`, `..`, a symlink, `CDPATH` set) or a config it cannot
+  read holds git too. `AGENT_PACK_SKILL_SHELL_GUARD=0` turns it off. Only
+  Claude Code has this event; other clients run no load-time skill commands of this kind.
+  Observed live (Claude Code 2.1.352, 2026-12-22): Claude Code checks a load-time command with its own permissions
+  first and fires the hook only for a command it would run. One it would not run (`rm x`, `ls $HOME`, `git diff
+  --ext-diff`, also with a matching `allowed-tools` entry) loads as `[run this first, exactly as written, and use its
+  output: ...]` or `[output of command <n>, ...]` without reaching the hook; the model then runs it with the Bash tool,
+  under the PreToolUse hooks. A command the hook blocks (`echo hi # note`) loads as `[not run: blocked by hook: ...]`.
+- `doctor.py` and `sync_agents.py --check` list each load-time shell line and each Bash or PowerShell entry of
+  `allowed-tools` (a string, a quoted key, a folded or literal scalar, a flow list over several lines or a block list
+  with comments; a flow list over several lines with a quote or a backslash is not parsed and is reported as
+  `allowed-tools could not be read safely; check it by hand`, which counts like a pre-approval) in `.agents/skills/**`, `.claude/skills/**` and `config/commands/**` (`python3
+  scripts/skill_shell_guard.py --lint` prints the same list); the `SKILL.md` sync generates from a `config/commands`
+  file is read only there, every other file of that skill folder is read. In the pack's own skills (the files
+  `config/agent-pack.lock.json` lists; in the pack checkout, every file) a finding fails unless `PACK_ALLOWED` in
+  `scripts/skill_shell_guard.py` names it; in the project's own skills it is a warning (`skill shell (warning): ...`
+  in `sync_agents.py --check`, which keeps its exit status).
+
+The strict option is Claude Code's own setting `"disableSkillShellExecution": true` (in `.claude/settings.json`, or in
+managed settings where users cannot override it): no load-time command of user, project or plugin skills runs, each is
+replaced with `[shell command execution disabled by policy]`. Bundled and managed skills are not affected.
+
+## Secrets in tool output
+
+`scripts/output_redact.py --hook` runs in Claude Code after every Bash call (PostToolUse, matcher `Bash`). It masks the
+credential shapes of `scripts/redact.py` (private keys, known token prefixes, `Authorization` and bearer headers,
+passwords in URLs, `PASSWORD=`, `api_key:` and similar assignments) and the exact values of the project's `.env*`
+files (not `.env.example`, `.sample`, `.template`, `.dist`, `.defaults`): a value of a secret-looking name of six
+characters or more, and any value of 16 or more that mixes letters and digits without spaces, `/`, `:`, `.` or a
+leading `-` (so URLs, paths, host names and flags stay). A quoted value ends at its closing quote, so a trailing
+`# comment` is not part of it. Credential shapes are masked first, then the exact values in one pass that leaves the
+placeholders as they are. The command's stdout and stderr come back as `updatedToolOutput` in the Bash tool's own
+shape (`stdout`, `stderr`, `interrupted`, `isImage` and any other field unchanged), with a note in `additionalContext`
+that says how many values became `[REDACTED]`. With nothing to mask, or an image result, the hook returns nothing and
+Claude reads the original.
+
+Before Edit, Write, MultiEdit and NotebookEdit (PreToolUse, matcher `Edit|Write|MultiEdit|NotebookEdit`) the same
+script asks when the new text holds more `[REDACTED]` and `[REDACTED PRIVATE KEY]` marks than the text it replaces
+(Edit: `old_string`; MultiEdit: every `old_string`; Write: the file it overwrites; NotebookEdit: none): the model saw only the
+placeholder and would write it where the value belongs.
+
+Observed live (Claude Code 2.1.352, 2026-12-22): the Bash `tool_response` has `stdout`, `stderr`, `interrupted`,
+`isImage` and `noOutputExpected`, and the masked output is what the model reads; the session transcript keeps the
+original. In auto mode the edit hook's `ask` goes to the auto mode classifier, not to the user, so an edit can still
+pass.
+
+Limits: it is best effort and masks only these shapes and values; the command has already run with the real values;
+Claude Code's telemetry and logs may keep the original output; only Bash is covered, since the hooks reference
+documents no output shape for Read, Grep or other tools; shapes such as `token_count = total` are masked too (accepted
+false positives). An assignment value that is code stays (#257): a call or subscript of a dotted name
+(`secret = KEY.search(...)`, `os.environ['X']`), a number of up to five digits (`token: 16`), a comparison
+(`token == x`) and a value without a letter or digit (`()`, a backtick); so does a real secret of one of these shapes. `.env*` files are read from the checkout that holds the script (in a worktree, the worktree's). On
+an error of its own the hook prints `{}` and the output passes unmasked. `AGENT_PACK_REDACT_OUTPUT=0` turns both
+hooks off.
 
 ## Environment variables
 
@@ -255,10 +382,14 @@ project, not in Git).
 | `AGENT_PACK_HANDOFF_AT` | unset | percentages such as `40,45` replace `context.handoff_at_percent` |
 | `AGENT_PACK_SUBAGENT_HANDOFF_AT` | unset | a whole number above 0 replaces `context.subagent_handoff_at_tokens` (OpenCode reads it in its server's environment, with `opencode serve --service` the service's) |
 | `AGENT_PACK_CONTEXT_WATCH` | on | `0` turns the context hook off |
+| `AGENT_PACK_AUTO_CLEAR` | on | `0` turns off the typing of `/clear` and `Continue` that `context.transition: auto_clear` starts; the manual `/clear` workflow stays |
 | `AGENT_PACK_CONTEXT_HEADLESS` | unset | private launcher flag set to `1` for pack-run external agents; skips main clear reminders and continuation for Codex, OpenCode and Antigravity |
 | `AGENT_PACK_NEW_SESSION` | unset | a launcher command (for example `ap-launch --`) that `scripts/new_session.py` runs to start the next session when `invocation.new_session` allows it; it must exit 0 only once the new session started. What the script refuses and when it closes the old session: [shared context](shared-agent-context.md#synchronization-and-conflicts) |
 | `AGENT_PACK_SESSION_GUARD` | on | `0` turns off the hook that keeps parallel sessions apart |
 | `AGENT_PACK_MODEL_GUARD` | on | `0` turns off the subagent model guard |
+| `AGENT_PACK_IRREVERSIBLE_GUARD` | on | `0` in the client's environment turns off the irreversible-action gate; a `VAR=0` prefix in the command does not |
+| `AGENT_PACK_SKILL_SHELL_GUARD` | on | `0` in Claude Code's environment lets every load-time skill command run ([load-time shell](#load-time-shell-in-skills)) |
+| `AGENT_PACK_REDACT_OUTPUT` | on | `0` in Claude Code's environment turns off the masking of Bash output and the placeholder check before Edit, Write, MultiEdit and NotebookEdit ([secrets in tool output](#secrets-in-tool-output)) |
 | `AGENT_PACK_NOTIFY` | on | `0` turns off the terminal bell when Claude Code waits for you (Linux) |
 | `AGENT_PACK_NOTIFY_SOUND` | on | `0` keeps the bell but drops the sound |
 | `AGENT_PACK_PRIVATE_WORDS` | `.private-words` | file of words `ci/check_public.py` refuses in a public repository |

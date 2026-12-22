@@ -272,6 +272,23 @@ class Clients(unittest.TestCase):
         got = usage_ledger.codex_usage(self.keep, self.since, [self.proj])
         self.assertEqual(got[(date(2026, 12, 10), "gpt-x")][0], 2)
 
+    def test_codex_rollout_with_a_blank_or_broken_first_line_still_counts(self):
+        ev = [self.token("2026-12-10T10:00:00Z", 100, 100, 40, 5)]
+        for name, first in (("a", "\n"), ("b", "{not json\n")):
+            self.rollout(name, f"cx-{name}", str(self.proj), ev)
+            f = self.home / f"codex/sessions/2026/12/10/rollout-{name}.jsonl"
+            f.write_text(first + f.read_text())
+        got = usage_ledger.codex_usage(self.keep, self.since, [self.proj])
+        self.assertEqual(got[(date(2026, 12, 10), "gpt-x")][0], 2)
+
+    def test_codex_rollout_with_bytes_that_are_no_utf8_still_counts(self):
+        self.rollout("a", "cx-1", str(self.proj), [self.token("2026-12-10T10:00:00Z", 100, 100, 40, 5)])
+        f = self.home / "codex/sessions/2026/12/10/rollout-a.jsonl"
+        lines = f.read_bytes().splitlines(keepends=True)
+        f.write_bytes(lines[0] + b"\xff\xfe\n" + b"".join(lines[1:]))   # a damaged line between session_meta and the event
+        got = usage_ledger.codex_usage(self.keep, self.since, [self.proj])
+        self.assertEqual(got[(date(2026, 12, 10), "gpt-x")][0], 1)
+
     def test_opencode_unreadable_database_stops_update_and_old_schema_is_skipped(self):
         db = self.home / "data/opencode/opencode.db"
         db.parent.mkdir(parents=True)
@@ -595,6 +612,35 @@ class ReworkAndFleetMetrics(unittest.TestCase):
         self.assertEqual(rows[0]["reviews_with_findings"], "")
         self.assertEqual(rows[1]["reviews_with_findings"], "1")
 
+
+    def test_a_failed_first_update_leaves_no_empty_report_folder(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, tmp)
+        out = tmp / "reports" / "usage"
+        with mock.patch.object(usage_ledger, "OUT", out), \
+                mock.patch.object(usage_ledger, "write_update", side_effect=SystemExit("unreadable")):
+            with self.assertRaises(SystemExit):
+                usage_ledger.update()
+        self.assertFalse((tmp / "reports").exists())
+        out.mkdir(parents=True)
+        with mock.patch.object(usage_ledger, "OUT", out), \
+                mock.patch.object(usage_ledger, "write_update", side_effect=SystemExit("unreadable")):
+            with self.assertRaises(SystemExit):
+                usage_ledger.update()
+        self.assertTrue(out.is_dir())  # an existing folder stays
+
+    def test_write_csv_syncs_the_folder_after_the_rename(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, tmp)
+        synced = []
+        real = os.fsync
+
+        def fsync(fd):
+            synced.append(os.path.isdir(f"/proc/self/fd/{fd}") and (tmp / "runs.csv").exists())
+            real(fd)
+        with mock.patch.object(usage_ledger, "OUT", tmp), mock.patch.object(usage_ledger.os, "fsync", fsync):
+            usage_ledger.write_csv("runs.csv", usage_ledger.RUN_FIELDS, "end_date", None, [])
+        self.assertEqual(synced, [False, True])  # the file, then its folder once runs.csv is in place
 
 if __name__ == "__main__":
     unittest.main()

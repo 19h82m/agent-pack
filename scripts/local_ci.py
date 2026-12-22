@@ -31,10 +31,23 @@ TYPESCRIPT = 'typescript@5.8.3'
 # are read for their types but not reported (--follow-imports=silent), since most scripts are not annotated yet.
 MYPY = 'mypy@2.4.1'
 MYPY_ARGS = ('--python-version', '3.11', '--follow-imports=silent', '--check-untyped-defs', '--disallow-untyped-defs')
-TYPED = ('scripts/bootstrap_claude_memory.py', 'scripts/check_levels.py', 'scripts/check_memory.py', 'scripts/clients.py',
-         'scripts/cross_check_config.py', 'scripts/new_session.py', 'scripts/preflight.py', 'scripts/queue_state.py', 'scripts/queue_workflow.py', 'scripts/review_coverage.py', 'scripts/review_package.py',
-         'scripts/search_index.py',
-         'scripts/run_progress.py', 'scripts/run_usage.py', 'scripts/session_guard.py', 'scripts/session_work.py', 'scripts/sessions.py', 'scripts/tidy.py', 'scripts/worktrees.py')
+TYPED = ('scripts/agent_model_guard.py', 'scripts/auto_clear.py', 'scripts/bootstrap_claude_memory.py',
+         'scripts/check_levels.py', 'scripts/check_memory.py', 'scripts/cli.py', 'scripts/clients.py',
+         'scripts/cross_check_config.py', 'scripts/dependency_cooldown.py', 'scripts/irreversible_guard.py',
+         'scripts/new_session.py', 'scripts/note_context.py', 'scripts/output_redact.py', 'scripts/preflight.py',
+         'scripts/projects.py', 'scripts/queue_state.py', 'scripts/queue_workflow.py', 'scripts/redact.py',
+         'scripts/review_coverage.py', 'scripts/review_package.py', 'scripts/run_progress.py',
+         'scripts/run_usage.py', 'scripts/search_index.py', 'scripts/session_guard.py', 'scripts/session_work.py',
+         'scripts/sessions.py', 'scripts/size_budget.py', 'scripts/skill_shell_guard.py', 'scripts/statusline.py',
+         'scripts/tidy.py', 'scripts/worktrees.py')
+# Scripts mypy does not check yet: a new script goes to TYPED or here, and test_local_ci fails until it does (#250).
+UNTYPED = ('scripts/agent_runners.py', 'scripts/bootstrap.py',
+         'scripts/check_clients.py', 'scripts/clear_handoff.py', 'scripts/context_watch.py',
+         'scripts/cross_check.py', 'scripts/cross_check_common.py', 'scripts/cross_check_launch.py',
+         'scripts/cross_check_prompts.py', 'scripts/cross_check_runner.py', 'scripts/cross_check_status.py',
+         'scripts/cross_check_worktree.py', 'scripts/doctor.py', 'scripts/local_ci.py',
+         'scripts/notify.py', 'scripts/sync_agents.py',
+         'scripts/sync_backups.py', 'scripts/usage_ledger.py')
 # pytest with pytest-xdist runs the unittest suites in parallel (-n auto: about 55 s to 11 s for scripts/); uv adds
 # them to each Python's run, so the pack and the projects stay standard library only. pack-ci.yml repeats these pins.
 PYTEST = ('pytest==9.2.0', 'pytest-xdist==3.8.0')

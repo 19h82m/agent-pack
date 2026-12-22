@@ -508,6 +508,185 @@ class AttemptLimitTests(unittest.TestCase):
         self.assertEqual((data['max_task_starts'], data['max_fixup_rounds']), (5, 0))
 
 
+class AntiSpinTests(unittest.TestCase):
+    """A task that fails the same way twice, or reaches a token budget, stops for the user's decision."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.q = Path(self.tmp.name) / 'queue.json'
+        tasks = Path(self.tmp.name) / 'tasks.json'
+        tasks.write_text(json.dumps([{'id': 'T-1', 'line': 'A', 'title': 'First', 'writes': ['a.py']}]))
+        self.assertEqual(queue_state.main(['init', '--file', str(self.q), '--tasks', str(tasks)]), 0)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def task(self):
+        return queue_state.read_queue(self.q)['tasks'][0]
+
+    def attempt(self, signature):
+        queue_state.claim_task(self.q, 'T-1', 'A')
+        return queue_state.release_task(self.q, 'T-1', 'queued', signature=signature)
+
+    def test_the_same_signature_twice_stops_the_task(self):
+        self.assertEqual(self.attempt('boom')['status'], 'queued')
+        task = self.attempt('boom')
+        self.assertEqual(task['status'], 'needs_decision')
+        self.assertIn('same failure twice: boom', task['note'])
+        # The user decides to go on: a new budget of attempts.
+        queue_state.release_task(self.q, 'T-1', 'queued')
+        self.assertEqual(self.attempt('boom')['status'], 'queued')
+
+    def test_a_failed_then_queued_task_with_a_repeated_signature_is_not_claimable(self):
+        queue_state.claim_task(self.q, 'T-1', 'A')
+        queue_state.release_task(self.q, 'T-1', 'failed', signature='boom')
+        queue_state.release_task(self.q, 'T-1', 'queued')
+        queue_state.claim_task(self.q, 'T-1', 'A')
+        queue_state.release_task(self.q, 'T-1', 'failed', signature='boom')
+        self.assertEqual(self.task()['status'], 'needs_decision')
+        queue_state.release_task(self.q, 'T-1', 'queued')
+        self.assertEqual(self.task()['status'], 'queued')
+
+    def test_two_identical_failed_releases_need_a_decision_at_once(self):
+        for _ in range(2):
+            queue_state.claim_task(self.q, 'T-1', 'A')
+            queue_state.release_task(self.q, 'T-1', 'failed', signature='boom')
+            if _ == 0:
+                self.assertEqual(self.task()['status'], 'failed')
+                queue_state.release_task(self.q, 'T-1', 'queued')
+        self.assertEqual(self.task()['status'], 'needs_decision')
+        self.assertIn('same failure twice: boom', self.task()['note'])
+
+    def test_signature_keeps_the_file_name_of_a_temp_path(self):
+        sig = queue_state.failure_signature
+        self.assertEqual(sig('PermissionError: /tmp/pytest-12/settings.json'), sig('PermissionError: /tmp/pytest-13/settings.json'))
+        self.assertNotEqual(sig('PermissionError: /tmp/pytest-12/settings.json'), sig('PermissionError: /tmp/pytest-13/database.sqlite'))
+
+    def test_signature_ignores_generated_temp_names(self):
+        sig = queue_state.failure_signature
+        self.assertEqual(sig("PermissionError: '/tmp/tmpzq3xkrtc'"), sig("PermissionError: '/tmp/tmpwjns_gkv'"))
+        self.assertEqual(sig('error: /tmp/pytest-of-bob/pytest-3/test_a0/tmpab12_cd9.json'),
+                         sig('error: /tmp/pytest-of-bob/pytest-4/test_b0/tmpxy98_zz1.json'))
+        self.assertNotEqual(sig('PermissionError: /tmp/tmpzqmxkrtc/settings.json'), sig('PermissionError: /tmp/tmpzqmxkrtc/database.sqlite'))
+        for a, b in (('tmpconfig.json', 'tmpbackup.json'), ('tmpmanifest.json', 'tmpmetadata.json'), ('tmpmanifest.json', 'tmpreleases.json')):
+            with self.subTest(a=a, b=b):  # ordinary names that start with tmp are kept
+                self.assertNotEqual(sig(f'PermissionError: /tmp/{a}'), sig(f'PermissionError: /tmp/{b}'))
+
+    def test_signature_hex_ids(self):
+        sig = queue_state.failure_signature
+        self.assertEqual(sig('bad DEADBEEF'), sig('bad cafebabe'))
+        self.assertEqual(sig('bad ABC1234'), sig('bad 1234abc'))
+        self.assertEqual(sig('added facade'), 'added facade')
+
+    def test_negative_token_counts_are_ignored(self):
+        self.assertEqual(queue_state._tokens([{'fresh': -50, 'output': 7}, {'write': 3}]), 10)
+        self.assertEqual(queue_state._budget_note({'run_tokens': 5}, [{'fresh': -1}, {'task': 'x'}]),
+                         'token budget set but no usage recorded; not enforced')
+        self.assertIsNone(queue_state._budget_note({'run_tokens': 5}, [{'fresh': 1}]))
+
+    def test_different_signatures_stay_claimable_within_the_start_limit(self):
+        self.assertEqual(self.attempt('boom')['status'], 'queued')
+        self.assertEqual(self.attempt('bang')['status'], 'queued')
+        self.assertEqual(self.attempt('boom')['status'], 'queued')
+        self.assertEqual(queue_state.next_actions(queue_state.read_queue(self.q))['tasks'][0]['action'], 'decision')
+
+    def test_next_actions_shows_the_repeated_failure(self):
+        self.attempt('boom')
+        data = queue_state.read_queue(self.q)
+        data['tasks'][0]['failures'].append({'at': 'x', 'status': 'queued', 'signature': 'boom'})
+        entry = queue_state.next_actions(data)['tasks'][0]
+        self.assertEqual(entry['action'], 'decision')
+        self.assertIn('same failure twice: boom', entry['blockers'][0])
+        queue_state.write_queue(self.q, data)
+        with self.assertRaisesRegex(ValueError, 'same failure twice'):
+            queue_state.claim_task(self.q, 'T-1', 'A')
+        self.assertEqual(self.task()['status'], 'needs_decision')
+
+    def test_signature_normalization(self):
+        sig = queue_state.failure_signature
+        self.assertEqual(sig('FAILED at 2026-12-21T10:11:12Z in /tmp/pytest-of-u/pytest-12/x.py line 41 id 0xdeadbeef'),
+                         sig('FAILED at 2026-12-22 01:02:03.5+02:00 in /tmp/pytest-of-u/pytest-99/x.py line 7 id 0xabc123'))
+        self.assertEqual(sig('\n  Error: abc1234def took 12:00:01\nsecond line'), sig('Error: 99aaaa1 took 03:04:05'))
+        self.assertNotEqual(sig('AssertionError: a'), sig('AssertionError: b'))
+        self.assertEqual(sig('whatever', ['test_b', 'test_a', 'test_a']), 'tests: test_a, test_b')
+        self.assertEqual(sig('other text', ['test_a', 'test_b']), sig('x', ['test_b', 'test_a']))
+
+    def test_release_records_the_signature_from_the_command_line(self):
+        queue_state.claim_task(self.q, 'T-1', 'A')
+        args = ['release', '--file', str(self.q), 'T-1', '--status', 'queued']
+        self.assertEqual(queue_state.main(args + ['--error', 'Fail 12 at 10:00:00']), 0)
+        self.assertEqual(self.task()['failures'][0]['signature'], 'Fail <n> at <time>')
+        queue_state.claim_task(self.q, 'T-1', 'A')
+        self.assertEqual(queue_state.main(args + ['--failing-test', 'b', '--failing-test', 'a']), 0)
+        self.assertEqual(self.task()['failures'][1]['signature'], 'tests: a, b')
+
+    def run_with(self, budget, rows, func):
+        root = Path(self.tmp.name) / 'root'
+        (root / 'config').mkdir(parents=True, exist_ok=True)
+        (root / 'config/parallel.json').write_text(json.dumps({} if budget is None else {'budget': budget}))
+        with patch.object(queue_state, 'ROOT', root), patch.object(queue_state, 'usage_rows', return_value=rows):
+            return func()
+
+    def test_a_reached_task_budget_refuses_the_claim_and_shows_a_decision(self):
+        rows = [{'task': 'A: T-1', 'fresh': 600, 'write': 300, 'output': 100, 'cached': 99999},
+                {'task': 'A: T-2', 'fresh': 5000}]
+        actions = self.run_with({'task_tokens': 1000, 'run_tokens': None},
+                                rows, lambda: queue_state.next_actions(queue_state.read_queue(self.q)))
+        entry = actions['tasks'][0]
+        self.assertEqual(entry['action'], 'decision')
+        self.assertIn('task token budget reached: 1000 of 1000', entry['blockers'][0])
+        with self.assertRaisesRegex(ValueError, 'task token budget reached: 1000 of 1000'):
+            self.run_with({'task_tokens': 1000}, rows, lambda: queue_state.claim_task(self.q, 'T-1', 'A'))
+        self.assertEqual(self.task()['status'], 'needs_decision')
+
+    def test_resuming_a_decision_checks_the_budget_but_not_old_failures(self):
+        queue_state.claim_task(self.q, 'T-1', 'A')
+        queue_state.release_task(self.q, 'T-1', 'needs_decision')
+        rows = [{'task': 'A: T-1', 'fresh': 1000}]
+        resume = lambda: queue_state.release_task(self.q, 'T-1', 'running')  # noqa: E731
+        with self.assertRaisesRegex(ValueError, 'task token budget reached: 1000 of 1000'):
+            self.run_with({'task_tokens': 1000}, rows, resume)
+        self.assertEqual(self.task()['status'], 'needs_decision')
+        data = queue_state.read_queue(self.q)
+        data['tasks'][0]['failures'] = [{'signature': 'x'}, {'signature': 'x'}]
+        queue_state.write_queue(self.q, data)
+        self.assertEqual(self.run_with({'task_tokens': 1001}, rows, resume)['status'], 'running')
+
+    def test_a_reached_run_budget_counts_every_run(self):
+        rows = [{'task': 'A: T-1', 'fresh': 400}, {'task': 'B: T-2', 'output': 700}]
+        with self.assertRaisesRegex(ValueError, 'run token budget reached: 1100 of 1100'):
+            self.run_with({'run_tokens': 1100}, rows, lambda: queue_state.claim_task(self.q, 'T-1', 'A'))
+
+    def test_below_the_budget_null_and_an_old_config_do_not_stop(self):
+        rows = [{'task': 'A: T-1', 'fresh': 999}]
+        for budget in ({'task_tokens': 1000}, {'task_tokens': None, 'run_tokens': None}, {}, None):
+            self.assertEqual(self.run_with(budget, rows, lambda: queue_state.claim_task(self.q, 'T-1', 'A'))['status'],
+                             'running')
+            data = queue_state.read_queue(self.q)
+            data['tasks'][0].update(status='queued', starts=0)
+            queue_state.write_queue(self.q, data)
+
+    def test_the_id_must_match_whole_so_t_1_does_not_count_t_10(self):
+        rows = [{'task': 'A: T-10', 'fresh': 5000}]
+        self.run_with({'task_tokens': 1000}, rows, lambda: queue_state.claim_task(self.q, 'T-1', 'A'))
+
+    def test_missing_usage_is_not_enforced_and_says_so(self):
+        notes = []
+        task = self.run_with({'task_tokens': 1, 'run_tokens': 1}, [],
+                             lambda: queue_state.claim_task(self.q, 'T-1', 'A', notes))
+        self.assertEqual(task['status'], 'running')
+        self.assertEqual(len(notes), 1)
+        self.assertIn('not enforced', notes[0])
+        queue_state.release_task(self.q, 'T-1', 'queued')
+        actions = self.run_with({'task_tokens': 1}, [], lambda: queue_state.next_actions(queue_state.read_queue(self.q)))
+        self.assertEqual(actions['tasks'][0]['action'], 'claim')
+        self.assertIn('not enforced', actions['notes'][0])
+
+    def test_budget_values_are_validated(self):
+        template = json.loads((queue_state.ROOT / 'templates/parallel.json').read_text())
+        self.assertEqual(queue_state.parallel_errors({'budget': {'task_tokens': 5, 'run_tokens': None}}, template), [])
+        self.assertEqual(len(queue_state.parallel_errors({'budget': {'task_tokens': -1, 'runs': 1}}, template)), 2)
+
+
 class DoneWhenTests(unittest.TestCase):
     """A task keeps its acceptance criteria (done_when) in the queue, so a later session finds them there."""
     def test_done_when_is_kept_shown_on_claim_and_optional(self):

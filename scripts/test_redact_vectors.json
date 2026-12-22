@@ -25,6 +25,52 @@
     "must_not_contain": "topsecretvalue123"
   },
   {
+    "name": "numeric-password-assignment",
+    "input": "DB_PASSWORD=12345678",
+    "must_not_contain": "12345678"
+  },
+  {
+    "name": "dotted-secret-assignment",
+    "input": "api_key = abc.def-0123",
+    "must_not_contain": "abc.def-0123"
+  },
+  {
+    "name": "safe-code-call",
+    "input": "secret_name = KEY.search(name, re.I) is not None",
+    "must_contain": "KEY.search(name, re.I)",
+    "redact_only": true
+  },
+  {
+    "name": "safe-code-subscript",
+    "input": "api_token = os.environ['API_TOKEN']",
+    "must_contain": "os.environ['API_TOKEN']",
+    "redact_only": true
+  },
+  {
+    "name": "safe-short-number",
+    "input": "Whether value looks like a token: 16 characters or more",
+    "must_contain": "token: 16 characters",
+    "redact_only": true
+  },
+  {
+    "name": "safe-empty-tuple",
+    "input": "READ_ONLY = {'cd': (), 'pwd': (), 'echo': ()}",
+    "must_contain": "'pwd': ()",
+    "redact_only": true
+  },
+  {
+    "name": "safe-doc-backticks",
+    "input": "passwords in URLs, `PASSWORD=`, `api_key:` and similar assignments",
+    "must_contain": "`PASSWORD=`, `api_key:` and similar",
+    "redact_only": true
+  },
+  {
+    "name": "safe-comparison",
+    "input": "if token == expected:",
+    "must_contain": "token == expected",
+    "redact_only": true
+  },
+  {
     "name": "safe-plain-text",
     "input": "Basic validation passed with max_tokens=4096",
     "must_contain": "Basic validation passed"

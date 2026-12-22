@@ -1470,6 +1470,19 @@ class LevelStartTests(CrossCheckTestCase):
                 self.assertEqual((status['rounds'], status['step'], status['check']['level']),
                                  (rounds, 'cross-check.second', args[1]))
 
+    def test_the_rounds_of_a_level_with_guard_mutation_carry_the_guard_check(self):
+        for args, asked in ((('--level', '5'), True), (('--level', '4', '--reason', 'a contract'), True), ((), False)):
+            with self.subTest(args=args):
+                before = len(self.calls())
+                self.assertEqual(self.main('--name', f'g{len(args)}', *args)[0], 0)
+                prompts = [call['stdin'] for call in self.calls()[before:]]
+                self.assertTrue(all(('Guard check, by reading only' in text) == asked for text in prompts), args)
+                self.assertTrue(prompts)
+        (self.repo / 'config/check-levels.json').write_text('{"levels": {"5": {"guard_mutation": false}}}')
+        before = len(self.calls())
+        self.assertEqual(self.main('--name', 'off', '--level', '5')[0], 0)
+        self.assertFalse(any('Guard check' in call['stdin'] for call in self.calls()[before:]))
+
     def test_a_review_level_and_a_missing_reason_are_refused(self):
         for args, message in ((('--level', '2'), 'level 2 is a review: use review --level 2'),
                               (('--level', '4'), 'level 4 needs --reason')):
@@ -2242,6 +2255,95 @@ class ReviewTests(CrossCheckTestCase):
                              ('T-1', '2', 'ordinary logic', self.sha))
         self.assertIn(f"usage record: {answered['run']}; once its findings", out)
 
+    def test_the_usage_record_id_is_on_a_line_of_its_own(self):
+        self.agents()
+        code, out = self.main('--task', 'T-1')
+        self.assertEqual(code, 0, out)
+        run = self.run_records()[-1]['run']
+        self.assertIn(f'\nusage record id: {run}\n', out)
+
+    def fixup_brief(self, *args, previous=None):
+        (self.repo / 'a.txt').write_text('fix\n')
+        git(self.repo, 'add', '-A')
+        git(self.repo, 'commit', '-q', '-m', 'Fix the parser', '-m', 'Body line of the fix')
+        file = self.repo / 'prev.md'
+        file.write_text(previous if previous is not None else
+                        '<!-- review by codex -->\n# Review\n\n## Blocking\n1. **a.py:3** crashes on empty input\n'
+                        '2. **b.py:9** wrong sum\n\n## Fix before deploy\n- **c.py** missing test\n\n## Low\nNone\n')
+        out = io.StringIO()
+        with patch.object(cc, 'ROOT', self.repo), contextlib.redirect_stdout(out):
+            code = cc.main(['fixup-brief', '--previous', str(file), '--since', self.sha, *args])
+        return code, out.getvalue()
+
+    def test_fixup_brief_prints_the_range_commits_and_numbered_findings(self):
+        code, out = self.fixup_brief('--task', 'T-7', '--tier', 'low')
+        head = git(self.repo, 'rev-parse', 'HEAD')
+        self.assertEqual(code, 0, out)
+        self.assertIn(f'{self.sha}..{head}', out)
+        self.assertIn('of task T-7', out)
+        self.assertIn('Tier/level: low', out)
+        self.assertIn('Fix the parser', out)
+        self.assertIn('Body line of the fix', out)
+        self.assertIn('1. [blocking] **a.py:3** crashes on empty input', out)
+        self.assertIn('2. [blocking] **b.py:9** wrong sum', out)
+        self.assertIn('3. [fix before deploy] **c.py** missing test', out)
+        self.assertNotIn('\n4. ', out)   # "None" under Low is no finding
+        self.assertIn('Standing decisions:', out)
+        self.assertNotIn('--base --since', out)
+        self.assertNotIn('--base', out.replace('without --base', ''))
+        self.assertIn('--since <sha>', out)
+
+    def test_fixup_brief_keeps_bold_numbered_items_with_their_bullets(self):
+        code, out = self.fixup_brief(previous=(
+            '<!-- review by codex -->\n\nReviewed the wave.\n\n## Fix before deploy\n\n'
+            '**1. Guard checks disappear during fixup reviews — confirmed**\n\n'
+            '- `scripts/cross_check.py:430` returns the plan without `guards`.\n\n'
+            '**Fix:** Preserve `guard_mutation`.\n\n'
+            '**2. Queue resumption bypasses the token budget — confirmed**\n\n- `queue_state.py:639` allows it.\n\n'
+            '## Low\n\n**3. The size budget excludes native config — confirmed**\n\nShould be narrower.\n'))
+        self.assertEqual(code, 0, out)
+        self.assertIn('1. [fix before deploy] Guard checks disappear during fixup reviews — confirmed\n', out)
+        self.assertIn('   - `scripts/cross_check.py:430` returns the plan without `guards`.\n   **Fix:** Preserve', out)
+        self.assertIn('2. [fix before deploy] Queue resumption bypasses the token budget — confirmed\n'
+                      '   - `queue_state.py:639` allows it.\n', out)
+        self.assertIn('3. [low] The size budget excludes native config — confirmed\n   Should be narrower.', out)
+        self.assertNotIn('\n4. ', out)
+        self.assertNotIn('no ranked findings parsed', out)
+
+    def test_fixup_brief_quotes_the_whole_review_after_the_parsed_list(self):
+        # Steps inside a finding and text before its title do not survive parsing whole: the quote keeps them.
+        code, out = self.fixup_brief(previous=(
+            '## Fix before deploy\n\nEvidence paragraph before the title.\n\n'
+            '**1. Parser loses data**\n\n1. Reproduce the issue\n2. Apply the fix\n'))
+        self.assertEqual(code, 0, out)
+        self.assertIn('1. [fix before deploy] Parser loses data', out)
+        self.assertIn('The previous review in full (the source; the list above is parsed from it):', out)
+        for line in ('> Evidence paragraph before the title.', '> 1. Reproduce the issue', '> 2. Apply the fix'):
+            self.assertIn(line, out)
+
+    def test_fixup_brief_loses_no_finding_of_a_mixed_format_review(self):
+        code, out = self.fixup_brief(previous=(
+            '## Blocking\n### 1. Parser loses data\n\nEvidence line.\n\nFix line.\n'
+            '**2. Bold item**\n- bullet under it\n1. **Third** — text\n## Fix before deploy\n- **Fourth:** text\n'
+            '- Fifth\n## Low\nNone\n'))
+        self.assertEqual(code, 0, out)
+        self.assertIn('1. [blocking] 1. Parser loses data\n   Evidence line.\n   Fix line.\n', out)
+        self.assertIn('2. [blocking] Bold item\n   - bullet under it\n', out)
+        self.assertIn('3. [blocking] **Third** — text', out)
+        self.assertIn('4. [fix before deploy] **Fourth:** text', out)
+        self.assertIn('5. [fix before deploy] Fifth', out)
+        self.assertNotIn('\n6. ', out)
+
+    def test_fixup_brief_keeps_the_text_of_a_ranked_section_without_items(self):
+        code, out = self.fixup_brief(previous='## Blocking\nThe loop never ends.\nIt hangs on empty input.\n## Low\nNone\n')
+        self.assertIn('1. [blocking] The loop never ends.\n   It hangs on empty input.', out)
+        self.assertNotIn('\n2. ', out)
+
+    def test_fixup_brief_quotes_the_answer_when_no_ranked_finding_is_found(self):
+        code, out = self.fixup_brief(previous='The reviewer wrote prose only.\n')
+        self.assertEqual(code, 0, out)
+        self.assertIn('> The reviewer wrote prose only.', out)
+
     def refused(self, *args):
         with contextlib.redirect_stderr(io.StringIO()) as err:
             self.assertEqual(self.main(*args)[0], 1)
@@ -2263,6 +2365,29 @@ class ReviewTests(CrossCheckTestCase):
         self.assertEqual(self.run_records()[-1]['step'], 'parallel.review-2')
         self.assertNotIn('also a review', out)
 
+    def test_only_a_level_with_guard_mutation_asks_for_it(self):
+        self.agents()
+        for level, asked in (('2', False), ('3', True)):
+            with self.subTest(level=level):
+                self.assertEqual(self.main('--level', level)[0], 0)
+                stdin = self.calls()[-1]['stdin']
+                self.assertEqual('Guard check, by reading only' in stdin, asked)
+                self.assertNotIn('worktree of the checked commit', stdin)
+        (self.repo / 'config/check-levels.json').write_text('{"levels": {"2": {"guard_mutation": true}}}')
+        self.assertEqual(self.main('--level', '2')[0], 0)
+        self.assertIn('name the test that would fail if that guard were removed', self.calls()[-1]['stdin'])
+
+    def test_the_text_of_the_guard_check_is_static(self):
+        for word in ('worktree', 'neutralise', 'rerun', 'restore'):
+            self.assertNotIn(word, ccp.GUARD_MUTATION)
+
+    def test_the_subagent_fallback_names_the_guard_check_when_the_level_asks(self):
+        for level, asked in (('2', False), ('3', True)):
+            with self.subTest(level=level):
+                code, out = self.main('--level', level)   # no config/agents.json: the chain is the subagent
+                self.assertEqual(code, cc.USE_SUBAGENT, out)
+                self.assertEqual(ccp.GUARD_MUTATION in out, asked)
+
     def test_a_level_that_is_no_review_is_refused(self):
         self.agents()
         self.assertIn('level 0 is no check', self.refused('--level', '0'))
@@ -2281,6 +2406,11 @@ class ReviewTests(CrossCheckTestCase):
         self.assertEqual(code, 0, out)
         self.assertEqual((self.run_records()[-1]['step'], self.run_records()[-1]['level']), ('parallel.review-low', '5'))
         self.assertIn('fixup reviews: at most 2 per change, then the user decides', out)
+        self.assertIn('Guard check, by reading only', self.calls()[-1]['stdin'])  # level 5 keeps its guard check
+        self.assertEqual(self.main('--fixup', '--since', 'HEAD', '--level', '2')[0], 0)
+        self.assertNotIn('Guard check, by reading only', self.calls()[-1]['stdin'])
+        self.assertEqual(self.main('--fixup', '--since', 'HEAD')[0], 0)
+        self.assertNotIn('Guard check, by reading only', self.calls()[-1]['stdin'])
 
     def first_review(self, *args):
         """A level 2 review that keeps its session, then another output for its fixup's review; the first output."""

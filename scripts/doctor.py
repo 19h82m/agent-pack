@@ -13,10 +13,12 @@ from check_levels import load_levels
 from check_memory import candidates, inspect_memory
 from clients import CLIENT_NAMES as CLIENTS
 from context_watch import window
+from irreversible_guard import load as guard_config
 from preflight import workflow_drift
 from queue_state import parallel_errors
 from run_usage import load_config as usage_config
 from sessions import tracker_config
+from skill_shell_guard import PACK_ALLOWED, findings as skill_shell_findings
 from sync_agents import (
     ANTIGRAVITY_HOOKS,
     DEFAULT_CONTEXT_WARN_PERCENT,
@@ -77,7 +79,7 @@ def checks(root, timeout=10):
                        ('WARN', client, 'not installed or --version failed'))
         if found['version'] and (why := too_old(client, found['version'])):
             results[-1] = ('WARN', client, f"{found['version']}; {login}; {why}")
-    hooks = root / '.agents/hooks.json'  # the pack's generated file runs only scripts/context_watch.py
+    hooks = root / '.agents/hooks.json'  # the pack's generated file runs only pack scripts
     try:
         generated = hooks.is_file() and not hooks.is_symlink() and hooks.read_bytes() == json_text(
             ANTIGRAVITY_HOOKS).encode()
@@ -119,11 +121,24 @@ def checks(root, timeout=10):
         load_levels(root)
     except ValueError as error:
         results.append(('WARN', 'check levels', str(error)))
+    try:
+        guard_config(root)
+    except ValueError as error:
+        results.append(('WARN', 'irreversible guard', f'{error}; the guard uses templates/guard.json'))
+    results += skill_shell(root)
     removable = [item['path'] for item in inspect_worktrees(root) if item['removable']]
     if removable:
         results.append(('WARN', 'worktrees', f"{len(removable)} merged clean worktree(s) can be removed "
                                              f"(run python3 -B scripts/worktrees.py --gc --yes): {', '.join(removable)}"))
     return results
+
+
+def skill_shell(root):
+    """(level, 'skill shell', detail) for each load-time shell line and shell pre-approval in the skills and commands:
+    FAIL in the pack's own unless PACK_ALLOWED names it, WARN in the project's."""
+    found = [('FAIL' if finding.own else 'WARN', 'skill shell', str(finding))
+             for finding in skill_shell_findings(root) if not (finding.own and finding.key in PACK_ALLOWED)]
+    return found or [('OK', 'skill shell', 'no load-time shell lines or shell pre-approvals in skills and commands')]
 
 
 def context_tokens(root):

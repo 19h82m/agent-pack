@@ -83,9 +83,9 @@ The pack runs locally within a repository and uses the installed coding clients.
 Run directly with `uvx` (no clone required), pinned to a release tag (use the newest one):
 
 ```bash
-uvx --from git+https://github.com/19h82m/agent-pack@v2.11.0 agent-pack init /absolute/path/to/new-project
-uvx --from git+https://github.com/19h82m/agent-pack@v2.11.0 agent-pack upgrade /absolute/path/to/project --preview
-uvx --from git+https://github.com/19h82m/agent-pack@v2.11.0 agent-pack doctor --root /absolute/path/to/project
+uvx --from git+https://github.com/19h82m/agent-pack@v2.12.0 agent-pack init /absolute/path/to/new-project
+uvx --from git+https://github.com/19h82m/agent-pack@v2.12.0 agent-pack upgrade /absolute/path/to/project --preview
+uvx --from git+https://github.com/19h82m/agent-pack@v2.12.0 agent-pack doctor --root /absolute/path/to/project
 ```
 
 ### CLI Subcommands (`agent-pack <command>`)
@@ -96,11 +96,12 @@ Run `agent-pack <command> --help` for options; an unknown or misspelt option exi
 |---------|--------------|
 | `init DIR` / `upgrade DIR [--preview]` | Install the pack into a project, or upgrade an existing installation (always preview first). |
 | `accept-review PATH... [--target DIR]` | Mark a project-owned file as accepted after merging upstream changes by hand. |
-| `doctor [--root DIR] [--json]` | Read-only health report (leaves project files unchanged; sync check uses a temp lock): sync drift, memory notes, lock status, client readiness, and always-on context size ([`--json` fields](docs/shared-agent-context.md)). |
+| `doctor [--root DIR] [--json]` | Read-only health report (leaves project files unchanged; sync check uses a temp lock): sync drift, memory notes, lock status, client readiness, load-time shell lines in skills, and always-on context size ([`--json` fields](docs/shared-agent-context.md)). |
 | `projects [--dir DIR] [--json]` | Print one status line per `agent-pack` project in a directory (default: current directory, or its parent when inside a project). |
 | `check-memory` | Validate `docs/agent-memory/` metadata, statuses, index links, secret redaction and stale `Paths:`. |
 | `sync`, `preflight`, `worktrees` | Direct wrappers for `scripts/sync_agents.py`, `scripts/preflight.py` and `scripts/worktrees.py`. |
 | `tidy` | Fetch, then show merged worktrees and local branches ready to delete and whether `main` can fast-forward; asks per group in a terminal, never deletes without confirmation, and only lists remote branches. |
+| `cooldown` | Make npm, pnpm and uv skip package versions published in the last N days (`--days`, default 7), a guard against hijacked releases. Shows the diff for `~/.npmrc` (`min-release-age`), pnpm's global `config.yaml` (`minimumReleaseAge`, in minutes) and `~/.config/uv/uv.toml` (`exclude-newer`); writes only with `--apply`, keeps values you already set and every other line, and leaves a file it cannot edit safely (invalid TOML, flow or indented YAML, mixed LF/CRLF endings, a non-regular file) untouched, printing the line to add by hand. |
 
 ### Clone-Based Install & Upgrade
 
@@ -246,6 +247,7 @@ All clients can use the pack's shared guidance in addition to the commands liste
 | `ap-linux-cli-modern` | Common command-line tools and output-size guidance for efficient searches and deterministic shell operations. |
 | `ap-docs-sync-before-push` | Step-by-step documentation, synchronization, testing, conflict and review requirements before publication. |
 | `ap-karpathy-llm-wiki` | Source-backed knowledge curation, retrieval and evidence validation. |
+| `ap-ui-mockup` | Text mockups for UI proposals: draw the closest existing element's real frame, mark states and buttons, list numbered open decisions, and compare screenshots after building. |
 
 Skills organize reusable instructions. Permanent project rules live under `.agents/rules/`. The shared command sources live under `config/commands/` and are generated as the appropriate native invocation format.
 
@@ -266,6 +268,7 @@ Defined in `config/commands/*.md` and invoked as `/NAME` in Claude Code, OpenCod
 | `/ap-whats-left` | Reconcile open items from handoffs and GitHub/GitLab issues against recent commits and closed issues |
 | `/ap-one-by-one` | Walk through a list of open items or review findings one item at a time with explicit confirmation |
 | `/ap-usage` | Update the append-only token usage ledger (`reports/usage/`) and break down cost, rework share and `/ap-parallel` first-pass rates |
+| `/ap-brainstorm` | Before building something new or unclear: one question at a time, 2-3 approaches with a recommendation, a short design doc, one approval, then hand-off to `/ap-tasks-from-notes`; writes no code |
 | `/ap-tasks-from-notes` | Turn meeting notes, transcripts, chats or comments into source-cited tasks, decisions and open questions before creating anything |
 
 ### `/ap-cross-check` — Multi-Agent Independent Analysis & Debate
@@ -515,7 +518,9 @@ Dates use an exclusive end for report periods. Use dates relevant to your projec
 | `config/cross-check.json` | Rounds, timeouts, budget, session reuse, review package and local report settings. |
 | `config/parallel.json` | Queue and wave concurrency, task risk, checks, retries, model tiers, worktree setup and publication policy. |
 | `config/check-levels.json` | Risk-dependent check level, review requirements, decision owner and fixup policy. |
+| `config/guard.json` | What the irreversible-action gate holds for a person: default-branch and force pushes, publish, deploy, outbound and destructive SQL commands. |
 | `config/ci-checks.json` | Preflight commands, PR base, CI workflow, timeout and review policy. |
+| `scripts/size_budget.py` | Optional code-size budget for a `config/ci-checks.json` check: `--max-lines N` fails when the branch adds more counted lines than that, unless a commit has a `Size-Budget: <reason>` trailer; exits 2 when git fails. |
 | `config/tracker.json` | GitHub/GitLab tracker selection and issue-creation behavior. |
 | `config/usage.json` | Usage prices and reporting settings. |
 
@@ -540,6 +545,10 @@ After installing the Claude Code plugin as described in the [installation guide]
 | `context_watch.py`, `clear_handoff.py` (main session) | Claude Code, Codex CLI, Antigravity CLI, OpenCode 2.4.4+ | Prepares the handoff at 40% and asks for a clean conversation after work settles at 45%. Loads the selected Resume once after reset. |
 | `context_watch.py` (subagent watch) | Claude Code, Codex (`.codex/hooks.json`), Antigravity (`.agents/hooks.json`), OpenCode (`.opencode/plugins/agent-pack-context/index.ts`, 2.4.4+) | At `context.subagent_handoff_at_tokens` of `config/agent-pack.json` (default `200000`), tells a subagent whose commit is not yet made to save a partial patch and exit with `STATUS: PARTIAL`, so the parent continues with a fresh worker instead of letting context bloat. |
 | `agent_model_guard.py` (before Agent calls) | Claude Code | Blocks general-purpose subagents without an explicit `model` and typed subagents asked for a stronger model than configured (`AGENT_PACK_MODEL_GUARD=0` disables). |
+| `irreversible_guard.py` (before shell commands) | Claude Code, Codex (`.codex/hooks.json`), Antigravity (`.agents/hooks.json`), OpenCode (`.opencode/plugins/agent-pack-irreversible-guard/index.ts`) | Holds irreversible commands for a person even in auto mode and under allow rules: a push to the default branch, a force push (`--force-with-lease` to another branch passes), publish, deploy, outbound messages and destructive SQL (`config/guard.json`). Claude Code and Antigravity ask; Codex and OpenCode cannot ask from a hook, so they refuse and tell the agent to hand the command to the user (`AGENT_PACK_IRREVERSIBLE_GUARD=0` disables). |
+| `skill_shell_guard.py` (before a loading skill's shell command) | Claude Code (`PreSkillShellCommand`) | Lets a skill's or command's load-time `` !`cmd` `` and ```` ```! ```` commands run only when they read (`git status`, `git diff`, `gh pr view`, `ls`, `cat`, `node --version`, ...) and blocks the rest, which PreToolUse hooks never see; `doctor.py` and `sync_agents.py --check` list such lines and Bash or PowerShell pre-approvals in `allowed-tools` ([configuration](docs/configuration.md#load-time-shell-in-skills); `AGENT_PACK_SKILL_SHELL_GUARD=0` disables, `"disableSkillShellExecution": true` runs none). |
+| `output_redact.py` (after Bash; before Edit, Write, MultiEdit and NotebookEdit) | Claude Code | Masks credential shapes (`scripts/redact.py`) and the secret values of the project's `.env*` files in Bash output before the model reads it (`updatedToolOutput`), and asks before an edit writes the `[REDACTED]` placeholder into a file. Best effort: the command already ran with the real values and telemetry keeps the original ([configuration](docs/configuration.md#secrets-in-tool-output); `AGENT_PACK_REDACT_OUTPUT=0` disables). |
+| `statusline.py` (opt-in statusLine) | Claude Code | Shows context use against the handoff marks and the prompt-cache state on the status line. Not installed by the pack: add the snippet from [configuration](docs/configuration.md#statusline-opt-in). |
 | `notify.py` (turn end, questions, prompts) | Claude Code (Linux) | Rings terminal bell and plays a sound; adds 🔔 to Ghostty-compatible tab titles (`AGENT_PACK_NOTIFY=0` / `AGENT_PACK_NOTIFY_SOUND=0`). |
 | `run_usage.py` (SubagentStop) | Claude Code | Records subagent usage, source sizes and context measurements when available for later comparison. |
 | `bootstrap_claude_memory.py` (session start) | Claude Code | Adds a private pointer from Claude's auto-memory to `docs/agent-memory/`. |

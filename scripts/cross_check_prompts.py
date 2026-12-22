@@ -12,6 +12,16 @@ from cross_check_status import result_name
 # Prompts
 
 
+# The instruction of a review or a cross-check round at a level whose guard_mutation is true (config/check-levels.json).
+# Static: the reviewers are read-only, so nothing is run or changed.
+GUARD_MUTATION = (
+    'Guard check, by reading only (run and change nothing): list each guard the diff adds (a condition, validation, '
+    'early return, raised error, permission check) and name the test that would fail if that guard were removed, with '
+    'the test\'s file:line and the assertion that would fail. Report every guard with no such test as a finding, with a '
+    'proposed test (what it feeds, what it asserts) that would fail with the guard removed. Keep to the time of the '
+    'review and name the guards you skipped.')
+
+
 def access(worktree, agent='antigravity'):
     """What an agent started outside the worktree must know to read it: Antigravity has only read_file, OpenCode also
     searches and lists, both by absolute paths."""
@@ -86,6 +96,7 @@ def prompt(folder, status, config, side, agent, round_no, worktree, resumed=Fals
         values['OWN'] = (folder / result_name(round_no - 1, agent_at(status, side, round_no - 1))).read_text()
         values['OTHER_RESULT'] = (folder / result_name(round_no - 1, other)).read_text()
         values['TAKEOVER'] = takeover(status, side, agent, round_no)
+    values['GUARDS'] = f'\n\n{GUARD_MUTATION}' if status.get('guards') else ''
     return fill(template, values)
 
 

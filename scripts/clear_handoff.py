@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-from context_watch import missing_clear_hooks, transition  # noqa: E402
+from context_watch import auto_clear, missing_clear_hooks, transition  # noqa: E402
 from new_session import in_flight  # noqa: E402
 from redact import redact  # noqa: E402
 from session_guard import claude_above, repository, started  # noqa: E402
@@ -49,6 +49,25 @@ def state_directory() -> Path:
         raise ValueError('clear handoff state directory is not private')
     return directory
 
+def loaded_path(marker: Path) -> Path:
+    """The ack the SessionStart clear hook writes after it has returned the handoff context (auto_clear waits for it)."""
+    return marker.with_name(marker.name + '.loaded')
+
+
+def stop_hook_installed(root: Path) -> bool:
+    """Whether .claude/settings.json has a synchronous Stop command that runs scripts/auto_clear.py --hook."""
+    try:
+        groups = json.loads((root / '.claude/settings.json').read_text(encoding='utf-8')).get('hooks', {}).get('Stop', [])
+    except (OSError, ValueError, AttributeError):
+        return False
+    return any(isinstance(group, dict) and isinstance(group.get('hooks'), list)
+               and any(isinstance(item, dict) and item.get('type') == 'command' and not item.get('async')
+                       and isinstance(item.get('command'), str)
+                       and 'scripts/auto_clear.py' in item['command'] and '--hook' in item['command']
+                       for item in group['hooks'])
+               for group in (groups if isinstance(groups, list) else []))
+
+
 def handoff(root: Path, name: str) -> Path:
     folder = root / MEMORY / 'sessions'
     path = root / name
@@ -61,10 +80,10 @@ def fingerprint(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def active_work(pid: int, session: str) -> str | None:
+def active_work(pid: int, session: str, *, own_pid: int | None = None) -> str | None:
     env = {name: os.environ[name] for name in ('CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_TMPDIR') if name in os.environ}
     env['CLAUDE_CODE_SESSION_ID'] = session
-    running, uncertain = in_flight_work(env, [pid])
+    running, uncertain = in_flight_work(env, [pid], own_pid=own_pid)
     # The scanner cannot enumerate macOS background shells. The handoff command also checks /tasks.
     return '; '.join(running) or (None if uncertain == 'processes cannot be listed here (no /proc)' else uncertain)
 
@@ -77,6 +96,7 @@ def arm(cwd: Path, name: str) -> str:
     if not session:
         raise ValueError('Claude Code session ID is unavailable')
     marker.unlink(missing_ok=True)
+    loaded_path(marker).unlink(missing_ok=True)
     if missing := missing_clear_hooks(root):
         raise ValueError('install the synchronous Claude Code clear hooks: ' + ', '.join(missing))
     path = handoff(root, name)
@@ -90,6 +110,9 @@ def arm(cwd: Path, name: str) -> str:
     data = {'session': session, 'path': str(path.relative_to(root)), 'digest': fingerprint(path),
             'armed_at': time.time(), 'cleared': False}
     atomic_bytes(marker, json.dumps(data).encode(), 0o600)
+    if auto_clear(root) and stop_hook_installed(root):
+        return (f'Handoff armed for /clear: {data["path"]}. context.transition is auto_clear: end this turn and the '
+                'Stop hook clears and continues in tmux; when it reports a refusal, run /clear, then send Continue.')
     return f'Handoff armed for /clear: {data["path"]}. Run /clear, then send Continue.'
 
 
@@ -162,18 +185,23 @@ def claim_continuation(cwd, client, session, prompt) -> str | None:
 
 
 def hook(event: object) -> dict:
+    return hook_with_ack(event)[0]
+
+
+def hook_with_ack(event: object) -> tuple[dict, Path | None]:
+    """The hook's output and, for a SessionStart that loaded the handoff, the ack file to write once it is printed."""
     if not isinstance(event, dict):
-        return {}
+        return {}, None
     kind = event.get('hook_event_name')
     if (kind, event.get('reason') if kind == 'SessionEnd' else event.get('source')) not in (
             ('SessionEnd', 'clear'), ('SessionStart', 'clear')):
-        return {}
+        return {}, None
     session, cwd = event.get('session_id'), event.get('cwd')
     if not isinstance(session, str) or not session or not isinstance(cwd, str) or not cwd:
-        return {}
+        return {}, None
     root, marker, pid = location(Path(cwd))
     if transition(root) != 'clear':
-        return {}
+        return {}, None
     if kind == 'SessionEnd':
         if marker.is_file():
             data = json.loads(marker.read_text())
@@ -182,29 +210,29 @@ def hook(event: object) -> dict:
                 atomic_bytes(marker, json.dumps({**data, 'cleared': True}).encode(), 0o600)
             else:
                 marker.unlink(missing_ok=True)
-        return {}
+        return {}, None
     # Claim the marker once, even if the same SessionStart event is delivered twice.
     with tempfile.TemporaryDirectory(dir=marker.parent) as claimed:
         path = Path(claimed) / 'handoff.json'
         try:
             marker.replace(path)
         except FileNotFoundError:
-            return {}
+            return {}, None
         data = json.loads(path.read_text())
     if not data['cleared'] or data['session'] == session or not 0 <= time.time() - data['armed_at'] <= TTL:
-        return {}
+        return {}, None
     path = handoff(root, data['path'])
     if fingerprint(path) != data['digest'] or in_flight(path) is not None:
-        return {}
+        return {}, None
     text, _ = resume_text(root, str(path))
     if text is None:
-        return {}
+        return {}, None
     relative = path.relative_to(root)
     context = f'Handoff saved by the preceding conversation in this worktree ({relative}). Resume only when the user asks to continue.\n\n'
     summary = redact(text)
     context += summary if len(context) + len(summary) <= MAX_CONTEXT_CHARS else f'Read the Resume section of {relative} on demand.'
-    return {'systemMessage': f'Loaded handoff from {relative}',
-            'hookSpecificOutput': {'hookEventName': 'SessionStart', 'additionalContext': context}}
+    return ({'systemMessage': f'Loaded handoff from {relative}',
+             'hookSpecificOutput': {'hookEventName': 'SessionStart', 'additionalContext': context}}, loaded_path(marker))
 
 
 def main() -> int:
@@ -221,7 +249,13 @@ def main() -> int:
         parser.error('--session requires --client')
     try:
         if args.hook:
-            print(json.dumps(hook(json.load(sys.stdin))))
+            output, loaded = hook_with_ack(json.load(sys.stdin))
+            print(json.dumps(output), flush=True)
+            if loaded:  # only after the context is printed: auto_clear types Continue once it sees this file
+                try:
+                    atomic_bytes(loaded, b'loaded', 0o600)
+                except OSError:
+                    pass  # no ack: auto_clear tells the user to send Continue
         else:
             print(arm_continuation(Path.cwd(), args.arm, args.client, args.session) if args.client
                   else arm(Path.cwd(), args.arm))

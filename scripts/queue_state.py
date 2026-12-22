@@ -7,6 +7,7 @@ import contextlib
 import fcntl
 import json
 import os
+import re
 import subprocess
 import sys
 from collections.abc import Callable, Collection, Iterable, Iterator
@@ -56,6 +57,21 @@ MAX_TASK_STARTS = 3
 STALE_HOURS = 2
 STALE_STATES = ('running', REVIEWING)
 MAX_FIXUP_ROUNDS = 2
+# Optional token budgets (config/parallel.json "budget"; null or 0: off) and the failure signature (a task that fails the
+# same way twice in a row stops for the user's decision instead of a third attempt).
+BUDGET_KEYS = ('task_tokens', 'run_tokens')
+_SIGNATURE_STRIPS = (
+    # Only the temp directory is replaced; the file name stays, so two different files do not collide.
+    (re.compile(r'(?:/tmp|/var/folders|/private/var|/dev/shm)/(?:\S*/)?'), '<tmp>/'),
+    # A generated name (tempfile's tmp + 8 random characters, at least one a digit or _) differs on every run. An
+    # all-letter name stays, so tmpmanifest.json and tmpmetadata.json do not collide; a random all-letter name (about
+    # 6%) only misses the repeat check, and the task then stops at max_task_starts.
+    (re.compile(r'(?<=<tmp>/)tmp(?=[a-z]{0,7}[0-9_])[a-z0-9_]{8}\b'), '<tmp>'),
+    (re.compile(r'\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?'), '<time>'),
+    (re.compile(r'\d{1,2}:\d{2}:\d{2}(?:\.\d+)?'), '<time>'),
+    (re.compile(r'\b0x[0-9a-fA-F]+\b|\b(?:(?=[0-9a-fA-F]*\d)[0-9a-fA-F]{7,}|[0-9a-fA-F]{8,})\b'), '<hex>'),
+    (re.compile(r'\d+'), '<n>'),
+)
 VALID_AUTOSTART = ('off', 'clear', 'clear-and-held')
 VALID_PUSH = ('hold', 'backup', 'pr')
 
@@ -105,6 +121,12 @@ def parallel_errors(config: dict, template: dict | None = None) -> list[str]:
                 for subkey in value:
                     if subkey not in expected:
                         errors.append(f"unknown key 'risky.{subkey}' in config/parallel.json")
+            elif key == 'budget':
+                for subkey, limit in value.items():
+                    if subkey not in expected:
+                        errors.append(f"unknown key 'budget.{subkey}' in config/parallel.json")
+                    elif limit is not None and (type(limit) is not int or limit < 0):
+                        errors.append(f"'budget.{subkey}' must be a non-negative integer or null")
             elif key == 'tier_models':
                 for tier, model in value.items():
                     if tier not in expected:
@@ -294,6 +316,69 @@ def dependency_met(task: dict, dep: dict) -> bool:
         dep.get('status') in SAME_LINE_STATES and bool(task.get('line')) and dep.get('line') == task['line'])
 
 
+def failure_signature(error: str = '', tests: Iterable[str] = ()) -> str:
+    """A stable name for how an attempt failed: the sorted failing test IDs when given, else the first error line with
+    numbers, hex IDs, temp paths and timestamps stripped, so two runs of one failure compare equal."""
+    ids = sorted({t.strip() for t in tests if t.strip()})
+    if ids:
+        return 'tests: ' + ', '.join(ids)
+    line = next((ln.strip() for ln in error.splitlines() if ln.strip()), '')
+    for pattern, mark in _SIGNATURE_STRIPS:
+        line = pattern.sub(mark, line)
+    return ' '.join(line.split())
+
+
+def repeated_failure(task: dict) -> str | None:
+    """The signature when the task's last two failed attempts have the same one."""
+    sigs = [f.get('signature') for f in task.get('failures', [])]
+    return sigs[-1] if len(sigs) >= 2 and sigs[-1] and sigs[-1] == sigs[-2] else None
+
+
+def token_budget(root: Path | None = None) -> dict[str, int]:
+    """The token budgets set in config/parallel.json; empty when none is (a missing file, key or null is off)."""
+    try:
+        found = json.loads(((root or ROOT) / 'config/parallel.json').read_text(encoding='utf-8')).get('budget')
+    except (OSError, ValueError, AttributeError):
+        return {}
+    if not isinstance(found, dict):
+        return {}
+    return {key: found[key] for key in BUDGET_KEYS if type(found.get(key)) is int and found[key] > 0}
+
+
+def usage_rows(created: str = '') -> list[dict]:
+    """The usage records of agent runs since the queue began (scripts/run_usage.py); empty when none is available."""
+    # shortcut: the ledger is shared by the repository and its records carry no queue run id, so the run total counts every
+    # agent run since the queue began, also those of a concurrent queue; filter by a run id once records carry one.
+    try:
+        import run_usage
+        return [r for r in run_usage.read_records(ROOT) if str(r.get('at') or '') >= created]
+    except Exception:  # noqa: BLE001 - usage is optional; bookkeeping never stops the queue
+        return []
+
+
+def _tokens(rows: Iterable[dict]) -> int:
+    """New tokens (fresh input, cache writes, output); cache reads are not counted."""
+    return sum(r[k] for r in rows for k in ('fresh', 'write', 'output') if type(r.get(k)) is int and r[k] >= 0)
+
+
+def _stop_reason(data: dict, task: dict, budget: dict, rows: list[dict]) -> str | None:
+    """Why a task must stop for the user's decision before another attempt: the same failure twice, or a token budget."""
+    if (sig := repeated_failure(task)) is not None:
+        return f'same failure twice: {sig}'
+    if not rows:
+        return None
+    mine = [r for r in rows if re.search(rf"(?<![\w-]){re.escape(task['id'])}(?![\w-])", str(r.get('task') or ''))]
+    for key, used in (('task_tokens', _tokens(mine)), ('run_tokens', _tokens(rows))):
+        if key in budget and used >= budget[key]:
+            return f"{key.split('_')[0]} token budget reached: {used} of {budget[key]} tokens used"
+    return None
+
+
+def _budget_note(budget: dict, rows: list[dict]) -> str | None:
+    usable = any(type(r.get(k)) is int and r[k] >= 0 for r in rows for k in ('fresh', 'write', 'output'))
+    return 'token budget set but no usage recorded; not enforced' if budget and not usable else None
+
+
 def _blockers(data: dict, task: dict, limit: int, taken_lines: Collection[str] | None = None,
               taken_writes: Iterable[str] | None = None) -> list[str]:
     """Why a queued or fixup task cannot run now; empty when it can."""
@@ -351,6 +436,8 @@ def next_actions(data: dict, max_lines: int | None = None) -> dict:
     entries: list[dict] = []
     lines: list[str] = []
     writes: list[str] = []
+    budget = token_budget()
+    rows = usage_rows(data.get('created', '')) if budget else []
     # Fixups have priority, but the coordinator still dispatches and atomically claims each chosen task.
     for task in sorted(tasks, key=lambda item: item['status'] != 'fixup'):
         state = task['status']
@@ -362,6 +449,9 @@ def next_actions(data: dict, max_lines: int | None = None) -> dict:
             if state == 'queued' and start_limit and starts >= start_limit:
                 action = 'decision' if not reasons else 'wait'
                 reasons.append('task start budget exhausted; user decision needed')
+            elif stop := _stop_reason(data, task, budget, rows):
+                action = 'decision' if not reasons else 'wait'
+                reasons.append(f'{stop}; user decision needed')
             elif not reasons:
                 action = 'claim-fixup' if state == 'fixup' else 'claim'
                 lines.append(task.get('line') or f"#{task['id']}")
@@ -382,7 +472,8 @@ def next_actions(data: dict, max_lines: int | None = None) -> dict:
                         if action in ('claim', 'claim-fixup') else None,
                         'starts_remaining': max(0, start_limit - starts) if start_limit else None,
                         'fixup_rounds_remaining': max(0, fixup_limit - fixups) if fixup_limit else None})
-    return {'max_lines': limit, 'tasks': entries}
+    note = _budget_note(budget, rows)
+    return {'max_lines': limit, 'tasks': entries, **({'notes': [note]} if note else {})}
 
 
 def _find(data: dict, task_id: str) -> dict:
@@ -392,7 +483,7 @@ def _find(data: dict, task_id: str) -> dict:
     raise ValueError(f'unknown task id: {task_id}')
 
 
-def claim_task(path: Path, task_id: str, line: str | None = None) -> dict:
+def claim_task(path: Path, task_id: str, line: str | None = None, notes: list[str] | None = None) -> dict:
     with locked_queue(path):
         data = read_queue(path)
         task = _find(data, task_id)
@@ -408,6 +499,16 @@ def claim_task(path: Path, task_id: str, line: str | None = None) -> dict:
         reasons = _blockers(data, task, int(data.get('max_lines', 6)))
         if reasons:
             raise ValueError(f"task {task_id} cannot run now: {'; '.join(reasons)}")
+        budget = token_budget()
+        rows = usage_rows(data.get('created', '')) if budget else []
+        if note := _budget_note(budget, rows):
+            if notes is not None:
+                notes.append(note)
+        if stop := _stop_reason(data, task, budget, rows):
+            set_status(task, 'needs_decision')
+            task['note'] = f'{stop}; go on (raise the budget, then release --status queued, a new budget), skip or close it'
+            write_queue(path, data)
+            raise ValueError(f'task {task_id} waits for your decision (needs_decision): {stop}')
         if task['status'] == 'queued':
             limit = int(data.get('max_task_starts', MAX_TASK_STARTS))
             if limit and task.get('starts', 0) >= limit:
@@ -523,7 +624,7 @@ def resolve_wait(path: Path, task_id: str, outcome: str, reference: str) -> dict
         return task
 
 
-def release_task(path: Path, task_id: str, status: str, note: str = '') -> dict:
+def release_task(path: Path, task_id: str, status: str, note: str = '', signature: str = '') -> dict:
     with locked_queue(path):
         data = read_queue(path)
         task = _find(data, task_id)
@@ -541,12 +642,23 @@ def release_task(path: Path, task_id: str, status: str, note: str = '') -> dict:
             if reasons:
                 raise ValueError(f"task {task_id} cannot run now: {'; '.join(reasons)}; release it again when that ends, "
                                  'or release --status queued')
+            # The token budget too (the failures start anew below: the user decided to go on).
+            budget = token_budget()
+            rows = usage_rows(data.get('created', '')) if budget else []
+            if stop := _stop_reason(data, {**task, 'failures': []}, budget, rows):
+                raise ValueError(f'task {task_id} cannot run now: {stop}; raise the budget, then release it again')
         if task['status'] == 'needs_decision' and status in ('queued', 'running'):
             # The user decided to go on: a new budget of starts and fixup rounds.
             task['starts'] = task['fixup_rounds'] = 0
+            task['failures'] = []
         set_status(task, status)
         if note:
             task['note'] = note
+        if signature:
+            task.setdefault('failures', []).append({'at': now_iso(), 'status': status, 'signature': signature})
+        if (status == 'queued' or (status == 'failed' and signature)) and (repeated := repeated_failure(task)):
+            set_status(task, 'needs_decision')
+            task['note'] = f'same failure twice: {repeated}; go on (release --status queued, a new budget), skip or close it'
         write_queue(path, data)
         return task
 
@@ -784,6 +896,9 @@ def main(argv: list[str] | None = None) -> int:
     p_rel.add_argument('task')
     p_rel.add_argument('--status', required=True)
     p_rel.add_argument('--note', default='')
+    p_rel.add_argument('--error', default='', help='the failed attempt\'s error text; its first line becomes the failure signature')
+    p_rel.add_argument('--failing-test', action='append', default=[], dest='failing_tests',
+                       help='a failing test ID (repeatable); the sorted IDs are the signature when given')
 
     p_report = sub.add_parser('report', help='structured queue end report')
     p_report.add_argument('--file', type=Path, required=True)
@@ -862,7 +977,10 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == 'brief-facts':
             print(json.dumps(brief_facts(read_queue(args.file), args.task, args.repo), indent=2))
         elif args.command == 'claim':
-            task = claim_task(args.file, args.task, args.line)
+            notes: list[str] = []
+            task = claim_task(args.file, args.task, args.line, notes)
+            for line in notes:
+                print(line)
             print(f"claimed {task['id']} ({task['status']})")
             if task.get('done_when'):
                 print(f"done when: {task['done_when']}")
@@ -877,7 +995,8 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == 'resolve-wait':
             print(json.dumps(resolve_wait(args.file, args.task, args.outcome, args.reference), indent=2))
         elif args.command == 'release':
-            task = release_task(args.file, args.task, args.status, args.note)
+            task = release_task(args.file, args.task, args.status, args.note,
+                                failure_signature(args.error, args.failing_tests))
             print(f"released {task['id']} -> {task['status']}")
         elif args.command == 'report':
             progress = json.loads(args.progress.read_text()) if args.progress else None

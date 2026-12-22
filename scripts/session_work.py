@@ -344,12 +344,15 @@ def tmux_panes(ident: str) -> list[int] | None:
     return panes if done.returncode == 0 and panes else None
 
 
-def in_flight_work(env: Mapping[str, str], panes: list[int] | None) -> tuple[list[str], str | None]:
+def in_flight_work(env: Mapping[str, str], panes: list[int] | None, *,
+                   own_pid: int | None = None) -> tuple[list[str], str | None]:
     """The work that still runs here, and why this session must stay open even without any (None: it may close).
-    panes are the pids of the tmux session's panes (empty outside tmux, None when tmux could not list them)."""
+    panes are the pids of the tmux session's panes (empty outside tmux, None when tmux could not list them).
+    The scan leaves out the ancestors of own_pid, by default of this process; a caller that runs outside the
+    client's process tree passes the client's pid."""
     kind = client(env)
     parents = parent_map()
-    mine = ancestors(parents, os.getpid()) if parents is not None else set()
+    mine = ancestors(parents, os.getpid() if own_pid is None else own_pid) if parents is not None else set()
     reader = READERS.get(kind)
     own = reader(env, mine) if reader else None
     found = list(own or [])

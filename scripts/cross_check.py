@@ -135,6 +135,7 @@ from cross_check_launch import (  # noqa: F401 - re-exported for `import cross_c
     tree_state,
 )
 from cross_check_prompts import (  # noqa: F401 - re-exported for `import cross_check as cc`
+    GUARD_MUTATION,
     access,
     fill,
     prompt,
@@ -186,9 +187,9 @@ from sync_backups import atomic_bytes
 
 
 def start(repo, config, task, name=None, max_rounds=None, with_changes=False, ref=None, efforts=None, now=None,
-          sleep=time.sleep, check=None):  # noqa: F811 - the param shadows check()
+          sleep=time.sleep, check=None, guards=False):  # noqa: F811 - the param shadows check()
     """Start a run; efforts maps an agent to its effort for this run, in place of the settings'. check: the task, level
-    and reason its usage records carry (check_fields)."""
+    and reason its usage records carry (check_fields). guards: the level asks for the guard check in every round."""
     if not task.strip():
         raise RunError('the task is empty')
     round_count = config['rounds'] if max_rounds is None else max_rounds
@@ -237,7 +238,8 @@ def start(repo, config, task, name=None, max_rounds=None, with_changes=False, re
               'reuse_sessions': config.get('reuse_sessions', True),
               **{a: config[a] for a in taking_part}, 'status': 'starting', 'pid': os.getpid(),
               'pid_started': process_started(os.getpid()),
-              **({'agy_versions': [version]} if version else {}), **({'check': check} if check else {})}
+              **({'agy_versions': [version]} if version else {}), **({'check': check} if check else {}),
+              **({'guards': True} if guards else {})}
     write_status(folder, status)
     print(f'cross-check {run}: {folder}', flush=True)
     for warning in warnings:
@@ -386,6 +388,76 @@ def review_start(repo, ref=None, base=None, since=None):
     return None
 
 
+FINDING_SECTION = re.compile(r'^#{1,6}\s*(?:\d+[.)]\s*)?\**(blocking|fix before deploy|low)\b', re.I)
+FINDING_ITEM = re.compile(r'^(?:#{3,6}\s+|\s*(?:\d+[.)]\s+|\*\*\d+[.)]\s+))(.+)$')   # heading, numbered, bold numbered
+FINDING_BULLET = re.compile(r'^\s*[-*]\s+(.+)$')   # an item only where the section has no heading or numbered one
+FINDING_NONE = re.compile(r'(?:none|no findings?|n/a)\b', re.I)
+
+
+def previous_findings(text):
+    """(findings, quoted): the items of the ranked sections (blocking, fix before deploy, low) of an earlier review,
+    each headed by its rank and followed by its continuation lines (blank lines dropped); a ranked section with text
+    but no item is one finding; with none found, the whole answer quoted instead."""
+    text = re.sub(r'\A<!--.*?-->\s*', '', text, flags=re.S)
+    found, rank, items, strong, extra = [], None, [], False, []
+
+    def close():
+        nonlocal items, strong, extra
+        if rank and not items and extra:   # shortcut: a section of plain text becomes one finding; none other is split
+            items = [extra]
+        for item in items:
+            if not FINDING_NONE.match(item[0].strip('*_ .')):
+                found.append(f'[{rank}] ' + '\n   '.join(item))
+        items, strong, extra = [], False, []
+
+    for line in text.splitlines():
+        section = FINDING_SECTION.match(line)
+        if section or re.match(r'#{1,2}\s', line):   # a new section: close the one before
+            close()
+            rank = section.group(1).lower() if section else None
+            continue
+        if not rank or not line.strip():
+            continue
+        item = FINDING_ITEM.match(line)
+        bullet = None if item or strong else FINDING_BULLET.match(line)
+        if item or bullet:
+            strong = strong or bool(item)
+            title = (item or bullet).group(1).strip()
+            if item and line.lstrip().startswith('**'):   # **1. Title** rest: the bold markers go
+                title = re.sub(r'\*\*', '', title, count=1).strip()
+            items.append([title])
+        elif items:
+            items[-1].append(line.strip())
+        else:
+            extra.append(line.strip())
+    close()
+    return found, text.strip()
+
+
+def fixup_brief(repo, args):
+    """The skeleton of a fixup review brief: the range after --since (never --base), the fixup commits, the findings of
+    the earlier review to verify one by one, and the lines only the coordinator can fill."""
+    head = git(repo, 'rev-parse', '--verify', f'{args.ref or "HEAD"}^{{commit}}')
+    since = git(repo, 'rev-parse', '--verify', f'{args.since}^{{commit}}')
+    commits = git(repo, 'log', '--reverse', '--format=commit %h %s%n%b', f'{since}..{head}')
+    findings, quoted = previous_findings(Path(args.previous).read_text())
+    lines = [f"Fixup review{f' of task {args.task}' if args.task else ''}: defects in git diff {since}..{head} only "
+             '(run: review --fixup --since <sha>, without --base).']
+    if args.tier:
+        lines.append(f'Tier/level: {args.tier}')
+    lines += ['', 'Fixup commits:', commits or '(none in the range)', '',
+              'Findings of the previous review, verify each one is fixed and the fix opens nothing new:']
+    # The parsed list is a summary: a step list inside a finding or text before its title may split or drop out, so
+    # the whole earlier answer always follows it as the source.
+    lines += ([f'{number}. {finding}' for number, finding in enumerate(findings, 1)] +
+              ['', 'The previous review in full (the source; the list above is parsed from it):'] if findings else
+              ['(no ranked findings parsed; the previous review, quoted)'])
+    lines += ['> ' + line for line in quoted.splitlines()]
+    lines += ['', 'Already decided: <findings rejected or deferred in earlier reviews, or none>',
+              'Standing decisions: <recorded decisions the fix applies, or none>']
+    return '\n'.join(lines)
+
+
 def check_fields(args):
     """What --task, --level and --reason say about the checked work, for its usage records; only those given."""
     return {name: value for name, value in (('task', args.task), ('level', args.level), ('reason', args.reason))
@@ -412,7 +484,7 @@ def level_plan(repo, args):
     """What --level, and --fixup of review, choose: {'step', 'rounds', 'model', 'next', 'left'}, or {} without them. step:
     the --step given, else the level's first (a fixup's own), else the default one when the project lacks it; model: the
     fallback subagent's; next: the options of the level's further reviews; left: how many fixup reviews a change gets;
-    keep: save the reviewer's session for its fixup (fixup.same_reviewer).
+    keep: save the reviewer's session for its fixup (fixup.same_reviewer); guards: the level asks for guard mutation.
     Refuses a level whose check is another command's and one that needs a reason and has none."""
     fixup = getattr(args, 'fixup', False)
     if fixup and not args.since:
@@ -429,8 +501,10 @@ def level_plan(repo, args):
         found = levels['fixup']
         if not found['max_rounds']:
             raise RunError('fixup.max_rounds is 0: the user decides about a fixup; on their yes review it without --fixup')
+        # An explicit level keeps its guard check on the fixup's review too (docs/configuration.md, guard_mutation).
+        guards = args.level is not None and levels['levels'][args.level]['guard_mutation']
         return {'step': args.step or step_or(repo, found['step'], REVIEW_STEP), 'model': found['subagent_model'],
-                'next': [], 'left': found['max_rounds'], 'keep': found['same_reviewer']}
+                'next': [], 'left': found['max_rounds'], 'keep': found['same_reviewer'], 'guards': guards}
     level = levels['levels'][args.level]
     wanted = 'review' if args.command == 'review' or getattr(args, 'review', False) else 'cross-check'
     if level['check'] != wanted:
@@ -445,7 +519,7 @@ def level_plan(repo, args):
     further = [] if args.step else [f'--step {step} --second <an agent that has not reviewed it> --fallback none'
                                     if lacks_step(repo, other) else f'--step {other}' for other in level['steps'][1:]]
     return {'step': step, 'rounds': level['rounds'], 'model': level['subagent_model'], 'next': further,
-            'keep': levels['fixup']['same_reviewer']}
+            'keep': levels['fixup']['same_reviewer'], 'guards': level['guard_mutation']}
 
 
 def comment_line(found, start=None, author=None, with_changes=False):
@@ -592,7 +666,7 @@ def review_package(config, worktree, start, sha):
 
 
 def review(repo, config, brief, output, ref=None, with_changes=False, now=None, author=None, start=None,
-           check=None, keep=False, earlier=None):  # noqa: F811 - the param shadows check()
+           check=None, keep=False, earlier=None, guards=False):  # noqa: F811 - the param shadows check()
     """One read-only answer to brief from the first agent of the step's chain (config['chain']) whose client is ready,
     in a temporary worktree of ref (HEAD, with the uncommitted changes of tracked files when with_changes), written to
     output; logs go to the folder <output stem>-logs next to it. An agent whose run ends on a trigger of fallback_on
@@ -602,7 +676,8 @@ def review(repo, config, brief, output, ref=None, with_changes=False, now=None, 
     temporary worktree in the answer become relative to the project root, since the worktree is removed. start: the commit
     the reviewed range begins at, and check (check_fields): both only for the usage record, whose id is 'record'. keep: save
     the session next to the logs, for a fixup's review. earlier (saved_review): this is that fixup's review, which first
-    continues that session with its model; when it gives no answer, the chain reviews in a new session."""
+    continues that session with its model; when it gives no answer, the chain reviews in a new session. guards: add the
+    guard-mutation instruction to the prompt."""
     if not brief.strip():
         raise RunError('the brief is empty')
     if with_changes and ref:
@@ -658,6 +733,7 @@ def review(repo, config, brief, output, ref=None, with_changes=False, now=None, 
             if went:
                 values['SINCE'] = went['sha']
             values['PACKAGE'] = package
+            values['GUARDS'] = f'\n\n{GUARD_MUTATION}' if guards else ''
             log = logs / f"{entry}{'-continued' if went else ''}.log"
             result, answer, used, changed = launch(repo, settings, entry, worktree, fill(
                 (TEMPLATES / ('review-fixup.md' if went else 'review.md')).read_text(), values), log,
@@ -769,6 +845,12 @@ def main(argv=None):
                                         'effort is a model variant: --opencode-effort; default: the settings)')
     for agent in AGENTS:
         begin.add_argument(f'--{agent}-effort', help=f'effort of {agent} for this run (overrides --effort)')
+    fix = sub.add_parser('fixup-brief', help='print the skeleton of a fixup review brief (use with review --fixup --since)')
+    fix.add_argument('--previous', required=True, help='the --output file of the earlier review')
+    fix.add_argument('--since', required=True, metavar='REF', help='the reviewed head the fixup starts after')
+    fix.add_argument('--ref', help='the fixup branch or commit (default HEAD)')
+    fix.add_argument('--task', help='the task the fixup belongs to')
+    fix.add_argument('--tier', help='the tier or check level line to show (e.g. "low", "level 2")')
     again = sub.add_parser('resume', help='continue a run from its last finished round')
     again.add_argument('run')
     show = sub.add_parser('status', help='where a run is (the newest without RUN)')
@@ -818,6 +900,9 @@ def main(argv=None):
     args = parser.parse_args(argv)
     repo = ROOT
     try:
+        if args.command == 'fixup-brief':
+            print(fixup_brief(repo, args))
+            return 0
         if args.command == 'review':
             plan = level_plan(repo, args)
             config = load_config(repo, args.second, args.fallback, plan.get('step', args.step), review=True)
@@ -835,7 +920,7 @@ def main(argv=None):
             try:
                 found = review(repo, config, brief, args.output, head if args.ref else None, args.with_changes,
                                author=args.author, start=(review_from or '').rpartition(' ')[2], check=check_fields(args),
-                               keep=plan.get('keep', False), earlier=earlier)
+                               keep=plan.get('keep', False), earlier=earlier, guards=plan.get('guards', False))
             except RunError as error:
                 if not plan:
                     raise
@@ -844,6 +929,9 @@ def main(argv=None):
             if not found['answered']:
                 print(f"review: no external agent of step {config['step']} answered; run the subagent {found['agent']}"
                       + (f" {on_model(plan['model'])}" if plan else ''))
+                if plan.get('guards'):
+                    print('review: the level asks for the guard check, so the subagent review must include it: '
+                          + GUARD_MUTATION)
                 if args.author == 'claude':   # every subagent runs in Claude Code
                     print(f"review: not independent: the subagent {found['agent']} runs in Claude Code, which wrote "
                           'the work; say so with its findings')
@@ -867,6 +955,7 @@ def main(argv=None):
             if found.get('record'):
                 print(f"usage record: {found['record']}; once its findings are checked: python3 -B scripts/run_usage.py "
                       f"outcome {found['record']} --confirmed N --rejected N")
+                print(f"usage record id: {found['record']}")
             print('pr-comment: ' + comment_line(found, review_from, args.author, args.with_changes))
             print_next(args, plan)
             return 0
@@ -926,7 +1015,8 @@ def main(argv=None):
             efforts = {a: getattr(args, f'{a}_effort') or (args.effort if a != 'opencode' and a in run_agents(config)
                                                            else None) for a in AGENTS}
             status = start(repo, config, task, args.name, plan.get('rounds') if args.rounds is None else args.rounds,
-                           args.with_changes, args.ref, efforts, check=check_fields(args))
+                           args.with_changes, args.ref, efforts, check=check_fields(args),
+                           guards=plan.get('guards', False))
         elif args.command == 'resume':
             status = resume(repo, config, args.run)
         elif args.command == 'status':
