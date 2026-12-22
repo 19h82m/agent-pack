@@ -26,13 +26,14 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 SOUNDS = Path('/usr/share/sounds/freedesktop/stereo')
 SOUND = {'done': 'complete.oga', 'waiting': 'message-new-instant.oga'}
 PLAYERS = ('paplay', 'pw-play')
 
 
-def output(pid):
+def output(pid: int) -> str | None:
     """Where the process writes its standard output, such as /dev/pts/3 or pipe:[123]; None if unknown."""
     try:
         return os.readlink(f'/proc/{pid}/fd/1')
@@ -40,14 +41,14 @@ def output(pid):
         return None
 
 
-def parent(pid):
+def parent(pid: int) -> int | None:
     try:
         return int(Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[1])
     except (OSError, ValueError, IndexError):
         return None
 
 
-def terminal(pid=None):
+def terminal(pid: int | None = None) -> str | None:
     """The terminal of the Claude Code process running this hook, or None when it has none.
 
     Claude Code captures the hook's output in a pipe; a shell between them shares that pipe. The
@@ -66,7 +67,7 @@ def terminal(pid=None):
     return None
 
 
-def ring(device):
+def ring(device: str) -> None:
     fd = os.open(device, os.O_WRONLY | os.O_NOCTTY)
     try:
         os.write(fd, b'\a')
@@ -74,7 +75,7 @@ def ring(device):
         os.close(fd)
 
 
-def play(kind):
+def play(kind: str) -> None:
     sound = SOUNDS / SOUND[kind]
     player = next(filter(None, map(shutil.which, PLAYERS)), None)
     if player and sound.is_file():
@@ -82,7 +83,7 @@ def play(kind):
                          stderr=subprocess.DEVNULL, start_new_session=True)
 
 
-def notify(event):
+def notify(event: dict[str, Any]) -> bool:
     """Ring and play for one hook event; False when there is no interactive terminal."""
     if os.environ.get('AGENT_PACK_NOTIFY') == '0':
         return False
@@ -95,7 +96,7 @@ def notify(event):
     return True
 
 
-def main(argv=None):
+def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if argv != ['--hook']:
         print(__doc__.strip(), file=sys.stderr)

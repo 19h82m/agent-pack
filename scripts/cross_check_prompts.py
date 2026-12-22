@@ -4,6 +4,8 @@ round."""
 import os
 import re
 import subprocess
+from pathlib import Path
+from typing import Any
 
 from cross_check_common import APART, FILES_LIMIT, NAMES, PREFIX, TEMPLATES, WHY
 from cross_check_config import agent_at, agents_of, switches
@@ -22,7 +24,7 @@ GUARD_MUTATION = (
     'review and name the guards you skipped.')
 
 
-def access(worktree, agent='antigravity'):
+def access(worktree: Path, agent: str = 'antigravity') -> str:
     """What an agent started outside the worktree must know to read it: Antigravity has only read_file, OpenCode also
     searches and lists, both by absolute paths."""
     if agent == 'opencode':
@@ -39,7 +41,7 @@ def access(worktree, agent='antigravity'):
             f'AGENTS.md first. Its tracked files:\n\n<files>\n{files}\n</files>')
 
 
-def takeover(status, side, agent, round_no):
+def takeover(status: dict[str, Any], side: int, agent: str, round_no: int) -> str:
     """What a cross round's prompt says after a fallback took over a side in an earlier round, or ''. The IDs stay as
     they were given: each replaced agent's keep their prefix, a fallback numbers its own with its own."""
     moves = [move for move in switches(status) if move['round'] >= 1]
@@ -49,7 +51,7 @@ def takeover(status, side, agent, round_no):
     for move in moves:
         old, new = move['from'], move['to']
         text += (f"\n\nIn round {move['round']} {NAMES[new]} took over from {NAMES[old]}, which "
-                 f"{WHY.get(move.get('on'), WHY['limit'])}. {NAMES[old]}'s points keep their IDs ({PREFIX[old]}-NN) and "
+                 f"{WHY.get(move.get('on') or '', WHY['limit'])}. {NAMES[old]}'s points keep their IDs ({PREFIX[old]}-NN) and "
                  f'{NAMES[new]}\'s own are {PREFIX[new]}-NN; refer to every point by the ID it was given.')
     previous = agent_at(status, side, round_no - 1)
     if previous != agent:
@@ -59,7 +61,7 @@ def takeover(status, side, agent, round_no):
     return text
 
 
-def resumed_template(template):
+def resumed_template(template: str) -> str:
     """round-n.md for an agent that continues its own session: the task, the round-0 instructions and its own previous
     answer are in that session already, so only the round's instructions and the other agent's answer are sent."""
     template = re.sub(r'\n*<task>\n\{\{TASK\}\}\n</task>\n*', '\n\n', template)
@@ -68,7 +70,8 @@ def resumed_template(template):
             .replace('The task and both answers below are', 'The task and the answers are'))
 
 
-def prompt(folder, status, config, side, agent, round_no, worktree, resumed=False):
+def prompt(folder: Path, status: dict[str, Any], config: dict[str, Any], side: int, agent: str, round_no: int,
+           worktree: Path, resumed: bool = False) -> str:
     """The prompt of one agent's run for a side in a round. resumed: the agent continues its own session of an earlier
     round, so the prompt leaves out what that session holds (the task, its own previous answer, the file list)."""
     agents = agents_of(status)
@@ -100,6 +103,6 @@ def prompt(folder, status, config, side, agent, round_no, worktree, resumed=Fals
     return fill(template, values)
 
 
-def fill(template, values):
+def fill(template: str, values: dict[str, str]) -> str:
     """template with each {{KEY}} of values replaced, in one pass: a placeholder inside a value (a brief, a diff) stays."""
     return re.sub(r'\{\{(\w+)\}\}', lambda found: values.get(found[1], found[0]), template)

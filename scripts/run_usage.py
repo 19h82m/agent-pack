@@ -44,7 +44,7 @@ RECORDS_NAME = 'agent-pack-run-usage.jsonl'
 RECORDS_FALLBACK = 'reports/usage/run-usage.jsonl'
 # List prices in dollars per 1M tokens, which usage_ledger.py counts with.
 PRICES = {'opus': {'input': 4, 'output': 20, 'cache_read': 0.2}, 'sonnet': {'input': 2, 'output': 10, 'cache_read': 0.1},
-          'haiku': {'input': 1, 'output': 5, 'cache_read': 0.1}}
+          'haiku': {'input': 0.5, 'output': 2.5, 'cache_read': 0.05}}
 DEFAULTS: dict[str, Any] = {'records': True, 'subagents': True, 'large_output_chars': 20000, 'input_sources': {},
                             'prices': PRICES}
 TOKENS = {'fresh': 'input_tokens', 'cached': 'cache_read_tokens', 'write': 'cache_write_tokens',

@@ -5,6 +5,7 @@ import re
 import subprocess
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = 'config/cross-check.json'
@@ -75,10 +76,11 @@ INVALID = ('\n\nYour previous answer ended without a valid cross-check-status bl
 
 
 class RunError(Exception):
-    pass
+    # launch() sets it on a stopped run: each attempt that ran, as (result, usage), for the usage records.
+    attempts: list[Any] | None = None
 
 
-def git(repo, *args, check=True):
+def git(repo: str | Path, *args: str, check: bool = True) -> str:
     result = subprocess.run(['git', '-C', str(repo), *args], capture_output=True, text=True)
     if check and result.returncode:
         raise RunError(f"git {' '.join(args)}: {(result.stderr or result.stdout).strip()}")
@@ -88,7 +90,7 @@ def git(repo, *args, check=True):
 # Names
 
 
-def slug(text, limit=40):
+def slug(text: str, limit: int = 40) -> str:
     """A Latin folder name from the first line of a task: Bulgarian transliterated by the official system (2009),
     lowercase, [a-z0-9-], at most limit characters."""
     line = next((s.strip().lstrip('#').strip() for s in text.splitlines() if s.strip()), '').lower()
@@ -98,7 +100,7 @@ def slug(text, limit=40):
     return name[:limit].rstrip('-') or 'task'
 
 
-def run_id(reports, name, now=None):
+def run_id(reports: Path, name: str, now: datetime | None = None) -> str:
     """A new run's name; its folder is made here, so two runs started in the same minute never share one."""
     stamp = (now or datetime.now()).strftime('%Y-%m-%d-%H%M')
     run, number = f'{stamp}-{name}', 1

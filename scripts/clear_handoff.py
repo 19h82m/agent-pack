@@ -14,6 +14,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from typing import Any
 
 sys.dont_write_bytecode = True
 from context_watch import auto_clear, missing_clear_hooks, transition  # noqa: E402
@@ -155,7 +156,7 @@ def arm_continuation(cwd: Path, name: str, client: str, session: str) -> str:
     return f'Handoff armed for {relative}. Run {NEW_CONVERSATION[client]}, then send Continue AP-{code}.'
 
 
-def claim_continuation(cwd, client, session, prompt) -> str | None:
+def claim_continuation(cwd: Any, client: str, session: Any, prompt: Any) -> str | None:
     match = CONTINUATION.fullmatch(prompt.strip()) if isinstance(prompt, str) else None
     if not match or not isinstance(cwd, str) or not cwd or not isinstance(session, str) or not session:
         return None

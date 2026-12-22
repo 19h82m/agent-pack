@@ -13,9 +13,11 @@ import subprocess
 import tempfile
 import threading
 import time
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 from redact import redact
 from sync_backups import atomic_bytes
@@ -54,7 +56,7 @@ LIMIT_WAIT = 1800
 UNITS = {'d': 86400, 'h': 3600, 'm': 60, 's': 1}
 
 
-def effort_error(name, model, effort):
+def effort_error(name: str, model: str | None, effort: object) -> str | None:
     """Why a run of that client and model cannot take that effort, or None."""
     if effort is None:
         return None
@@ -69,7 +71,12 @@ def effort_error(name, model, effort):
     return None if effort in EFFORTS.get(name, ()) else f'{name} takes {", ".join(EFFORTS.get(name, ()))}'
 
 
-def json_event(line):
+def dict_of(value: object) -> dict[str, Any]:
+    """value when it is an object, else {}."""
+    return value if isinstance(value, dict) else {}
+
+
+def json_event(line: str) -> dict[str, Any]:
     """A line of a client's JSON output as an object, {} for any other line."""
     try:
         event = json.loads(line)
@@ -78,7 +85,7 @@ def json_event(line):
     return event if isinstance(event, dict) else {}
 
 
-def limit_reset(text, now=None):
+def limit_reset(text: str, now: datetime | None = None) -> int | None:
     """Seconds until the limit a client reported resets, or None when its message does not say. Reads the forms Claude
     Code, Codex and agy print: an epoch after "|", resets_in_seconds or resets_at, "try again in 2 hours 13 minutes",
     agy's "Resets in 11h51m56s" and
@@ -133,7 +140,7 @@ class Result:
     began: datetime | None = None
     attempts: list = field(default_factory=list)
 
-    def summary(self):
+    def summary(self) -> str:
         if self.error == 'missing_cli':
             return f'{self.argv[0]} is not installed or not on PATH'
         if self.argv[1:] == ['models']:
@@ -157,7 +164,7 @@ class Result:
         return f"{self.argv[0]} exited {self.code}: {(activity(self.argv[0], 'stdout', tail[0]) or tail[0])[:300]}"
 
 
-def claude_result(stdout):
+def claude_result(stdout: str) -> dict[str, Any] | None:
     """Claude Code's result object: its whole JSON output, or with stream-json the last line of type "result"."""
     try:
         data = json.loads(stdout)
@@ -174,7 +181,7 @@ def claude_result(stdout):
     return None
 
 
-def session_id(cli, stdout):
+def session_id(cli: str, stdout: str) -> str | None:
     """The id of the session a run worked in, from its JSON output, to continue that session in the next round; None
     when the output does not name one. Claude Code's result has session_id, Codex's --json starts with thread.started
     (thread_id), OpenCode's events carry sessionID and agy's result conversation_id (scripts/fixtures/client-output/
@@ -189,7 +196,7 @@ def session_id(cli, stdout):
     return found if isinstance(found, str) and found else None
 
 
-def reported_model(result):
+def reported_model(result: Result) -> str | None:
     """The model a run really used, where its client says so, else None: Claude Code's JSON result names each model in
     modelUsage, agy's init event its model, and Codex writes turn_context events with the model to the rollout file of
     its thread under $CODEX_HOME/sessions (default ~/.codex); OpenCode's events name none
@@ -216,13 +223,13 @@ def reported_model(result):
     return None
 
 
-def unreported_why(result):
+def unreported_why(result: Result) -> str | None:
     """Why a run cannot name its model, else None: Codex with --ephemeral writes no rollout file, the only place it
     names the model (its --json events do not; checked with codex-cli 0.174.0)."""
     return 'ephemeral Codex run' if result.argv[:1] == ['codex'] and '--ephemeral' in result.argv else None
 
 
-def reported_text(used):
+def reported_text(used: dict[str, Any] | None) -> str:
     """The reported model for a result header: the model, 'unknown (why)' when the run could not name it, else
     'unknown'."""
     used = used or {}
@@ -230,7 +237,7 @@ def reported_text(used):
     return used.get('model') or (f'unknown ({why})' if why else 'unknown')
 
 
-def model_mismatch(requested, reported):
+def model_mismatch(requested: str | None, reported: str | None) -> str | None:
     """A warning when the reported model does not name the requested one (an alias such as opus names part of it), else
     None; nothing to compare without a report or with OpenCode's auto-free."""
     if not reported or not requested or requested == AUTO_FREE or requested.lower() in reported.lower():
@@ -238,7 +245,7 @@ def model_mismatch(requested, reported):
     return f'reported model {reported}, not {requested}'
 
 
-def session_lost(result):
+def session_lost(result: Result) -> bool:
     """Whether a run that continued a session failed because the client no longer has it: from stderr and the client's
     own error events or result, never from the agent's work in the stream (a file it read may quote these words)."""
     cli, out = result.argv[0], result.stdout
@@ -249,7 +256,7 @@ def session_lost(result):
                                               or cli == 'opencode' and OPENCODE_NO_LOCATION.search(said))
 
 
-def antigravity_result(stdout):
+def antigravity_result(stdout: str) -> dict[str, Any]:
     """The result object of agy's stream-json output, {} without one."""
     for line in reversed(stdout.splitlines()):
         event = json_event(line)
@@ -258,22 +265,22 @@ def antigravity_result(stdout):
     return {}
 
 
-def action_time(value):
+def action_time(value: object) -> str | None:
     """When an event happened; Claude Code gives an ISO time."""
     return f'{value[:19]}Z' if isinstance(value, str) and value else None
 
 
-def short_text(value):
+def short_text(value: object) -> str:
     return ' '.join(str(value).split())[:ACTION_TEXT]
 
 
-def tool_target(given):
+def tool_target(given: dict[str, Any]) -> str:
     """The file, command or pattern a tool call works on."""
     return short_text(given.get('file_path') or given.get('filePath') or given.get('command') or given.get('pattern')
                       or given.get('path') or '')
 
 
-def claude_actions(event):
+def claude_actions(event: dict[str, Any]) -> list[dict[str, str]]:
     """The steps in one line of Claude Code's stream-json: the tools it calls, what it says, a tool that failed, the end."""
     if event.get('type') == 'result':
         return [{'kind': 'finished', 'text': short_text(event.get('subtype') or '')}]
@@ -291,14 +298,15 @@ def claude_actions(event):
     return found
 
 
-def codex_actions(event):
+def codex_actions(event: dict[str, Any]) -> list[dict[str, str]]:
     """The steps in one line of Codex's --json: a command when it starts and if it fails, the files it changed, what it
     says, the end of its turn or an error."""
-    kind, item = event.get('type'), event.get('item') if isinstance(event.get('item'), dict) else {}
+    kind = event.get('type')
+    item: dict[str, Any] = dict_of(event.get('item'))
     if kind == 'turn.completed':
         return [{'kind': 'finished', 'text': 'completed'}]
     if kind in ('turn.failed', 'error'):
-        error = event.get('error') if isinstance(event.get('error'), dict) else {}
+        error: dict[str, Any] = dict_of(event.get('error'))
         return [{'kind': 'failed', 'text': short_text(event.get('message') or error.get('message') or '')}]
     if kind == 'item.started' and item.get('type') == 'command_execution':
         return [{'kind': 'tool', 'tool': 'shell', 'target': short_text(item.get('command') or '')}]
@@ -314,17 +322,17 @@ def codex_actions(event):
     return []
 
 
-def error_message(error):
+def error_message(error: object) -> str:
     """The message of an OpenCode error: a string, or an object with "message" or "data.message"."""
     if isinstance(error, dict):
-        data = error.get('data') if isinstance(error.get('data'), dict) else {}
+        data: dict[str, Any] = dict_of(error.get('data'))
         return str(error.get('message') or data.get('message') or error.get('name') or '')
     return str(error or '')
 
 
-def opencode_actions(event):
+def opencode_actions(event: dict[str, Any]) -> list[dict[str, str]]:
     """The steps in one line of OpenCode's --format json: its tool calls, what it says, the end of a step, an error."""
-    part = event.get('part') if isinstance(event.get('part'), dict) else {}
+    part: dict[str, Any] = dict_of(event.get('part'))
     kind = event.get('type')
     if kind == 'error':
         return [{'kind': 'failed', 'text': short_text(error_message(event.get('error')))}]
@@ -332,14 +340,14 @@ def opencode_actions(event):
         return [{'kind': 'says', 'text': short_text(part['text'])}]
     if kind != 'tool_use':
         return []
-    state = part.get('state') if isinstance(part.get('state'), dict) else {}
+    state: dict[str, Any] = dict_of(part.get('state'))
     found = [{'kind': 'tool', 'tool': str(part.get('tool')), 'target': tool_target(state.get('input') or {})}]
     if state.get('status') == 'error':
         found.append({'kind': 'failed', 'text': short_text(state.get('error') or '')})
     return found
 
 
-def actions(client, line):
+def actions(client: str, line: str) -> list[dict[str, str]]:
     """One line of an agent's output as its steps: {"kind": "tool" (with "tool", "target"), "says", "failed", "finished"
     or "line" (with "text")}, each with "at" where the client gives a time. Lines that are not a client's JSON events,
     such as the progress of Codex's read-only runs, are "line" as they are."""
@@ -359,30 +367,31 @@ def actions(client, line):
     return [{**found, 'at': at} if at else found for found in parse(event)]
 
 
-def codex_errors(stdout):
+def codex_errors(stdout: str) -> list[str]:
     """The messages of the "error" and "turn.failed" events of Codex's --json output, in order."""
     found = []
     for event in map(json_event, stdout.splitlines()):
         if event.get('type') in ('turn.failed', 'error'):
-            error = event.get('error') if isinstance(event.get('error'), dict) else {}
+            error: dict[str, Any] = dict_of(event.get('error'))
             message = event.get('message') or error.get('message')
             if message:
                 found.append(str(message))
     return found
 
 
-def opencode_errors(stdout):
+def opencode_errors(stdout: str) -> list[str]:
     """The messages of the "error" events of OpenCode's --format json output, in order."""
     return [message for event in map(json_event, stdout.splitlines()) if event.get('type') == 'error'
             and (message := error_message(event.get('error')))]
 
 
-def opencode_text(stdout):
+def opencode_text(stdout: str) -> str:
     """OpenCode's final message: the text of its last step that said something (a step starts with "step_start"), without
     tools and reasoning. Earlier steps' text, such as "let me read the file", is left out."""
-    steps, current = [], []
+    steps: list[list[str]] = []
+    current: list[str] = []
     for event in map(json_event, stdout.splitlines()):
-        part = event.get('part') if isinstance(event.get('part'), dict) else {}
+        part: dict[str, Any] = dict_of(event.get('part'))
         if event.get('type') == 'step_start':
             current = []
             steps.append(current)
@@ -394,25 +403,25 @@ def opencode_text(stdout):
     return said[-1] if said else ''
 
 
-def action_text(action):
+def action_text(action: dict[str, str]) -> str:
     if action['kind'] == 'tool':
         return f"{action['tool']}: {action['target']}".rstrip(': ')
     label = {'says': 'says: ', 'failed': 'failed: ', 'finished': 'finished: '}.get(action['kind'], '')
     return f"{label}{action['text']}".strip()
 
 
-def activity(client, stream, line):
+def activity(client: str, stream: str, line: str) -> str | None:
     """One line of a running agent's output as a person reads it, or None for noise."""
     return '; '.join(action_text(action) for action in actions(client, line)) or None
 
 
-def opencode_steps(stdout):
+def opencode_steps(stdout: str) -> list[dict[str, Any]]:
     """The "step_finish" parts of OpenCode's --format json output: each has the step's tokens and its cost."""
     return [event['part'] for event in map(json_event, stdout.splitlines())
             if event.get('type') == 'step_finish' and isinstance(event.get('part'), dict)]
 
 
-def usage(result):
+def usage(result: Result) -> dict[str, Any] | None:
     """What a run used, where its client says so: Claude's JSON result gives the cost in USD and the tokens; OpenCode's
     --format json both per step, in "step_finish"; Codex gives tokens, in "turn.completed" with --json and otherwise as
     "tokens used" and a count on stderr. None when it says nothing."""
@@ -432,7 +441,7 @@ def usage(result):
         steps = opencode_steps(result.stdout)
         if not steps:
             return None
-        used = [step.get('tokens') if isinstance(step.get('tokens'), dict) else {} for step in steps]
+        used = [dict_of(step.get('tokens')) for step in steps]
         return {'cost_usd': round(sum(step.get('cost') or 0 for step in steps), 6),
                 'tokens': sum((t.get('input') or 0) + (t.get('output') or 0) + (t.get('reasoning') or 0)
                               + ((t.get('cache') or {}).get('read') or 0) + ((t.get('cache') or {}).get('write') or 0)
@@ -447,19 +456,21 @@ def usage(result):
     return None
 
 
-def environment(allowlist):
+def environment(allowlist: Iterable[str]) -> dict[str, str]:
     """Only the listed variables; tokens, cloud credentials and database URLs stay out unless listed."""
     return {name: os.environ[name] for name in allowlist if name in os.environ}
 
 
-def stream(process, stdin_text, timeout):
+def stream(process: subprocess.Popen[bytes], stdin_text: str | None, timeout: float) -> tuple[str, str, bool, bool]:
     """communicate() with a timeout that kills the process group. Returns (stdout, stderr, timed out, stdin failed)."""
+    assert process.stdout and process.stderr  # started with both piped
     stdin_failed = False
-    feeder = None
+    feeder: threading.Thread | None = None
     if stdin_text is not None:
-        def feed():
+        def feed() -> None:
             nonlocal stdin_failed
             try:
+                assert process.stdin  # started with stdin piped when there is text
                 process.stdin.write(stdin_text.encode())
                 process.stdin.flush()
                 process.stdin.close()
@@ -467,6 +478,7 @@ def stream(process, stdin_text, timeout):
                 stdin_failed = True
             finally:
                 with contextlib.suppress(BrokenPipeError, OSError):
+                    assert process.stdin
                     process.stdin.close()
         feeder = threading.Thread(target=feed, daemon=True)
         feeder.start()
@@ -475,7 +487,7 @@ def stream(process, stdin_text, timeout):
     for pipe in (process.stdout, process.stderr):
         selector.register(pipe, selectors.EVENT_READ)
     decoders = {name: codecs.getincrementaldecoder('utf-8')(errors='replace') for name in names.values()}
-    chunks = {'stdout': [], 'stderr': []}
+    chunks: dict[str, list[str]] = {'stdout': [], 'stderr': []}
     deadline, timed_out = time.monotonic() + timeout, False
     while selector.get_map():
         left = deadline - time.monotonic()
@@ -517,7 +529,9 @@ def stream(process, stdin_text, timeout):
     return ''.join(chunks['stdout']), ''.join(chunks['stderr']), timed_out, stdin_failed
 
 
-def run(argv, *, cwd, env_allowlist, timeout, log_path, stdin_text=None, on_start=None, env_extra=None):
+def run(argv: Sequence[str], *, cwd: str | Path, env_allowlist: Iterable[str], timeout: float, log_path: str | Path,
+        stdin_text: str | None = None, on_start: Callable[[int], object] | None = None,
+        env_extra: dict[str, str] | None = None) -> Result:
     """Run argv to completion; on_start(pid) gets the process ID, which is also its process group. env_extra sets
     variables of the run itself (such as OpenCode's settings), over the allowlisted ones."""
     env = {**environment(env_allowlist), **(env_extra or {}), 'AGENT_PACK_CONTEXT_HEADLESS': '1'}
@@ -542,7 +556,8 @@ def run(argv, *, cwd, env_allowlist, timeout, log_path, stdin_text=None, on_star
     return result
 
 
-def classify(cli, code, out, err, timed_out=False, stdin_error=False):
+def classify(cli: str, code: int | None, out: str, err: str, timed_out: bool = False,
+             stdin_error: bool = False) -> tuple[str | None, int | None]:
     """Why a client run failed, from its exit code and output: (error, reset seconds). error is None, timeout, stdin,
     auth, model, limit or nonzero; reset is set only for a limit whose reset time the client gave. scripts/fixtures/
     client-output/ holds real outputs of each client to test this against."""
@@ -567,7 +582,8 @@ def classify(cli, code, out, err, timed_out=False, stdin_error=False):
     return error, (limit_reset(tail) if error == 'limit' else None)
 
 
-def claude_intake(model=None, effort=None, output='text', session=None):
+def claude_intake(model: str | None = None, effort: str | None = None, output: str = 'text',
+                  session: str | None = None) -> list[str]:
     """Headless Claude Code that may only read the repository; its final message is on
     stdout. output 'json': that message is the "result" of one JSON object, which also gives the usage and the turns.
     session: continue that session (--resume, in the same folder) with the same tools and permission mode."""
@@ -595,7 +611,8 @@ You read files and answer. You never change anything.
 ANTIGRAVITY_DENY = ('write_file(*)', 'command(*)', 'mcp(*)', 'read_url(*)', 'execute_url(*)', 'unsandboxed(*)')
 
 
-def antigravity_exec(worktree, model=None, effort=None, session=None):
+def antigravity_exec(worktree: str | Path, model: str | None = None, effort: str | None = None,
+                     session: str | None = None) -> list[str]:
     """Antigravity's CLI as a reader of worktree, to be started in an empty folder that holds only ANTIGRAVITY_AGENT_FILE;
     the prompt comes on stdin as antigravity_message(). Reads outside worktree are refused: request-review cannot ask
     without a person, and the mode is not auto, which would allow them. session: continue that conversation
@@ -608,16 +625,17 @@ def antigravity_exec(worktree, model=None, effort=None, session=None):
             *(['--effort', effort] if effort else [])]
 
 
-def antigravity_message(text):
+def antigravity_message(text: str) -> str:
     return json.dumps({'event': 'user', 'message': {'role': 'user', 'content': text}}) + '\n'
 
 
-def codex_effort(effort):
+def codex_effort(effort: str | None) -> list[str]:
     """Codex's reasoning effort as a configuration override; none for its default."""
     return ['-c', f'model_reasoning_effort={effort}'] if effort else []
 
 
-def codex_exec(cwd, output, schema=None, model=None, effort=None, session=None, keep=False):
+def codex_exec(cwd: str | Path, output: str | Path, schema: str | Path | None = None, model: str | None = None,
+               effort: str | None = None, session: str | None = None, keep: bool = False) -> list[str]:
     """Codex in its read-only sandbox; the final message is written to output, the prompt comes on stdin. --ignore-rules
     keeps execpolicy .rules files out: an "allow" rule, the user's in ~/.codex/rules or one the repository carries in
     .codex/rules, runs its command outside the sandbox. MCP servers also run outside the sandbox, so none may start:
@@ -654,7 +672,7 @@ AUTO_FREE = 'auto-free'
 KNOWN_FREE = ('opencode/big-pickle',)
 
 
-def opencode_settings(worktree):
+def opencode_settings(worktree: str | Path) -> str:
     """OPENCODE_CONFIG_CONTENT for a reader of worktree: every tool refused but read, glob, grep and list, a folder outside
     the one it starts in only under worktree, no MCP servers or plugins. The last matching rule wins, and these come after
     the agent's own defaults (checked with `opencode debug agents` of OpenCode 2.3.2)."""
@@ -665,14 +683,15 @@ def opencode_settings(worktree):
                                                   'permission': rules}}})
 
 
-def opencode_env(worktree, config_home):
+def opencode_env(worktree: str | Path, config_home: str | Path) -> dict[str, str]:
     """The variables of an OpenCode run on worktree over the allowlisted ones: opencode_settings(), an empty
     XDG_CONFIG_HOME and OPENCODE_ISOLATION."""
     return {'OPENCODE_CONFIG_CONTENT': opencode_settings(worktree), 'XDG_CONFIG_HOME': str(config_home),
             **OPENCODE_ISOLATION}
 
 
-def opencode_exec(prompt_file, model=None, effort=None, session=None):
+def opencode_exec(prompt_file: str | Path, model: str | None = None, effort: str | None = None,
+                  session: str | None = None) -> list[str]:
     """OpenCode as a reader, started in the folder that holds prompt_file (attached; the message only points to it),
     with opencode_settings() in its environment. --standalone: a private server per run, not the shared background
     service; --archived keeps the run out of the session lists; --format json prints each step, the final text and the
@@ -686,7 +705,7 @@ def opencode_exec(prompt_file, model=None, effort=None, session=None):
             'Follow the attached instructions. Return only the requested final answer.']
 
 
-def free_models(listing):
+def free_models(listing: str) -> list[str]:
     """The free models in the output of `opencode models` (one provider/model per line), in its order. OpenCode 2.3.2
     lists no cost there and has no JSON or verbose form, so a free model is one whose id ends in -free, or one of
     KNOWN_FREE (scripts/fixtures/client-output/opencode-models.json)."""
@@ -694,7 +713,7 @@ def free_models(listing):
             if re.fullmatch(r'[\w.-]+/\S+', line) and (line.endswith('-free') or line in KNOWN_FREE)]
 
 
-def opencode_models(env_allowlist, timeout=60):
+def opencode_models(env_allowlist: Iterable[str], timeout: float = 60) -> tuple[list[str], Result | None]:
     """The free models OpenCode offers here (free_models() of `opencode models`, run as isolated as a reader, in an
     empty folder; it calls no model) and None, or [] and a Result (argv opencode models) saying why it could not list
     them: missing_cli, timeout or nonzero. ([], None): it listed no free model."""
@@ -722,7 +741,7 @@ def opencode_models(env_allowlist, timeout=60):
 MISSING = 'missing'
 
 
-def opencode_session(session, worktree, env_allowlist, timeout=60):
+def opencode_session(session: str, worktree: str | Path, env_allowlist: Iterable[str], timeout: float = 60) -> str | None:
     """What `opencode session export` says about that session, run as isolated as a reader of worktree, in an empty
     folder: MISSING when OpenCode no longer has it (exit 1 with "Session not found: ID", OpenCode 2.3.2), else the
     folder the session started in (info.location.directory, OpenCode 2.5.1), which must exist for the session to go on.

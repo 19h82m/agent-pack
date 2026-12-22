@@ -28,6 +28,18 @@ class AgentModelGuardTests(unittest.TestCase):
     def deny(self, **tool_input):
         return guard.reason({"tool_name": "Agent", "tool_input": tool_input}, self.root)
 
+    def test_a_family_alias_in_the_agent_file_gives_its_tier(self):
+        self.assertEqual(guard.strength("haiku"), 0)
+        self.assertEqual(guard.strength("sonnet"), 1)
+        self.assertEqual(guard.strength("opus"), 2)
+        with tempfile.TemporaryDirectory() as folder:
+            agents = Path(folder) / ".claude/agents"
+            agents.mkdir(parents=True)
+            (agents / "alias.md").write_text('---\nname: alias\nmodel: "haiku"\n---\nPrompt.\n')
+            self.assertEqual(guard.configured_model("alias", Path(folder)), "haiku")
+            event = {"tool_input": {"subagent_type": "alias", "model": "opus"}}
+            self.assertIn("alias agent runs on haiku", guard.reason(event, Path(folder)))
+
     def test_general_purpose_needs_a_model(self):
         self.assertIn("explicit model", self.deny(prompt="x"))
         self.assertIn("explicit model", self.deny(subagent_type="general-purpose", prompt="x"))
