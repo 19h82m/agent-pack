@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Local search index over this project's issues and PRs (with comments and reviews), handoffs, memory notes, commit
 messages and Claude Code, Codex, OpenCode and Antigravity sessions: one ranked call instead of a search per source.
+Issues and PRs also fill issue tables (labels, assignees, project fields, links) that `tasks` filters.
 
 The index is a derived cache (SQLite FTS5 under ~/.cache/agent-pack/<project>/index.db, mode 600), never a source of
 truth: delete it or run `index --rebuild` at any time. Every indexed text is masked by scripts/redact.py first."""
@@ -28,7 +29,7 @@ from bootstrap_claude_memory import project_slug
 from redact import redact
 
 ROOT = Path(__file__).resolve().parents[1]
-SCHEMA = 1  # a different user_version drops and rebuilds the cache
+SCHEMA = 3  # a different user_version drops and rebuilds the cache
 KINDS = ("issue", "pr", "comment", "review", "handoff", "note", "commit", "session")
 TRACKER_KINDS = ("issue", "pr", "comment", "review")
 LOCAL_KINDS = ("handoff", "note", "commit", "session")
@@ -57,8 +58,30 @@ create index links_src on links (src);
 create index links_target on links (target);
 create table sync_state (key text primary key, value text not null, synced_at text not null);
 create table files (path text primary key, family text not null, sig text not null);
+create table issue (ref text primary key, number integer not null, kind text not null, title text not null default '',
+    body text not null default '', state text not null default '', state_reason text not null default '',
+    author text not null default '', milestone text not null default '', created text not null default '',
+    updated text not null default '', closed_at text not null default '', comments integer not null default 0,
+    last_comment_at text not null default '', url text not null default '');
+create table issue_label (ref text not null, label text not null);
+create table issue_assignee (ref text not null, login text not null);
+create table issue_field (ref text not null, project text not null, field text not null, value text not null);
+create table issue_link (ref text not null, kind text not null, target text not null);
+create index issue_label_ref on issue_label (ref);
+create index issue_assignee_ref on issue_assignee (ref);
+create index issue_field_ref on issue_field (ref);
+create index issue_link_ref on issue_link (ref);
+create table whats_left_seen (ref text primary key, state text not null, status text not null default '',
+    comments integer not null default 0);
 """
+# The issue tables are keyed by ref (#N, or !N for a GitLab merge request, as docs.thread): GitLab numbers issues and
+# merge requests apart. issue_link kinds: closed_by_pr, branch, parent, sub_issue.
+ISSUE_CHILDREN = {"issue_label": ("label",), "issue_assignee": ("login",), "issue_link": ("kind", "target")}
+# issue_field is not here: sync_project_fields owns it, so re-putting an issue never wipes its fields.
+ISSUE_COLUMNS = ("ref", "number", "kind", "title", "body", "state", "state_reason", "author", "milestone", "created",
+                 "updated", "closed_at", "comments", "last_comment_at", "url")
 Doc = dict[str, Any]
+Children = dict[str, list[tuple[Any, ...]]]  # child table name: its rows without ref
 
 
 def main_root(root: Path) -> Path:
@@ -99,6 +122,7 @@ def connect(root: Path, rebuild: bool = False) -> sqlite3.Connection:
     con = sqlite3.connect(path, timeout=60)
     path.chmod(0o600)
     con.row_factory = sqlite3.Row
+    con.create_function("fold", 1, fold, deterministic=True)
     con.execute("pragma journal_mode=wal")
     if con.execute("pragma user_version").fetchone()[0] != SCHEMA:
         with con:
@@ -108,6 +132,11 @@ def connect(root: Path, rebuild: bool = False) -> sqlite3.Connection:
             con.executescript(SCHEMA_SQL)
             con.execute(f"pragma user_version = {SCHEMA}")
     return con
+
+
+def fold(value: str | None) -> str | None:
+    """Text without case for any script (SQLite's nocase folds only ASCII)."""
+    return value.casefold() if isinstance(value, str) else value
 
 
 def now() -> str:
@@ -156,6 +185,46 @@ def put(con: sqlite3.Connection, doc: Doc) -> None:
     con.executemany("insert into links values (?, ?)", [(doc_id, target) for target in links])
 
 
+def put_issue(con: sqlite3.Connection, row: dict[str, Any], children: Children) -> None:
+    """Insert or replace one issue or PR row, masked, and replace all its labels, assignees, fields and links."""
+    clean = {key: (row.get(key) or 0) if key in ("number", "comments") else redact(str(row.get(key) or ""))
+             for key in ISSUE_COLUMNS}
+    con.execute(f"insert or replace into issue ({', '.join(ISSUE_COLUMNS)}) values"
+                f" ({', '.join(':' + key for key in ISSUE_COLUMNS)})", clean)
+    for table, columns in ISSUE_CHILDREN.items():
+        con.execute(f"delete from {table} where ref = ?", (clean["ref"],))
+        values = {tuple(redact(str(v)) for v in value) for value in children.get(table, ())}
+        con.executemany(f"insert into {table} (ref, {', '.join(columns)}) values (?{', ?' * len(columns)})",
+                        [(clean["ref"], *value) for value in sorted(values)])
+
+
+def tracker_settings(root: Path) -> dict[str, Any]:
+    """The optional keys of config/tracker.json this index reads: projects (owner and number of each GitHub project
+    whose fields are read; none: no project fields), waiting_prefix, env_prefix, sync_interval_seconds (queries
+    sync the tracker at most this often), fields_interval_seconds (the same for the project fields) and stale_days (whats-left:
+    days without an update after which work in progress without a claim is stale) and claims_command (whats-left: a command that
+    prints the live claims as JSON, instead of the pack's registry). ValueError when invalid."""
+    config = sessions.tracker_config(root)
+    settings = {"projects": config.get("projects") or [], "waiting_prefix": config.get("waiting_prefix", "waiting:"),
+                "env_prefix": config.get("env_prefix", "env:"),
+                "sync_interval_seconds": config.get("sync_interval_seconds", 60),
+                "fields_interval_seconds": config.get("fields_interval_seconds", 600),
+                "stale_days": config.get("stale_days", 7), "claims_command": config.get("claims_command", "")}
+    projects = settings["projects"]
+    if not isinstance(projects, list) or not all(
+            isinstance(p, dict) and isinstance(p.get("owner"), str) and type(p.get("number")) is int for p in projects):
+        raise ValueError(f"{sessions.TRACKER}: projects must be a list of {{\"owner\": NAME, \"number\": N}}")
+    for key in ("waiting_prefix", "env_prefix"):
+        if not isinstance(settings[key], str) or not settings[key]:
+            raise ValueError(f"{sessions.TRACKER}: {key} must be a non-empty string")
+    if not isinstance(settings["claims_command"], str):
+        raise ValueError(f"{sessions.TRACKER}: claims_command must be a string")
+    for key in ("sync_interval_seconds", "fields_interval_seconds", "stale_days"):
+        if type(settings[key]) is not int or settings[key] < 0:
+            raise ValueError(f"{sessions.TRACKER}: {key} must be a whole number of 0 or more")
+    return settings
+
+
 # Tracker ---------------------------------------------------------------------------------------------------------
 
 
@@ -202,8 +271,235 @@ REVIEWS_QUERY = """query($owner: String!, $repo: String!, $cursor: String) { rep
   } } }"""
 
 
+FIELD_VALUES = """fieldValues(first: 20) { nodes {
+  ... on ProjectV2ItemFieldSingleSelectValue { name FIELD } ... on ProjectV2ItemFieldTextValue { text FIELD }
+  ... on ProjectV2ItemFieldNumberValue { number FIELD } ... on ProjectV2ItemFieldDateValue { date FIELD }
+  ... on ProjectV2ItemFieldIterationValue { title FIELD } } }""".replace("FIELD", "field { ... on ProjectV2FieldCommon { name } }")
+# shortcut: per issue the first 20 labels and sub-issues, 10 assignees and closing PRs and 5 branches, per project
+# item 20 field values; upgrade trigger: an issue or item with more.
+ISSUES_QUERY = """query($owner: String!, $repo: String!, $cursor: String, $since: DateTime) { rateLimit { cost remaining }
+  repository(owner: $owner, name: $repo) {
+  issues(first: 50, after: $cursor, orderBy: {field: UPDATED_AT, direction: ASC}, filterBy: {since: $since}) {
+    pageInfo { hasNextPage endCursor }
+    nodes { number title body state stateReason createdAt updatedAt closedAt url author { login } milestone { title }
+      labels(first: 20) { nodes { name } } assignees(first: 10) { nodes { login } }
+      comments(last: 1) { totalCount nodes { createdAt } }
+      closedByPullRequestsReferences(first: 10, includeClosedPrs: true) { nodes { number } }
+      linkedBranches(first: 5) { nodes { ref { name } } } parent { number } subIssues(first: 20) { nodes { number } } }
+  } } }"""
+OPEN_QUERY = """query($owner: String!, $repo: String!, $cursor: String) { rateLimit { cost remaining }
+  repository(owner: $owner, name: $repo) { issues(states: OPEN, first: 100, after: $cursor) {
+    pageInfo { hasNextPage endCursor } nodes { number } } } }"""
+PROJECT_QUERY = """query($owner: String!, $repo: String!, $login: String!, $number: Int!, $cursor: String) {
+  rateLimit { cost remaining } repository(owner: $owner, name: $repo) { nameWithOwner }
+  repositoryOwner(login: $login) { ... on User { projectV2(number: $number) { ...P } }
+    ... on Organization { projectV2(number: $number) { ...P } } } }
+fragment P on ProjectV2 { items(first: 100, after: $cursor) { pageInfo { hasNextPage endCursor } nodes {
+  content { ... on Issue { number repository { nameWithOwner } } ... on PullRequest { number repository { nameWithOwner } } }
+  FIELD_VALUES } } }""".replace("FIELD_VALUES", FIELD_VALUES)
+SCOPE_ERRORS = ("INSUFFICIENT_SCOPES", "FORBIDDEN")
+
+
+class ScopeError(RuntimeError):
+    """Every error of a GraphQL answer is a missing token scope or a forbidden object."""
+
+
+def graphql(root: Path, args: list[str], timeout: int, usage: dict[str, Any]) -> dict[str, Any]:
+    """The data of one `gh api graphql` call, its rateLimit added to usage. gh exits 1 on a GraphQL error but still
+    prints the answer, so the errors are read from it: ScopeError when all are missing scopes or forbidden objects,
+    else RuntimeError."""
+    try:
+        done = subprocess.run(["gh", "api", "graphql", *args], cwd=root, capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise RuntimeError(f"gh: {error}") from None
+    try:
+        page = json.loads(done.stdout) if done.stdout.strip() else None
+    except ValueError:
+        page = None
+    errors = page.get("errors") if isinstance(page, dict) else None
+    if errors:
+        kind = ScopeError if all(isinstance(e, dict) and e.get("type") in SCOPE_ERRORS for e in errors) else RuntimeError
+        raise kind(f"gh api graphql: {str(errors)[:200]}")
+    if done.returncode or not isinstance(page, dict) or not isinstance(page.get("data"), dict):
+        last = (done.stderr or done.stdout).strip().splitlines()[-1:] or ["no data"]
+        raise RuntimeError(f"gh api graphql: {last[0][:200]}")
+    rate = page["data"].get("rateLimit") or {}
+    usage.update(calls=usage["calls"] + 1, cost=usage["cost"] + int(rate.get("cost") or 0),
+                 left=rate.get("remaining", usage["left"]))
+    data: dict[str, Any] = page["data"]
+    return data
+
+
+def nodes(value: Any) -> list[dict[str, Any]]:
+    """The nodes of a GraphQL connection, [] for null."""
+    return [n for n in ((value or {}).get("nodes") or []) if isinstance(n, dict)]
+
+
+def field_values(item: dict[str, Any]) -> list[tuple[str, str]]:
+    """(field, value) of a project item's single select, text, number, date and iteration values."""
+    found = []
+    for value in nodes(item.get("fieldValues")):
+        name = (value.get("field") or {}).get("name")
+        text = next((value[k] for k in ("name", "text", "number", "date", "title") if value.get(k) is not None), None)
+        if name and text is not None:
+            found.append((name, str(int(text) if isinstance(text, float) and text.is_integer() else text)))
+    return found
+
+
+def issue_node(node: dict[str, Any]) -> tuple[dict[str, Any], Children]:
+    """One issue of the GraphQL page as an issue row and its child rows (project fields come from sync_project_fields)."""
+    ref = f"#{node['number']}"
+    last = nodes(node.get("comments"))
+    row = {"ref": ref, "number": node["number"], "kind": "issue", "title": node.get("title"), "body": node.get("body"),
+           "state": str(node.get("state") or "").lower(), "state_reason": str(node.get("stateReason") or "").lower(),
+           "author": (node.get("author") or {}).get("login"), "milestone": (node.get("milestone") or {}).get("title"),
+           "created": node.get("createdAt"), "updated": node.get("updatedAt"), "closed_at": node.get("closedAt"),
+           "comments": (node.get("comments") or {}).get("totalCount"),
+           "last_comment_at": last[-1].get("createdAt") if last else "", "url": node.get("url")}
+    links = [("closed_by_pr", f"#{n['number']}") for n in nodes(node.get("closedByPullRequestsReferences"))]
+    links += [("branch", str((n.get("ref") or {}).get("name"))) for n in nodes(node.get("linkedBranches")) if n.get("ref")]
+    links += [("parent", f"#{node['parent']['number']}")] if node.get("parent") else []
+    links += [("sub_issue", f"#{n['number']}") for n in nodes(node.get("subIssues"))]
+    return row, {"issue_label": [(n["name"],) for n in nodes(node.get("labels"))],
+                 "issue_assignee": [(n["login"],) for n in nodes(node.get("assignees"))], "issue_link": links}
+
+
+REPO_ARGS = ["-F", "owner={owner}", "-F", "repo={repo}"]
+
+
+def sync_github_issues(con: sqlite3.Connection, root: Path, timeout: int, usage: dict[str, Any]) -> None:
+    """The issue rows, labels, assignees and links of issues updated since the last sync, from one GraphQL query by
+    update time, oldest first; each page is committed with its watermark, so a failure keeps the pages before it."""
+    since, cursor = state_value(con, "github:issue_tables"), ""
+    while True:
+        args = [*REPO_ARGS, "-f", f"query={ISSUES_QUERY}"]
+        args += (["-f", f"since={since}"] if since else []) + (["-f", f"cursor={cursor}"] if cursor else [])
+        found = (graphql(root, args, timeout, usage).get("repository") or {}).get("issues") or {}
+        with con:
+            seen = state_value(con, "github:issue_tables")
+            for node in nodes(found):
+                put_issue(con, *issue_node(node))
+                seen = max(seen, str(node.get("updatedAt") or ""))
+            if seen:
+                state_set(con, "github:issue_tables", seen)
+        if not (found.get("pageInfo") or {}).get("hasNextPage"):
+            return
+        cursor = found["pageInfo"]["endCursor"]
+
+
+def mark_gone(con: sqlite3.Connection, root: Path, timeout: int, usage: dict[str, Any]) -> None:
+    """Open issues of the index that the tracker no longer lists as open (deleted, transferred, converted to a
+    discussion: no update reaches the incremental query) get state gone, in the issue row and its document.
+    An issue closed during this sync may read as gone for one round; the next sync corrects it."""
+    numbers: set[int] = set()
+    cursor = ""
+    while True:
+        args = [*REPO_ARGS, "-f", f"query={OPEN_QUERY}"] + (["-f", f"cursor={cursor}"] if cursor else [])
+        found = (graphql(root, args, timeout, usage).get("repository") or {}).get("issues") or {}
+        numbers |= {n["number"] for n in nodes(found)}
+        if not (found.get("pageInfo") or {}).get("hasNextPage"):
+            break
+        cursor = found["pageInfo"]["endCursor"]
+    with con:
+        local = [r[0] for r in con.execute("select number from issue where kind = 'issue' and state = 'open'")]
+        gone = [(n,) for n in local if n not in numbers]
+        con.executemany("update issue set state = 'gone' where kind = 'issue' and number = ?", gone)
+        con.executemany("update docs set state = 'gone' where kind = 'issue' and ref = '#' || ?", gone)
+
+
+def project_fields(root: Path, timeout: int, project: dict[str, Any], usage: dict[str, Any]) -> list[tuple[str, str, str]]:
+    """(ref, field, value) of every item of one project that is an issue or PR of this repository."""
+    found, cursor = [], ""
+    while True:
+        args = [*REPO_ARGS, "-f", f"login={project['owner']}", "-F", f"number={project['number']}",
+                "-f", f"query={PROJECT_QUERY}"] + (["-f", f"cursor={cursor}"] if cursor else [])
+        data = graphql(root, args, timeout, usage)
+        repo = str((data.get("repository") or {}).get("nameWithOwner") or "").casefold()
+        items = ((data.get("repositoryOwner") or {}).get("projectV2") or {}).get("items")
+        if items is None:
+            raise RuntimeError(f"project {project['owner']}/{project['number']} not found")
+        for item in nodes(items):
+            content = item.get("content") or {}
+            if content.get("number") and str((content.get("repository") or {}).get("nameWithOwner")).casefold() == repo:
+                found += [(f"#{content['number']}", name, value) for name, value in field_values(item)]
+        if not (items.get("pageInfo") or {}).get("hasNextPage"):
+            return found
+        cursor = items["pageInfo"]["endCursor"]
+
+
+def sync_project_fields(con: sqlite3.Connection, root: Path, timeout: int, projects: list[dict[str, Any]],
+                        usage: dict[str, Any]) -> str:
+    """issue_field from every item of the configured projects, read whole (a board change does not update the issue).
+    Without projects there are no fields. A changed projects list (the field mode) clears them first, also when the
+    read then fails; a token without read:project leaves the other fields as they are. Returns a note, or ''."""
+    # shortcut: every project is read whole each fields_interval_seconds (about 1 point per 100 items); upgrade
+    # trigger: a board of over 5000 items (50 points a read), or a rate limit left under 1000.
+    mode = hashlib.sha256(json.dumps(sorted((p["owner"].casefold(), p["number"]) for p in projects)).encode()).hexdigest()
+    if state_value(con, "github:field_mode") != mode:
+        with con:
+            con.execute("delete from issue_field")
+            state_set(con, "github:field_mode", mode)
+    try:
+        read = {f"{p['owner'].casefold()}/{p['number']}": project_fields(root, timeout, p, usage) for p in projects}
+    except ScopeError as error:
+        if "INSUFFICIENT_SCOPES" in str(error):
+            return "project fields not read: the token lacks read:project (gh auth refresh -s read:project)"
+        return f"project fields not read: access forbidden ({error})"
+    except RuntimeError as error:
+        return f"project fields not synced ({error})"
+    with con:
+        for key, rows in read.items():
+            con.execute("delete from issue_field where project = ?", (key,))
+            con.executemany("insert into issue_field values (?, ?, ?, ?)",
+                            sorted({(ref, key, redact(name), redact(value)) for ref, name, value in rows}))
+    return ""
+
+
+def sync_issue_tables(con: sqlite3.Connection, root: Path, timeout: int, settings: dict[str, Any], force: bool) -> str:
+    """The GitHub issue tables, apart from the docs sync: a failure here leaves find and dupes their fresh documents.
+    The issues are read each time; the open-issue check and the project fields only every fields_interval_seconds
+    (always with force). Prints the GraphQL calls and points on stderr; returns a note for the footer, or ''."""
+    usage: dict[str, Any] = {"calls": 0, "cost": 0, "left": "?"}
+    notes = []
+    try:
+        try:
+            sync_github_issues(con, root, timeout, usage)
+        except RuntimeError as error:
+            return f"issue tables not synced ({error})"
+        age = seconds_since(con, "github:board")
+        if force or age is None or age >= settings["fields_interval_seconds"]:
+            try:
+                mark_gone(con, root, timeout, usage)
+                notes.append(sync_project_fields(con, root, timeout, settings["projects"], usage))
+                with con:
+                    state_set(con, "github:board", "")
+            except RuntimeError as error:
+                notes.append(f"open issues and project fields not synced ({error})")
+        return "; ".join(n for n in notes if n)
+    finally:
+        print(f"search_index: GitHub GraphQL issue tables: {usage['calls']} calls, {usage['cost']} points used,"
+              f" {usage['left']} left", file=sys.stderr)
+
+
+def rest_issue(r: dict[str, Any], kind: str, ref: str, state: object) -> tuple[dict[str, Any], Children]:
+    """A PR or merge request as an issue row from the REST fields its sync already reads; GitHub PRs get their project
+    fields from sync_project_fields, GitLab items none."""
+    user = r.get("user") or r.get("author") or {}
+    row = {"ref": ref, "number": r.get("number") or r.get("iid"), "kind": kind, "title": r.get("title"),
+           "body": r.get("body") if "body" in r else r.get("description"), "state": state,
+           "state_reason": r.get("state_reason"), "author": user.get("login") or user.get("username"),
+           "milestone": (r.get("milestone") or {}).get("title"), "created": r.get("created_at"),
+           "updated": r.get("updated_at"), "closed_at": r.get("closed_at"),
+           "comments": r.get("comments") if "comments" in r else r.get("user_notes_count"),
+           "url": r.get("html_url") or r.get("web_url")}
+    labels = [(lab["name"] if isinstance(lab, dict) else str(lab),) for lab in r.get("labels") or []]
+    assignees = [(a.get("login") or a.get("username"),) for a in r.get("assignees") or [] if isinstance(a, dict)]
+    return row, {"issue_label": labels, "issue_assignee": [a for a in assignees if a[0]]}
+
+
 def sync_github(con: sqlite3.Connection, root: Path, timeout: int) -> int:
-    """Issues and PRs, their comments, inline review comments and review bodies updated since the last sync."""
+    """Issues and PRs, their comments, inline review comments and review bodies updated since the last sync, and the
+    issue rows of the PRs from the same REST rows (issues: sync_issue_tables)."""
     base, count = "repos/{owner}/{repo}/", 0
     order = "per_page=100&sort=updated&direction=asc"
     key = "github:issues"
@@ -214,6 +510,8 @@ def sync_github(con: sqlite3.Connection, root: Path, timeout: int) -> int:
         put(con, {"kind": "pr" if pull else "issue", "ref": f"#{r['number']}", "title": r.get("title"),
                   "body": r.get("body"), "state": state, "author": (r.get("user") or {}).get("login"),
                   "created": r.get("created_at"), "updated": r.get("updated_at"), "url": r.get("html_url")})
+        if pull:
+            put_issue(con, *rest_issue(r, "pr", f"#{r['number']}", state))
     count += len(rows)
     updates = {key: newest(rows, "updated_at", state_value(con, key))}
     for key, endpoint, kind, mark, parent in (
@@ -270,7 +568,8 @@ def sync_github(con: sqlite3.Connection, root: Path, timeout: int) -> int:
 
 
 def sync_gitlab(con: sqlite3.Connection, root: Path, timeout: int) -> int:
-    """Issues (#N) and merge requests (!N) updated since the last sync, with their non-system notes."""
+    """Issues (#N) and merge requests (!N) updated since the last sync, with their non-system notes, and their issue
+    rows, labels and assignees from the same REST fields (GitLab has no project fields here)."""
     # shortcut: notes are fetched per updated issue or MR (one call each); upgrade trigger: a first sync that takes
     # minutes on a large GitLab project.
     count = 0
@@ -291,6 +590,10 @@ def sync_gitlab(con: sqlite3.Connection, root: Path, timeout: int) -> int:
                     put(con, {"kind": "comment", "ref": f"{thread}:c{n.get('id')}", "thread": thread,
                               "body": n.get("body"), "author": (n.get("author") or {}).get("username"),
                               "created": n.get("created_at"), "updated": n.get("updated_at")})
+            row, children = rest_issue(r, kind, thread, state)
+            said = [str(n.get("created_at") or "") for n in notes if not n.get("system")]
+            row.update(comments=len(said), last_comment_at=max(said, default=""))
+            put_issue(con, row, children)
             count += 1 + len(notes)
         value = newest(rows, "updated_at", state_value(con, key))
         if value:
@@ -298,21 +601,36 @@ def sync_gitlab(con: sqlite3.Connection, root: Path, timeout: int) -> int:
     return count
 
 
-def sync_tracker(con: sqlite3.Connection, root: Path, timeout: int) -> str:
-    """Sync the tracker and describe it for the # footer; a failure keeps the index and says how old it is."""
+def sync_tracker(con: sqlite3.Connection, root: Path, timeout: int, wait: bool = False) -> str:
+    """Sync the tracker and describe it for the # footer; a failure keeps the index and says how old it is. With wait,
+    a sync less than sync_interval_seconds after the last one is skipped."""
     try:
         kind, why = sessions.tracker_kind(root)
+        settings = tracker_settings(root)
     except ValueError as error:
         return f"Tracker: not read ({error})."
     if kind == "none":
         return f"Tracker: none ({why})."
+    age = seconds_since(con, "tracker")
+    if wait and age is not None and age < settings["sync_interval_seconds"]:
+        return (f"Tracker: {kind}, synced {age:.0f} s ago; not again within sync_interval_seconds"
+                f" ({settings['sync_interval_seconds']}).")
     try:
         with con:
-            count = (sync_github if kind == "github" else sync_gitlab)(con, root, timeout)
+            count = sync_github(con, root, timeout) if kind == "github" else sync_gitlab(con, root, timeout)
             state_set(con, "tracker", kind)
     except RuntimeError as error:
         return f"Tracker unreachable ({error}); {tracker_age(con)}"
-    return f"Tracker: {kind}, synced now ({count} updated items)."
+    note = sync_issue_tables(con, root, timeout, settings, not wait) if kind == "github" else ""
+    return f"Tracker: {kind}, synced now ({count} updated items)" + (f"; {note}" if note else "") + "."
+
+
+def seconds_since(con: sqlite3.Connection, key: str) -> float | None:
+    row = state_get(con, key)
+    try:
+        return (datetime.now(UTC) - datetime.fromisoformat(row["synced_at"])).total_seconds() if row else None
+    except ValueError:
+        return None
 
 
 def tracker_age(con: sqlite3.Connection) -> str:
@@ -602,7 +920,7 @@ def refresh(con: sqlite3.Connection, root: Path, args: argparse.Namespace, kinds
     wanted = kinds or list(KINDS)
     if any(k in LOCAL_KINDS for k in wanted):
         sync_local(con, root)
-    return sync_tracker(con, root, args.timeout) if any(k in TRACKER_KINDS for k in wanted) else None
+    return sync_tracker(con, root, args.timeout, wait=True) if any(k in TRACKER_KINDS for k in wanted) else None
 
 
 def cmd_index(con: sqlite3.Connection, root: Path, args: argparse.Namespace) -> int:
@@ -632,11 +950,32 @@ def cmd_find(con: sqlite3.Connection, root: Path, args: argparse.Namespace) -> i
 
 
 def cmd_dupes(con: sqlite3.Connection, root: Path, args: argparse.Namespace) -> int:
+    titles = [args.title] if args.title else []
+    if args.titles_file:
+        try:
+            lines = (sys.stdin.read() if args.titles_file == "-" else Path(args.titles_file).read_text(encoding="utf-8")).splitlines()
+        except (OSError, UnicodeDecodeError) as error:
+            print(f"search_index: {error}", file=sys.stderr)
+            return 2
+        titles += [line.strip() for line in lines if line.strip()]
+    if not titles:
+        print("search_index: dupes needs a TITLE or --titles-file FILE with one title per line", file=sys.stderr)
+        return 2
     tracker = refresh(con, root, args, ["issue", "pr"])
-    rows, how = search(con, args.title, ["issue", "pr"], args.state, None, column="title")
-    for row in rows[:args.limit]:
-        print_row(con, row, "")
-    print(f"# {len(rows)} issues and PRs with a similar title ({how}); showing {min(len(rows), args.limit)}, closest first.")
+    found = [(title, *search(con, title, ["issue", "pr"], args.state, None, column="title")) for title in titles]
+    if args.json:
+        print(json.dumps([{"title": title, "matches": [
+            {"ref": row["ref"], "kind": row["kind"], "state": row["state"], "updated": (row["updated"] or "")[:10],
+             "title": row["title"], "url": row["url"] or ""} for row in rows[:args.limit]]}
+            for title, rows, _ in found], indent=1, ensure_ascii=False))
+        print(f"# {len(titles)} titles checked; showing at most {args.limit} each. {tracker or ''}", file=sys.stderr)
+        return 0
+    for title, rows, how in found:
+        if len(titles) > 1:
+            print(f"## {one_line(title, 70)}")
+        for row in rows[:args.limit]:
+            print_row(con, row, "")
+        print(f"# {len(rows)} issues and PRs with a similar title ({how}); showing {min(len(rows), args.limit)}, closest first.")
     footer(con, root, tracker)
     return 0
 
@@ -671,6 +1010,226 @@ def cmd_related(con: sqlite3.Connection, root: Path, args: argparse.Namespace) -
     return 0
 
 
+def task_rows(con: sqlite3.Connection, args: argparse.Namespace, settings: dict[str, Any]) -> list[dict[str, Any]]:
+    """The issue rows that pass every filter of `tasks`, sorted, each with its labels, assignees, fields and links."""
+    where: list[str] = []
+    params: list[str] = []
+
+    def child(table: str, condition: str, *values: str) -> None:
+        where.append(f"exists (select 1 from {table} c where c.ref = i.ref and {condition})")
+        params.extend(values)
+
+    for column, value in (("state", args.state), ("kind", args.kind)):
+        if value != "all":
+            where.append(f"i.{column} = ?")
+            params.append(value)
+    pairs = [("Status", args.status)] if args.status else []
+    pairs += [(name.strip(), value.strip()) for name, _, value in (pair.partition("=") for pair in args.field)]
+    for name, value in pairs:
+        child("issue_field", "fold(c.field) = ? and fold(c.value) = ?", name.casefold(), value.casefold())
+    labels = [*args.label, *(settings["waiting_prefix"] + w for w in args.waiting),
+              *(settings["env_prefix"] + e for e in args.env)]
+    for name in labels:
+        child("issue_label", "fold(c.label) = ?", name.casefold())
+    if args.assignee:
+        child("issue_assignee", "fold(c.login) = ?", args.assignee.casefold())
+    if args.milestone:
+        where.append("fold(i.milestone) = ?")
+        params.append(args.milestone.casefold())
+    for column, value in (("updated", args.updated_since), ("created", args.created_since),
+                          ("closed_at", args.closed_since)):
+        if value:
+            where.append(f"i.{column} >= ?")
+            params.append(value)
+    if args.text:
+        where.append("i.ref in (select d.thread from docs_fts join docs d on d.id = docs_fts.rowid"
+                     " where docs_fts match ?)")
+        params.append(fts_query(args.text, "AND"))
+    order = {"updated": "i.updated desc", "created": "i.created desc", "number": "i.number desc"}[args.sort]
+    rows = con.execute("select i.* from issue i" + "".join((" where ", " and ")[n > 0] + w for n, w in enumerate(where))
+                       + f" order by {order}, i.number desc", params).fetchall()
+    found = []
+    for row in rows:
+        item = dict(row)
+        ref = (row["ref"],)
+        item["labels"] = [r[0] for r in con.execute("select label from issue_label where ref = ? order by label", ref)]
+        item["assignees"] = [r[0] for r in con.execute("select login from issue_assignee where ref = ? order by login", ref)]
+        item["fields"] = [dict(r) for r in con.execute(
+            "select project, field, value from issue_field where ref = ? order by project, field", ref)]
+        item["links"] = [dict(r) for r in con.execute(
+            "select kind, target from issue_link where ref = ? order by kind, target", ref)]
+        found.append(item)
+    return found
+
+
+def cmd_tasks(con: sqlite3.Connection, root: Path, args: argparse.Namespace) -> int:
+    try:
+        settings = tracker_settings(root)
+    except ValueError as error:
+        print(f"search_index: {error}", file=sys.stderr)
+        return 2
+    tracker = refresh(con, root, args, ["issue", "pr"])
+    rows = task_rows(con, args, settings)
+    if args.format == "json":
+        print(json.dumps(rows[:args.limit], indent=1, ensure_ascii=False))
+        print(f"# {len(rows)} tasks match; showing {min(len(rows), args.limit)}. {tracker or ''}", file=sys.stderr)
+        return 0
+    for row in rows[:args.limit]:
+        status = ", ".join(f["value"] for f in row["fields"] if f["field"].casefold() == "status") or "-"
+        print(" · ".join([f"{row['ref']} {row['kind']} {row['state']}", status, ", ".join(row["labels"]) or "-",
+                          row["updated"][:10] or "?", one_line(row["title"], 70)]))
+    print(f"# {len(rows)} tasks match; showing {min(len(rows), args.limit)}, by {args.sort} (newest first).")
+    footer(con, root, tracker)
+    return 0
+
+
+CAP = 10  # lines per block of whats-left without --full
+
+
+def block(title: str, lines: list[str], full: bool) -> None:
+    """One block of whats-left: its title with the count, then its lines, cut to CAP unless full; none: not printed."""
+    if not lines:
+        return
+    print(f"## {title} ({len(lines)})")
+    for line in lines if full else lines[:CAP]:
+        print(line)
+    if not full and len(lines) > CAP:
+        print(f"… {len(lines) - CAP} more, --full")
+
+
+def task_args(**filters: Any) -> argparse.Namespace:
+    """The arguments task_rows reads, all unset except the filters given."""
+    return argparse.Namespace(**{"state": "open", "kind": "issue", "status": None, "field": [], "label": [], "waiting": [],
+                                 "env": [], "assignee": None, "milestone": None, "updated_since": None,
+                                 "created_since": None, "closed_since": None, "text": None, "sort": "updated", **filters})
+
+
+def status_of(row: dict[str, Any]) -> str:
+    return ", ".join(f["value"] for f in row["fields"] if f["field"].casefold() == "status")
+
+
+def task_line(row: dict[str, Any], extra: str = "") -> str:
+    return " · ".join(filter(None, [f"{row['ref']} {status_of(row) or '-'}", extra, ", ".join(row["labels"]) or "-",
+                                    row["updated"][:10] or "?", one_line(row["title"], 70)]))
+
+
+def days_since(stamp: str) -> int | None:
+    try:
+        return (datetime.now(UTC) - datetime.fromisoformat(stamp.replace("Z", "+00:00"))).days
+    except ValueError:
+        return None
+
+
+def live_claims(root: Path, command: str = "") -> dict[str, Any] | None:
+    """The issue claims that have not ended (by number), or None when they cannot be read: from `claims_command` of
+    config/tracker.json when set (its stdout is JSON: a list of issue numbers, or objects with number and alive), else from
+    the pack's claim registry."""
+    if command:
+        try:
+            done = subprocess.run(command, shell=True, cwd=root, capture_output=True, text=True, timeout=60)
+            data = json.loads(done.stdout) if done.returncode == 0 else None
+        except (OSError, subprocess.TimeoutExpired, ValueError):
+            return None
+        if not isinstance(data, list):
+            return None
+        claims: dict[str, Any] = {}
+        for item in data:
+            number = item.get("number") if isinstance(item, dict) else item
+            if type(number) is int and not (isinstance(item, dict) and item.get("alive") is False):
+                claims[str(number)] = item
+        return claims
+    try:
+        from session_guard import active_claims  # here: only whats-left needs it
+        return active_claims(root)
+    except (ImportError, OSError, ValueError, RuntimeError):
+        return None
+
+
+def stale_work(con: sqlite3.Connection, root: Path, settings: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """(in progress without a live claim and not updated for stale_days, Unverified items carried by two or more
+    handoffs), each as lines."""
+    claims = live_claims(root, settings["claims_command"])
+    quiet = []
+    for row in sorted(task_rows(con, task_args(status="In progress"), settings), key=lambda r: r["updated"]):
+        age = days_since(row["updated"])
+        if age is None or age < settings["stale_days"] or (claims is not None and str(row["number"]) in claims):
+            continue
+        quiet.append(task_line(row, f"{age} days" + ("" if claims is not None else ", claims not read")))
+    carried: dict[str, list[Any]] = {}
+    for handoff in sessions.handoffs(root):
+        for item in handoff["sections"].get("Unverified", []):
+            seen = carried.setdefault(" ".join(item.split()).casefold(), [item, []])
+            if handoff["file"] not in seen[1]:
+                seen[1].append(handoff["file"])
+    repeated = sorted((v for v in carried.values() if len(v[1]) >= 2), key=lambda v: -len(v[1]))
+    return quiet, [f"- {len(files)} handoffs (newest {files[-1]}): {one_line(redact(text), 160)}" for text, files in repeated]
+
+
+def since_last(con: sqlite3.Connection) -> tuple[str | None, dict[str, list[str]]]:
+    """(time of the previous run or None, what changed since: new, closed, status, commented), each a list of lines."""
+    row = state_get(con, "whats_left")
+    old = {r["ref"]: r for r in con.execute("select * from whats_left_seen")}
+    changes: dict[str, list[str]] = {"New": [], "Closed": [], "Status changed": [], "New comments": []}
+    if not row:
+        return None, changes
+    for item in task_rows(con, task_args(state="all", sort="number"), {"waiting_prefix": "", "env_prefix": ""}):
+        before, status = old.get(item["ref"]), status_of(item)
+        title = f"{item['ref']} {one_line(item['title'], 70)}"
+        if not before:
+            changes["New"].append(f"{title} ({item['state']})")
+            continue
+        if before["state"] == "open" and item["state"] == "closed":
+            changes["Closed"].append(title)
+        if before["status"] != status:
+            changes["Status changed"].append(f"{title}: {before['status'] or '-'} -> {status or '-'}")
+        if item["comments"] > before["comments"]:
+            changes["New comments"].append(f"{title}: +{item['comments'] - before['comments']}")
+    return row["synced_at"], changes
+
+
+def save_seen(con: sqlite3.Connection) -> bool:
+    """Replace the snapshot that the next whats-left compares with: each issue's state, Status and comment count. False,
+    and the old snapshot stays, when the index holds no issue (a sync that read none must not move the "since" time)."""
+    rows = task_rows(con, task_args(state="all"), {"waiting_prefix": "", "env_prefix": ""})
+    if not rows:
+        return False
+    with con:
+        con.execute("delete from whats_left_seen")
+        con.executemany("insert into whats_left_seen (ref, state, status, comments) values (?, ?, ?, ?)",
+                        [(r["ref"], r["state"], status_of(r), r["comments"]) for r in rows])
+        state_set(con, "whats_left", "run")
+    return True
+
+
+def cmd_whats_left(con: sqlite3.Connection, root: Path, args: argparse.Namespace) -> int:
+    """The tracker blocks of /ap-whats-left: waiting on the user, stale work and what changed since its previous run."""
+    try:
+        settings = tracker_settings(root)
+    except ValueError as error:
+        print(f"search_index: {error}", file=sys.stderr)
+        return 2
+    tracker = refresh(con, root, args, ["issue", "pr"])
+    block("Waiting on you", [task_line(r) for r in task_rows(con, task_args(waiting=["user"]), settings)], args.full)
+    quiet, carried = stale_work(con, root, settings)
+    block(f"Stale work: in progress, no live claim, no update for {settings['stale_days']} days or more", quiet, args.full)
+    block("Stale work: Unverified in two or more handoffs", carried, args.full)
+    previous, changes = since_last(con)
+    if previous is None:
+        print("## Since last time\nfirst run, nothing to compare")
+    else:
+        found = [(name, lines) for name, lines in changes.items() if lines]
+        if not found:
+            print(f"## Since last time ({previous})\nnothing changed")
+        for name, lines in found:
+            block(f"Since last time ({previous}): {name.lower()}", lines, args.full)
+    unread = (args.no_sync or tracker is None or tracker.startswith(("Tracker unreachable", "Tracker: not read", "Not synced"))
+              or "not synced" in tracker)
+    if unread or not save_seen(con):
+        print("# Snapshot not updated: the tracker was not read or synced, or holds no issue.")
+    footer(con, root, tracker)
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--root", type=Path, default=ROOT, help="project root (default: this repository)")
@@ -687,24 +1246,53 @@ def main() -> int:
     related = commands.add_parser("related", help="commits, issues, PRs, notes, handoffs and sessions naming a file")
     related.add_argument("path", help="a file or folder, relative to the project root")
     dupes = commands.add_parser("dupes", help="issues and PRs whose title is close to this one")
-    dupes.add_argument("title")
+    dupes.add_argument("title", nargs="?", help="a title; or use --titles-file")
+    dupes.add_argument("--titles-file", metavar="FILE", help="check each line of FILE (- is stdin) as a title, in one sync")
+    dupes.add_argument("--json", action="store_true", help="print JSON: per title its matches (ref, kind, state, updated, title, url)")
     dupes.add_argument("--state", help="only issues and PRs in this state (open, closed, merged)")
-    for sub in (find, related, dupes):
-        sub.add_argument("--limit", type=int, default=10 if sub is not dupes else 5, metavar="N", help="lines to show")
+    tasks = commands.add_parser("tasks", help="issues and PRs filtered by state, project fields, labels and dates")
+    tasks.add_argument("--state", default="open", choices=("open", "closed", "merged", "gone", "all"),
+                       help="open (default), closed, merged, gone (no longer on the tracker) or all")
+    tasks.add_argument("--kind", default="issue", choices=("issue", "pr", "all"), help="issue (default), pr or all")
+    tasks.add_argument("--status", help="project field Status, e.g. 'In progress'")
+    tasks.add_argument("--field", action="append", default=[], metavar="NAME=VALUE", help="a project field (repeatable)")
+    tasks.add_argument("--label", action="append", default=[], help="a label (repeatable, all must match)")
+    tasks.add_argument("--waiting", action="append", default=[], metavar="WHO", help="label waiting_prefix + WHO")
+    tasks.add_argument("--env", action="append", default=[], metavar="NAME", help="label env_prefix + NAME")
+    tasks.add_argument("--assignee", metavar="LOGIN")
+    tasks.add_argument("--milestone", metavar="TITLE")
+    for name in ("updated", "created", "closed"):
+        tasks.add_argument(f"--{name}-since", metavar="YYYY-MM-DD", help=f"only those {name} on or after this date")
+    tasks.add_argument("--text", help="words that the issue, its comments or reviews contain (all must match)")
+    tasks.add_argument("--sort", default="updated", choices=("updated", "created", "number"))
+    tasks.add_argument("--format", default="table", choices=("table", "json"))
+    left = commands.add_parser("whats-left", help="waiting on you, stale work and what changed since the previous run")
+    left.add_argument("--full", action="store_true", help=f"every line (default: {CAP} per block)")
+    left.add_argument("--no-sync", action="store_true", help="answer from the index without syncing first")
+    for sub in (find, related, dupes, tasks):
+        sub.add_argument("--limit", type=int, default={dupes: 5, tasks: 50}.get(sub, 10), metavar="N",
+                         help="lines to show")
         sub.add_argument("--no-sync", action="store_true", help="answer from the index without syncing first")
     args = parser.parse_args()
-    kinds = [k for k in (getattr(args, "kind", None) or "").split(",") if k]
+    kinds = [k for k in (args.kind or "").split(",") if k] if args.command == "find" else []
     if unknown := [k for k in kinds if k not in KINDS]:
         parser.error(f"unknown kind {', '.join(unknown)}; choose from {', '.join(KINDS)}")
-    if getattr(args, "since", None) and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", args.since):
-        parser.error("--since must be YYYY-MM-DD")
+    for name in ("since", "updated_since", "created_since", "closed_since"):
+        if getattr(args, name, None) and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", getattr(args, name)):
+            parser.error(f"--{name.replace('_', '-')} must be YYYY-MM-DD")
+    if args.command == "tasks":
+        if bad := [pair for pair in args.field if not all(part.strip() for part in pair.partition("=")[::2])]:
+            parser.error(f"--field must be NAME=VALUE, not {bad[0]!r}")
+        if args.text is not None and not fts_query(args.text, "AND"):
+            parser.error("--text has no words to search for")
     if getattr(args, "limit", 1) < 1:
         parser.error("--limit must be 1 or more")
     os.umask(0o077)  # the database, its -wal and -shm files and the folder are the user's only
     root = main_root(args.root.absolute())
     try:
         with locked(root), contextlib.closing(connect(root, getattr(args, "rebuild", False))) as con:
-            handler = {"index": cmd_index, "find": cmd_find, "related": cmd_related, "dupes": cmd_dupes}[args.command]
+            handler = {"index": cmd_index, "find": cmd_find, "related": cmd_related, "dupes": cmd_dupes,
+                       "tasks": cmd_tasks, "whats-left": cmd_whats_left}[args.command]
             return handler(con, root, args)
     except sqlite3.OperationalError as error:
         print(f"search_index: {error} (index {index_path(root)}; `index --rebuild` starts over)", file=sys.stderr)

@@ -5,7 +5,7 @@
   "prices": {
     "opus": {"input": 4, "output": 20, "cache_read": 0.2},
     "sonnet": {"input": 2, "output": 10, "cache_read": 0.1},
-    "haiku": {"input": 1, "output": 5, "cache_read": 0.1}
+    "haiku": {"input": 0.5, "output": 2.5, "cache_read": 0.05}
   },
   "input_sources": {
     "diff": ["\\bgit\\b[^|;&]*\\b(diff|show|log|blame)\\b", "\\.patch\\b"],

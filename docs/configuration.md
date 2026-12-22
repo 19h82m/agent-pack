@@ -43,6 +43,12 @@ The rule behind the choice is `.agents/rules/subagent-models.md`: the cheapest m
 `gpt-6.1-terra` for the simple ones (`ap-explorer`, `ap-docs-sync`, `ap-test-runner`) and `gpt-6.2-sol` for the others. A session may pass a weaker `model` to a typed subagent, never a stronger one unless you
 asked; `scripts/agent_model_guard.py` enforces this in Claude Code (`AGENT_PACK_MODEL_GUARD=0` turns it off).
 
+Claude models are family aliases (`opus`, `sonnet`, `haiku`), not pinned IDs: Claude Code resolves each to the newest
+model of that family it knows, so a new model arrives with a Claude Code update and no config change. To hold a model on
+one machine set `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL` or `ANTHROPIC_DEFAULT_HAIKU_MODEL`; a
+project that wants a pinned model for everyone can still write a full ID in `config/agent-pack.json`,
+`config/agents.json` or `config/cross-check.json`.
+
 A project adds a role of its own (a database, DevOps or UI reviewer, say) as one more entry under `agents` in
 `config/agent-pack.json`: a `description` that says when to use it and what it is not for, `readonly` for a reviewer,
 `models`, and the prompt inline (`prompt`) or in a file outside `config/subagents/`, which upgrades replace. Sync then
@@ -114,7 +120,7 @@ The watch uses the last recorded request's fresh input, cache reads, cache write
 
 | Key | Default | Meaning |
 |---|---|---|
-| `clients` | Claude `claude-opus-5-5`, Codex `gpt-6.2-sol`, Antigravity `gemini-4-neon`, all `medium`; OpenCode `auto-free` | `model` and `effort` of each client when the pack starts it as an external agent (cross-check, reviews) |
+| `clients` | Claude `opus`, Codex `gpt-6.2-sol`, Antigravity `gemini-4-neon`, all `medium`; OpenCode `auto-free` | `model` and `effort` of each client when the pack starts it as an external agent (cross-check, reviews) |
 | `fallback_on` | `limit`, `not_ready`, `auth`, `model`, `timeout` | which failures of an agent hand its side (or a review) to the next fallback; any other error stops the run |
 | `steps` | the six steps above | `{"sides": [{"agent": A, "fallbacks": [B]}, {"agent": C, "fallbacks": [D]}]}` (a cross-check of any two different agents of `claude`, `codex`, `antigravity`, `opencode`, each side with its own fallbacks; `review` refuses it), `{"agent": A, "fallbacks": [B, C]}` (A against Claude Code, or one review agent) or `{"inherit": "other step"}`; `subagent:NAME` may end a review chain. A step of the first two forms may add `"clients": {CLIENT: {"model", "effort"}}`, which overrides the top-level `clients` for that step only (the template does it for `parallel.review-low`) |
 
@@ -208,6 +214,14 @@ Optional code-size budget: `scripts/size_budget.py --max-lines N` counts lines a
 |---|---|---|
 | `kind` | `auto` | `auto` (from the origin URL), `github`, `gitlab` or `none` |
 | `create` | `ask` | `ask`: handoffs propose issues and create them on your yes; `never`: propose none |
+| `projects` | none | GitHub projects whose fields `scripts/search_index.py` stores, as a list of `{"owner": NAME, "number": N}`; none: no project fields are stored. Needs a token with `read:project` (`gh auth refresh -s read:project`); without it the fields already stored stay and the footer says so. A changed list clears the stored fields |
+| `sync_interval_seconds` | `60` | `find`, `related`, `dupes` and `tasks` sync the tracker at most this often (`0`: every query); `index` always syncs |
+| `fields_interval_seconds` | `600` | the open-issue check and the project fields are read at most this often (`0`: on every sync); `index` always reads them. A board read costs about 1 GraphQL point per 100 items |
+| `stale_days` | `7` | `search_index.py whats-left` (and so `/ap-whats-left`) calls work stale when its board Status is `In progress`, no live claim holds it (`session_guard.py`, or `claims_command`) and it has had no update for this many days (a whole number, `0`: every unclaimed one) |
+| `claims_command` | none | a shell command whose stdout is JSON: a list of claimed issue numbers, or objects with `number` and `alive`; when set, `search_index.py whats-left` takes the live claims from it instead of `session_guard.py` (for a project that claims issues elsewhere, such as on a board). A failing command or other output: "claims not read" |
+| `queue_label` | none | the label `sessions.py decide N --action label` adds (and `/ap-one-by-one` uses for a queued issue) when no `--text` names one; no default, so the pack never invents a label name |
+| `waiting_prefix` | `waiting:` | label prefix that `search_index.py tasks --waiting WHO` matches (`waiting:user`, `waiting:ci`) |
+| `env_prefix` | `env:` | label prefix that `search_index.py tasks --env NAME` matches (`env:staging`) |
 
 ## config/usage.json
 
@@ -221,7 +235,7 @@ see [shared context](shared-agent-context.md). Doctor warns about an invalid fil
 | `records` | true | false: no usage records at all |
 | `subagents` | true | false: none for Claude Code subagents (the SubagentStop hook then writes nothing) |
 | `large_output_chars` | 20000 | a tool output above this many characters counts as large |
-| `prices` | `opus` 4 / 20 / 0.2, `sonnet` 2 / 10 / 0.1, `haiku` 1 / 5 / 0.1 | list prices in dollars per 1M tokens (`input`, `output`, `cache_read`) that `scripts/usage_ledger.py` counts with; a family left out keeps its default, another family is refused (the ledger counts an unknown model as `opus`). A change applies to the days added after it |
+| `prices` | `opus` 4 / 20 / 0.2, `sonnet` 2 / 10 / 0.1, `haiku` 0.5 / 2.5 / 0.05 (Haiku 5.5 above 100,000 prompt tokens; shorter prompts cost a fifth, so the ledger gives an upper bound) | list prices in dollars per 1M tokens (`input`, `output`, `cache_read`) that `scripts/usage_ledger.py` counts with; a family left out keeps its default, another family is refused (the ledger counts an unknown model as `opus`). A change applies to the days added after it |
 | `input_sources` | `diff`, `rules`, `tests`, `search`, `code` | source name to regular expressions; a tool call (its shell command, or `read PATH`) belongs to the first source with a match, in the file's order, else to `other`; a command that does several things counts whole under that one; naming this key replaces the whole list. The names `diff`, `search` and `tests` are special: their calls are never counted as repeated reads |
 
 For an observational baseline, run `python3 -B scripts/run_usage.py baseline --days 30`. It groups recorded runs by role,

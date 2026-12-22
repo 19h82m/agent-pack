@@ -8,10 +8,12 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from search_index import file_key, fts_query, json_values
+from search_index import field_values, file_key, fts_query, json_values
 
 SCRIPT = Path(__file__).with_name("search_index.py")
 SECRET = "ghp_" + "b" * 36
@@ -25,7 +27,42 @@ if (data / "fail").exists():
     sys.exit("error connecting to api.github.com")
 args = sys.argv[2:]
 if args[0] == "graphql":
-    print((data / "reviews.json").read_text())
+    query = next((a for a in args if a.startswith("query=")), "")
+    value = lambda name: next((a.split("=", 1)[1] for a in args if a.startswith(name + "=")), "")
+    cost = int((data / "cost").read_text()) if (data / "cost").exists() else 1
+    rate = {"cost": cost, "remaining": 4990}
+    nodes = json.loads((data / "gql_issues.json").read_text()) if (data / "gql_issues.json").exists() else []
+
+    def page(rows, start, size, key):
+        more = start + size < len(rows)
+        return {"pageInfo": {"hasNextPage": more, "endCursor": str(start + size) if more else None},
+                "nodes": rows[start:start + size]}
+
+    if "projectV2(number" in query:
+        if (data / "no_project_scope").exists():
+            kind = "FORBIDDEN" if (data / "no_project_scope").read_text() == "forbidden" else "INSUFFICIENT_SCOPES"
+            print(json.dumps({"data": None, "errors": [{"type": kind, "message": "read:project"}]}))
+            sys.exit(1)
+        file = data / f"project_{value('login').lower()}_{value('number')}.json"
+        items = json.loads(file.read_text()) if file.exists() else []
+        project = {"items": page(items, int(value("cursor") or 0), 2, "items")} if file.exists() else None
+        print(json.dumps({"data": {"rateLimit": rate, "repository": {"nameWithOwner": "Example/Demo"},
+                                   "repositoryOwner": {"projectV2": project}}}))
+    elif "states: OPEN" in query:
+        if (data / "open.json").exists():
+            numbers = json.loads((data / "open.json").read_text())
+        else:
+            numbers = [n["number"] for n in nodes if n["state"] == "OPEN"]
+        rows = [{"number": n} for n in numbers]
+        print(json.dumps({"data": {"rateLimit": rate, "repository": {"issues": page(rows, int(value("cursor") or 0), 2, "")}}}))
+    elif "issues(first" in query:
+        # gql_issues.json is a flat node list served two per page, filtered by since, cursor = offset.
+        if (data / "fail_cursor").exists() and value("cursor") == (data / "fail_cursor").read_text():
+            sys.exit("gh: boom on a later page")
+        found = [n for n in nodes if n["updatedAt"] >= value("since")]
+        print(json.dumps({"data": {"rateLimit": rate, "repository": {"issues": page(found, int(value("cursor") or 0), 2, "")}}}))
+    else:
+        print((data / "reviews.json").read_text())
     sys.exit()
 endpoint = next(a for a in args if a.startswith("repos/"))
 name = endpoint.split("?")[0].removeprefix("repos/{owner}/{repo}/").replace("/", "_")
@@ -60,6 +97,27 @@ def issue(number, title, body, updated, state="open", pull=None):
            "created_at": "2026-12-01T10:00:00Z", "updated_at": updated,
            "html_url": f"https://github.com/example/demo/issues/{number}"}
     return {**row, "pull_request": pull} if pull is not None else row
+
+
+def gql_issue(number, title, updated, state="OPEN", labels=(), assignees=(), **extra):
+    """One issue node as the GraphQL issue query returns it."""
+    node = {"number": number, "title": title, "body": f"Body of {title}", "state": state, "stateReason": None,
+            "createdAt": "2026-12-01T10:00:00Z", "updatedAt": updated, "closedAt": None,
+            "url": f"https://github.com/example/demo/issues/{number}", "author": {"login": "ana"}, "milestone": None,
+            "labels": {"nodes": [{"name": n} for n in labels]}, "assignees": {"nodes": [{"login": n} for n in assignees]},
+            "comments": {"totalCount": 0, "nodes": []},
+            "closedByPullRequestsReferences": {"nodes": []}, "linkedBranches": {"nodes": []}, "parent": None,
+            "subIssues": {"nodes": []}}
+    return {**node, **extra}
+
+
+def board_item(number, status=None, repo="example/demo", **fields):
+    """One project item as the project query returns it: its issue or PR and the Status and other field values."""
+    values = [{}, {"field": {"name": "Title"}, "text": "t"}]  # {} is a value type the query does not read
+    values += [{"field": {"name": "Status"}, "name": status}] if status else []
+    values += [{"field": {"name": name}, "text": text} for name, text in fields.items()]
+    return {"content": {"number": number, "repository": {"nameWithOwner": repo}},
+            "fieldValues": {"nodes": values}}
 
 
 class SearchIndexTests(unittest.TestCase):
@@ -253,6 +311,7 @@ class SearchIndexTests(unittest.TestCase):
         self.assertNotIn("Tune the websocket backoff", rewritten)
 
     def test_an_unreachable_tracker_answers_from_the_index_and_says_how_old_it_is(self):
+        self.tracker({"sync_interval_seconds": 0})
         (self.data / "fail").write_text("")
         out = self.run_tool("find", "rotation", "--kind", "issue")
         self.assertIn("# Tracker unreachable (gh api failed: error connecting to api.github.com); the index has no "
@@ -279,6 +338,21 @@ class SearchIndexTests(unittest.TestCase):
         self.assertTrue(dupes.startswith("#7 issue open"), dupes)
         self.assertNotIn("#8", dupes.split("\n# ")[0])
 
+    def test_dupes_titles_file_and_json(self):
+        self.run_tool("index")
+        titles = Path(self.tmp.name) / "titles.txt"
+        titles.write_text("Cache rotation is broken\n\nZebra unrelated quokka\n")
+        data = json.loads(self.run_tool("dupes", "--titles-file", str(titles), "--json", "--no-sync"))
+        self.assertEqual([item["title"] for item in data], ["Cache rotation is broken", "Zebra unrelated quokka"])
+        self.assertEqual(data[0]["matches"][0]["ref"], "#7")
+        self.assertEqual(data[0]["matches"][0]["state"], "open")
+        self.assertEqual(data[1]["matches"], [])
+        text = self.run_tool("dupes", "--titles-file", str(titles), "--no-sync")
+        self.assertIn("## Cache rotation is broken", text)
+        self.assertIn("#7 issue open", text)
+        self.run_tool("dupes", "--no-sync", code=2)
+        self.run_tool("dupes", "--titles-file", str(titles) + ".missing", "--no-sync", code=2)
+
     def test_worktrees_share_the_main_checkout_index(self):
         tree = Path(self.tmp.name) / "work/demo-tree"
         self.git("worktree", "add", "-q", str(tree))
@@ -298,10 +372,21 @@ class SearchIndexTests(unittest.TestCase):
         self.serve("gl_issues", [gl(3, "Queue stalls", "opened", "2026-12-06T10:00:00Z")])
         self.serve("gl_merge_requests", [gl(4, "Fix the queue", "merged", "2026-12-07T10:00:00Z")])
         self.serve("gl_issues_3_notes", [{"id": 1, "body": "Stalls after the deploy", "system": False,
-                                          "author": {"username": "bo"}, "updated_at": "2026-12-06T11:00:00Z"},
+                                          "author": {"username": "bo"}, "created_at": "2026-12-06T11:00:00Z",
+                                          "updated_at": "2026-12-06T11:00:00Z"},
                                          {"id": 2, "body": "changed the description", "system": True}])
         self.serve("gl_merge_requests_4_notes", [])
+        self.serve("gl_issues", [{**gl(3, "Queue stalls", "opened", "2026-12-06T10:00:00Z"), "labels": ["waiting:ci"],
+                                  "assignees": [{"username": "bo"}], "milestone": {"title": "Q1"}}])
         self.assertIn("# Tracker: gitlab, synced now (4 updated items).", self.run_tool("index"))
+        issues, children = self.issue_tables()
+        self.assertEqual({ref: (r["kind"], r["state"], r["milestone"], r["comments"], r["last_comment_at"])
+                          for ref, r in issues.items()},
+                         {"#3": ("issue", "open", "Q1", 1, "2026-12-06T11:00:00Z"), "!4": ("pr", "merged", "", 0, "")})
+        self.assertEqual((children["issue_label"], children["issue_assignee"], children["issue_field"]),
+                         ([("#3", "waiting:ci")], [("#3", "bo")], []))
+        self.assertEqual(self.run_tool("tasks", "--no-sync", "--waiting", "ci").splitlines()[0].split(" · ")[0],
+                         "#3 issue open")
         found = self.run_tool("find", "queue", "--no-sync")
         self.assertIn("#3 issue open", found)
         self.assertIn("!4 pr merged", found)
@@ -314,10 +399,380 @@ class SearchIndexTests(unittest.TestCase):
         issue_calls = [c for c in self.calls() if any(a.startswith("projects/:id/issues?") for a in c)]
         self.assertIn("&updated_after=2026-12-06T10:00:00Z", issue_calls[1][-1])
 
+    def serve_tasks(self):
+        """Issues #7 (open, rich), #9 (open) and #11 (closed) for the issue query; PR #8 keeps the REST path."""
+        self.serve("gql_issues", [
+            gql_issue(7, "Refresh cache rotation", "2026-12-06T10:00:00Z", labels=["bug", "waiting:user", "env:staging"],
+                      assignees=["bo"], milestone={"title": "Q1"},
+                      comments={"totalCount": 2, "nodes": [{"createdAt": "2026-12-06T11:00:00Z"}]},
+                      closedByPullRequestsReferences={"nodes": [{"number": 8}]},
+                      linkedBranches={"nodes": [{"ref": {"name": "fix/cache"}}]}, parent={"number": 3},
+                      subIssues={"nodes": [{"number": 10}]}),
+            gql_issue(9, "Websocket drops", "2026-12-08T10:00:00Z", labels=["env:prod"],
+                      createdAt="2026-12-05T10:00:00Z"),
+            gql_issue(11, "Old export bug", "2026-12-09T10:00:00Z", state="CLOSED", labels=["bug"], stateReason="COMPLETED",
+                      closedAt="2026-12-09T10:00:00Z")])
+        self.serve("issues", [
+            issue(7, "Refresh cache rotation", "Rotate the cache daily.", "2026-12-06T10:00:00Z"),
+            issue(9, "Websocket drops", "", "2026-12-08T10:00:00Z"),
+            {**issue(8, "Billing export", "Fix the export", "2026-12-07T10:00:00Z", state="closed",
+                     pull={"merged_at": "2026-12-07T10:00:00Z"}),
+             "labels": [{"name": "bug"}], "assignees": [{"login": "cy"}], "comments": 1, "milestone": None}])
+        self.board("example", 1, [board_item(7, "Ready"), board_item(7, "Wrong", repo="example/other")])
+        self.board("other", 2, [board_item(9, "In progress")])
+        self.tracker({"projects": [{"owner": "example", "number": 1}, {"owner": "other", "number": 2}]})
+
+    def board(self, owner, number, items):
+        """The items of a project as the project query pages them."""
+        (self.data / f"project_{owner}_{number}.json").write_text(json.dumps(items))
+
+    def tracker(self, config):
+        (self.project / "config").mkdir(exist_ok=True)
+        (self.project / "config/tracker.json").write_text(json.dumps(config))
+
+    def index_stderr(self, *args, code=0):
+        result = subprocess.run([sys.executable, "-B", str(SCRIPT), "--root", str(self.project), "index", *args],
+                                capture_output=True, text=True, env=self.env)
+        self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+        return result
+
+    def issue_tables(self):
+        with sqlite3.connect(self.db()) as con:
+            con.row_factory = sqlite3.Row
+            issues = {r["ref"]: dict(r) for r in con.execute("select * from issue")}
+            children = {table: sorted(tuple(r) for r in con.execute(f"select * from {table}"))
+                        for table in ("issue_label", "issue_assignee", "issue_field", "issue_link")}
+        return issues, children
+
+    def test_a_new_schema_creates_the_issue_tables(self):
+        self.run_tool("index", "--local")
+        with sqlite3.connect(self.db()) as con:
+            self.assertEqual(con.execute("pragma user_version").fetchone()[0], 3)
+            con.execute("drop table issue")
+            con.execute("pragma user_version = 1")  # an index written by the schema before the issue tables
+        self.run_tool("index", "--local")
+        with sqlite3.connect(self.db()) as con:
+            tables = {r[0] for r in con.execute("select name from sqlite_master where type = 'table'")}
+        self.assertLessEqual({"docs", "issue", "issue_label", "issue_assignee", "issue_field", "issue_link", "whats_left_seen"}, tables)
+
+    def test_graphql_pages_fill_the_issue_tables_and_prs_come_from_rest(self):
+        self.serve_tasks()
+        result = self.index_stderr()
+        # two issue pages, one open-issues page and one page of each of the two projects
+        self.assertIn("GitHub GraphQL issue tables: 5 calls, 5 points used, 4990 left", result.stderr)
+        issues, children = self.issue_tables()
+        self.assertEqual(set(issues), {"#7", "#8", "#9", "#11"})
+        seven = issues["#7"]
+        self.assertEqual((seven["kind"], seven["state"], seven["milestone"], seven["comments"], seven["last_comment_at"]),
+                         ("issue", "open", "Q1", 2, "2026-12-06T11:00:00Z"))
+        self.assertEqual((issues["#11"]["state"], issues["#11"]["state_reason"], issues["#11"]["closed_at"]),
+                         ("closed", "completed", "2026-12-09T10:00:00Z"))
+        self.assertEqual((issues["#8"]["kind"], issues["#8"]["state"], issues["#8"]["comments"]), ("pr", "merged", 1))
+        self.assertIn(("#7", "env:staging"), children["issue_label"])
+        self.assertIn(("#8", "bug"), children["issue_label"])
+        self.assertEqual(children["issue_assignee"], [("#7", "bo"), ("#8", "cy")])
+        self.assertEqual([f for f in children["issue_field"] if f[0] == "#7" and f[2] == "Status"],
+                         [("#7", "example/1", "Status", "Ready")])  # not the item of another repository's #7
+        self.assertIn(("#9", "other/2", "Status", "In progress"), children["issue_field"])
+        self.assertEqual([r for r in children["issue_link"] if r[0] == "#7"],
+                         [("#7", "branch", "fix/cache"), ("#7", "closed_by_pr", "#8"), ("#7", "parent", "#3"),
+                          ("#7", "sub_issue", "#10")])
+
+    def test_a_board_status_change_reaches_the_index_without_the_issue_changing(self):
+        self.serve_tasks()
+        self.run_tool("index")
+        self.board("example", 1, [board_item(7, "Done")])  # the issue's updatedAt stays as it was
+        self.run_tool("index")
+        issues, children = self.issue_tables()
+        self.assertEqual([f for f in children["issue_field"] if f[0] == "#7" and f[2] == "Status"],
+                         [("#7", "example/1", "Status", "Done")])
+        self.assertEqual(issues["#7"]["updated"], "2026-12-06T10:00:00Z")
+        self.assertEqual([f[3] for f in children["issue_field"] if f[0] == "#9" and f[2] == "Status"], ["In progress"])
+
+    def test_without_the_project_scope_the_fields_stay_and_a_note_says_so(self):
+        self.serve_tasks()
+        self.run_tool("index")
+        before = self.issue_tables()[1]["issue_field"]
+        (self.data / "no_project_scope").write_text("")  # gh's default token has no read:project
+        self.board("example", 1, [board_item(7, "Done")])
+        nodes = json.loads((self.data / "gql_issues.json").read_text())
+        nodes[0]["updatedAt"] = "2026-12-10T10:00:00Z"  # #7 is put again, and keeps its fields
+        self.serve("gql_issues", nodes)
+        out = self.run_tool("index")
+        self.assertIn("project fields not read: the token lacks read:project (gh auth refresh -s read:project)", out)
+        self.assertEqual(self.issue_tables()[0]["#7"]["updated"], "2026-12-10T10:00:00Z")
+        self.assertEqual(self.issue_tables()[1]["issue_field"], before)
+        (self.data / "no_project_scope").write_text("forbidden")
+        self.assertIn("project fields not read: access forbidden (", self.run_tool("index"))
+        self.tracker({"projects": [{"owner": "example", "number": 1}]})  # a changed list clears even when unread
+        self.run_tool("index")
+        self.assertEqual(self.issue_tables()[1]["issue_field"], [])
+        self.run_tool("index", "--rebuild")
+        issues, children = self.issue_tables()
+        self.assertEqual((set(issues), children["issue_field"]), ({"#7", "#8", "#9", "#11"}, []))
+        self.assertIn(("#7", "env:staging"), children["issue_label"])
+
+    def test_a_changed_projects_list_clears_the_fields_it_no_longer_names(self):
+        self.serve_tasks()
+        self.run_tool("index")
+        self.tracker({"projects": [{"owner": "Example", "number": 1}]})  # the owner's case does not matter to the key
+        self.run_tool("index")
+        self.assertEqual([f for f in self.issue_tables()[1]["issue_field"] if f[2] == "Status"],
+                         [("#7", "example/1", "Status", "Ready")])  # nothing of other/2
+        self.tracker({})  # no projects: no fields
+        self.run_tool("index")
+        self.assertEqual(self.issue_tables()[1]["issue_field"], [])
+        self.assertEqual(len(self.issue_tables()[0]), 4)
+
+    def test_a_failed_issue_query_keeps_find_and_the_earlier_pages(self):
+        self.serve_tasks()
+        (self.data / "fail_cursor").write_text("")  # the first page fails
+        out = self.run_tool("index")
+        self.assertIn("issue tables not synced (", out)
+        self.assertIn("#7 issue open", self.run_tool("find", "rotation", "--kind", "issue", "--no-sync"))
+        self.assertEqual(set(self.issue_tables()[0]), {"#8"})  # the PR's REST row only
+        (self.data / "fail_cursor").write_text("2")  # the second page fails: the first is kept
+        self.run_tool("index")
+        issues = self.issue_tables()[0]
+        self.assertEqual((issues["#7"]["milestone"], "#11" in issues), ("Q1", False))
+        (self.data / "fail_cursor").unlink()
+        self.run_tool("index")
+        queries = [c for c in self.calls() if any("issues(first" in a for a in c)]
+        self.assertIn("since=2026-12-08T10:00:00Z", queries[-1])  # the watermark of the page that was kept
+        self.assertIn("#11", self.issue_tables()[0])
+
+    def test_an_issue_that_left_the_tracker_gets_the_state_gone(self):
+        self.serve_tasks()
+        self.run_tool("index")
+        (self.data / "open.json").write_text("[7]")  # #9 was deleted or transferred: no update reaches the query
+        self.run_tool("index")
+        self.assertEqual(self.issue_tables()[0]["#9"]["state"], "gone")
+        self.assertEqual(self.issue_tables()[0]["#11"]["state"], "closed")
+        self.assertTrue(self.run_tool("tasks", "--no-sync", "--state", "gone").startswith("#9 issue gone"))
+        self.assertIn("#9 issue gone", self.run_tool("find", "websocket", "--no-sync"))  # the document says it too
+        self.assertNotIn("#9 ", self.run_tool("tasks", "--no-sync"))
+
+    def test_a_query_inside_sync_interval_seconds_does_not_sync_again(self):
+        self.tracker({"sync_interval_seconds": 3600})
+        self.run_tool("find", "rotation")
+        calls = len(self.calls())
+        out = self.run_tool("find", "rotation")
+        self.assertEqual(len(self.calls()), calls)
+        self.assertRegex(out, r"# Tracker: github, synced \d+ s ago; not again within sync_interval_seconds \(3600\)")
+        self.assertIn("#7 issue open", out)
+        self.run_tool("index")
+        self.assertGreater(len(self.calls()), calls)  # index always syncs
+        self.tracker({"sync_interval_seconds": -1})
+        self.assertIn("sync_interval_seconds must be a whole number", self.run_tool("index"))
+
+    def test_the_board_read_waits_fields_interval_seconds_and_index_always_reads(self):
+        self.serve_tasks()
+        projects = [{"owner": "example", "number": 1}, {"owner": "other", "number": 2}]
+        self.tracker({"projects": projects, "sync_interval_seconds": 0, "fields_interval_seconds": 3600})
+
+        def board_reads():
+            return len([c for c in self.calls() if any("projectV2(number" in a for a in c)])
+
+        self.run_tool("find", "rotation")
+        self.assertEqual(board_reads(), 2)  # the first read is due
+        self.board("example", 1, [board_item(7, "Done")])
+        self.run_tool("find", "rotation")
+        self.assertEqual((board_reads(), self.status("#7")), (2, "Ready"))
+        self.run_tool("index")
+        self.assertEqual((board_reads(), self.status("#7")), (4, "Done"))
+        self.board("example", 1, [board_item(7, "Ready")])
+        self.tracker({"projects": projects, "sync_interval_seconds": 0, "fields_interval_seconds": 0})
+        self.run_tool("find", "rotation")
+        self.assertEqual((board_reads(), self.status("#7")), (6, "Ready"))
+        self.tracker({"fields_interval_seconds": -1})
+        self.assertIn("fields_interval_seconds must be a whole number", self.run_tool("index"))
+
+    def status(self, ref):
+        return next(f[3] for f in self.issue_tables()[1]["issue_field"] if f[0] == ref and f[2] == "Status")
+
+    def test_a_project_that_is_not_found_is_named_apart_from_the_issue_sync(self):
+        self.serve_tasks()
+        self.tracker({"projects": [{"owner": "example", "number": 1}, {"owner": "example", "number": 5}]})
+        out = self.run_tool("index")
+        self.assertIn("project fields not synced (project example/5 not found)", out)
+        self.assertNotIn("issue tables not synced", out)
+        self.assertEqual(len(self.issue_tables()[0]), 4)
+
+    def test_secrets_in_an_issue_label_and_field_are_masked(self):
+        node = gql_issue(7, "Leak", "2026-12-06T10:00:00Z", labels=[SECRET])
+        node["body"] = f"api_key={SECRET}"
+        self.serve("gql_issues", [node])
+        self.board("example", 1, [board_item(7, SECRET)])
+        self.tracker({"projects": [{"owner": "example", "number": 1}]})
+        self.run_tool("index")
+        raw = b"".join(p.read_bytes() for p in self.db().parent.glob("index.db*"))
+        self.assertNotIn(SECRET.encode(), raw)
+        self.assertEqual(len(self.issue_tables()[1]["issue_label"]), 1)
+        self.assertEqual([f[2] for f in self.issue_tables()[1]["issue_field"]], ["Status", "Title"])
+
+    def test_text_filters_fold_case_in_any_script_and_strip_field_arguments(self):
+        self.serve("gql_issues", [gql_issue(7, "Спешно", "2026-12-06T10:00:00Z", labels=["ВАЖНО"], assignees=["Ана"],
+                                            milestone={"title": "Юни"})])
+        self.board("example", 1, [board_item(7, "Готово")])
+        self.tracker({"projects": [{"owner": "example", "number": 1}]})
+        self.run_tool("index")
+        for args in (["--label", "важно"], ["--assignee", "ана"], ["--milestone", "юни"], ["--status", "ГОТОВО"],
+                     ["--field", " status = Готово "]):
+            self.assertTrue(self.run_tool("tasks", "--no-sync", *args).startswith("#7 "), args)
+        self.run_tool("tasks", "--state", "bogus", code=2)
+
+    def test_field_values_reads_every_field_value_type(self):
+        values = [{"field": {"name": "Due"}, "date": "2026-12-31"}, {"field": {"name": "Points"}, "number": 3.0},
+                  {"field": {"name": "Ratio"}, "number": 0.5}, {"field": {"name": "Sprint"}, "title": "Sprint 4"},
+                  {"field": {"name": "Note"}, "text": "x"}, {"name": "no field"}]
+        self.assertEqual(field_values({"fieldValues": {"nodes": values}}),
+                         [("Due", "2026-12-31"), ("Points", "3"), ("Ratio", "0.5"), ("Sprint", "Sprint 4"), ("Note", "x")])
+        self.assertEqual(field_values({}), [])
+
+    def test_an_updated_issue_replaces_its_child_rows(self):
+        self.serve_tasks()
+        self.run_tool("index")
+        self.serve("gql_issues", [gql_issue(7, "Refresh cache rotation", "2026-12-10T10:00:00Z", labels=["docs"],
+                                            state="CLOSED", closedAt="2026-12-10T10:00:00Z")])
+        self.board("example", 1, [board_item(7, "Done")])
+        self.run_tool("index")
+        issues, children = self.issue_tables()
+        self.assertEqual(issues["#7"]["state"], "closed")
+        self.assertEqual([r for r in children["issue_label"] if r[0] == "#7"], [("#7", "docs")])
+        self.assertEqual([r for r in children["issue_assignee"] if r[0] == "#7"], [])
+        self.assertEqual([r for r in children["issue_link"] if r[0] == "#7"], [])
+        self.assertEqual([r for r in children["issue_field"] if r[0] == "#7" and r[2] == "Status"],
+                         [("#7", "example/1", "Status", "Done")])
+        self.assertIn(("#9", "env:prod"), children["issue_label"])  # not in the second page: kept
+        queries = [c for c in self.calls() if any("issues(first" in a for a in c)]
+        self.assertFalse([a for a in queries[0] if a.startswith("since=")])
+        self.assertIn("since=2026-12-09T10:00:00Z", queries[-1])  # the newest updatedAt of the first sync
+
+    def test_tasks_filters_answer_from_the_index(self):
+        self.serve_tasks()
+        self.run_tool("index")
+        calls = len(self.calls())
+
+        def refs(*args):
+            out = self.run_tool("tasks", "--no-sync", *args)
+            return [line.split(" ")[0] for line in out.splitlines() if not line.startswith("# ")]
+
+        self.assertEqual(refs(), ["#9", "#7"])  # open issues, newest updated first
+        first = self.run_tool("tasks", "--no-sync").splitlines()[0]
+        self.assertEqual(first, "#9 issue open · In progress · env:prod · 2026-12-08 · Websocket drops")
+        self.assertEqual(refs("--state", "all"), ["#11", "#9", "#7"])
+        self.assertEqual(refs("--state", "closed"), ["#11"])
+        self.assertEqual(refs("--kind", "pr", "--state", "merged"), ["#8"])
+        self.assertEqual(refs("--kind", "all", "--state", "all", "--label", "bug"), ["#11", "#8", "#7"])
+        self.assertEqual(refs("--status", "ready"), ["#7"])
+        self.assertEqual(refs("--field", "Status=In progress"), ["#9"])
+        self.assertEqual(refs("--label", "bug", "--label", "env:staging"), ["#7"])
+        self.assertEqual(refs("--label", "bug", "--label", "env:prod"), [])
+        self.assertEqual(refs("--waiting", "user"), ["#7"])
+        self.assertEqual(refs("--env", "prod"), ["#9"])
+        self.assertEqual(refs("--assignee", "bo"), ["#7"])
+        self.assertEqual(refs("--milestone", "Q1"), ["#7"])
+        self.assertEqual(refs("--updated-since", "2026-12-07"), ["#9"])
+        self.assertEqual(refs("--created-since", "2026-12-05"), ["#9"])
+        self.assertEqual(refs("--state", "all", "--closed-since", "2026-12-09"), ["#11"])
+        self.assertEqual(refs("--text", "gateway timeout"), ["#7"])  # a word of its comment
+        self.assertEqual(refs("--text", "websocket"), ["#9"])  # its title
+        self.assertEqual(refs("--state", "all", "--sort", "number"), ["#11", "#9", "#7"])
+        self.assertEqual(refs("--state", "all", "--sort", "created", "--limit", "1"), ["#9"])
+        rows = json.loads(self.run_tool("tasks", "--no-sync", "--format", "json", "--waiting", "user"))
+        self.assertEqual([(r["ref"], r["labels"], r["assignees"]) for r in rows],
+                         [("#7", ["bug", "env:staging", "waiting:user"], ["bo"])])
+        self.assertIn({"kind": "closed_by_pr", "target": "#8"}, rows[0]["links"])
+        self.assertEqual(len(self.calls()), calls)  # --no-sync: no tracker call
+        self.tracker({"waiting_prefix": "blocked-by/", "env_prefix": "on/"})
+        self.assertEqual(refs("--waiting", "user"), [])
+        self.assertIn("# 0 tasks match", self.run_tool("tasks", "--no-sync", "--env", "prod"))
+
+    def whats_left_data(self, days=(20, 20, 20, 1), extra=()):
+        """Open issues #7 (waiting on the user), #9 and #12 (in progress, claimed #12) and #13 (in progress), updated
+        days[i] days ago; the board says Status."""
+        def when(n):
+            return (datetime.now(UTC) - timedelta(days=n)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.serve("gql_issues", [gql_issue(7, "Wait for the key", when(days[0]), labels=["waiting:user"]),
+                                  gql_issue(9, "Websocket drops", when(days[1])),
+                                  gql_issue(12, "Claimed work", when(days[2])),
+                                  gql_issue(13, "Fresh work", when(days[3])), *extra])
+        self.serve("issues", [])
+        self.board("example", 1, [board_item(9, "in progress"), board_item(12, "In progress"), board_item(13, "In progress")])
+        self.tracker({"projects": [{"owner": "example", "number": 1}], "sync_interval_seconds": 0,
+                      "fields_interval_seconds": 0})
+
+    def test_whats_left_blocks_and_since_last_time(self):
+        self.git("branch", "fix/claimed")
+        self.git("checkout", "-q", "fix/claimed")
+        (self.project / "claimed.txt").write_text("x\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "Work on the claim")
+        self.git("checkout", "-q", "main")
+        self.whats_left_data()  # after the branch work: its commit would carry config/tracker.json away
+        guard = self.project / ".git/agent-pack-sessions.json"
+        guard.write_text(json.dumps({"folders": {}, "files": {}, "claims": {"12": {
+            "branch": "fix/claimed", "folder": str(self.project), "at": time.time()}}}))
+        for name, unverified in (("2026-12-03-a.md", "Retry on  staging"), ("2026-12-04-b.md", "retry on STAGING"),
+                                 ("2026-12-05-c.md", "Only here")):
+            (self.project / "docs/agent-memory/sessions" / name).write_text(
+                f"# H\n\nDate: {name[:10]}\n\n## Unverified\n\n- {unverified}\n")
+        out = self.run_tool("whats-left")
+        self.assertLess(out.index("## Waiting on you (1)"), out.index("## Stale work"))
+        self.assertIn("#7 - · waiting:user", out)
+        self.assertIn("#9 in progress · 20 days", out)  # no claim, no update for 7 days
+        self.assertNotIn("#12 ", out)  # claimed
+        self.assertNotIn("#13 ", out)  # updated yesterday
+        self.assertIn("2 handoffs (newest 2026-12-04-b.md): Retry on staging", out)
+        self.assertNotIn("Only here", out)
+        self.assertIn("first run, nothing to compare", out)
+        self.assertIn("nothing changed", self.run_tool("whats-left"))
+        now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.whats_left_data(extra=[gql_issue(14, "Brand new", now), gql_issue(15, "Gone quickly", now, state="CLOSED",
+                                                                                 closedAt=now)])
+        data = {n["number"]: n for n in json.loads((self.data / "gql_issues.json").read_text())}
+        data[7] = gql_issue(7, "Wait for the key", now, state="CLOSED", labels=["waiting:user"], closedAt=now)
+        data[13] = gql_issue(13, "Fresh work", now, comments={"totalCount": 3, "nodes": []})
+        self.serve("gql_issues", list(data.values()))
+        self.board("example", 1, [board_item(9, "Done"), board_item(12, "In progress"), board_item(13, "In progress")])
+        out = self.run_tool("whats-left")
+        self.assertIn("#14 Brand new (open)", out)
+        self.assertIn("#15 Gone quickly (closed)", out)
+        self.assertRegex(out, r"closed \(\d+\)\n#7 Wait for the key")
+        self.assertIn("#9 Websocket drops: in progress -> Done", out)
+        self.assertIn("#13 Fresh work: +3", out)
+        self.assertNotIn("## Waiting on you", out)  # #7 is closed now
+        with sqlite3.connect(self.db()) as con:
+            self.assertEqual(con.execute("select state from whats_left_seen where ref = '#7'").fetchone()[0], "closed")
+
+    def test_whats_left_cuts_blocks_without_full_and_validates_stale_days(self):
+        self.whats_left_data(extra=[gql_issue(20 + n, f"Waiting {n}", "2026-12-08T10:00:00Z", labels=["waiting:user"])
+                                    for n in range(11)])
+        out = self.run_tool("whats-left")
+        self.assertIn("## Waiting on you (12)", out)
+        self.assertIn("… 2 more, --full", out)
+        self.assertEqual(len([line for line in out.split("## Stale")[0].splitlines() if re.match(r"#\d", line)]), 10)
+        full = self.run_tool("whats-left", "--full")
+        self.assertNotIn("more, --full", full)
+        self.assertIn("Waiting 0", full)
+        self.assertNotIn("Waiting 0", out)
+        self.tracker({"stale_days": "7"})
+        self.run_tool("whats-left", code=2)
+
     def test_bad_arguments_are_refused(self):
         self.run_tool("find", "x", "--kind", "wiki", code=2)
         self.run_tool("find", "x", "--since", "12/01", code=2)
         self.run_tool("find", "x", "--limit", "0", code=2)
+        self.run_tool("tasks", "--field", "Status", code=2)
+        self.run_tool("tasks", "--field", "=x", code=2)
+        self.run_tool("tasks", "--field", "=x=y", code=2)
+        self.run_tool("tasks", "--updated-since", "12/01", code=2)
+        self.run_tool("tasks", "--text", "!!", code=2)
+        self.run_tool("tasks", "--kind", "comment", code=2)
+        (self.project / "config").mkdir()
+        (self.project / "config/tracker.json").write_text(json.dumps({"projects": [{"owner": "x"}]}))
+        self.run_tool("tasks", "--no-sync", code=2)
+        self.assertIn("Tracker: not read (config/tracker.json: projects", self.run_tool("index"))
 
     def test_paths_that_mask_alike_keep_their_own_file_key(self):
         self.assertNotEqual(file_key(Path(f"/x/{SECRET}.jsonl")), file_key(Path("/x/ghp_" + "c" * 36 + ".jsonl")))
@@ -326,6 +781,47 @@ class SearchIndexTests(unittest.TestCase):
     def test_json_values_reads_back_to_back_pages(self):
         self.assertEqual(list(json_values('[{"a": 1}]\n[]\n[{"a": 2}, {"a": 3}]\n')), [{"a": 1}, {"a": 2}, {"a": 3}])
         self.assertEqual(list(json_values('{"data": 1}')), [{"data": 1}])
+
+    def test_a_failed_issue_sync_or_no_sync_leaves_the_whats_left_snapshot_alone(self):
+        self.whats_left_data()
+        self.run_tool("whats-left")
+        with sqlite3.connect(self.db()) as con:
+            before = (con.execute("select * from whats_left_seen order by ref").fetchall(),
+                      con.execute("select synced_at from sync_state where key = 'whats_left'").fetchone())
+        now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.whats_left_data(extra=[gql_issue(14, "Brand new", now)])
+        (self.data / "fail_cursor").write_text("")  # the issue tables cannot be read
+        out = self.run_tool("whats-left")
+        self.assertIn("Snapshot not updated", out)
+        self.assertNotIn("#14 Brand new", out)
+        (self.data / "fail_cursor").unlink()
+        self.assertIn("Snapshot not updated", self.run_tool("whats-left", "--no-sync"))
+        with sqlite3.connect(self.db()) as con:
+            after = (con.execute("select * from whats_left_seen order by ref").fetchall(),
+                     con.execute("select synced_at from sync_state where key = 'whats_left'").fetchone())
+        self.assertEqual(after, before)
+        self.assertIn("#14 Brand new (open)", self.run_tool("whats-left"))  # a good sync still reports it, once
+
+    def test_claims_command_replaces_the_pack_claim_registry(self):
+        self.whats_left_data()
+        settings = {"projects": [{"owner": "example", "number": 1}], "sync_interval_seconds": 0, "fields_interval_seconds": 0}
+        self.tracker({**settings, "claims_command": "echo '[9, 12]'"})
+        out = self.run_tool("whats-left")
+        self.assertNotIn("#9 ", out)  # claimed through the command
+        self.tracker({**settings, "claims_command": 'echo \'[{"number": 9, "alive": false}]\''})
+        self.assertIn("#9 in progress · 20 days", self.run_tool("whats-left"))
+        self.tracker({**settings, "claims_command": "exit 3"})
+        self.assertIn("20 days, claims not read", self.run_tool("whats-left"))
+        self.tracker({**settings, "claims_command": 5})
+        self.run_tool("whats-left", code=2)
+
+    def test_dupes_titles_file_is_read_as_utf8(self):
+        self.run_tool("index")
+        titles = Path(self.tmp.name) / "titles.txt"
+        titles.write_bytes("Cache rotation \u2014 \u043d\u0435\n".encode())
+        self.assertIn("#7 issue open", self.run_tool("dupes", "--titles-file", str(titles), "--no-sync"))
+        titles.write_bytes(b"\xff\xfe bad\n")
+        self.run_tool("dupes", "--titles-file", str(titles), "--no-sync", code=2)
 
 
 if __name__ == "__main__":

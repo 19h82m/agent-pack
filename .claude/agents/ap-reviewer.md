@@ -1,7 +1,7 @@
 ---
 name: ap-reviewer
 description: "Use to review a commit, a range or the uncommitted diff for bugs, regressions and tests that prove nothing; read-only, returns findings ranked blocking / fix before deploy / low. Not for style review or for fixing the code."
-model: "claude-opus-5-5"
+model: "opus"
 effort: "medium"
 permissionMode: plan
 disallowedTools: Write, Edit, NotebookEdit

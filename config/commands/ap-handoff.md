@@ -6,7 +6,7 @@ Write a handoff for the current session. Optional focus or topic from the user: 
 
 When to write one (also unasked, and say so in one line): at a context checkpoint, a natural task boundary, before switching client or model, or before a long wait. In Claude Code with `context.transition: clear`, the first threshold (40% of the 400k reference, 160k by default) prepares a handoff and keeps work going. At the second threshold (45%, 180k), start no new work, finish the active step, wait for running work, and prepare the clear transition in step 9. Use the same handoff file per topic and day in this session. Background work can survive `/clear`, so record it under Work in flight and wait for it before preparing automatic loading. Projects using `new_session` keep step 10's launcher workflow.
 
-1. Collect facts from this session and the repository: start with `python3 -B scripts/sessions.py handoff-facts` (prints the exact branch, full HEAD SHA, working-tree status, uncommitted diff stat, recent commits and today's handoffs mechanically, so exact identifiers are never re-summarized from memory), and add every check you actually ran with its result. If earlier turns were compacted out of your context, recover them with `python3 -B scripts/sessions.py show ID` (Claude Code, Codex and OpenCode; Antigravity: your prompts only). Do not guess what you did not observe. Then run `git fetch` and `python3 -B scripts/sessions.py handoffs`, and read today's handoffs written by other sessions: do not list as open what they closed, and repeat their open items only where this session touched them. Run `python3 -B scripts/sessions.py issues` too: an open item that already has an issue is written with its number (step 7), and an issue this session closed or created goes under Done.
+1. Collect facts from this session and the repository: start with `python3 -B scripts/sessions.py handoff-facts` (prints the exact branch, full HEAD SHA, working-tree status, uncommitted diff stat, recent commits and today's handoffs, and the ready-to-paste sections `## Branches and PRs` (every worktree and every recent local branch ahead of its upstream or without one: pushed / ahead / behind, PR number, base, state and CI rollup; `-` and a note line without gh or a GitHub tracker), `## Working tree` (per worktree) and `## Checks`, so exact identifiers are never re-summarized from memory). Paste those three sections into the handoff verbatim, drop the Branches and PRs rows that are merged or not this session's, and replace the one `## Checks` placeholder line with every check you actually ran and its result. Write only the narrative sections yourself (Goal, Work in flight, For the user, Done, Decisions, Open, Unverified, Next step, Resume, memory notes). If earlier turns were compacted out of your context, recover them with `python3 -B scripts/sessions.py show ID` (Claude Code, Codex and OpenCode; Antigravity: your prompts only). Do not guess what you did not observe. Then run `git fetch` and `python3 -B scripts/sessions.py handoffs`, and read today's handoffs written by other sessions: do not list as open what they closed, and repeat their open items only where this session touched them. Run `python3 -B scripts/sessions.py issues` too: an open item that already has an issue is written with its number (step 7), and an issue this session closed or created goes under Done.
 2. Durable sources first: a plan, brief, task file, queue file, screenshot or decisions list the next session needs and that lives only in the session scratchpad or `/tmp` is copied into the durable run folder (`python3 -B scripts/run_progress.py save --run ID --name <file> --from <src>`, under `~/.claude-fleet/runs/<run>/`) or into `reports/<topic>/` (untracked is fine) and linked from the handoff; never leave a handoff pointing only at `/tmp` or an ephemeral scratchpad.
 3. Write `docs/agent-memory/sessions/YYYY-MM-DD-<topic>.md` (today's date, short kebab-case topic). Update an existing file only if this session wrote it and you can see that in this conversation (or in `scripts/sessions.py show ID` for this session). Any other file with that name belongs to another session, even with the same topic: never overwrite it; add `-2`, `-3` to the new name instead.
 4. Use exactly this structure; write `None.` for empty sections:
@@ -32,9 +32,7 @@ Continues: <file name of the earlier handoff this one continues, or leave the li
 
 ## Branches and PRs
 
-| # | Branch | Pushed | PR (base) | CI | Next action — who |
-|---|---|---|---|---|---|
-| <in merge order; every branch this session made or changed that is not merged yet> | | | | | |
+<pasted verbatim from `sessions.py handoff-facts`: | Branch @ commit | Worktree | Pushed | PR (base, state) | CI |; keep the branches this session made or changed that are not merged yet; the next action and who takes it go under For the user or Next step>
 
 ## For the user
 
@@ -47,7 +45,7 @@ Continues: <file name of the earlier handoff this one continues, or leave the li
 
 ## Checks
 
-- `<command>` — <passed | failed (exit code)>; only checks run in this session
+<the facts' `## Checks` placeholder replaced by: - `<command>` — <passed | failed (exit code)>; only checks run in this session>
 
 ## Decisions
 

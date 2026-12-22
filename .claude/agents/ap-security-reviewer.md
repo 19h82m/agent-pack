@@ -1,7 +1,7 @@
 ---
 name: ap-security-reviewer
 description: "Use to review a commit, a range or the uncommitted diff for security when it touches authentication, authorization, user input, secrets, migrations or dependencies; read-only, returns a short threat model and findings ranked blocking / fix before deploy / low. Not for general correctness review (ap-reviewer) or for fixing the code."
-model: "claude-opus-5-5"
+model: "opus"
 effort: "medium"
 permissionMode: plan
 disallowedTools: Write, Edit, NotebookEdit

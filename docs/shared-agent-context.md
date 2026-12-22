@@ -59,8 +59,8 @@ synchronize private chats or session histories, credentials, account settings or
   written only into that client's file: Claude Code frontmatter model and effort, Codex model and
   model_reasoning_effort, written as quoted strings; sync refuses an id that YAML would read as true, false or null,
   or that ends in ":". The pack ships gpt-6.2-sol for Codex (gpt-6.1-terra for ap-explorer,
-  ap-docs-sync and ap-test-runner, user decision 2026-12-11) and, for Claude Code, claude-opus-5-5 for ap-reviewer,
-  ap-security-reviewer and ap-task-implementer, claude-sonnet-5-5 for ap-docs-sync and ap-test-runner and claude-haiku-5-5 for ap-explorer, all at medium
+  ap-docs-sync and ap-test-runner, user decision 2026-12-11) and, for Claude Code, opus for ap-reviewer,
+  ap-security-reviewer and ap-task-implementer, sonnet for ap-docs-sync and ap-test-runner and haiku for ap-explorer, all at medium
   (user decisions 2026-12-06 and 2026-12-07).
   Sync refuses other clients: OpenCode subagents keep the session's model; agy 1.5.25 agent files have no effort field,
   and an agent file naming a model, even gemini-4-neon, did not load (probed 2026-12-07: "unknown agent", no model
@@ -530,9 +530,8 @@ handoffs carried) goes to an issue, and the handoff keeps it in Open with `-> #N
 proposes such issues under *For the user* and creates one only on the user's yes; private matters (personal settings,
 other projects, people, machines) stay in the handoff, and in a public repository the draft first passes
 `ci/check_public.py` where the project has it. ap-whats-left reads both: an item naming `#N` follows that issue, an issue
-closed since the oldest handoff is a "likely closed" trace, and open issues no handoff names are listed as the backlog.
-ap-one-by-one takes `issues [LABEL]` as a source, moves an item to an issue on the user's yes and closes an issue only on
-the user's yes. config/tracker.json (project-owned, from templates/tracker.json) sets `kind` (auto from the origin URL,
+closed since the oldest handoff is a "likely closed" trace, and open issues no handoff names are listed as the backlog. Its first step is `search_index.py whats-left`, which syncs the tracker first (`--no-sync` reads the index only) and prints a *Waiting on you* block (label `waiting:user`), a *Stale work* block (in progress on the board without a live claim of `session_guard.py` and not updated for `stale_days` days, `config/tracker.json`, default 7; an Unverified item that two or more handoffs carry, compared after whitespace and case are normalised) and a *Since last time* block (new, closed, status changed and newly commented issues against the snapshot the previous run left in the index table `whats_left_seen`, written at the end of each run unless the tracker was not read or synced or held no issue, and shared by every worktree of the checkout, since they share one index; the first run says "first run, nothing to compare"). Each block shows 10 lines, `--full` all.
+ap-one-by-one takes `issues [LABEL]` or `tasks ARGS` (passed to `search_index.py tasks`, e.g. `--waiting user`) as a source, moves an item to an issue on the user's yes and writes each answer onto an issue with `sessions.py decide N --action comment|label|close` (`--text-file FILE` instead of `--text` keeps the reason out of a shell argument, and where the project has `ci/check_public.py` the text must pass it unless `--force-public`; queue: a label, `--text` or `queue_label` of config/tracker.json; skip: a comment with the reason; close only with `--yes`, the user's yes; `--dry-run` prints the gh or glab calls). config/tracker.json (project-owned, from templates/tracker.json) sets `kind` (auto from the origin URL,
 github, gitlab or none) and `create` (ask, or never to propose none); doctor warns when it is invalid. A project keeps its
 handoffs in Git; this pack's own repository is public and git-ignores docs/agent-memory/sessions/, so its durable open
 items live in GitHub issues.
@@ -569,7 +568,7 @@ cost far less, dominate the share. A reply is written once per content block wit
 handoffs reads only
 the dated handoffs (sessions/YYYY-MM-DD-*.md, never native histories) and prints each one's file, date, branch and
 commit, title, Goal, the items of Open, Unverified, Done and Decisions (None. is left out) and Next step; --topic REGEX
-(case-insensitive, NFC) keeps those whose file name, title or Goal match, and the last line counts them. handoff-facts [--commits N] (default 10; 0 omits commits) prints deterministic, read-only Git state (`--no-optional-locks`: date, branch, full HEAD SHA, working-tree status, staged and unstaged diff stats, recent commits and today's handoffs, masked unless `--raw`; exit 1 if Git state cannot be read) so `/ap-handoff` collects exact identifiers mechanically instead of re-summarizing them from memory. archive [--apply] [--today YYYY-MM-DD] moves into sessions/archive/ (`git mv` when tracked; a dry run unless --apply) the handoffs dated before today that a later one names in `Continues:` and carries over (each Open and Unverified item names an issue or is repeated there), or whose Open and Unverified items all name issues the tracker reports closed; a clash with an existing archive file or an unread tracker keeps the handoff. issues
+(case-insensitive, NFC) keeps those whose file name, title or Goal match, and the last line counts them. handoff-facts [--commits N] [--days N] [--format markdown|plain] (default 10 commits, 0 omits them; 2 days) prints deterministic, read-only Git state (`--no-optional-locks`: date, branch, full HEAD SHA, working-tree status, staged and unstaged diff stats, recent commits and today's handoffs, masked unless `--raw`; exit 1 if Git state cannot be read) so `/ap-handoff` collects exact identifiers mechanically instead of re-summarizing them from memory. With `--format markdown` (the default; `plain` stops after the handoffs) it ends with the sections `/ap-handoff` pastes verbatim: Branches and PRs (a table of every worktree's branch and every local branch with no upstream or ahead of it whose last commit is at most `--days` old: commit, worktree, pushed / ahead / behind, and, from one `gh pr list` call on a GitHub tracker, PR number, base, state and CI rollup passing / failing / pending; without gh, a GitHub tracker or on a gh failure the PR columns say `-` with one note line and the command still succeeds), Working tree (changed files per worktree) and a Checks placeholder the agent replaces, since tests are not discoverable from Git. archive [--apply] [--today YYYY-MM-DD] moves into sessions/archive/ (`git mv` when tracked; a dry run unless --apply) the handoffs dated before today that a later one names in `Continues:` and carries over (each Open and Unverified item names an issue or is repeated there), or whose Open and Unverified items all name issues the tracker reports closed; a clash with an existing archive file or an unread tracker keeps the handoff. issues
 [--closed-since YYYY-MM-DD] prints the tracker's open issues (or those closed on or after the date) through `gh` or
 `glab`, one line each with number, title, labels, date and URL, masked like the rest, and ends with a `# Tracker:` line
 naming the source; no origin remote, an unknown host, kind none, or a failing or logged-out tool is said in that line
@@ -638,10 +637,35 @@ reviews, a session, a note, a handoff or a commit) with kind, state, date, title
 `sessions.py show ID`, and takes --kind, --state (an issue's or PR's open, closed or merged, which comments and reviews
 inherit; a note's Status), --since and --limit. related PATH lists the commits, issues, PRs, notes, handoffs and sessions
 that name a file or folder (backticked paths, touched files, inline review comments) and the issues those commits and
-notes name; dupes TITLE ranks issues and PRs by title only. find, related and dupes sync first (find only the sources
+notes name; dupes TITLE ranks issues and PRs by title only (`--titles-file FILE`, `-` for stdin, checks one title per line in one sync; `--json` prints each title with its matches, which `/ap-tasks-from-notes` uses before it creates issues and then proposes `waiting_prefix` / `env_prefix` labels). find, related and dupes sync first (find only the sources
 its --kind reads; --no-sync skips it); when the tracker is unreachable they answer from the index and a # line says how
 old its issues and PRs are, or that it has none yet. The last # lines name the index, its size and the tracker state;
 a status read there is checked on the tracker before a merge or close.
+
+The same sync fills the issue tables (schema 2, issue #261): `issue` (one row per issue or PR, keyed by its ref `#N`,
+or `!N` for a GitLab merge request, with number, kind, title, body, state, state_reason, author, milestone, created,
+updated, closed_at, comments, last_comment_at and url) and `issue_label`, `issue_assignee`, `issue_field` (project,
+field, value) and `issue_link` (kind closed_by_pr, branch, parent or sub_issue, and target), all keyed by that ref; an
+updated issue replaces all its rows. GitHub issues come from one GraphQL query by update time (`filterBy: {since:}`,
+50 per page, oldest first, from the newest updatedAt seen; each page is committed with its watermark, so a failure on
+page 2 keeps page 1) with labels, assignees, milestone, stateReason, closedAt, comment count and last comment date,
+closing PRs, linked branches, parent and sub-issues. Project fields are read apart, from every item of each project
+named in config/tracker.json `projects` (none named: no fields), every `fields_interval_seconds` (default 600; `index` always), because a board change does not
+update the issue; items of another repository are skipped, items that are PRs of this repository get their fields too. A token without the read:project scope (gh's default) keeps the
+fields as they are and the `#` footer says so (`gh auth refresh -s read:project` adds it); a changed `projects` list
+clears the fields first, even when the read then fails. An open issue the tracker no longer lists (deleted,
+transferred), checked in the same round, gets the state `gone` in its row and its document; one closed during the sync
+may read as gone for one round. Queries sync the tracker at most every `sync_interval_seconds` (default 60). A
+failed issue query leaves find, related and dupes working on the documents already synced and is named in the footer.
+The sync prints the GraphQL calls and points used and left on stderr. Per issue it reads up to 20 labels and
+sub-issues, 10 assignees and closing PRs, 5 branches, and 20 field values per project item. GitHub PRs and GitLab issues and merge requests
+get their rows from the REST fields their sync already reads (labels, assignees, milestone, state), without links (a
+GitHub PR on a configured board gets its project fields from the board read; GitLab items get none). `tasks` answers from these tables only (after the usual incremental tracker sync, or none with
+--no-sync): --state (default open, closed, merged, gone or all), --kind (default issue), --status (the project field Status), --field
+NAME=VALUE, --label (all must match), --waiting WHO and --env NAME (labels with config/tracker.json `waiting_prefix`,
+default `waiting:`, and `env_prefix`, default `env:`), --assignee, --milestone, --updated-since, --created-since,
+--closed-since, --text (words of the issue, its comments or reviews), --sort updated|created|number (newest first),
+--limit (50) and --format table|json; names and values match without case.
 
 scripts/usage_ledger.py (shared command /ap-usage) keeps the project's token usage in reports/usage/, committed in
 the project: `update` appends each complete local day since the ledger's last day (the first run takes the last 30
