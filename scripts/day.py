@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
+import urllib.request
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
@@ -22,7 +24,7 @@ import sessions
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
 DEFAULTS: dict[str, list[Any]] = {
-    "start": ["sync", "whats-left", "dupes", "stale-claims", "worktrees"],
+    "start": ["sync", "whats-left", "dupes", "stale-claims", "worktrees", "models"],
     "end": ["outbox", "worktrees --clean", "archive-handoffs", "handoff"],
 }
 TIMEOUT = 300
@@ -30,7 +32,18 @@ SYNC_TIMEOUT = 600
 CLEAN_STEPS = ("worktrees --clean", "archive-handoffs")
 
 Runner = Callable[[list[str], Path, int, str | None], tuple[int, str, str]]
+Fetch = Callable[[str, dict[str, str]], str]
+CLAUDE_ID = re.compile(r"claude-(opus|sonnet|haiku|fable)-(\d+)-(\d+)")
+MODELS_API = "https://api.anthropic.com/v1/models?limit=100"
+MODELS_PAGE = "https://platform.claude.com/docs/en/models/overview.md"
+LISTINGS = {"codex": ["codex", "debug", "models"], "antigravity": ["agy", "models"], "opencode": ["opencode", "models"]}
 Result = tuple[str, str, list[str]]  # status (OK, WARN, SKIP), detail, extra lines printed below the status line
+
+
+def fetch_text(url: str, headers: dict[str, str]) -> str:
+    """GET a URL (standard library, 20 s). Raises OSError or ValueError. The tests replace this."""
+    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=20) as response:
+        return str(response.read().decode("utf-8", errors="replace"))
 
 
 class Timeout(Exception):
@@ -57,12 +70,14 @@ def last_line(*texts: str) -> str:
 
 
 class Day:
-    def __init__(self, root: Path, yes: bool, runner: Runner) -> None:
-        self.root, self.yes, self.runner = root, yes, runner
+    def __init__(self, root: Path, yes: bool, runner: Runner, fetch: Fetch = fetch_text,
+                 env: dict[str, str] | None = None) -> None:
+        self.root, self.yes, self.runner, self.fetch = root, yes, runner, fetch
+        self.env = dict(os.environ) if env is None else env
         self.cache: dict[tuple[str, ...], tuple[int, str, str]] = {}
         self.steps: dict[str, Callable[[], Result]] = {
             "sync": self.sync, "whats-left": self.whats_left, "dupes": self.dupes, "stale-claims": self.stale_claims,
-            "worktrees": self.worktrees, "worktrees --clean": self.worktrees_clean, "outbox": self.outbox,
+            "worktrees": self.worktrees, "models": self.models, "worktrees --clean": self.worktrees_clean, "outbox": self.outbox,
             "archive-handoffs": self.archive, "handoff": self.handoff,
         }
 
@@ -146,6 +161,103 @@ class Day:
         if flagged:
             return "WARN", f"{len(flagged)} worktree(s) merged or with uncommitted changes", flagged
         return "OK", "no merged or dirty worktree", []
+
+    def pinned_models(self) -> list[tuple[str, str, str]]:
+        """(where, client, model) for every model set in config/agent-pack.json, agents.json and cross-check.json."""
+        found: list[tuple[str, str, str]] = []
+
+        def load(name: str) -> dict[str, Any]:
+            try:
+                data = json.loads((self.root / "config" / name).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return {}
+            return data if isinstance(data, dict) else {}
+
+        def add(where: str, client: str, entry: Any) -> None:
+            if isinstance(entry, dict) and isinstance(entry.get("model"), str) and entry["model"]:
+                found.append((where, client, entry["model"]))
+
+        pack = load("agent-pack.json")
+        for agent, spec in (pack.get("agents") or {}).items():
+            for client, entry in ((spec or {}).get("models") or {}).items():
+                add(f"config/agent-pack.json {agent}", client, entry)
+        side = load("agents.json")
+        for client, entry in (side.get("clients") or {}).items():
+            add("config/agents.json clients", client, entry)
+        for step, spec in (side.get("steps") or {}).items():
+            for client, entry in ((spec or {}).get("clients") or {}).items() if isinstance(spec, dict) else ():
+                add(f"config/agents.json {step}", client, entry)
+        cross = load("cross-check.json")
+        for client in ("claude", "codex", "antigravity", "opencode"):
+            add("config/cross-check.json", client, cross.get(client))
+        return found
+
+    def newest_claude(self) -> dict[str, tuple[int, int]]:
+        """Newest (major, minor) per family: the Models API with ANTHROPIC_API_KEY set, else the public models page."""
+        newest: dict[str, tuple[int, int]] = {}
+        key = self.env.get("ANTHROPIC_API_KEY")
+        if key:
+            headers = {"x-api-key": key, "anthropic-version": "2023-06-01"}
+            created: dict[str, str] = {}
+            url, after = MODELS_API, ""
+            while True:
+                page = json.loads(self.fetch(url + (f"&after_id={after}" if after else ""), headers))
+                for item in page.get("data", []):
+                    found = CLAUDE_ID.match(str(item.get("id", "")))
+                    if found and str(item.get("created_at", "")) >= created.get(found.group(1), ""):
+                        created[found.group(1)] = str(item.get("created_at", ""))
+                        newest[found.group(1)] = (int(found.group(2)), int(found.group(3)))
+                if not page.get("has_more") or not page.get("last_id"):
+                    break
+                after = str(page["last_id"])
+        else:
+            for family, major, minor in CLAUDE_ID.findall(self.fetch(MODELS_PAGE, {})):
+                newest[family] = max(newest.get(family, (0, 0)), (int(major), int(minor)))
+        return newest
+
+    def listing(self, client: str) -> set[str] | None:
+        """Model names the installed client lists (a documented read-only subcommand), or None."""
+        try:
+            code, out, _ = self.runner(LISTINGS[client], self.root, 20, None)
+        except Timeout:
+            return None
+        if code != 0:
+            return None
+        try:
+            return {str(item["slug"]) for item in json.loads(out)["models"]}
+        except (ValueError, KeyError, TypeError):
+            return {line.strip().rsplit("/", 1)[-1] for line in out.splitlines() if line.strip()} or None
+
+    def models(self) -> Result:
+        pinned = self.pinned_models()
+        claude = [(where, model) for where, client, model in pinned if client == "claude"]
+        pins = [(where, model) for where, model in claude if CLAUDE_ID.match(model)]
+        behind: list[str] = []
+        if pins:
+            try:
+                newest = self.newest_claude()
+            except (OSError, ValueError, AttributeError) as error:
+                return "SKIP", f"newest Claude models not read ({type(error).__name__}: {error})", []
+            for where, model in pins:
+                found = CLAUDE_ID.match(model)
+                assert found
+                latest = newest.get(found.group(1))
+                if latest and latest > (int(found.group(2)), int(found.group(3))):
+                    behind.append(f"{where} {model} -> claude-{found.group(1)}-{latest[0]}-{latest[1]}")
+        notes: list[str] = []
+        for client in LISTINGS:
+            values = sorted({model for _, c, model in pinned if c == client})
+            if not values:
+                continue
+            listed = self.listing(client)
+            if listed is None:
+                notes.append(f"{client}: {', '.join(values)} (no model list to compare with)")
+            else:
+                notes.append(f"{client}: " + ", ".join(v if v in listed else f"{v} (not in the client's model list)"
+                                                         for v in values))
+        if behind:
+            return "WARN", f"{len(behind)} pinned model(s) behind:", behind + notes
+        return "OK", f"Claude aliases follow Claude Code; {len(pins)} pinned up to date", notes
 
     def worktrees_clean(self) -> Result:
         if self.yes:
@@ -272,7 +384,8 @@ def run_step(day: Day, step: dict[str, Any]) -> Result:
         return "WARN", f"crashed: {type(error).__name__}: {error}", []
 
 
-def main(argv: list[str] | None = None, runner: Runner | None = None) -> int:
+def main(argv: list[str] | None = None, runner: Runner | None = None, fetch: Fetch = fetch_text,
+         env: dict[str, str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("mode", choices=("start", "end"))
     parser.add_argument("--only", help="comma-separated steps of the mode's list to run, in list order")
@@ -293,7 +406,7 @@ def main(argv: list[str] | None = None, runner: Runner | None = None) -> int:
                   + ", ".join(step["name"] for step in steps), file=sys.stderr)
             return 2
         steps = [step for step in steps if step["name"] in wanted]
-    day = Day(root, args.yes, runner or run_command)
+    day = Day(root, args.yes, runner or run_command, fetch, env)
     warned = False
     for step in steps:
         status, detail, extra = run_step(day, step)

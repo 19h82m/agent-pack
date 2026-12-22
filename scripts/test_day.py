@@ -28,15 +28,18 @@ class Fake:
         return 0, '', ''
 
 
-def run_day(args, fake, config=None):
+def run_day(args, fake, config=None, files=None, fetch=None, env=None):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
+        (root / 'config').mkdir()
         if config is not None:
-            (root / 'config').mkdir()
             (root / 'config/tracker.json').write_text(json.dumps(config), encoding='utf-8')
+        for name, data in (files or {}).items():
+            (root / 'config' / name).write_text(json.dumps(data), encoding='utf-8')
         out, err = io.StringIO(), io.StringIO()
+        extra = {'fetch': fetch, 'env': env or {}} if fetch else {}
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = day.main([*args, '--root', str(root)], runner=fake)
+            code = day.main([*args, '--root', str(root)], runner=fake, **extra)
     return code, out.getvalue(), err.getvalue()
 
 
@@ -44,11 +47,76 @@ def status_lines(text):
     return [line for line in text.splitlines() if not line.startswith('  ')]
 
 
+def pack(claude, codex='gpt-6.2-sol'):
+    return {'agents': {'ap-reviewer': {'models': {'claude': {'model': claude}, 'codex': {'model': codex}}}}}
+
+
+class ModelsTests(unittest.TestCase):
+    def test_aliases_are_ok_without_a_fetch(self):
+        def no_fetch(url, headers):
+            raise AssertionError('no pinned Claude ID, nothing to fetch')
+        code, out, _ = run_day(['start', '--only', 'models'], Fake(), files={'agent-pack.json': pack('opus')},
+                               fetch=no_fetch)
+        self.assertEqual(code, 0)
+        self.assertTrue(out.startswith('OK  models: Claude aliases follow Claude Code; 0 pinned up to date'))
+        self.assertIn('  codex: gpt-6.2-sol (no model list to compare with)', out)
+
+    def test_pinned_behind_from_the_overview_page_without_a_key(self):
+        seen = []
+
+        def fetch(url, headers):
+            seen.append((url, headers))
+            return '| Claude API ID | `claude-opus-5-5` | `claude-opus-5-6` | `claude-sonnet-5-5` |'
+        code, out, _ = run_day(['start', '--only', 'models'], Fake(), files={'agent-pack.json': pack('claude-opus-5-5')},
+                               fetch=fetch)
+        self.assertEqual(code, 1)
+        self.assertTrue(out.startswith('WARN models: 1 pinned model(s) behind:'))
+        self.assertIn('  config/agent-pack.json ap-reviewer claude-opus-5-5 -> claude-opus-5-6', out)
+        self.assertEqual(seen, [(day.MODELS_PAGE, {})])
+
+    def test_pinned_behind_from_the_api_with_a_key(self):
+        seen = []
+
+        def fetch(url, headers):
+            seen.append((url, headers))
+            if 'after_id' not in url:
+                return json.dumps({'data': [{'id': 'claude-opus-5-5', 'created_at': '2026-01-01T00:00:00Z'}],
+                                   'has_more': True, 'last_id': 'claude-opus-5-5'})
+            return json.dumps({'data': [{'id': 'claude-opus-5-6', 'created_at': '2026-03-01T00:00:00Z'}],
+                               'has_more': False})
+        code, out, _ = run_day(['start', '--only', 'models'], Fake(), files={'agent-pack.json': pack('claude-opus-5-5')},
+                               fetch=fetch, env={'ANTHROPIC_API_KEY': 'k'})
+        self.assertEqual(code, 1)
+        self.assertIn('claude-opus-5-5 -> claude-opus-5-6', out)
+        self.assertEqual(len(seen), 2)
+        self.assertTrue(all(h == {'x-api-key': 'k', 'anthropic-version': '2023-06-01'} for _, h in seen))
+
+    def test_up_to_date_pin_is_ok(self):
+        code, out, _ = run_day(['start', '--only', 'models'], Fake(), files={'agent-pack.json': pack('claude-opus-5-6')},
+                               fetch=lambda url, headers: 'claude-opus-5-6 claude-opus-5-5')
+        self.assertEqual(code, 0)
+        self.assertTrue(out.startswith('OK  models: Claude aliases follow Claude Code; 1 pinned up to date'))
+
+    def test_fetch_failure_is_a_skip(self):
+        def fetch(url, headers):
+            raise OSError('offline')
+        code, out, _ = run_day(['start', '--only', 'models'], Fake(), files={'agent-pack.json': pack('claude-opus-5-5')},
+                               fetch=fetch)
+        self.assertEqual(code, 0)
+        self.assertTrue(out.startswith('SKIP models: newest Claude models not read (OSError: offline)'))
+
+    def test_client_listing_is_compared_when_it_exists(self):
+        fake = Fake({'codex debug models': (0, json.dumps({'models': [{'slug': 'gpt-6.3-astra'}]}), '')})
+        _, out, _ = run_day(['start', '--only', 'models'], fake, files={'agent-pack.json': pack('opus')},
+                            fetch=lambda url, headers: '')
+        self.assertIn("  codex: gpt-6.2-sol (not in the client's model list)", out)
+
+
 class DayTests(unittest.TestCase):
     def test_default_lists(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertEqual([s['name'] for s in day.parse_config(Path(tmp), 'start')],
-                             ['sync', 'whats-left', 'dupes', 'stale-claims', 'worktrees'])
+                             ['sync', 'whats-left', 'dupes', 'stale-claims', 'worktrees', 'models'])
             self.assertEqual([s['name'] for s in day.parse_config(Path(tmp), 'end')],
                              ['outbox', 'worktrees --clean', 'archive-handoffs', 'handoff'])
 

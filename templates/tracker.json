@@ -2,7 +2,7 @@
   "kind": "auto",
   "create": "ask",
   "day": {
-    "start": ["sync", "whats-left", "dupes", "stale-claims", "worktrees"],
+    "start": ["sync", "whats-left", "dupes", "stale-claims", "worktrees", "models"],
     "end": ["outbox", "worktrees --clean", "archive-handoffs", "handoff"]
   }
 }
