@@ -132,6 +132,26 @@ class WorktreesTests(unittest.TestCase):
                 self.assertEqual(worktrees.main(['--root', str(repo), '--gc', '--yes', '--expect', worktrees.list_id(eligible)]), 0)
             self.assertFalse(any(p.exists() for p in paths.values()))
 
+    def test_gc_prunes_only_the_approved_missing_worktree_not_a_held_one(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, paths = self.repo_with_worktrees(Path(tmp), 'free', 'busy')
+            state = {'folders': {str(paths['busy'].resolve()): {'pid': os.getpid(),
+                                                                'start': session_guard.started(os.getpid()),
+                                                                'at': 0, 'session': 's1', 'branch': 'busy'}},
+                     'files': {}}
+            (repo / '.git' / session_guard.STATE).write_text(json.dumps(state))
+            for p in paths.values():
+                subprocess.run(['rm', '-rf', str(p)], check=True)
+            items = {Path(i['path']).name: i for i in worktrees.inspect_worktrees(repo)}
+            self.assertTrue(items['demo-free']['removable'])
+            self.assertFalse(items['demo-busy']['removable'])
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(worktrees.main(['--root', str(repo), '--gc', '--yes']), 0)
+            listed = subprocess.run(['git', '-C', str(repo), 'worktree', 'list', '--porcelain'], check=True,
+                                    capture_output=True, text=True).stdout
+            self.assertNotIn(str(paths['free'].resolve()), listed)
+            self.assertIn(str(paths['busy'].resolve()), listed)  # the held registration survives
+
     def test_a_prunable_worktree_is_kept_when_the_holder_records_are_unreadable(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo, paths = self.repo_with_worktrees(Path(tmp), 'gone')

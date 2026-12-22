@@ -206,15 +206,13 @@ def main(argv: list[str] | None = None) -> int:
                   'nothing removed.', file=sys.stderr)
             return 2
         for item in eligible:
-            if item['kind'] == 'prunable':
-                git(root, 'worktree', 'prune')
-                print(f"pruned: {item['path']}")
-            else:
-                res = git(root, 'worktree', 'remove', item['path'])
-                if res.returncode != 0:
-                    print(f"failed to remove {item['path']}: {res.stderr.strip()}", file=sys.stderr)
-                    return 1
-                print(f"removed: {item['path']}")
+            # One registration at a time: `git worktree prune` would also drop the other missing worktrees, held or
+            # not approved; `git worktree remove` on a missing path removes only its own registration.
+            res = git(root, 'worktree', 'remove', item['path'])
+            if res.returncode != 0:
+                print(f"failed to remove {item['path']}: {res.stderr.strip()}", file=sys.stderr)
+                return 1
+            print(f"{'pruned' if item['kind'] == 'prunable' else 'removed'}: {item['path']}")
     return 0
 
 
