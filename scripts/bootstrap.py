@@ -24,9 +24,9 @@ from sync_agents import (
     STATE,
     commands,
     desired,
+    digest,
     excluded_skills,
     in_excluded_skill,
-    digest,
     legacy_codex_hook,
     lock_state,
     refuse_legacy_layout,
@@ -498,6 +498,13 @@ def write_lock(source, target, kept=None, owned_base=None):
     project does not have (derived from another, or deleted) has nothing to merge and records the pack hash."""
     files = {rel: pack_hash(source, rel) for rel in pack_paths(source, excluded_skills(target))
              if rel not in PROJECT_OWNED and local_hash(pack_destination(target, rel)) == pack_hash(source, rel)}
+    # A file of a skill the project now leaves out, still installed unchanged, keeps its old entry, so that a later
+    # --upgrade knows it as the pack's and deletes it.
+    excluded = excluded_skills(target)
+    lock_path = pack_destination(target, LOCK)
+    previous = json.loads(lock_path.read_text()).get('files', {}) if excluded and lock_path.is_file() else {}
+    files.update({rel: value for rel, value in previous.items() if rel not in files and in_excluded_skill(rel, excluded)
+                  and local_hash(pack_destination(target, rel)) == value})
     files.update(kept or {})
     owned, pending = {}, {}
     for rel in PROJECT_OWNED:
@@ -586,7 +593,7 @@ def upgrade_plan(source, target):
             status = 'left-out'  # an edited copy of a skill the project leaves out stays, as its own
         plan.append((status, rel))
     # A skill with one edited file stays whole.
-    kept_skills = {Path(rel).parts[2] for status, rel in plan if status == 'left-out'}
+    kept_skills = {Path(rel).parts[2].removesuffix('.md') for status, rel in plan if status == 'left-out'}
     plan = [('left-out' if status == 'delete' and in_excluded_skill(rel, kept_skills) else status, rel)
             for status, rel in plan]
     for rel, old in lock.get('project_owned', {}).items():

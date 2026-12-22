@@ -331,6 +331,35 @@ class ExistingProjectTests(unittest.TestCase):
         lock = json.loads((self.project / bootstrap.LOCK).read_text())['files']
         self.assertFalse([rel for rel in lock if 'ap-ui-mockup' in rel])
 
+    def test_a_plain_bootstrap_after_an_exclude_keeps_the_lock_entries_so_an_upgrade_removes_them(self):
+        self.assertEqual(self.run_bootstrap()[0], 0)
+        self.exclude('ap-ui-mockup')
+        self.assertEqual(self.run_bootstrap()[0], 0)
+        lock = json.loads((self.project / bootstrap.LOCK).read_text())['files']
+        self.assertIn('.agents/skills/ap-ui-mockup/SKILL.md', lock)
+        self.assertEqual(self.run_upgrade()[0], 0)
+        self.assertFalse((self.project / '.agents/skills/ap-ui-mockup').exists())
+        lock = json.loads((self.project / bootstrap.LOCK).read_text())['files']
+        self.assertFalse([rel for rel in lock if 'ap-ui-mockup' in rel])
+
+    def test_an_edited_command_of_an_excluded_skill_keeps_its_folder(self):
+        self.assertEqual(self.run_bootstrap()[0], 0)
+        command = self.project / 'config/commands/ap-parallel.md'
+        command.write_text(command.read_text() + '\nProject edit.\n')
+        folder = [p for p in (self.project / 'config/commands/ap-parallel').rglob('*') if p.is_file()]
+        self.assertTrue(folder)
+        self.exclude('ap-parallel')
+        config = json.loads((self.project / 'config/agent-pack.json').read_text())
+        auto = config.get('invocation', {}).get('auto_commands', [])
+        if 'ap-parallel' in auto:
+            auto.remove('ap-parallel')
+            (self.project / 'config/agent-pack.json').write_text(json.dumps(config, indent=2) + '\n')
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.run_upgrade()[0], 0)
+        self.assertIn('Project edit.', command.read_text())
+        for path in folder:
+            self.assertTrue(path.is_file(), path)
+
     def test_unknown_excluded_name_warns_and_does_not_stop(self):
         with contextlib.redirect_stderr(io.StringIO()) as err:
             self.install_with_exclude('ap-no-such-skill')

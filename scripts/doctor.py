@@ -27,6 +27,7 @@ from sync_agents import (
     context_warn_percent,
     excluded_skills,
     json_text,
+    known_skills,
     load_rules,
     sync_pack,
 )
@@ -136,13 +137,26 @@ def checks(root, timeout=10):
 
 
 def excluded_skill_lines(root):
-    """One line per skill the project leaves out (skills.exclude): OK when it is absent, WARN when a copy is still there."""
+    """One line per skill the project leaves out (skills.exclude): OK when it is absent, WARN when a copy is still there
+    or when neither the project nor the pack source the lock names (when it is on this machine) has such a skill."""
+    try:
+        source = json.loads((root / LOCK).read_text()).get('source')
+    except (OSError, ValueError, AttributeError):
+        source = None
+    pack = Path(source) if isinstance(source, str) and Path(source).is_dir() else None
+    known = known_skills(root) | known_skills(pack) if pack else None
     lines = []
     for name in excluded_skills(root):
-        left = (root / '.agents/skills' / name).exists() or (root / f'config/commands/{name}.md').exists()
-        lines.append(('WARN', 'skills', f'{name} is excluded but a copy is still in the project (edited, kept by sync or '
-                                        'bootstrap; delete it by hand when it is no longer needed)')
-                     if left else ('OK', 'skills', f'{name} is excluded (skills.exclude)'))
+        left = any((root / rel).exists() for rel in (f'.agents/skills/{name}', f'config/commands/{name}.md',
+                                                     f'config/commands/{name}'))
+        if left:
+            lines.append(('WARN', 'skills', f'{name} is excluded but a copy is still in the project (edited, kept by '
+                                            'sync or bootstrap; delete it by hand when it is no longer needed)'))
+        elif known is not None and name not in known:
+            lines.append(('WARN', 'skills', f'skills.exclude names {name}, which neither the pack nor the project has '
+                                            '(a typo?)'))
+        else:
+            lines.append(('OK', 'skills', f'{name} is excluded (skills.exclude)'))
     return lines
 
 
