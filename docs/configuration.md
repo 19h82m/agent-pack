@@ -207,6 +207,9 @@ Optional code-size budget: `scripts/size_budget.py --max-lines N` counts lines a
 |---|---|---|
 | `kind` | `auto` | `auto` (from the origin URL), `github`, `gitlab` or `none` |
 | `create` | `ask` | `ask`: handoffs propose issues and create them on your yes; `never`: propose none |
+| `projects` | none | GitHub projects whose fields `scripts/search_index.py` stores, as a list of `{"owner": NAME, "number": N}`; none: the fields of every project an issue is in. Needs a token with `read:project` (`gh auth refresh -s read:project`); without it no fields are stored |
+| `waiting_prefix` | `waiting:` | label prefix that `search_index.py tasks --waiting WHO` matches (`waiting:user`, `waiting:ci`) |
+| `env_prefix` | `env:` | label prefix that `search_index.py tasks --env NAME` matches (`env:staging`) |
 
 ## config/usage.json
 

@@ -642,6 +642,25 @@ its --kind reads; --no-sync skips it); when the tracker is unreachable they answ
 old its issues and PRs are, or that it has none yet. The last # lines name the index, its size and the tracker state;
 a status read there is checked on the tracker before a merge or close.
 
+The same sync fills the issue tables (schema 2, issue #261): `issue` (one row per issue or PR, keyed by its ref `#N`,
+or `!N` for a GitLab merge request, with number, kind, title, body, state, state_reason, author, milestone, created,
+updated, closed_at, comments, last_comment_at and url) and `issue_label`, `issue_assignee`, `issue_field` (project,
+field, value) and `issue_link` (kind closed_by_pr, branch, parent or sub_issue, and target), all keyed by that ref; an
+updated issue replaces all its rows. GitHub issues come from one GraphQL query by update time (`filterBy: {since:}`,
+50 per page, from the newest updatedAt seen) with labels, assignees, milestone, stateReason, closedAt, comment count and
+last comment date, project items with their single select, text, number, date and iteration values (of the projects
+named in config/tracker.json `projects`, else of all), closing PRs, linked branches, parent and sub-issues; it prints
+the GraphQL points it used and has left on stderr. A token without the read:project scope (gh's default) reads the
+issues without project fields and says so on stderr (`gh auth refresh -s read:project` adds it). Per issue it reads up to 10 projects with 30 field values, 50
+labels and sub-issues, 20 assignees and 10 closing PRs and branches. GitHub PRs and GitLab issues and merge requests
+get their rows from the REST fields their sync already reads (labels, assignees, milestone, state), without project
+fields or links. `tasks` answers from these tables only (after the usual incremental tracker sync, or none with
+--no-sync): --state (default open, or all), --kind (default issue), --status (the project field Status), --field
+NAME=VALUE, --label (all must match), --waiting WHO and --env NAME (labels with config/tracker.json `waiting_prefix`,
+default `waiting:`, and `env_prefix`, default `env:`), --assignee, --milestone, --updated-since, --created-since,
+--closed-since, --text (words of the issue, its comments or reviews), --sort updated|created|number (newest first),
+--limit (50) and --format table|json; names and values match without case.
+
 scripts/usage_ledger.py (shared command /ap-usage) keeps the project's token usage in reports/usage/, committed in
 the project: `update` appends each complete local day since the ledger's last day (the first run takes the last 30
 days), deduplicating Claude message IDs across forked transcripts, persisting finished `/ap-parallel` run quality

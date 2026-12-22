@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Local search index over this project's issues and PRs (with comments and reviews), handoffs, memory notes, commit
 messages and Claude Code, Codex, OpenCode and Antigravity sessions: one ranked call instead of a search per source.
+Issues and PRs also fill issue tables (labels, assignees, project fields, links) that `tasks` filters.
 
 The index is a derived cache (SQLite FTS5 under ~/.cache/agent-pack/<project>/index.db, mode 600), never a source of
 truth: delete it or run `index --rebuild` at any time. Every indexed text is masked by scripts/redact.py first."""
@@ -28,7 +29,7 @@ from bootstrap_claude_memory import project_slug
 from redact import redact
 
 ROOT = Path(__file__).resolve().parents[1]
-SCHEMA = 1  # a different user_version drops and rebuilds the cache
+SCHEMA = 2  # a different user_version drops and rebuilds the cache
 KINDS = ("issue", "pr", "comment", "review", "handoff", "note", "commit", "session")
 TRACKER_KINDS = ("issue", "pr", "comment", "review")
 LOCAL_KINDS = ("handoff", "note", "commit", "session")
@@ -57,8 +58,28 @@ create index links_src on links (src);
 create index links_target on links (target);
 create table sync_state (key text primary key, value text not null, synced_at text not null);
 create table files (path text primary key, family text not null, sig text not null);
+create table issue (ref text primary key, number integer not null, kind text not null, title text not null default '',
+    body text not null default '', state text not null default '', state_reason text not null default '',
+    author text not null default '', milestone text not null default '', created text not null default '',
+    updated text not null default '', closed_at text not null default '', comments integer not null default 0,
+    last_comment_at text not null default '', url text not null default '');
+create table issue_label (ref text not null, label text not null);
+create table issue_assignee (ref text not null, login text not null);
+create table issue_field (ref text not null, project text not null, field text not null, value text not null);
+create table issue_link (ref text not null, kind text not null, target text not null);
+create index issue_label_ref on issue_label (ref);
+create index issue_assignee_ref on issue_assignee (ref);
+create index issue_field_ref on issue_field (ref);
+create index issue_link_ref on issue_link (ref);
 """
+# The issue tables are keyed by ref (#N, or !N for a GitLab merge request, as docs.thread): GitLab numbers issues and
+# merge requests apart. issue_link kinds: closed_by_pr, branch, parent, sub_issue.
+ISSUE_CHILDREN = {"issue_label": ("label",), "issue_assignee": ("login",), "issue_field": ("project", "field", "value"),
+                  "issue_link": ("kind", "target")}
+ISSUE_COLUMNS = ("ref", "number", "kind", "title", "body", "state", "state_reason", "author", "milestone", "created",
+                 "updated", "closed_at", "comments", "last_comment_at", "url")
 Doc = dict[str, Any]
+Children = dict[str, list[tuple[Any, ...]]]  # child table name: its rows without ref
 
 
 def main_root(root: Path) -> Path:
@@ -156,6 +177,35 @@ def put(con: sqlite3.Connection, doc: Doc) -> None:
     con.executemany("insert into links values (?, ?)", [(doc_id, target) for target in links])
 
 
+def put_issue(con: sqlite3.Connection, row: dict[str, Any], children: Children) -> None:
+    """Insert or replace one issue or PR row, masked, and replace all its labels, assignees, fields and links."""
+    clean = {key: (row.get(key) or 0) if key in ("number", "comments") else redact(str(row.get(key) or ""))
+             for key in ISSUE_COLUMNS}
+    con.execute(f"insert or replace into issue ({', '.join(ISSUE_COLUMNS)}) values"
+                f" ({', '.join(':' + key for key in ISSUE_COLUMNS)})", clean)
+    for table, columns in ISSUE_CHILDREN.items():
+        con.execute(f"delete from {table} where ref = ?", (clean["ref"],))
+        values = {tuple(redact(str(v)) for v in value) for value in children.get(table, ())}
+        con.executemany(f"insert into {table} (ref, {', '.join(columns)}) values (?{', ?' * len(columns)})",
+                        [(clean["ref"], *value) for value in sorted(values)])
+
+
+def tracker_settings(root: Path) -> dict[str, Any]:
+    """The optional keys of config/tracker.json this index reads: projects (owner and number of each GitHub project
+    whose fields are read; none: every project of an issue), waiting_prefix and env_prefix. ValueError when invalid."""
+    config = sessions.tracker_config(root)
+    settings = {"projects": config.get("projects") or [], "waiting_prefix": config.get("waiting_prefix", "waiting:"),
+                "env_prefix": config.get("env_prefix", "env:")}
+    projects = settings["projects"]
+    if not isinstance(projects, list) or not all(
+            isinstance(p, dict) and isinstance(p.get("owner"), str) and type(p.get("number")) is int for p in projects):
+        raise ValueError(f"{sessions.TRACKER}: projects must be a list of {{\"owner\": NAME, \"number\": N}}")
+    for key in ("waiting_prefix", "env_prefix"):
+        if not isinstance(settings[key], str) or not settings[key]:
+            raise ValueError(f"{sessions.TRACKER}: {key} must be a non-empty string")
+    return settings
+
+
 # Tracker ---------------------------------------------------------------------------------------------------------
 
 
@@ -202,8 +252,118 @@ REVIEWS_QUERY = """query($owner: String!, $repo: String!, $cursor: String) { rep
   } } }"""
 
 
-def sync_github(con: sqlite3.Connection, root: Path, timeout: int) -> int:
-    """Issues and PRs, their comments, inline review comments and review bodies updated since the last sync."""
+FIELD_VALUE = "field { ... on ProjectV2FieldCommon { name } }"
+ISSUES_QUERY = """query($owner: String!, $repo: String!, $cursor: String, $since: DateTime) { rateLimit { cost remaining }
+  repository(owner: $owner, name: $repo) {
+  issues(first: 50, after: $cursor, orderBy: {field: UPDATED_AT, direction: ASC}, filterBy: {since: $since}) {
+    pageInfo { hasNextPage endCursor }
+    nodes { number title body state stateReason createdAt updatedAt closedAt url author { login } milestone { title }
+      labels(first: 50) { nodes { name } } assignees(first: 20) { nodes { login } }
+      comments(last: 1) { totalCount nodes { createdAt } } PROJECT_ITEMS
+      closedByPullRequestsReferences(first: 10, includeClosedPrs: true) { nodes { number } }
+      linkedBranches(first: 10) { nodes { ref { name } } } parent { number } subIssues(first: 50) { nodes { number } } }
+  } } }"""
+PROJECT_ITEMS = """projectItems(first: 10) { nodes { project { number owner { ... on Organization { login } ... on User { login } } }
+        fieldValues(first: 30) { nodes { ... on ProjectV2ItemFieldSingleSelectValue { name FIELD }
+          ... on ProjectV2ItemFieldTextValue { text FIELD } ... on ProjectV2ItemFieldNumberValue { number FIELD }
+          ... on ProjectV2ItemFieldDateValue { date FIELD } ... on ProjectV2ItemFieldIterationValue { title FIELD } } } } }"""
+
+
+def nodes(value: Any) -> list[dict[str, Any]]:
+    """The nodes of a GraphQL connection, [] for null."""
+    return [n for n in ((value or {}).get("nodes") or []) if isinstance(n, dict)]
+
+
+def issue_node(node: dict[str, Any], projects: list[dict[str, Any]]) -> tuple[dict[str, Any], Children]:
+    """One issue of the GraphQL page as an issue row and its child rows; project fields only of the named projects
+    (all of them when none is named)."""
+    ref = f"#{node['number']}"
+    last = nodes(node.get("comments"))
+    row = {"ref": ref, "number": node["number"], "kind": "issue", "title": node.get("title"), "body": node.get("body"),
+           "state": str(node.get("state") or "").lower(), "state_reason": str(node.get("stateReason") or "").lower(),
+           "author": (node.get("author") or {}).get("login"), "milestone": (node.get("milestone") or {}).get("title"),
+           "created": node.get("createdAt"), "updated": node.get("updatedAt"), "closed_at": node.get("closedAt"),
+           "comments": (node.get("comments") or {}).get("totalCount"),
+           "last_comment_at": last[-1].get("createdAt") if last else "", "url": node.get("url")}
+    wanted = {(p["owner"].lower(), p["number"]) for p in projects}
+    fields: list[tuple[Any, ...]] = []
+    # shortcut: the first 10 projects, 30 field values, 50 labels and sub-issues, 20 assignees and 10 closing PRs and
+    # branches of an issue; upgrade trigger: an issue with more.
+    for item in nodes(node.get("projectItems")):
+        project = item.get("project") or {}
+        owner = str((project.get("owner") or {}).get("login") or "")
+        if wanted and (owner.lower(), project.get("number")) not in wanted:
+            continue
+        for value in nodes(item.get("fieldValues")):
+            name = (value.get("field") or {}).get("name")
+            found = next((value[k] for k in ("name", "text", "number", "date", "title") if value.get(k) is not None), None)
+            if name and found is not None:
+                if isinstance(found, float) and found.is_integer():
+                    found = int(found)
+                fields.append((f"{owner}/{project.get('number')}", name, str(found)))
+    links = [("closed_by_pr", f"#{n['number']}") for n in nodes(node.get("closedByPullRequestsReferences"))]
+    links += [("branch", str((n.get("ref") or {}).get("name"))) for n in nodes(node.get("linkedBranches")) if n.get("ref")]
+    links += [("parent", f"#{node['parent']['number']}")] if node.get("parent") else []
+    links += [("sub_issue", f"#{n['number']}") for n in nodes(node.get("subIssues"))]
+    return row, {"issue_label": [(n["name"],) for n in nodes(node.get("labels"))],
+                 "issue_assignee": [(n["login"],) for n in nodes(node.get("assignees"))],
+                 "issue_field": fields, "issue_link": links}
+
+
+def sync_github_issues(con: sqlite3.Connection, root: Path, timeout: int, projects: list[dict[str, Any]]) -> str:
+    """The issue tables of issues updated since the last sync, from one GraphQL query by update time; returns the
+    newest updatedAt seen. Prints the GraphQL points used and left on stderr."""
+    since, cursor, cost, left, pages = state_value(con, "github:issue_tables"), "", 0, "?", 0
+    seen, items = since, PROJECT_ITEMS.replace("FIELD", FIELD_VALUE)
+    while True:
+        args = ["graphql", "-F", "owner={owner}", "-F", "repo={repo}",
+                "-f", "query=" + ISSUES_QUERY.replace("PROJECT_ITEMS", items)]
+        args += (["-f", f"since={since}"] if since else []) + (["-f", f"cursor={cursor}"] if cursor else [])
+        try:
+            page = api(root, "gh", args, timeout)
+        except RuntimeError as error:
+            if "read:project" not in str(error) or not items:
+                raise
+            # gh's default token has no read:project scope: read the issues without their project fields.
+            print("search_index: project fields not read: the token lacks read:project"
+                  " (gh auth refresh -s read:project)", file=sys.stderr)
+            items = ""
+            continue
+        first = page[0] if page and isinstance(page[0], dict) else {}
+        if first.get("errors") or not isinstance(first.get("data"), dict):
+            raise RuntimeError(f"gh api graphql: {str(first.get('errors') or 'no data')[:200]}")
+        rate = first["data"].get("rateLimit") or {}
+        cost, left, pages = cost + int(rate.get("cost") or 0), rate.get("remaining", left), pages + 1
+        found = ((first["data"].get("repository") or {}).get("issues") or {})
+        for node in nodes(found):
+            row, children = issue_node(node, projects)
+            put_issue(con, row, children)
+            seen = max(seen, str(node.get("updatedAt") or ""))
+        if not (found.get("pageInfo") or {}).get("hasNextPage"):
+            break
+        cursor = found["pageInfo"]["endCursor"]
+    print(f"search_index: GitHub GraphQL issues: {pages} pages, {cost} points used, {left} left", file=sys.stderr)
+    return seen
+
+
+def rest_issue(r: dict[str, Any], kind: str, ref: str, state: object) -> tuple[dict[str, Any], Children]:
+    """A PR or merge request as an issue row from the REST fields its sync already reads (no project fields)."""
+    user = r.get("user") or r.get("author") or {}
+    row = {"ref": ref, "number": r.get("number") or r.get("iid"), "kind": kind, "title": r.get("title"),
+           "body": r.get("body") if "body" in r else r.get("description"), "state": state,
+           "state_reason": r.get("state_reason"), "author": user.get("login") or user.get("username"),
+           "milestone": (r.get("milestone") or {}).get("title"), "created": r.get("created_at"),
+           "updated": r.get("updated_at"), "closed_at": r.get("closed_at"),
+           "comments": r.get("comments") if "comments" in r else r.get("user_notes_count"),
+           "url": r.get("html_url") or r.get("web_url")}
+    labels = [(lab["name"] if isinstance(lab, dict) else str(lab),) for lab in r.get("labels") or []]
+    assignees = [(a.get("login") or a.get("username"),) for a in r.get("assignees") or [] if isinstance(a, dict)]
+    return row, {"issue_label": labels, "issue_assignee": [a for a in assignees if a[0]]}
+
+
+def sync_github(con: sqlite3.Connection, root: Path, timeout: int, projects: list[dict[str, Any]]) -> int:
+    """Issues and PRs, their comments, inline review comments and review bodies updated since the last sync, and the
+    issue tables (issues from GraphQL with their project fields and links, PRs from the REST rows)."""
     base, count = "repos/{owner}/{repo}/", 0
     order = "per_page=100&sort=updated&direction=asc"
     key = "github:issues"
@@ -214,8 +374,11 @@ def sync_github(con: sqlite3.Connection, root: Path, timeout: int) -> int:
         put(con, {"kind": "pr" if pull else "issue", "ref": f"#{r['number']}", "title": r.get("title"),
                   "body": r.get("body"), "state": state, "author": (r.get("user") or {}).get("login"),
                   "created": r.get("created_at"), "updated": r.get("updated_at"), "url": r.get("html_url")})
+        if pull:
+            put_issue(con, *rest_issue(r, "pr", f"#{r['number']}", state))
     count += len(rows)
-    updates = {key: newest(rows, "updated_at", state_value(con, key))}
+    updates = {key: newest(rows, "updated_at", state_value(con, key)),
+               "github:issue_tables": sync_github_issues(con, root, timeout, projects)}
     for key, endpoint, kind, mark, parent in (
             ("github:comments", "issues/comments", "comment", "c", "issue_url"),
             ("github:review_comments", "pulls/comments", "review", "rc", "pull_request_url")):
@@ -270,7 +433,8 @@ def sync_github(con: sqlite3.Connection, root: Path, timeout: int) -> int:
 
 
 def sync_gitlab(con: sqlite3.Connection, root: Path, timeout: int) -> int:
-    """Issues (#N) and merge requests (!N) updated since the last sync, with their non-system notes."""
+    """Issues (#N) and merge requests (!N) updated since the last sync, with their non-system notes, and their issue
+    rows, labels and assignees from the same REST fields (GitLab has no project fields here)."""
     # shortcut: notes are fetched per updated issue or MR (one call each); upgrade trigger: a first sync that takes
     # minutes on a large GitLab project.
     count = 0
@@ -291,6 +455,10 @@ def sync_gitlab(con: sqlite3.Connection, root: Path, timeout: int) -> int:
                     put(con, {"kind": "comment", "ref": f"{thread}:c{n.get('id')}", "thread": thread,
                               "body": n.get("body"), "author": (n.get("author") or {}).get("username"),
                               "created": n.get("created_at"), "updated": n.get("updated_at")})
+            row, children = rest_issue(r, kind, thread, state)
+            said = [str(n.get("created_at") or "") for n in notes if not n.get("system")]
+            row.update(comments=len(said), last_comment_at=max(said, default=""))
+            put_issue(con, row, children)
             count += 1 + len(notes)
         value = newest(rows, "updated_at", state_value(con, key))
         if value:
@@ -302,13 +470,14 @@ def sync_tracker(con: sqlite3.Connection, root: Path, timeout: int) -> str:
     """Sync the tracker and describe it for the # footer; a failure keeps the index and says how old it is."""
     try:
         kind, why = sessions.tracker_kind(root)
+        projects = tracker_settings(root)["projects"]
     except ValueError as error:
         return f"Tracker: not read ({error})."
     if kind == "none":
         return f"Tracker: none ({why})."
     try:
         with con:
-            count = (sync_github if kind == "github" else sync_gitlab)(con, root, timeout)
+            count = sync_github(con, root, timeout, projects) if kind == "github" else sync_gitlab(con, root, timeout)
             state_set(con, "tracker", kind)
     except RuntimeError as error:
         return f"Tracker unreachable ({error}); {tracker_age(con)}"
@@ -671,6 +840,79 @@ def cmd_related(con: sqlite3.Connection, root: Path, args: argparse.Namespace) -
     return 0
 
 
+def task_rows(con: sqlite3.Connection, args: argparse.Namespace, settings: dict[str, Any]) -> list[dict[str, Any]]:
+    """The issue rows that pass every filter of `tasks`, sorted, each with its labels, assignees, fields and links."""
+    where: list[str] = []
+    params: list[str] = []
+
+    def child(table: str, condition: str, *values: str) -> None:
+        where.append(f"exists (select 1 from {table} c where c.ref = i.ref and {condition})")
+        params.extend(values)
+
+    for column, value in (("state", args.state), ("kind", args.kind)):
+        if value != "all":
+            where.append(f"i.{column} = ?")
+            params.append(value)
+    pairs = [("Status", args.status)] if args.status else []
+    pairs += [tuple(pair.split("=", 1)) for pair in args.field]
+    for name, value in pairs:
+        child("issue_field", "c.field = ? collate nocase and c.value = ? collate nocase", name, value)
+    labels = [*args.label, *(settings["waiting_prefix"] + w for w in args.waiting),
+              *(settings["env_prefix"] + e for e in args.env)]
+    for name in labels:
+        child("issue_label", "c.label = ? collate nocase", name)
+    if args.assignee:
+        child("issue_assignee", "c.login = ? collate nocase", args.assignee)
+    if args.milestone:
+        where.append("i.milestone = ? collate nocase")
+        params.append(args.milestone)
+    for column, value in (("updated", args.updated_since), ("created", args.created_since),
+                          ("closed_at", args.closed_since)):
+        if value:
+            where.append(f"i.{column} >= ?")
+            params.append(value)
+    if args.text:
+        where.append("i.ref in (select d.thread from docs_fts join docs d on d.id = docs_fts.rowid"
+                     " where docs_fts match ?)")
+        params.append(fts_query(args.text, "AND"))
+    order = {"updated": "i.updated desc", "created": "i.created desc", "number": "i.number desc"}[args.sort]
+    rows = con.execute("select i.* from issue i" + "".join((" where ", " and ")[n > 0] + w for n, w in enumerate(where))
+                       + f" order by {order}, i.number desc", params).fetchall()
+    found = []
+    for row in rows:
+        item = dict(row)
+        ref = (row["ref"],)
+        item["labels"] = [r[0] for r in con.execute("select label from issue_label where ref = ? order by label", ref)]
+        item["assignees"] = [r[0] for r in con.execute("select login from issue_assignee where ref = ? order by login", ref)]
+        item["fields"] = [dict(r) for r in con.execute(
+            "select project, field, value from issue_field where ref = ? order by project, field", ref)]
+        item["links"] = [dict(r) for r in con.execute(
+            "select kind, target from issue_link where ref = ? order by kind, target", ref)]
+        found.append(item)
+    return found
+
+
+def cmd_tasks(con: sqlite3.Connection, root: Path, args: argparse.Namespace) -> int:
+    try:
+        settings = tracker_settings(root)
+    except ValueError as error:
+        print(f"search_index: {error}", file=sys.stderr)
+        return 2
+    tracker = refresh(con, root, args, ["issue", "pr"])
+    rows = task_rows(con, args, settings)
+    if args.format == "json":
+        print(json.dumps(rows[:args.limit], indent=1, ensure_ascii=False))
+        print(f"# {len(rows)} tasks match; showing {min(len(rows), args.limit)}. {tracker or ''}", file=sys.stderr)
+        return 0
+    for row in rows[:args.limit]:
+        status = ", ".join(f["value"] for f in row["fields"] if f["field"].lower() == "status") or "-"
+        print(" · ".join([f"{row['ref']} {row['kind']} {row['state']}", status, ", ".join(row["labels"]) or "-",
+                          row["updated"][:10] or "?", one_line(row["title"], 70)]))
+    print(f"# {len(rows)} tasks match; showing {min(len(rows), args.limit)}, by {args.sort} (newest first).")
+    footer(con, root, tracker)
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--root", type=Path, default=ROOT, help="project root (default: this repository)")
@@ -689,22 +931,45 @@ def main() -> int:
     dupes = commands.add_parser("dupes", help="issues and PRs whose title is close to this one")
     dupes.add_argument("title")
     dupes.add_argument("--state", help="only issues and PRs in this state (open, closed, merged)")
-    for sub in (find, related, dupes):
-        sub.add_argument("--limit", type=int, default=10 if sub is not dupes else 5, metavar="N", help="lines to show")
+    tasks = commands.add_parser("tasks", help="issues and PRs filtered by state, project fields, labels and dates")
+    tasks.add_argument("--state", default="open", help="open (default), closed, merged or all")
+    tasks.add_argument("--kind", default="issue", choices=("issue", "pr", "all"), help="issue (default), pr or all")
+    tasks.add_argument("--status", help="project field Status, e.g. 'In progress'")
+    tasks.add_argument("--field", action="append", default=[], metavar="NAME=VALUE", help="a project field (repeatable)")
+    tasks.add_argument("--label", action="append", default=[], help="a label (repeatable, all must match)")
+    tasks.add_argument("--waiting", action="append", default=[], metavar="WHO", help="label waiting_prefix + WHO")
+    tasks.add_argument("--env", action="append", default=[], metavar="NAME", help="label env_prefix + NAME")
+    tasks.add_argument("--assignee", metavar="LOGIN")
+    tasks.add_argument("--milestone", metavar="TITLE")
+    for name in ("updated", "created", "closed"):
+        tasks.add_argument(f"--{name}-since", metavar="YYYY-MM-DD", help=f"only those {name} on or after this date")
+    tasks.add_argument("--text", help="words that the issue, its comments or reviews contain (all must match)")
+    tasks.add_argument("--sort", default="updated", choices=("updated", "created", "number"))
+    tasks.add_argument("--format", default="table", choices=("table", "json"))
+    for sub in (find, related, dupes, tasks):
+        sub.add_argument("--limit", type=int, default={dupes: 5, tasks: 50}.get(sub, 10), metavar="N",
+                         help="lines to show")
         sub.add_argument("--no-sync", action="store_true", help="answer from the index without syncing first")
     args = parser.parse_args()
-    kinds = [k for k in (getattr(args, "kind", None) or "").split(",") if k]
+    kinds = [k for k in (args.kind or "").split(",") if k] if args.command == "find" else []
     if unknown := [k for k in kinds if k not in KINDS]:
         parser.error(f"unknown kind {', '.join(unknown)}; choose from {', '.join(KINDS)}")
-    if getattr(args, "since", None) and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", args.since):
-        parser.error("--since must be YYYY-MM-DD")
+    for name in ("since", "updated_since", "created_since", "closed_since"):
+        if getattr(args, name, None) and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", getattr(args, name)):
+            parser.error(f"--{name.replace('_', '-')} must be YYYY-MM-DD")
+    if args.command == "tasks":
+        if bad := [pair for pair in args.field if not all(part.strip() for part in pair.partition("=")[::2])]:
+            parser.error(f"--field must be NAME=VALUE, not {bad[0]!r}")
+        if args.text is not None and not fts_query(args.text, "AND"):
+            parser.error("--text has no words to search for")
     if getattr(args, "limit", 1) < 1:
         parser.error("--limit must be 1 or more")
     os.umask(0o077)  # the database, its -wal and -shm files and the folder are the user's only
     root = main_root(args.root.absolute())
     try:
         with locked(root), contextlib.closing(connect(root, getattr(args, "rebuild", False))) as con:
-            handler = {"index": cmd_index, "find": cmd_find, "related": cmd_related, "dupes": cmd_dupes}[args.command]
+            handler = {"index": cmd_index, "find": cmd_find, "related": cmd_related, "dupes": cmd_dupes,
+                       "tasks": cmd_tasks}[args.command]
             return handler(con, root, args)
     except sqlite3.OperationalError as error:
         print(f"search_index: {error} (index {index_path(root)}; `index --rebuild` starts over)", file=sys.stderr)
