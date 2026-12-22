@@ -946,7 +946,30 @@ class GuardTests(unittest.TestCase):
         self.assertEqual((code, 'not a patch of this worktree' in text), (1, True))
         full = Path(self.tmp.name) / 'full.patch'
         full.write_text(self.git('diff', 'HEAD', '--binary', '--no-renames', at=one))
+        self.assertEqual(answer(full)[0], 1)   # staged, then changed again in the work tree
+        self.git('add', 'one.py', at=one)
+        full.write_text(self.git('diff', 'HEAD', '--binary', '--no-renames', at=one))
         self.assertEqual(answer(full)[0], 0)
+
+    def test_a_staged_change_partly_undone_in_the_work_tree_is_refused_with_a_patch(self):
+        one, two = self.asked()
+        answer = lambda path: self.transfer(one, 'answer', '5', 'yes', '--reason', 'ok', '--patch', str(path))
+        lines = [f'line {n}\n' for n in range(1, 11)]
+        (one / 'one.py').write_text(''.join(lines))
+        self.git('add', 'one.py', at=one)
+        self.git('commit', '-qm', 'ten lines', at=one)
+        staged = list(lines)
+        staged[0], staged[8] = 'first\n', 'ninth\n'
+        (one / 'one.py').write_text(''.join(staged))
+        self.git('add', 'one.py', at=one)
+        staged[8] = lines[8]   # line 9 undone in the work tree: the patch holds only line 1
+        (one / 'one.py').write_text(''.join(staged))
+        patch_file = Path(self.tmp.name) / 'part.patch'
+        patch_file.write_text(self.git('diff', 'HEAD', '--binary', '--no-renames', at=one))
+        self.assertEqual(answer(patch_file)[0], 1)
+        self.git('add', 'one.py', at=one)
+        patch_file.write_text(self.git('diff', 'HEAD', '--binary', '--no-renames', at=one))
+        self.assertEqual(answer(patch_file)[0], 0)
 
     def test_a_staged_change_undone_in_the_work_tree_is_refused_with_a_patch(self):
         one, two = self.asked()

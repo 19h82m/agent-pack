@@ -281,6 +281,14 @@ class Clients(unittest.TestCase):
         got = usage_ledger.codex_usage(self.keep, self.since, [self.proj])
         self.assertEqual(got[(date(2026, 12, 10), "gpt-x")][0], 2)
 
+    def test_codex_rollout_with_bytes_that_are_no_utf8_still_counts(self):
+        self.rollout("a", "cx-1", str(self.proj), [self.token("2026-12-10T10:00:00Z", 100, 100, 40, 5)])
+        f = self.home / "codex/sessions/2026/12/10/rollout-a.jsonl"
+        lines = f.read_bytes().splitlines(keepends=True)
+        f.write_bytes(lines[0] + b"\xff\xfe\n" + b"".join(lines[1:]))   # a damaged line between session_meta and the event
+        got = usage_ledger.codex_usage(self.keep, self.since, [self.proj])
+        self.assertEqual(got[(date(2026, 12, 10), "gpt-x")][0], 1)
+
     def test_opencode_unreadable_database_stops_update_and_old_schema_is_skipped(self):
         db = self.home / "data/opencode/opencode.db"
         db.parent.mkdir(parents=True)

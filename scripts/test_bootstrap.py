@@ -171,6 +171,11 @@ class ExistingProjectTests(unittest.TestCase):
             settings['hooks']['Stop'][0]['hooks'] = hooks
             path.write_text(json.dumps(settings))
             self.assertEqual(len(gaps()), wanted, (transition, len(hooks)))
+        asynchronous = [{**hook, 'async': True} if 'auto_clear.py' in hook['command'] else hook for hook in stop]
+        settings['hooks']['Stop'][0]['hooks'] = asynchronous   # armed handoffs need a synchronous Stop hook
+        path.write_text(json.dumps(settings))
+        self.assertEqual(len(gaps()), 1)
+        self.assertIn('synchronous Stop hook', gaps()[0])
 
     def test_manual_merge_asks_for_the_staged_scan_in_the_memory_hook(self):
         precommit = self.project / '.pre-commit-config.yaml'

@@ -334,6 +334,7 @@ def integration_gaps(source, root):
             if not ignored:
                 gaps.append(f'.gitignore: add {reports}/*/* and !{reports}/*/final-result.md (cross-check keeps only '
                             'final-result.md in Git)')
+    from clear_handoff import stop_hook_installed
     from context_watch import auto_clear, missing_clear_hooks, transition
     config_root = root if (root / 'config/agent-pack.json').is_file() else source
     if (root / '.claude/settings.json').is_file() and transition(config_root) == 'clear':
@@ -341,12 +342,8 @@ def integration_gaps(source, root):
             gaps.append(f'.claude/settings.json: add a synchronous {event} hook with matcher clear and command '
                         'python3 "${CLAUDE_PROJECT_DIR}/scripts/clear_handoff.py" --hook')
     if (root / '.claude/settings.json').is_file() and auto_clear(config_root):
-        try:
-            stop = json.loads((root / '.claude/settings.json').read_text()).get('hooks', {}).get('Stop', [])
-        except (ValueError, AttributeError):
-            stop = []
-        if not any('scripts/auto_clear.py' in command and '--hook' in command for command in commands(stop)):
-            gaps.append('.claude/settings.json: add a Stop hook with command '
+        if not stop_hook_installed(root):
+            gaps.append('.claude/settings.json: add a synchronous Stop hook with command '
                         'python3 "${CLAUDE_PROJECT_DIR}/scripts/auto_clear.py" --hook (context.transition is auto_clear)')
     for rel, event, script, wanted in HOOKS:
         path = pack_destination(root, rel)

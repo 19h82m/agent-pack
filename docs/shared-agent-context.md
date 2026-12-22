@@ -586,7 +586,8 @@ description and pipeline only, and a list read at its page limit (GitHub issues 
 `issues --closes [--base BRANCH] [--ref REF]` prints `Closes #N` for each open issue that the commits `BASE..REF`
 (default `HEAD`) name, sorted, for a PR description (a `Refs`, `See` or `Part of` line does not count; the `#` lines
 go to stderr), and `issues --check-closed PR` lists, after the merge, the issues the PR names or closes that are
-still open. /ap-whats-left builds on handoffs and issues, and /ap-one-by-one records dropped items and items closed on the user's word under a handoff's Decisions
+still open, each labelled `closes per PR description` or `named by commits only` (the description does not close it:
+leave it open unless its work is done). /ap-whats-left builds on handoffs and issues, and /ap-one-by-one records dropped items and items closed on the user's word under a handoff's Decisions
 so that /ap-whats-left stops reporting them. It keeps typed and pasted user text (including HTML/XML), slash commands, !
 commands and assistant text, the questions, options and answers of Claude Code's AskUserQuestion (Claude Code may store
 the message text before a tool call only as a short thinking summary, so the question can be all that is left of it),
@@ -818,7 +819,7 @@ arbiter). `session_guard.py transfer-request N --reason TEXT` stores the request
 the guard hook of every client (Claude Code, Codex, OpenCode) shows it to the holder at its next edit or shell call, and
 again every 5 minutes until it answers; Claude Code may also send it with SendMessage, which is only a hint, since the
 file is the record. The holder answers `transfer-answer N yes|no --reason TEXT`. A yes needs a worktree without
-uncommitted changes, checked in the folder the holder holds (commit first, or save `git diff HEAD --binary --no-renames > FILE` of it and pass `--patch PATH`: the patch must equal what `git diff HEAD --binary --no-renames` gives there now, and a change staged and then undone in the work tree, which that diff does not show, is refused too; an untracked file is committed or added with `git add -N` first; the requester is told). The folder is the worktree where the holder's branch is checked out now, also after a `git worktree move`; when none is found, the answer is refused. A yes that goes through moves the
+uncommitted changes, checked in the folder the holder holds (commit first, or save `git diff HEAD --binary --no-renames > FILE` of it and pass `--patch PATH`: the patch must equal what `git diff HEAD --binary --no-renames` gives there now, and a path staged and then changed again in the work tree is refused too (run `git add -u`, or commit, and save the patch again); an untracked file is committed or added with `git add -N` first; the requester is told). The folder is the worktree where the holder's branch is checked out now, also after a `git worktree move`; when none is found, the answer is refused. A yes that goes through moves the
 claim to the requester in one step; the holder stops, and the requester continues from the holder's branch. After a no the
 requester may `transfer-appeal N --reason TEXT` once; the answer to the appeal is final, and a third round (a second
 appeal or a new request from the same requester, also after another session asked meanwhile) is refused, and a new session of the holder (`claim N` again) keeps the request. A final refusal no longer applies once the holder changes, and negotiations survive only the renewal of a live claim (by `claim N` or by an edit), not a claim or an edit after the claim ended. Only the holder answers and only the requester appeals; one
