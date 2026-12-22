@@ -586,7 +586,8 @@ description and pipeline only, and a list read at its page limit (GitHub issues 
 `issues --closes [--base BRANCH] [--ref REF]` prints `Closes #N` for each open issue that the commits `BASE..REF`
 (default `HEAD`) name, sorted, for a PR description (a `Refs`, `See` or `Part of` line does not count; the `#` lines
 go to stderr), and `issues --check-closed PR` lists, after the merge, the issues the PR names or closes that are
-still open. /ap-whats-left builds on handoffs and issues, and /ap-one-by-one records dropped items and items closed on the user's word under a handoff's Decisions
+still open, each labelled `closes per PR description` or `named by commits only` (the description does not close it:
+leave it open unless its work is done). /ap-whats-left builds on handoffs and issues, and /ap-one-by-one records dropped items and items closed on the user's word under a handoff's Decisions
 so that /ap-whats-left stops reporting them. It keeps typed and pasted user text (including HTML/XML), slash commands, !
 commands and assistant text, the questions, options and answers of Claude Code's AskUserQuestion (Claude Code may store
 the message text before a tool call only as a short thinking summary, so the question can be all that is left of it),

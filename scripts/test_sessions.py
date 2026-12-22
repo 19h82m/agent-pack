@@ -1,5 +1,6 @@
 """Native session reading against fixture Claude Code, Codex, OpenCode and Antigravity homes."""
 import contextlib
+import io
 import json
 import os
 import re
@@ -8,11 +9,15 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from sessions import agy_id, claude_text, redact, section_items, typed
 
 SCRIPT = Path(__file__).with_name("sessions.py")
+
+
+COMMITS_ONLY = "named by commits only; the description does not close it, leave open unless the work is done"
 
 
 def results(output):
@@ -899,8 +904,10 @@ class ProgressTests(unittest.TestCase):
         self.pr_view("MERGED", "int", "Closes #40\nCloses #41", [("Do (#42)", "Refs #43")])
         out = self.run_issues("--check-closed", "7")
         self.assertEqual(results(out), [
-            "#40 T40 · still open after PR #7 merged into int (github closes issues only for a merge into the default branch, main) · u40",
-            "#42 T42 · still open after PR #7 merged into int (github closes issues only for a merge into the default branch, main) · u42"])
+            "#40 T40 · still open after PR #7 merged into int (github closes issues only for a merge into the default branch, main)"
+            " · closes per PR description · u40",
+            "#42 T42 · still open after PR #7 merged into int (github closes issues only for a merge into the default branch, main)"
+            f" · {COMMITS_ONLY} · u42"])
         self.assertIn("PR #7 merged into int: 3 issues named, 2 still open.", out)
         self.pr_view("MERGED", "main", "Closes #41")
         out = self.run_issues("--check-closed", "7")
@@ -922,7 +929,27 @@ class ProgressTests(unittest.TestCase):
         self.stub("mr_view", {"state": "merged", "target_branch": "main", "description": "Closes #3"})
         self.stub("api", [{"title": "Part (#4)", "message": "Part (#4)\n"}])
         out = self.run_issues("--check-closed", "7")
-        self.assertEqual(results(out), ["#3 G · still open after PR #7 merged into main · w3", "#4 H · still open after PR #7 merged into main · w4"])
+        self.assertEqual(results(out), ["#3 G · still open after PR #7 merged into main · closes per PR description · w3",
+                                        f"#4 H · still open after PR #7 merged into main · {COMMITS_ONLY} · w4"])
+
+    def test_a_failed_for_each_ref_makes_progress_incomplete_not_not_started(self):
+        import sessions
+
+        self.github()
+        self.issues(30)
+        self.work("feat/x", "Add x (#30)")
+        real = sessions._git_out
+        for wanted in ("--contains", "--no-merged"):   # the two queries of git_progress
+            def only(root, *args, wanted=wanted):
+                return (None, "boom") if args[:2] == ("for-each-ref", wanted) else real(root, *args)
+
+            out = io.StringIO()
+            with (mock.patch.object(sessions, "_git_out", only), mock.patch.dict(os.environ, {"PATH": f"{self.bin}:/usr/bin:/bin", "FAKE_DIR": str(self.fake),
+                                                                                  "FAKE_CALLS": str(self.calls)}),
+                  contextlib.redirect_stdout(out)):
+                code = sessions.print_progress(self.project, None, None, False)
+            self.assertEqual(code, 1, wanted)
+            self.assertIn("# Incomplete: commits and branches not read (git: boom)", out.getvalue())
 
     def test_a_dash_or_dot_before_the_hash_is_no_mention(self):
         from sessions import mentions

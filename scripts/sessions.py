@@ -880,8 +880,10 @@ def git_progress(root: Path, base_ref: str, wanted: set[str]) -> Evidence:
     working: dict[str, set[str]] = {}
     first_parent: dict[str, set[str]] = {}
     for sha, (is_merge, named) in commits.items():
-        refs, _ = _git_out(root, "for-each-ref", "--contains", sha, "--format=%(refname)", "refs/heads", "refs/remotes")
-        for ref in sorted(refs.split() if refs else []):
+        refs, error = _git_out(root, "for-each-ref", "--contains", sha, "--format=%(refname)", "refs/heads", "refs/remotes")
+        if refs is None:
+            raise RuntimeError(f"git: {error}")
+        for ref in sorted(refs.split()):
             if not (name := short_branch(ref)):
                 continue
             if ref not in first_parent:
@@ -891,8 +893,10 @@ def git_progress(root: Path, base_ref: str, wanted: set[str]) -> Evidence:
                 first_parent[ref] = set(line.split())
             for number in named:
                 (working if sha in first_parent[ref] and not is_merge else merged).setdefault(number, set()).add(name)
-    refs, _ = _git_out(root, "for-each-ref", "--no-merged", base_ref, "--format=%(refname)", "refs/heads", "refs/remotes")
-    for name in sorted({short_branch(ref) for ref in (refs or "").split()} - {""}):
+    refs, error = _git_out(root, "for-each-ref", "--no-merged", base_ref, "--format=%(refname)", "refs/heads", "refs/remotes")
+    if refs is None:
+        raise RuntimeError(f"git: {error}")
+    for name in sorted({short_branch(ref) for ref in refs.split()} - {""}):
         for number in branch_issues(name):
             if number in wanted:
                 working.setdefault(number, set()).add(name)
@@ -923,15 +927,19 @@ def open_pull_requests(root: Path, kind: str) -> list[dict[str, Any]]:
 
 
 def pull_request(root: Path, kind: str, number: int) -> dict[str, Any]:
-    """One pull request as a dict with number, state (lower case), base and closes. Raises RuntimeError."""
+    """One pull request as a dict with number, state (lower case), base, closes (description and commits) and described
+    (the issues its description closes with a keyword). Raises RuntimeError."""
     if kind == "github":
         row = tracker_json(root, ["gh", "pr", "view", str(number), "--json", "number,state,baseRefName,body,commits"])
-        return {"number": number, "state": str(row.get("state", "")).lower(), "base": row.get("baseRefName", ""),
-                "closes": closing_numbers(row.get("body") or "", commit_texts(row.get("commits")))}
-    row = tracker_json(root, ["glab", "mr", "view", str(number), "--output", "json"])
-    log = tracker_json(root, ["glab", "api", f"projects/:id/merge_requests/{number}/commits?per_page=100"], 100)
-    return {"number": number, "state": str(row.get("state", "")).lower(), "base": row.get("target_branch", ""),
-            "closes": closing_numbers(row.get("description") or "", [f"{c.get('title', '')}\n{c.get('message', '')}" for c in log])}
+        text, messages = row.get("body") or "", commit_texts(row.get("commits"))
+        state, base = row.get("state", ""), row.get("baseRefName", "")
+    else:
+        row = tracker_json(root, ["glab", "mr", "view", str(number), "--output", "json"])
+        log = tracker_json(root, ["glab", "api", f"projects/:id/merge_requests/{number}/commits?per_page=100"], 100)
+        text, messages = row.get("description") or "", [f"{c.get('title', '')}\n{c.get('message', '')}" for c in log]
+        state, base = row.get("state", ""), row.get("target_branch", "")
+    return {"number": number, "state": str(state).lower(), "base": base, "closes": closing_numbers(text, messages),
+            "described": closing_numbers(text, [])}
 
 
 def progress_state(number: str, prs: list[dict[str, Any]], evidence: Evidence, claims: dict[str, dict[str, Any]], base: str) -> str:
@@ -1037,7 +1045,9 @@ def print_check_closed(root: Path, number: int, raw: bool) -> int:
         hint = f" ({kind} closes issues only for a merge into the default branch, {default_branch(root)})"
     left = sorted((issue for issue in issues if str(issue["number"]) in pr["closes"]), key=lambda issue: issue["number"])
     for issue in left:
-        line = f"#{issue['number']} {issue['title']} · still open after PR #{number} merged into {pr['base']}{hint} · {issue['url']}"
+        source = ("closes per PR description" if str(issue["number"]) in pr["described"] else
+                  "named by commits only; the description does not close it, leave open unless the work is done")
+        line = f"#{issue['number']} {issue['title']} · still open after PR #{number} merged into {pr['base']}{hint} · {source} · {issue['url']}"
         print(line if raw else redact(line))
     print(f"# Tracker: {kind} ({why}); PR #{number} merged into {pr['base']}: {len(pr['closes'])} issues named, {len(left)} still open.")
     return 0
