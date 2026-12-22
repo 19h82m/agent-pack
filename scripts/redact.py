@@ -27,7 +27,7 @@ SECRETS = [
 ]
 
 
-def redact(text):
+def redact(text: str) -> str:
     for pattern, replacement in SECRETS:
         text = pattern.sub(replacement, text)
     return text
