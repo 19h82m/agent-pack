@@ -41,6 +41,7 @@ def command(repo: Path, config: dict[str, Any], agent: str, worktree: Path, outp
     if agent == 'antigravity':
         return ar.antigravity_exec(worktree, model=section['model'], effort=section.get('effort'), session=session)
     if agent == 'opencode':
+        assert prompt_file is not None  # launch() always writes it for OpenCode
         return ar.opencode_exec(prompt_file, model=section['model'], effort=section.get('effort'), session=session)
     return ar.codex_exec(worktree, output, model=section['model'], effort=section.get('effort'), session=session,
                          keep=keep)
@@ -92,8 +93,8 @@ def launch(repo: Path, config: dict[str, Any], agent: str, worktree: Path, text:
         free = agent == 'opencode' and config[agent]['model'] == ar.AUTO_FREE
         models: Sequence[str | None] = [None]
         skipped: list[dict[str, Any]] = []
-        limited: list[Any] = []
-        attempts: list[tuple[Any, dict[str, Any]]] = []
+        limited: list[ar.Result] = []
+        attempts: list[tuple[ar.Result, dict[str, Any]]] = []
         result = None
         if free:
             listed, result = ar.opencode_models(config['env_allowlist'])
@@ -169,7 +170,7 @@ def launch(repo: Path, config: dict[str, Any], agent: str, worktree: Path, text:
     return result, answer, used, changed
 
 
-def record_runs(repo: Path, config: dict[str, Any], agent: str, result: Any, spent: dict[str, Any] | None, status: str,
+def record_runs(repo: Path, config: dict[str, Any], agent: str, result: ar.Result, spent: dict[str, Any] | None, status: str,
                 **fields: Any) -> str | None:
     """Write the usage record (run_usage.py) of each attempt of one launch(): the last one with status, an earlier one
     (a free model that gave way) with its own error. spent: what a single attempt used by itself, the totals of a
@@ -221,7 +222,7 @@ def over_budget(stdout: str) -> bool:
     return isinstance(data, dict) and data.get('subtype') == 'error_max_budget_usd'
 
 
-def run_usage(result: Any, seconds: float) -> dict[str, Any]:
+def run_usage(result: ar.Result, seconds: float) -> dict[str, Any]:
     """What one agent run used: its time, and what its client reports. steps: Claude Code's turns, the commands Codex
     ran (from its --json events) or the tools Antigravity or OpenCode called. tokens are None when the client says nothing;
     only Claude Code and OpenCode give a cost. Tokens by

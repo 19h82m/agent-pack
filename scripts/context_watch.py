@@ -39,6 +39,7 @@ import re
 import sys
 import tempfile
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_WINDOW = 400_000
@@ -47,7 +48,7 @@ DEFAULT_SUBAGENT_AT = 200_000
 TAIL_BYTES = 4 * 1024 * 1024
 
 
-def context_settings(config):
+def context_settings(config: dict[str, Any]) -> tuple[int, tuple[int, ...], int]:
     """(window, levels, subagent threshold) of the context object of config/agent-pack.json; raises ValueError."""
     context = config.get("context", {})
     if context.get("transition", "new_session") not in ("clear", "auto_clear", "new_session", "manual"):
@@ -64,7 +65,7 @@ def context_settings(config):
     return size, tuple(sorted(set(marks))), subagent
 
 
-def settings(root=None):
+def settings(root: Path | None = None) -> tuple[int, tuple[int, ...], int]:
     """context_settings of root's config; the defaults when it is missing or invalid (the sync names the error)."""
     try:
         return context_settings(json.loads(((root or ROOT) / "config/agent-pack.json").read_text(encoding="utf-8")))
@@ -72,7 +73,7 @@ def settings(root=None):
         return DEFAULT_WINDOW, DEFAULT_LEVELS, DEFAULT_SUBAGENT_AT
 
 
-def configured_transition(root):
+def configured_transition(root: Path) -> str:
     """context.transition as written ("new_session" when absent); "manual" when the config is unreadable or invalid."""
     try:
         config = json.loads((root / "config/agent-pack.json").read_text(encoding="utf-8"))
@@ -82,19 +83,19 @@ def configured_transition(root):
         return "manual"
 
 
-def transition(root):
+def transition(root: Path) -> str:
     """The project’s main Claude Code transition; existing projects keep launcher behavior. auto_clear is the clear
     workflow plus the tmux sender of scripts/auto_clear.py, so it reads as clear here."""
     found = configured_transition(root)
     return "clear" if found == "auto_clear" else found
 
 
-def auto_clear(root):
+def auto_clear(root: Path) -> bool:
     """True when the project chose context.transition auto_clear (mode 1: /clear and Continue sent by the pack)."""
     return configured_transition(root) == "auto_clear"
 
 
-def matches_clear(matcher):
+def matches_clear(matcher: object) -> bool:
     if not isinstance(matcher, str):
         return False
     try:
@@ -103,12 +104,12 @@ def matches_clear(matcher):
         return False
 
 
-def missing_clear_hooks(root):
+def missing_clear_hooks(root: Path) -> list[str]:
     try:
         raw = json.loads((root / '.claude/settings.json').read_text(encoding='utf-8')).get('hooks', {})
     except (OSError, ValueError, AttributeError):
         raw = {}
-    missing = []
+    missing: list[str] = []
     for event in ('SessionEnd', 'SessionStart'):
         groups = raw.get(event, []) if isinstance(raw, dict) else []
         if not any(isinstance(group, dict) and matches_clear(group.get('matcher', ''))
@@ -122,7 +123,7 @@ def missing_clear_hooks(root):
     return missing
 
 
-def from_env(name):
+def from_env(name: str) -> int | None:
     """A whole number above 0 from the environment, or None when it is unset or invalid."""
     try:
         value = int(os.environ.get(name, ""))
@@ -131,15 +132,15 @@ def from_env(name):
     return value if value > 0 else None
 
 
-def window(root=None):
+def window(root: Path | None = None) -> int:
     return from_env("AGENT_PACK_CONTEXT_WINDOW") or settings(root)[0]
 
 
-def subagent_threshold():
+def subagent_threshold() -> int:
     return from_env("AGENT_PACK_SUBAGENT_HANDOFF_AT") or settings()[2]
 
 
-def levels():
+def levels() -> tuple[int, ...]:
     try:
         found = sorted({int(part) for part in os.environ.get("AGENT_PACK_HANDOFF_AT", "").split(",") if part.strip()})
     except ValueError:
@@ -147,7 +148,7 @@ def levels():
     return tuple(level for level in found if 0 < level < 100) or settings()[1]
 
 
-def used_tokens(transcript, sidechain=False):
+def used_tokens(transcript: str | Path, sidechain: bool = False) -> int | None:
     """Tokens in the context after the last main-conversation reply, or None when unknown.
     A subagent's own transcript (sidechain=True) holds only sidechain entries, which count there."""
     path = Path(transcript)
@@ -173,7 +174,7 @@ def used_tokens(transcript, sidechain=False):
     return None
 
 
-def codex_tokens(rollout):
+def codex_tokens(rollout: str | Path) -> int | None:
     """Tokens in a Codex rollout's context: total_tokens of the last usage record, or None when unknown."""
     with Path(rollout).open("rb") as stream:
         size = stream.seek(0, os.SEEK_END)
@@ -200,7 +201,7 @@ def codex_tokens(rollout):
     return None
 
 
-def antigravity_tokens(transcript):
+def antigravity_tokens(transcript: str | Path) -> int | None:
     """Tokens in an Antigravity transcript's context after its last model call, or None when unknown."""
     with Path(transcript).open("rb") as stream:
         size = stream.seek(0, os.SEEK_END)
@@ -220,13 +221,13 @@ def antigravity_tokens(transcript):
     return None
 
 
-def state_file(session, agent=None):
+def state_file(session: str, agent: str | None = None) -> Path:
     key = f"context-watch\0{session}" + (f"\0{agent}" if agent else "")
     name = hashlib.sha256(key.encode()).hexdigest()[:32]
     return Path(tempfile.gettempdir()) / f"agent-pack-context-{name}.json"
 
 
-def read_state(path):
+def read_state(path: Path) -> set[int]:
     try:
         data = json.loads(path.read_text())
         return {int(level) for level in data} if isinstance(data, list) else set()
@@ -234,7 +235,7 @@ def read_state(path):
         return set()
 
 
-def write_state(path, fired):
+def write_state(path: Path, fired: set[int]) -> None:
     temporary = path.with_name(f"{path.name}.{os.getpid()}")
     try:
         descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -245,7 +246,7 @@ def write_state(path, fired):
         pass
 
 
-def relaunch_mode(event):
+def relaunch_mode(event: dict[str, Any]) -> str | None:
     """auto or propose when the agent may start the next session (AGENT_PACK_NEW_SESSION set and
     invocation.new_session not manual), else None."""
     if not os.environ.get("AGENT_PACK_NEW_SESSION", "").strip():
@@ -259,7 +260,7 @@ def relaunch_mode(event):
     return None if mode == "manual" else mode
 
 
-def subagent_context(event, session, transcript, client="claude"):
+def subagent_context(event: dict[str, Any], session: str, transcript: str, client: str = "claude") -> str | None:
     """additionalContext telling a subagent whose context passed the threshold to wrap up, once per subagent."""
     agent = event.get("agent_id")
     if not (isinstance(agent, str) and agent):
@@ -275,7 +276,7 @@ def subagent_context(event, session, transcript, client="claude"):
     return warn_once(session, agent, tokens)
 
 
-def warn_once(session, agent, tokens):
+def warn_once(session: str, agent: str, tokens: int | None) -> str | None:
     """The subagent warning once the tokens reach the threshold, only for the first hook that claims the marker."""
     if tokens is None or tokens < subagent_threshold():
         return None
@@ -288,7 +289,7 @@ def warn_once(session, agent, tokens):
     return partial_text(tokens)
 
 
-def opencode_context(event):
+def opencode_context(event: dict[str, Any]) -> str | None:
     """The subagent warning for an OpenCode child session at or past the threshold, on every call (no marker)."""
     tokens = event.get("tokens")
     if not (isinstance(event.get("agent_id"), str) and event["agent_id"] and isinstance(tokens, int)
@@ -297,8 +298,11 @@ def opencode_context(event):
     return partial_text(tokens)
 
 
-def antigravity_context(event):
+def antigravity_context(event: dict[str, Any]) -> str | None:
     """Read the context of a root or child conversation from its own transcript."""
+    agent: Any
+    root: Any
+    transcript: Any
     agent, root, transcript = (event.get(key) for key in ("conversationId", "rootConversationId", "transcriptPath"))
     if not all(isinstance(value, str) and value for value in (agent, root, transcript)):
         return None
@@ -311,7 +315,7 @@ def antigravity_context(event):
     return main_context(event, "antigravity", agent, tokens)
 
 
-def partial_text(tokens):
+def partial_text(tokens: int) -> str:
     return (f"Your context is at {tokens:,} tokens. If your task's final commit is already made, finish and report "
             "as usual. Otherwise finish only the step in progress and start no new exploration. Do not commit: leave the edits uncommitted, or save them as the patch your brief names. Then end with "
             "STATUS: PARTIAL and a short handoff in your final report (done, left, next "
@@ -319,7 +323,7 @@ def partial_text(tokens):
             "(reviewer, explorer) ends with its findings so far and what it did not cover.")
 
 
-def load_continuation(cwd, client, session, prompt):
+def load_continuation(cwd: Any, client: str, session: Any, prompt: object) -> str | None:
     # The reader imports the watcher's configuration. Load it only for a possible continuation.
     if (os.environ.get("AGENT_PACK_CONTEXT_HEADLESS") != "1" and isinstance(prompt, str)
             and prompt.strip().lower().startswith("continue ap-")):
@@ -328,7 +332,7 @@ def load_continuation(cwd, client, session, prompt):
     return None
 
 
-def context(event, client="claude"):
+def context(event: dict[str, Any], client: str = "claude") -> str | None:
     """additionalContext for this event, or None; records the levels already named."""
     if os.environ.get("AGENT_PACK_CONTEXT_WATCH") == "0":
         return None
@@ -355,7 +359,7 @@ def context(event, client="claude"):
     return main_context(event, client, session, tokens)
 
 
-def main_context(event, client, session, tokens):
+def main_context(event: dict[str, Any], client: str, session: object, tokens: object) -> str | None:
     if not isinstance(session, str) or not session or type(tokens) is not int or tokens <= 0:
         return None
     strategy = transition(ROOT)
@@ -420,11 +424,11 @@ def main_context(event, client, session, tokens):
                                           "and the next one starts from the handoff's Resume text.")
 
 
-def main():
+def main() -> int:
     if sys.argv[1:] not in (["--hook"], *(["--hook", "--client", c] for c in ("codex", "opencode", "antigravity"))):
         print(__doc__.strip(), file=sys.stderr)
         return 2
-    output = {}
+    output: dict[str, Any] = {}
     try:
         event = json.loads(sys.stdin.read() or "{}")
         client = sys.argv[3] if len(sys.argv) == 4 else "claude"

@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import sys
 import time
+from collections.abc import Sequence
 
 import context_watch
 
@@ -28,7 +29,7 @@ def number(value: object) -> float | None:
     return None
 
 
-def context_part(window: dict[str, object], marks: list[int]) -> str:
+def context_part(window: dict[str, object], marks: Sequence[int]) -> str:
     percent = number(window.get("used_percentage"))
     if percent is None:
         return "ctx ?"
