@@ -710,6 +710,12 @@ class SearchIndexTests(unittest.TestCase):
         self.assertIn("(none)", warning)
         self.tracker({"projects": [board]})
         self.assertEqual(status(json.dumps({"projects": [{**board, "owner": "Example"}]}))[1], "")
+        self.serve_tasks()
+        self.tracker({"projects": [board]})
+        self.run_tool("index")
+        found, warning = status(json.dumps({"projects": []}))  # the freshness follows the main checkout's boards too
+        self.assertTrue(found["datasets"]["project_fields"]["last_success"])
+        self.assertIn("configures other boards (none)", warning)
         found, warning = status("{")  # the worktree's own file is not the one in use
         self.assertEqual((found["projects"], warning), (["example/1"], ""))
 
