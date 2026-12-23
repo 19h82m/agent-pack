@@ -70,6 +70,7 @@ PREVIEW_N = {'add', 'clean', 'mv', 'rm'}   # here -n is --dry-run; for commit, m
 PREVIEW_APPLY = {'--check', '--stat', '--numstat', '--summary'}
 SHELL_WORDS = {'if', 'then', 'else', 'elif', 'while', 'until', 'do', '!', '{', 'time', 'command', 'exec', 'env'}
 BUDGET = 6.0         # seconds for all Git calls of one hook run, below the hook's timeout of 10 in .claude/settings.json
+GIT_TIME = 4.0       # seconds for one Git call
 CLAIM_TIME = 1.5     # seconds of BUDGET that the look into the other worktrees leaves for the claims
 RECHECK = 600        # seconds until a file that was clean elsewhere is looked up again
 LOCK_WAIT = 2.0
@@ -117,7 +118,7 @@ gave_up = False                 # a Git call of this hook run took too long, so 
 
 
 def time_left() -> float:
-    return 4.0 if deadline is None else min(4.0, deadline - time.monotonic())
+    return GIT_TIME if deadline is None else min(GIT_TIME, deadline - time.monotonic())
 
 
 def git(folder: Path | str, *args: str) -> str | None:

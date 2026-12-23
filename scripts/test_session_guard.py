@@ -36,6 +36,11 @@ class GuardTests(unittest.TestCase):
         mock = patch.object(sg, 'settings', lambda root=None: self.settings)
         mock.start()
         self.addCleanup(mock.stop)
+        # A late Git answer keeps claims alive: on a busy machine none is late, and none in one test counts in the next.
+        for name, value in (('GIT_TIME', 60.0), ('gave_up', False)):
+            mock = patch.object(sg, name, value)
+            mock.start()
+            self.addCleanup(mock.stop)
 
     def end(self, name):
         self.procs[name].kill()
