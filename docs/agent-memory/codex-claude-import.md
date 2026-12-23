@@ -16,7 +16,7 @@ Review after: 2027-01-31
 
 ## What exists
 
-The sync error names the import and the setting, and sync_agents.py --migrate or bootstrap.py replaces the file with the pack's own generated .codex/hooks.json (the subagent context watch, without CLAUDE_PROJECT_DIR); see [shared context](../shared-agent-context.md#synchronization-and-conflicts).
+The sync error names the import and the setting, and sync_agents.py --migrate or bootstrap.py replaces the file with the pack's own generated .codex/hooks.json (the context watch, the session guard and the irreversible guard, without CLAUDE_PROJECT_DIR); see [shared context](../shared-agent-context.md#synchronization-and-conflicts).
 
 ## Decisions (why)
 
