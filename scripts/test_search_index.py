@@ -491,7 +491,7 @@ class SearchIndexTests(unittest.TestCase):
     def test_a_new_schema_creates_the_issue_tables(self):
         self.run_tool("index", "--local")
         with sqlite3.connect(self.db()) as con:
-            self.assertEqual(con.execute("pragma user_version").fetchone()[0], 4)
+            self.assertEqual(con.execute("pragma user_version").fetchone()[0], 5)
             con.execute("drop table issue")
             con.execute("pragma user_version = 1")  # an index written by the schema before the issue tables
         self.run_tool("index", "--local")
@@ -948,6 +948,32 @@ class SearchIndexTests(unittest.TestCase):
                      con.execute("select synced_at from sync_state where key = 'whats_left'").fetchone())
         self.assertEqual(after, before)
         self.assertIn("#14 Brand new (open)", self.run_tool("whats-left"))  # a good sync still reports it, once
+
+    def test_unread_project_fields_keep_the_status_of_the_whats_left_snapshot(self):
+        def seen():
+            with sqlite3.connect(self.db()) as con:
+                return dict(con.execute("select ref, status from whats_left_seen"))
+
+        self.whats_left_data()
+        self.run_tool("whats-left")
+        before = seen()
+        self.assertTrue(any(before.values()))
+        (self.data / "no_project_scope").write_text("")
+        # another projects list clears the stored fields, and the read that follows fails
+        settings = {"sync_interval_seconds": 0, "fields_interval_seconds": 0}
+        self.tracker({**settings, "projects": [{"owner": "example", "number": 1}, {"owner": "other", "number": 2}]})
+        now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.whats_left_data(extra=[gql_issue(14, "Brand new", now)])
+        self.tracker({**settings, "projects": [{"owner": "example", "number": 1}, {"owner": "other", "number": 2}]})
+        out = self.run_tool("whats-left")
+        self.assertIn("#14 Brand new (open)", out)  # the rest of the snapshot still works
+        self.assertIn("Status changes not compared", out)
+        self.assertNotIn("status changed", out)
+        self.assertEqual(seen(), {**before, "#14": None})
+        (self.data / "no_project_scope").unlink()
+        out = self.run_tool("whats-left")
+        self.assertNotIn("status changed", out)
+        self.assertNotIn("Status changes not compared", out)
 
     def test_claims_command_replaces_the_pack_claim_registry(self):
         self.whats_left_data()
