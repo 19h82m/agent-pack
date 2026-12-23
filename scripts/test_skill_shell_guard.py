@@ -166,7 +166,10 @@ class HookTests(unittest.TestCase):
             os.environ.pop(name, None)
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.repo = Path(folder.name) / 'repo'
+        base = Path(folder.name).resolve()   # macOS: /var is a symlink, which the guard does not follow
+        self.other = base / 'other'
+        self.other.mkdir()
+        self.repo = base / 'repo'
         (self.repo / 'sub').mkdir(parents=True)
         (self.repo / 'docs').mkdir()
         self.global_config = Path(folder.name) / 'gitconfig'
@@ -310,7 +313,7 @@ class HookTests(unittest.TestCase):
 
     def test_a_cd_that_may_not_carry_over_keeps_the_start_folder_checked(self):
         self.git_config('core.pager', 'less')
-        for command in ('cd /tmp | git log', 'false && cd /tmp; git log', 'cd docs || git status', 'cd ~ & git log'):
+        for command in (f'cd {self.other} | git log', f'false && cd {self.other}; git log', 'cd docs || git status', 'cd ~ & git log'):
             code, _, err = self.run_hook(self.event(command))
             self.assertEqual(code, 2, command)
             self.assertIn('core.pager', err, command)

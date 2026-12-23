@@ -1054,7 +1054,8 @@ class HandoffSectionsTests(unittest.TestCase):
                        check=True, capture_output=True)
 
     def make_repo(self, tmp):
-        origin, repo, wt = Path(tmp) / "origin.git", Path(tmp) / "repo", Path(tmp) / "wt"
+        base = Path(tmp).resolve()   # macOS: /var is a symlink, and Git prints the real folder
+        origin, repo, wt = base / "origin.git", base / "repo", base / "wt"
         subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
         subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
         (repo / "config").mkdir()
