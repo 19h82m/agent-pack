@@ -4,6 +4,8 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+- `search_index.py status` names the boards it reads (#286): `projects` (`["owner/5"]`, `[]` for none) and `settings_root`, the main checkout whose `config/tracker.json` counts for every worktree. Before, no configured board looked like a clean read of all boards. When the worktree configures other boards than the main checkout (for example one that is behind), `status` warns on stderr; stdout stays JSON. Tests: 2 new (search_index).
+
 - Tests of `scripts/session_guard.py` no longer fail on a busy machine (#280): one Git call over the limit of 4 seconds made an expired claim count as live, as it should in a hook run, and the flag for it (`gave_up`) stayed set for the next test. The tests reset it and raise the limit, now the constant `GIT_TIME`. No change in behavior.
 
 ## [2.14.0] - 2026-12-23

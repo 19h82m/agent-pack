@@ -681,6 +681,38 @@ class SearchIndexTests(unittest.TestCase):
         self.tracker({"projects": projects[:1], "sync_interval_seconds": 3600})
         self.assertIsNone(self.datasets()["project_fields"]["last_success"])  # read for another projects list
 
+    def test_status_names_the_configured_boards(self):
+        self.serve_tasks()
+        self.tracker({})
+        self.run_tool("index")
+        found = json.loads(self.run_tool("status"))
+        self.assertEqual((found["projects"], found["settings_root"]), ([], str(self.project.resolve())))
+        self.assertTrue(found["datasets"]["project_fields"]["last_success"])  # clean, but of no board: projects says so
+        self.tracker({"projects": [{"owner": "other", "number": 2}, {"owner": "example", "number": 1}]})
+        self.assertEqual(json.loads(self.run_tool("status"))["projects"], ["example/1", "other/2"])
+
+    def test_status_in_a_worktree_warns_when_the_main_checkout_configures_other_boards(self):
+        tree = Path(self.tmp.name) / "work/demo-tree"
+        self.git("worktree", "add", "-q", str(tree))
+        (tree / "config").mkdir(exist_ok=True)
+
+        def status(own):
+            (tree / "config/tracker.json").write_text(own)
+            result = subprocess.run([sys.executable, "-B", str(SCRIPT), "--root", str(tree), "status"],
+                                    capture_output=True, text=True, env=self.env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout), result.stderr
+
+        board = {"owner": "example", "number": 1}
+        found, warning = status(json.dumps({"projects": [board]}))
+        self.assertEqual((found["projects"], found["settings_root"]), ([], str(self.project.resolve())))
+        self.assertIn("configures other boards (example/1)", warning)
+        self.assertIn("(none)", warning)
+        self.tracker({"projects": [board]})
+        self.assertEqual(status(json.dumps({"projects": [{**board, "owner": "Example"}]}))[1], "")
+        found, warning = status("{")  # the worktree's own file is not the one in use
+        self.assertEqual((found["projects"], warning), (["example/1"], ""))
+
     def test_a_failed_board_read_is_retried_although_its_last_clean_one_is_recent(self):
         self.serve_tasks()
         self.tracker({"projects": [{"owner": "example", "number": 1}], "sync_interval_seconds": 0,

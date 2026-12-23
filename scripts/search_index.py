@@ -1410,14 +1410,24 @@ def cmd_tasks(con: sqlite3.Connection, root: Path, args: argparse.Namespace) -> 
     return 0
 
 
-def cmd_status(root: Path) -> int:
-    """Print the freshness of each dataset as JSON. Reads the index as it is: no sync, no index lock (a claims_command
+def board_names(projects: list[dict[str, Any]]) -> list[str]:
+    return sorted(f"{p['owner']}/{p['number']}" for p in projects)
+
+
+def cmd_status(root: Path, worktree: Path) -> int:
+    """Print the configured boards, the folder whose settings name them (the main checkout, root) and the freshness of
+    each dataset as JSON; a worktree that configures other boards is named on stderr. Reads the index as it is: no sync, no index lock (a claims_command
     that whats-left runs under the lock may call it) and no new index; without one every value is null."""
     try:
         projects = tracker_settings(root)["projects"]
     except ValueError as error:
         print(f"search_index: {error}", file=sys.stderr)
         return 2
+    with contextlib.suppress(ValueError):  # an invalid file in the worktree is not the one in use
+        own = tracker_settings(worktree)["projects"]
+        if field_mode(own) != field_mode(projects):
+            print(f"search_index: {worktree} configures other boards ({', '.join(board_names(own)) or 'none'}); the "
+                  f"index is shared and reads those of {root} ({', '.join(board_names(projects)) or 'none'})", file=sys.stderr)
     datasets: dict[str, dict[str, str | None]] = {
         name: {"last_success": None, "last_error": None, "error_at": None} for name in DATASETS}
     path = index_path(root)
@@ -1427,7 +1437,8 @@ def cmd_status(root: Path) -> int:
             con.execute("begin")  # one snapshot: a sync or a schema rebuild may commit between two reads
             if con.execute("pragma user_version").fetchone()[0] == SCHEMA:
                 datasets = freshness(con, projects)
-    print(json.dumps({"index": str(path), "datasets": datasets}, indent=1, ensure_ascii=False))
+    print(json.dumps({"index": str(path), "settings_root": str(root), "projects": board_names(projects),
+                      "datasets": datasets}, indent=1, ensure_ascii=False))
     return 0
 
 
@@ -1628,7 +1639,7 @@ def main() -> int:
     tasks.add_argument("--format", default="table", choices=("table", "json"))
     tasks.add_argument("--meta", action="store_true",
                        help="with --format json: an object with total, shown, datasets (as `status`) and tasks")
-    commands.add_parser("status", help="JSON: per dataset the last clean sync and the last error; no sync, no lock")
+    commands.add_parser("status", help="JSON: the configured boards, per dataset the last clean sync and the last error; no sync, no lock")
     left = commands.add_parser("whats-left", help="waiting on you, stale work and what changed since the previous run")
     left.add_argument("--full", action="store_true", help=f"every line (default: {CAP} per block)")
     left.add_argument("--no-sync", action="store_true", help="answer from the index without syncing first")
@@ -1657,7 +1668,7 @@ def main() -> int:
     root = main_root(args.root.absolute())
     try:
         if args.command == "status":
-            return cmd_status(root)
+            return cmd_status(root, args.root.absolute())
         with locked(root), contextlib.closing(connect(root, getattr(args, "rebuild", False))) as con:
             handler = {"index": cmd_index, "find": cmd_find, "related": cmd_related, "dupes": cmd_dupes,
                        "tasks": cmd_tasks, "whats-left": cmd_whats_left}[args.command]

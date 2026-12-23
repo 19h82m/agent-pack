@@ -662,7 +662,10 @@ failed issue query leaves find, related and dupes working on the documents alrea
 Freshness (issue #274): `search_index.py status` prints JSON with, per dataset, `last_success` (when its last clean sync
 started), `last_error` and `error_at` (null: none). The datasets are `documents` (issues, PRs, comments and reviews from REST;
 GitHub PR rows), `issues` (the issue rows), `open_issues` (the check for issues gone from the tracker) and
-`project_fields` (fields and board membership; null after a changed `projects` list until it is read). GitLab fills the
+`project_fields` (fields and board membership; null after a changed `projects` list until it is read). `projects` lists the
+configured boards (`owner/number`): with none, `project_fields` still gets a `last_success` on GitHub, though no board was
+read. `settings_root` is the folder whose config/tracker.json names them, always the main checkout, since all worktrees
+share one index; when the worktree it runs in configures other boards, `status` warns on stderr (#286). GitLab fills the
 first two. A failure keeps `last_success`, and that dataset is read again on the next sync instead of after
 `fields_interval_seconds`; a query that does not sync within `sync_interval_seconds` still names the stored errors in the
 footer. `status` neither syncs nor takes the index lock, so a `claims_command`, which `whats-left` runs under that lock,
