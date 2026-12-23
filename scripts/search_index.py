@@ -224,15 +224,17 @@ def state_set(con: sqlite3.Connection, key: str, value: str, at: str = "") -> No
                 " synced_at = excluded.synced_at", (key, value, at or now()))
 
 
-def record_sync(con: sqlite3.Connection, dataset: str, started: str, error: str = "") -> None:
-    """The result of one dataset's sync: a clean one moves its time to when it started (a change made while it ran may
-    be missing) and clears the error; a failed one keeps that time and stores the error."""
+def record_sync(con: sqlite3.Connection, datasets: tuple[str, ...], started: str, error: str = "") -> None:
+    """The result of one sync for the datasets it reads, in one transaction (an open one is committed with it): a clean
+    one moves their time to when it started (a change made while it ran may be missing) and clears the error; a failed
+    one keeps that time and stores the error."""
     with con:
-        if error:
-            state_set(con, f"error:{dataset}", redact(error))
-        else:
-            state_set(con, f"clean:{dataset}", "", started)
-            con.execute("delete from sync_state where key = ?", (f"error:{dataset}",))
+        for dataset in datasets:
+            if error:
+                state_set(con, f"error:{dataset}", redact(error))
+            else:
+                state_set(con, f"clean:{dataset}", "", started)
+                con.execute("delete from sync_state where key = ?", (f"error:{dataset}",))
 
 
 def field_mode(projects: list[dict[str, Any]]) -> str:
@@ -592,7 +594,7 @@ def sync_issue_tables(con: sqlite3.Connection, root: Path, timeout: int, setting
             sync_github_issues(con, root, timeout, usage)
         except RuntimeError as error:
             notes.append(f"issue tables not synced ({error})")
-        record_sync(con, "issues", started, "".join(notes))
+        record_sync(con, ("issues",), started, "".join(notes))
         if notes:
             return notes[0]
         if due("open_issues"):
@@ -601,12 +603,12 @@ def sync_issue_tables(con: sqlite3.Connection, root: Path, timeout: int, setting
                 mark_gone(con, root, timeout, usage)
             except RuntimeError as error:
                 note = f"open issues not synced ({error})"
-            record_sync(con, "open_issues", started, note)
+            record_sync(con, ("open_issues",), started, note)
             notes.append(note)
         if due("project_fields") or state_value(con, "github:field_mode") != field_mode(settings["projects"]):
             started = now()
             note = sync_project_fields(con, root, timeout, settings["projects"], usage)
-            record_sync(con, "project_fields", started, note)
+            record_sync(con, ("project_fields",), started, note)
             notes.append(note)
         return "; ".join(n for n in notes if n)
     finally:
@@ -930,12 +932,10 @@ def sync_tracker(con: sqlite3.Connection, root: Path, timeout: int, wait: bool =
         with con:
             count = sync_github(con, root, timeout) if kind == "github" else sync_gitlab(con, root, timeout)
             state_set(con, "tracker", kind)
+            record_sync(con, datasets, started)  # last: it commits the rows and their freshness together
     except RuntimeError as error:
-        for dataset in datasets:
-            record_sync(con, dataset, started, f"issues and PRs not synced ({error})")
+        record_sync(con, datasets, started, f"issues and PRs not synced ({error})")
         return f"Tracker unreachable ({error}); {tracker_age(con)}"
-    for dataset in datasets:
-        record_sync(con, dataset, started)
     note = sync_issue_tables(con, root, timeout, settings, not wait) if kind == "github" else ""
     # The issue rows are what the outbox compares with; without them fresh, it waits for the next sync.
     sent = "" if not send or note.startswith("issue tables not synced") else flush_outbox(con, root, kind, timeout)

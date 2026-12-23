@@ -68,6 +68,8 @@ if args[0] == "graphql":
         print(json.dumps({"data": {"rateLimit": rate, "repository": {"nameWithOwner": "Example/Demo"},
                                    "repositoryOwner": {"projectV2": project}}}))
     elif "states: OPEN" in query:
+        if (data / "fail_open").exists():
+            sys.exit("gh: boom on the open issues")
         if (data / "open.json").exists():
             numbers = json.loads((data / "open.json").read_text())
         else:
@@ -690,6 +692,23 @@ class SearchIndexTests(unittest.TestCase):
         self.board("example", 1, [board_item(7, "Done")])
         self.run_tool("tasks")
         self.assertEqual((self.status("#7"), self.datasets()["project_fields"]["last_error"]), ("Done", None))
+
+    def test_a_failed_open_issue_check_leaves_the_board_read_and_is_retried(self):
+        self.serve_tasks()
+        self.tracker({"projects": [{"owner": "example", "number": 1}], "sync_interval_seconds": 0,
+                      "fields_interval_seconds": 3600})
+        self.run_tool("index")
+        (self.data / "fail_open").write_text("")
+        self.board("example", 1, [board_item(7, "Done")])
+        self.run_tool("index")  # fails right after a clean check
+        found = self.datasets()
+        self.assertIn("open issues not synced (", found["open_issues"]["last_error"])
+        self.assertEqual((self.status("#7"), found["project_fields"]["last_error"]), ("Done", None))
+        (self.data / "fail_open").unlink()
+        self.serve("open", [])
+        self.run_tool("tasks")
+        self.assertIsNone(self.datasets()["open_issues"]["last_error"])
+        self.assertEqual(json.loads(self.run_tool("tasks", "--no-sync", "--state", "open", "--format", "json")), [])
 
     def test_a_failed_issue_query_is_an_error_of_the_issues_only(self):
         self.serve_tasks()
