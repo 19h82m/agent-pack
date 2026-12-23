@@ -2,12 +2,13 @@
 
 Status: approved
 Created: 2026-12-10
-Updated: 2026-12-18
+Updated: 2026-12-23
 Source: User decisions 2026-12-10 (review on commit as variant B; review only the fixup; mixed coverage) and 2026-12-11 (review before the push); #138, #139, #141, #145, #146 (`preflight.py --review-needed`, step 7a of the ap-docs-sync-before-push skill)
 Paths: `scripts/preflight.py`, `.agents/skills/ap-docs-sync-before-push/SKILL.md`, `docs/cross-check.md`
 
 ## Validation
 
+- 2026-12-23: Checked the commits c8db6f8..a98ca0d that changed `scripts/preflight.py`, step 7a and docs/cross-check.md: they add the prepared review package, `review_coverage.py`, `cross_check.py fixup-brief`, an optional fixup review in the first reviewer's own session (off by default) and a question about untested guards at levels 3-5. `config/check-levels.json` still gives a fixup `parallel.review-low` and at most 2 rounds; when a review is needed or counts is unchanged. The decisions still hold.
 - 2026-12-18: User decisions (check levels 0-5; lighter fixup reviews, on the user's instruction to build them), recorded in the handoffs 2026-12-18-audit-fixes-and-review-cost.md and 2026-12-18-check-levels.md; branch feat/check-levels implements them in `config/check-levels.json`, step 7a and docs/cross-check.md. The decisions below still hold with the two entries added.
 - 2026-12-10: User decisions, recorded in the 2026-12-10 handoff and in the changelog entries of #138 and #141; checked against main @ f98bd02: `preflight.py --review-needed [PR]` and step 7a implement them. The user merged #141 by hand (not an unknown actor).
 - 2026-12-10: User decision on mixed review coverage, recorded in #145 (step 7a and the changelog).
@@ -16,7 +17,6 @@ Paths: `scripts/preflight.py`, `.agents/skills/ap-docs-sync-before-push/SKILL.md
 - 2026-12-11: Checked #174 (45c0cfa, 07a109f, d3b69ec) and branch fix/check-pr-run-base (#175, with its review fixup: the no-runner exception covers only queued jobs, NO CHECK PASSED only GitHub skips) against this note (user asked for the re-check 2026-12-11): `--review-needed` without a number takes `--base BRANCH` for an `/ap-parallel` run's base and `--check-pr` now takes it too; the skill's checklist names the carry-over; What exists gains the `--base` form (user yes); the decisions still hold.
 - 2026-12-11: User decisions (items 3a and 5 of the 2026-12-11 handoff): step 7a of the skill is a short list and its full rules moved to docs/cross-check.md (Review before the push); after the first fixup only blocking or fix-before-deploy findings in the branch's own changes get another fixup; the user approved this note change. Checked again after the second review fixup (the fixup's brief says pre-existing means older than the branch; a fallback review records the head it read): the decisions still hold.
 - 2026-12-11: User decision (review cost, after the 2.4.0 release review): the cheaper step for release ranges and the soft command limit; recorded in step 7a, docs/cross-check.md and the changelog.
-- 2026-12-11: Checked 3b5e4c8 and a037319 (#184): a037319 changes only the `no_runner` docstring in `scripts/preflight.py` (a cancelled check is let go whatever its cause; the #175 entry above says queued jobs only), and 3b5e4c8 the release-range step and the `--wait` TIMEOUT; when a review is needed or counts is unchanged and the decisions below still hold.
 
 ## What exists
 

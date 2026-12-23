@@ -2,14 +2,14 @@
 
 Status: approved
 Created: 2026-10-26
-Updated: 2026-12-22
+Updated: 2026-12-23
 Source: User decision 2026-10-26 in the Claude Code session that added scripts/sessions.py (commits 1415dfd, 2dce9e4); see sessions/2026-10-26-session-sync-phase-1-handoff.md
 Paths: `scripts/sessions.py`, `scripts/search_index.py`
 
 ## Validation
 
+- 2026-12-23: Checked the commits 8675db3..a98ca0d that changed scripts/sessions.py and scripts/search_index.py: native histories are still only read (the OpenCode database with `mode=ro`); the new writes go to the tracker (`decide`, outbox), to handoffs (`archive` moves them) and to the search index cache, which stays outside Git, mode 600 and masked. The decisions still hold.
 - 2026-12-22: User decision (#254, confirmed 2026-12-22): sessions also go into a local search index (scripts/search_index.py), a derived cache outside Git (`~/.cache/agent-pack/`, mode 600), masked by redact.py, user and assistant text only, rebuildable; the first version indexes all four clients' sessions. sessions.py gained per-file readers (claude_session, codex_session) without a change in output.
-- 2026-12-09: Checked a1e8d73 (#129), the only commit since f4d6ffd that changed scripts/sessions.py: `sessions.py handoff-facts` runs read-only `git` (`--no-optional-locks`: rev-parse, branch, status, log, diff --stat) and lists today's handoffs; it opens no native history and writes or copies nothing. Earlier checks (resume, Antigravity CLI prompts, null timestamps #124, Claude titles #127) are in Git history. The decisions still hold.
 - 2026-12-08: Checked 7741f45 (#83), the only commit since 968517d that changed scripts/sessions.py: `sessions.py stats` only reads this project's Claude Code transcripts (`*.jsonl`, subagent `*.meta.json` for `agentType`) and prints a Markdown table of token usage; nothing is written or copied, and other clients are refused. The boundary still holds (user allowed this entry 2026-12-08).
 - 2026-11-25: Checked the change to scripts/sessions.py: the OpenCode 1.x tables are no longer read (user decision, see opencode-2-compatibility); the database is still opened with `mode=ro`, and the listed OpenCode sessions of myapp, agent-pack and ai-router are the same as before.
 - 2026-11-24: User decision: `show` and `search` also print the questions, options and answers of Claude Code's AskUserQuestion, masked like messages (checked: 99 stored results in two sessions, 93 with recorded answers and 6 declined with text). No other tool input or output is printed; native histories are still only read. The question dialogs of Codex and OpenCode are not read.
