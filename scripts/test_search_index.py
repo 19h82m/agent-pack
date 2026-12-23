@@ -433,6 +433,7 @@ class SearchIndexTests(unittest.TestCase):
         self.assertIn("# 0 threads match", self.run_tool("find", "deploy", "--no-sync"))
         issue_calls = [c for c in self.calls() if any(a.startswith("projects/:id/issues?") for a in c)]
         self.assertIn("&updated_after=2026-12-06T10:00:00Z", issue_calls[1][-1])
+        clean = self.datasets()
         (self.data / "gl_issues.json").unlink()  # the next read fails
         self.run_tool("index", code=1)
         for name in ("documents", "issues"):
