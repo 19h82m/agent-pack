@@ -1,5 +1,6 @@
 """The local search index against a fixture project: Git commits, handoffs and notes, Claude Code and Codex sessions and
 a fake `gh` that serves issues, PRs, comments and reviews and logs its calls."""
+import fcntl
 import json
 import os
 import re
@@ -478,7 +479,7 @@ class SearchIndexTests(unittest.TestCase):
     def test_a_new_schema_creates_the_issue_tables(self):
         self.run_tool("index", "--local")
         with sqlite3.connect(self.db()) as con:
-            self.assertEqual(con.execute("pragma user_version").fetchone()[0], 3)
+            self.assertEqual(con.execute("pragma user_version").fetchone()[0], 4)
             con.execute("drop table issue")
             con.execute("pragma user_version = 1")  # an index written by the schema before the issue tables
         self.run_tool("index", "--local")
@@ -628,6 +629,80 @@ class SearchIndexTests(unittest.TestCase):
         self.assertIn("project fields not synced (project example/5 not found)", out)
         self.assertNotIn("issue tables not synced", out)
         self.assertEqual(len(self.issue_tables()[0]), 4)
+
+    def datasets(self):
+        return json.loads(self.run_tool("status"))["datasets"]
+
+    def test_status_keeps_the_last_clean_sync_of_a_dataset_that_fails(self):
+        nothing = {"last_success": None, "last_error": None, "error_at": None}
+        names = ("documents", "issues", "open_issues", "project_fields")
+        self.assertEqual(self.datasets(), dict.fromkeys(names, nothing))
+        self.assertFalse(list(self.cache.rglob("index.db")))  # status makes no index
+        self.serve_tasks()
+        projects = [{"owner": "example", "number": 1}, {"owner": "other", "number": 2}]
+        self.tracker({"projects": projects, "sync_interval_seconds": 3600, "fields_interval_seconds": 3600})
+        self.run_tool("index")
+        for name, entry in self.datasets().items():
+            self.assertRegex(entry["last_success"] or "", r"^\d{4}-.*Z$", name)
+            self.assertIsNone(entry["last_error"], name)
+        old = "2026-12-01T00:00:00Z"
+        with sqlite3.connect(self.db()) as con:
+            con.execute("update sync_state set synced_at = ? where key like 'clean:%'", (old,))
+        (self.data / "no_project_scope").write_text("")
+        self.run_tool("index")
+        after = self.datasets()
+        self.assertEqual(after["project_fields"]["last_success"], old)
+        self.assertIn("lacks read:project", after["project_fields"]["last_error"])
+        self.assertTrue(after["project_fields"]["error_at"])
+        self.assertGreater(after["issues"]["last_success"], old)
+        # a query inside sync_interval_seconds does not sync, and still says what failed
+        out = self.run_tool("tasks")
+        self.assertIn("not again within sync_interval_seconds", out)
+        self.assertIn("lacks read:project", out)
+        # the failed board is read again on the next sync, not only after fields_interval_seconds
+        self.run_tool("index")
+        (self.data / "no_project_scope").unlink()
+        self.tracker({"projects": projects, "sync_interval_seconds": 0, "fields_interval_seconds": 3600})
+        self.run_tool("tasks")
+        self.assertGreater(self.datasets()["project_fields"]["last_success"], old)
+        self.assertIsNone(self.datasets()["project_fields"]["last_error"])
+        self.tracker({"projects": projects[:1], "sync_interval_seconds": 3600})
+        self.assertIsNone(self.datasets()["project_fields"]["last_success"])  # read for another projects list
+
+    def test_a_failed_issue_query_is_an_error_of_the_issues_only(self):
+        self.serve_tasks()
+        (self.data / "fail_cursor").write_text("")
+        self.run_tool("index")
+        found = self.datasets()
+        self.assertIsNone(found["issues"]["last_success"])
+        self.assertIn("issue tables not synced (", found["issues"]["last_error"])
+        self.assertTrue(found["documents"]["last_success"])
+        self.assertEqual(found["project_fields"], {"last_success": None, "last_error": None, "error_at": None})
+
+    def test_status_answers_while_another_process_holds_the_index_lock(self):
+        self.run_tool("index", "--local")
+        with self.db().with_name("index.lock").open("a") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            result = subprocess.run([sys.executable, "-B", str(SCRIPT), "--root", str(self.project), "status"],
+                                    capture_output=True, text=True, env=self.env, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_board_membership_covers_items_without_a_field_value(self):
+        self.serve_tasks()
+        bare = board_item(11, "Done")
+        bare["fieldValues"] = {"nodes": []}
+        self.board("example", 1, [board_item(7, "Ready"), bare])
+        self.run_tool("index")
+        found = json.loads(self.run_tool("tasks", "--no-sync", "--state", "all", "--format", "json", "--meta", "--limit", "2"))
+        self.assertEqual((found["total"], found["shown"], len(found["tasks"])), (3, 2, 2))
+        self.assertEqual(found["datasets"], self.datasets())
+        rows = json.loads(self.run_tool("tasks", "--no-sync", "--state", "all", "--format", "json"))
+        self.assertEqual({r["ref"]: r["projects"] for r in rows}, {"#7": ["example/1"], "#9": ["other/2"], "#11": ["example/1"]})
+        self.assertEqual([r["fields"] for r in rows if r["ref"] == "#11"], [[]])
+        self.board("example", 1, [board_item(7, "Ready")])  # taken off the board
+        self.run_tool("index")
+        rows = json.loads(self.run_tool("tasks", "--no-sync", "--state", "closed", "--format", "json"))
+        self.assertEqual(rows[0]["projects"], [])
 
     def test_secrets_in_an_issue_label_and_field_are_masked(self):
         node = gql_issue(7, "Leak", "2026-12-06T10:00:00Z", labels=[SECRET])

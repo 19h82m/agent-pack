@@ -642,7 +642,7 @@ its --kind reads; --no-sync skips it); when the tracker is unreachable they answ
 old its issues and PRs are, or that it has none yet. The last # lines name the index, its size and the tracker state;
 a status read there is checked on the tracker before a merge or close.
 
-The same sync fills the issue tables (schema 2, issue #261): `issue` (one row per issue or PR, keyed by its ref `#N`,
+The same sync fills the issue tables (issue #261): `issue` (one row per issue or PR, keyed by its ref `#N`,
 or `!N` for a GitLab merge request, with number, kind, title, body, state, state_reason, author, milestone, created,
 updated, closed_at, comments, last_comment_at and url) and `issue_label`, `issue_assignee`, `issue_field` (project,
 field, value) and `issue_link` (kind closed_by_pr, branch, parent or sub_issue, and target), all keyed by that ref; an
@@ -657,6 +657,17 @@ clears the fields first, even when the read then fails. An open issue the tracke
 transferred), checked in the same round, gets the state `gone` in its row and its document; one closed during the sync
 may read as gone for one round. Queries sync the tracker at most every `sync_interval_seconds` (default 60). A
 failed issue query leaves find, related and dupes working on the documents already synced and is named in the footer.
+`issue_project` (ref, project) holds every item of a configured board, also one without a field value.
+
+Freshness (issue #274): `search_index.py status` prints JSON with, per dataset, `last_success` (when its last clean sync
+started), `last_error` and `error_at` (null: none). The datasets are `documents` (issues, PRs, comments and reviews from REST;
+GitHub PR rows), `issues` (the issue rows), `open_issues` (the check for issues gone from the tracker) and
+`project_fields` (fields and board membership; null after a changed `projects` list until it is read). GitLab fills the
+first two. A failure keeps `last_success`, and that dataset is read again on the next sync instead of after
+`fields_interval_seconds`; a query that does not sync within `sync_interval_seconds` still names the stored errors in the
+footer. `status` neither syncs nor takes the index lock, so a `claims_command`, which `whats-left` runs under that lock,
+may call it; any other command of the index (also with --no-sync) would wait for the lock there. `tasks --format json
+--meta` wraps the list in an object with `total`, `shown`, the same `datasets` and `tasks`.
 The sync prints the GraphQL calls and points used and left on stderr. Per issue it reads up to 20 labels and
 sub-issues, 10 assignees and closing PRs, 5 branches, and 20 field values per project item. GitHub PRs and GitLab issues and merge requests
 get their rows from the REST fields their sync already reads (labels, assignees, milestone, state), without links (a
