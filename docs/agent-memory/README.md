@@ -20,7 +20,7 @@ Add `docs/agent-memory/<topic>.md` and a row here.
 | [Orchestration boundaries](orchestration-boundaries.md) | No orchestration runtime, the session coordinates and any two agents argue, split big files when touched | approved | 2026-12-23 |
 | [Pack file ownership](pack-file-ownership.md) | Pack-managed vs project-owned files; lock as upgrade base | approved | 2026-12-23 |
 | [Review before merge](review-before-merge.md) | External review before the push by `review_before_merge`, checked again at the merge (no hook or worker), setting from the base, only the fixup after the first review | approved | 2026-12-23 |
-| [Session handoffs](session-handoffs.md) | Handoffs in Git (not in this public pack), written by the explicit ap-handoff command; long-lived items go to issues; opt-in start of the next session | approved | 2026-12-11 |
+| [Session handoffs](session-handoffs.md) | Handoffs in Git (not in this public pack), written by the explicit ap-handoff command; long-lived items go to issues; `context.transition` decides how the next session starts | approved | 2026-12-23 |
 
 ## Session handoffs
 
