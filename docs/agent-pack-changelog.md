@@ -4,6 +4,8 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+## [2.14.0] - 2026-12-23
+
 - `search_index.py whats-left` no longer reports Status changes that did not happen (#279): when the project fields were not read (a token without `read:project`, a forbidden or failed board), it does not compare the Status, keeps the Status of the last snapshot and says so; new, closed and commented issues are still compared and saved. Before, a changed `projects` list with a failed read saved the cleared fields as the baseline. A failed issue or open-issue read still leaves the whole snapshot alone. Tests: 1 new (search_index).
 
 - Typing (#253): the last eight modules, `bootstrap.py`, `cross_check.py`, `cross_check_runner.py`, `cross_check_status.py`, `doctor.py`, `local_ci.py`, `sync_agents.py` and `usage_ledger.py`, are in `local_ci.TYPED` and checked by mypy, so `local_ci.UNTYPED` is empty. No change in behavior: besides annotations only casts, asserts on values the code already needed, and renamed locals.
