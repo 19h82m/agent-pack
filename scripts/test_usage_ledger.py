@@ -6,6 +6,7 @@ import io
 import json
 import os
 import sqlite3
+import stat
 import tempfile
 import unittest
 from datetime import date, datetime, timedelta
@@ -643,7 +644,7 @@ class ReworkAndFleetMetrics(unittest.TestCase):
         real = os.fsync
 
         def fsync(fd):
-            synced.append(os.path.isdir(f"/proc/self/fd/{fd}") and (tmp / "runs.csv").exists())
+            synced.append(stat.S_ISDIR(os.fstat(fd).st_mode) and (tmp / "runs.csv").exists())
             real(fd)
         with mock.patch.object(usage_ledger, "OUT", tmp), mock.patch.object(usage_ledger.os, "fsync", fsync):
             usage_ledger.write_csv("runs.csv", usage_ledger.RUN_FIELDS, "end_date", None, [])

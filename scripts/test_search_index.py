@@ -154,7 +154,7 @@ def board_item(number, status=None, repo="example/demo", **fields):
 class SearchIndexTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        base = Path(self.tmp.name)
+        base = Path(self.tmp.name).resolve()   # macOS: /var is a symlink, and a session records the real folder
         self.project, self.cache, self.data = base / "work/demo", base / "cache", base / "gh"
         self.claude, self.codex, bin_dir = base / "claude", base / "codex", base / "bin"
         for folder in (self.project, self.data, bin_dir):
