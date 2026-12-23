@@ -37,7 +37,7 @@ from bootstrap_claude_memory import project_slug
 from redact import redact
 
 ROOT = Path(__file__).resolve().parents[1]
-SCHEMA = 4  # a different user_version drops and rebuilds the cache
+SCHEMA = 5  # a different user_version drops and rebuilds the cache
 KINDS = ("issue", "pr", "comment", "review", "handoff", "note", "commit", "session")
 TRACKER_KINDS = ("issue", "pr", "comment", "review")
 LOCAL_KINDS = ("handoff", "note", "commit", "session")
@@ -81,7 +81,7 @@ create index issue_assignee_ref on issue_assignee (ref);
 create index issue_field_ref on issue_field (ref);
 create index issue_project_ref on issue_project (ref);
 create index issue_link_ref on issue_link (ref);
-create table whats_left_seen (ref text primary key, state text not null, status text not null default '',
+create table whats_left_seen (ref text primary key, state text not null, status text,
     comments integer not null default 0);
 """
 # The issue tables are keyed by ref (#N, or !N for a GitLab merge request, as docs.thread): GitLab numbers issues and
@@ -1513,8 +1513,9 @@ def stale_work(con: sqlite3.Connection, root: Path, settings: dict[str, Any]) ->
     return quiet, [f"- {len(files)} handoffs (newest {files[-1]}): {one_line(redact(text), 160)}" for text, files in repeated]
 
 
-def since_last(con: sqlite3.Connection) -> tuple[str | None, dict[str, list[str]]]:
-    """(time of the previous run or None, what changed since: new, closed, status, commented), each a list of lines."""
+def since_last(con: sqlite3.Connection, fields_read: bool = True) -> tuple[str | None, dict[str, list[str]]]:
+    """(time of the previous run or None, what changed since: new, closed, status, commented), each a list of lines.
+    Without fields_read, or for an issue whose Status was never read (null), the Status is not compared."""
     row = state_get(con, "whats_left")
     old = {r["ref"]: r for r in con.execute("select * from whats_left_seen")}
     changes: dict[str, list[str]] = {"New": [], "Closed": [], "Status changed": [], "New comments": []}
@@ -1528,23 +1529,26 @@ def since_last(con: sqlite3.Connection) -> tuple[str | None, dict[str, list[str]
             continue
         if before["state"] == "open" and item["state"] == "closed":
             changes["Closed"].append(title)
-        if before["status"] != status:
+        if fields_read and before["status"] is not None and before["status"] != status:
             changes["Status changed"].append(f"{title}: {before['status'] or '-'} -> {status or '-'}")
         if item["comments"] > before["comments"]:
             changes["New comments"].append(f"{title}: +{item['comments'] - before['comments']}")
     return row["synced_at"], changes
 
 
-def save_seen(con: sqlite3.Connection) -> bool:
+def save_seen(con: sqlite3.Connection, fields_read: bool = True) -> bool:
     """Replace the snapshot that the next whats-left compares with: each issue's state, Status and comment count. False,
-    and the old snapshot stays, when the index holds no issue (a sync that read none must not move the "since" time)."""
+    and the old snapshot stays, when the index holds no issue (a sync that read none must not move the "since" time).
+    Without fields_read each issue keeps the Status of the old snapshot, null when it has none."""
     rows = task_rows(con, task_args(state="all"), {"waiting_prefix": "", "env_prefix": ""})
     if not rows:
         return False
+    old = {r["ref"]: r["status"] for r in con.execute("select ref, status from whats_left_seen")}
     with con:
         con.execute("delete from whats_left_seen")
         con.executemany("insert into whats_left_seen (ref, state, status, comments) values (?, ?, ?, ?)",
-                        [(r["ref"], r["state"], status_of(r), r["comments"]) for r in rows])
+                        [(r["ref"], r["state"], status_of(r) if fields_read else old.get(r["ref"]), r["comments"])
+                         for r in rows])
         state_set(con, "whats_left", "run")
     return True
 
@@ -1561,7 +1565,11 @@ def cmd_whats_left(con: sqlite3.Connection, root: Path, args: argparse.Namespace
     quiet, carried = stale_work(con, root, settings)
     block(f"Stale work: in progress, no live claim, no update for {settings['stale_days']} days or more", quiet, args.full)
     block("Stale work: Unverified in two or more handoffs", carried, args.full)
-    previous, changes = since_last(con)
+    fresh = freshness(con, settings["projects"])
+    failed = {name for name, entry in fresh.items() if entry["last_error"]}
+    # No clean read and no error: a sync was interrupted after it cleared the fields of another projects list.
+    fields_read = "project_fields" not in failed and bool(fresh["project_fields"]["last_success"] or not settings["projects"])
+    previous, changes = since_last(con, fields_read)
     if previous is None:
         print("## Since last time\nfirst run, nothing to compare")
     else:
@@ -1571,11 +1579,13 @@ def cmd_whats_left(con: sqlite3.Connection, root: Path, args: argparse.Namespace
         for name, lines in found:
             block(f"Since last time ({previous}): {name.lower()}", lines, args.full)
     unread = (args.no_sync or tracker is None or tracker.startswith(("Tracker unreachable", "Tracker: not read", "Not synced"))
-              or "not synced" in tracker)
+              or failed - {"project_fields"})
     if args.no_save:
         print("# Snapshot not updated (--no-save): the next whats-left compares with the one before this.")
-    elif unread or not save_seen(con):
+    elif unread or not save_seen(con, fields_read):
         print("# Snapshot not updated: the tracker was not read or synced, or holds no issue.")
+    if not fields_read:
+        print("# Status changes not compared: the project fields were not read; they show after the next clean read.")
     footer(con, root, tracker)
     return 0
 
