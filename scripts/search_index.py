@@ -1565,8 +1565,10 @@ def cmd_whats_left(con: sqlite3.Connection, root: Path, args: argparse.Namespace
     quiet, carried = stale_work(con, root, settings)
     block(f"Stale work: in progress, no live claim, no update for {settings['stale_days']} days or more", quiet, args.full)
     block("Stale work: Unverified in two or more handoffs", carried, args.full)
-    failed = {name for name, entry in freshness(con, settings["projects"]).items() if entry["last_error"]}
-    fields_read = "project_fields" not in failed
+    fresh = freshness(con, settings["projects"])
+    failed = {name for name, entry in fresh.items() if entry["last_error"]}
+    # No clean read and no error: a sync was interrupted after it cleared the fields of another projects list.
+    fields_read = "project_fields" not in failed and bool(fresh["project_fields"]["last_success"] or not settings["projects"])
     previous, changes = since_last(con, fields_read)
     if previous is None:
         print("## Since last time\nfirst run, nothing to compare")

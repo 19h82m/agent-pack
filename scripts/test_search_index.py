@@ -971,9 +971,15 @@ class SearchIndexTests(unittest.TestCase):
         self.assertNotIn("status changed", out)
         self.assertEqual(seen(), {**before, "#14": None})
         (self.data / "no_project_scope").unlink()
+        self.board("other", 2, [board_item(14, "Ready")])
         out = self.run_tool("whats-left")
-        self.assertNotIn("status changed", out)
+        self.assertNotIn("status changed", out)  # also not for #14, whose Status was unknown
         self.assertNotIn("Status changes not compared", out)
+        self.assertEqual(seen(), {**before, "#14": "Ready"})
+        with sqlite3.connect(self.db()) as con:  # a sync interrupted before it read the boards
+            con.execute("delete from issue_field")
+            con.execute("delete from sync_state where key = 'clean:project_fields'")
+        self.assertIn("Status changes not compared", self.run_tool("whats-left", "--no-sync"))
 
     def test_claims_command_replaces_the_pack_claim_registry(self):
         self.whats_left_data()
