@@ -8,6 +8,7 @@ Paths: `scripts/sessions.py`, `scripts/search_index.py`
 
 ## Validation
 
+- 2026-12-23: Checked 3e3c6b7 (#286) in scripts/search_index.py: `status` also prints the configured boards and reads config/tracker.json of the worktree; native histories are not touched. The decisions still hold.
 - 2026-12-23: Checked the commits df563a5 and f8f2348 (#279), the only ones since 01b2cb9 that changed scripts/search_index.py: they change only which Status `whats-left` compares and saves in the local index cache (schema 5); no native history is read differently or written. The decisions still hold.
 - 2026-12-23: Checked the commits 8675db3..a98ca0d that changed scripts/sessions.py and scripts/search_index.py: native histories are still only read (the OpenCode database with `mode=ro`); the new writes go to the tracker (`decide`, outbox), to handoffs (`archive` moves them) and to the search index cache, which stays outside Git, mode 600 and masked. The decisions still hold.
 - 2026-12-22: User decision (#254, confirmed 2026-12-22): sessions also go into a local search index (scripts/search_index.py), a derived cache outside Git (`~/.cache/agent-pack/`, mode 600), masked by redact.py, user and assistant text only, rebuildable; the first version indexes all four clients' sessions. sessions.py gained per-file readers (claude_session, codex_session) without a change in output.
