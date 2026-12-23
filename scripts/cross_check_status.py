@@ -6,6 +6,7 @@ import os
 import subprocess
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from cross_check_common import NAMES, STATUS_BLOCK, TOKEN_KINDS, RunError, git
 from cross_check_config import (
@@ -24,12 +25,12 @@ from sync_backups import atomic_bytes, private_dirs
 # Status
 
 
-def write_status(folder, status):
+def write_status(folder: Path, status: dict[str, Any]) -> None:
     atomic_bytes(folder / 'status.json', (json.dumps(status, indent=2, ensure_ascii=False) + '\n').encode(), 0o644)
     fleet_mirror(folder, status)
 
 
-def fleet_mirror(folder, status):
+def fleet_mirror(folder: Path, status: dict[str, Any]) -> None:
     """Copy the run's state to ~/.claude-fleet/runs/ (FLEET_HOME moves it), where the Fleet panel of the fleet-board
     plugin shows Codex and Antigravity runs. Best effort: a failure never stops the run."""
     try:
@@ -50,11 +51,11 @@ def fleet_mirror(folder, status):
         pass
 
 
-def read_status(folder):
+def read_status(folder: Path) -> Any:
     return json.loads((folder / 'status.json').read_text())
 
 
-def process_started(pid):
+def process_started(pid: Any) -> int | None:
     """When a process started: clock ticks since boot on Linux (/proc/PID/stat field 22), or Unix timestamp from
     `ps -o lstart=` on macOS/BSD, or None where neither can be read.
     A pid alone can name another process once the run's process is gone, for example after a reboot."""
@@ -77,7 +78,7 @@ def process_started(pid):
     return None
 
 
-def alive(status):
+def alive(status: dict[str, Any]) -> bool:
     """Whether a process still runs this run (its pid in status.json, on this machine, started when status.json says)."""
     pid = status.get('pid')
     # A damaged status.json may hold a bool, 0 or a negative pid (a process group to kill(2)) or one past the C int.
@@ -93,7 +94,7 @@ def alive(status):
     return started is None or process_started(pid) in (None, started)
 
 
-def parse_block(text):
+def parse_block(text: str | None) -> tuple[dict[str, Any] | None, str | None]:
     """The counts of an answer's last cross-check-status block, or (None, why). Each of "open", "new" and "decisions"
     is a list of IDs (as the prompts ask) or a count; the IDs are kept under "ids"."""
     found = STATUS_BLOCK.findall(text or '')
@@ -105,7 +106,8 @@ def parse_block(text):
         return None, f'the block is not JSON ({error})'
     if not isinstance(block, dict):
         return None, 'the block is not a JSON object'
-    counts, ids = {}, {}
+    counts: dict[str, Any] = {}
+    ids: dict[str, list[str]] = {}
     for key in ('open', 'new', 'decisions'):
         value = block.get(key)
         if isinstance(value, list) and all(isinstance(item, str) for item in value):
@@ -117,11 +119,11 @@ def parse_block(text):
     return {**counts, 'ids': ids} if ids else counts, None
 
 
-def result_name(round_no, agent):
+def result_name(round_no: int, agent: str) -> str:
     return f'{round_no:02d}-{agent}-result.md'
 
 
-def combine(total, used):
+def combine(total: dict[str, Any] | None, used: dict[str, Any]) -> dict[str, Any]:
     """Two usage records added up; a value only one of them has is kept as it is, and a text (the reported model)
     is the newer one."""
     if total is None:
@@ -131,12 +133,12 @@ def combine(total, used):
             for key in {*total, *used}}
 
 
-def duration(seconds):
+def duration(seconds: float | None) -> str:
     seconds = round(seconds or 0)
     return f'{seconds // 60}m {seconds % 60:02d}s' if seconds >= 60 else f'{seconds}s'
 
 
-def describe(used):
+def describe(used: dict[str, Any]) -> str:
     parts = [duration(used.get('seconds'))]
     if used.get('tokens') is not None:
         parts.append(f"{used['tokens']:,} tokens")
@@ -149,12 +151,12 @@ def describe(used):
     return ', '.join(parts)
 
 
-def usage_table(status):
+def usage_table(status: dict[str, Any]) -> list[str]:
     """What each agent used over the whole run, as a Markdown table, and the run's time (the two sides of a round run
     side by side, so a round takes as long as its slower side; a side's agent and the fallbacks that took over from it
     run one after the other); [] before a round has finished."""
     rounds = status.get('usage') or {}
-    totals = {}
+    totals: dict[str, dict[str, Any]] = {}
     for agents in rounds.values():
         for agent, used in agents.items():
             totals[agent] = combine(totals.get(agent), used)
@@ -186,7 +188,7 @@ def usage_table(status):
     return rows
 
 
-def switch_lines(status):
+def switch_lines(status: dict[str, Any]) -> list[str]:
     """From which round each fallback answered for its side and why, [] without a switch."""
     moves = switches(status)
     last = {move['side']: index for index, move in enumerate(moves)}
@@ -195,7 +197,7 @@ def switch_lines(status):
             for index, move in enumerate(moves)]
 
 
-def points_table(status):
+def points_table(status: dict[str, Any]) -> list[str]:
     """The points each agent's status block gave per round: open, new and decisions; [] before a round has finished."""
     blocks = status.get('blocks') or {}
     if not blocks:
@@ -210,7 +212,7 @@ def points_table(status):
     return rows
 
 
-def moved(status):
+def moved(status: dict[str, Any]) -> str | None:
     """Whether the repository's HEAD has moved since the checked commit, and which files changed; None when it has
     not or Git cannot tell."""
     repo, sha = Path(status['repo']), status['sha']
@@ -226,7 +228,7 @@ def moved(status):
     return f'code moved: HEAD {head[:12]} is {count} commit{plural} after the checked commit; changed: {shown or "nothing"}'
 
 
-def find_run(repo, config, run=None):
+def find_run(repo: Path, config: dict[str, Any], run: str | None = None) -> Path:
     reports = reports_dir(repo, config)
     if run:
         folder = Path(run) if Path(run).is_absolute() else reports / Path(run).name
@@ -239,13 +241,13 @@ def find_run(repo, config, run=None):
     return found[-1]
 
 
-def pending(repo, config):
+def pending(repo: Path, config: dict[str, Any]) -> list[dict[str, Any]]:
     """The statuses of this project's runs that ended without final-result.md, oldest first: a run whose process still
     lives is not over yet; one whose process died while it ran (still 'running' or 'starting' in status.json) is.
     A status.json that cannot be read stands as {'run': FOLDER, 'unreadable': REASON}, so it hides no other run."""
     reports = reports_dir(repo, config)
     folders = sorted(path.parent for path in reports.glob('*/status.json')) if reports.is_dir() else []
-    found = []
+    found: list[dict[str, Any]] = []
     for folder in folders:
         if (folder / 'final-result.md').is_file():
             continue
@@ -261,13 +263,13 @@ def pending(repo, config):
     return found
 
 
-def pending_line(status):
+def pending_line(status: dict[str, Any]) -> str:
     """One line for a run of pending(): line breaks in an error or a JSON string become spaces, and a lone surrogate
     from the JSON is escaped, as strict UTF-8 cannot print it."""
     return ' '.join(pending_text(status).splitlines()).encode('utf-8', 'backslashreplace').decode()
 
 
-def pending_text(status):
+def pending_text(status: dict[str, Any]) -> str:
     if 'unreadable' in status:
         return f"{status['run']}: status.json unreadable ({status['unreadable']})"
     last = status.get('completed_round')
@@ -277,7 +279,7 @@ def pending_text(status):
             f"{status.get('rounds') if type(status.get('rounds')) is int else 'unknown'}, {state}")
 
 
-def summary(status):
+def summary(status: dict[str, Any]) -> str:
     folder = Path(status['folder'])
     lines = [f"cross-check {status['run']}: {status['status']}", f'folder: {folder}',
              f"commit: {status['sha']}{' + uncommitted changes' if status['with_changes'] else ''}",

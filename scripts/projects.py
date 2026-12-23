@@ -47,13 +47,14 @@ def run(root: Path, script: str, *args: str, timeout: int = 120) -> tuple[int | 
     return result.returncode, result.stderr
 
 
-def row(root: Path, pack: str) -> dict[str, Any]:
+def row(root: Path, pack: str | None) -> dict[str, Any]:
     try:
         installed = json.loads((root / 'config/agent-pack.lock.json').read_text()).get('pack_version')
     except (OSError, ValueError):
         installed = None
     installed = installed or pack_version(root) or '?'
-    newer = release(pack) and release(installed) and release(installed) < release(pack)
+    wanted, have = release(pack), release(installed)
+    newer = wanted and have and have < wanted
     code, _ = run(root, 'sync_agents.py', '--check')
     states: dict[int | None, str] = {0: 'ok', 1: 'DRIFT'}
     sync = states.get(code, 'ERROR')

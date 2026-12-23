@@ -11,8 +11,10 @@ import re
 import shutil
 import subprocess
 import sys
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from session_guard import EDITS
 from sync_agents import (
@@ -106,7 +108,7 @@ LEGACY_HOOKS = ('sync_claude_rules.py', '.cursor/hooks/bootstrap_claude_memory.p
 IGNORED = ('__pycache__', '*.pyc', '.env', '.env.*', '*.local.*')
 
 
-def git_ignored(source, paths):
+def git_ignored(source: Path, paths: list[str]) -> set[str]:
     """The paths Git ignores in source, a Git work tree: build output, tool caches and local files left in the pack's
     checkout. Tracked files count as not ignored. Outside Git (the pack tree in a wheel, which setup.py built from
     this list) nothing is."""
@@ -121,11 +123,11 @@ def git_ignored(source, paths):
     return set(filter(None, done.stdout.split('\0')))
 
 
-def pack_paths(source, exclude=()):
+def pack_paths(source: Path, exclude: Iterable[str] = ()) -> list[str]:
     """Relative paths of every pack file or link, without caches, env, local files, files Git ignores, generated
     command skills or the skills a project leaves out (skills.exclude)."""
     commands = {path.stem for path in (source / 'config/commands').glob('*.md')}
-    paths = []
+    paths: list[str] = []
     for tree in PACK_TREES:
         for path in sorted((source / tree).rglob('*')):
             rel = path.relative_to(source)
@@ -141,7 +143,7 @@ def pack_paths(source, exclude=()):
     return [rel for rel in paths if rel not in ignored] + list(PACK_FILES)
 
 
-def pack_rel(rel):
+def pack_rel(rel: str) -> str:
     """Refuse a rel that is not a pack path or could leave the project."""
     path = Path(rel)
     if path.is_absolute() or '..' in path.parts or str(path) != rel:
@@ -152,12 +154,12 @@ def pack_rel(rel):
     return rel
 
 
-def pack_destination(root, rel):
+def pack_destination(root: Path, rel: str) -> Path:
     """Target path of a pack-managed rel; refuse anything that could leave the project."""
     return check_parents(root, root / pack_rel(rel))
 
 
-def pack_content(source, rel):
+def pack_content(source: Path, rel: str) -> bytes:
     """What the pack installs at rel: memory starts with an empty index."""
     data = (source / rel).read_bytes()
     if rel == 'docs/agent-memory/README.md':
@@ -165,7 +167,7 @@ def pack_content(source, rel):
     return data
 
 
-def node(root, rel):
+def node(root: Path, rel: str) -> tuple[str, Any] | None:
     """rel in the project: ('link', target), ('file', bytes) or None."""
     if Path(rel).is_absolute() or '..' in Path(rel).parts:
         raise ValueError(f'Invalid project path: {rel}')
@@ -175,30 +177,30 @@ def node(root, rel):
     return ('file', path.read_bytes()) if path.is_file() else None
 
 
-def node_hash(entry):
+def node_hash(entry: tuple[str, Any] | None) -> str | None:
     if entry is None:
         return None
     return hashlib.sha256((b'link:' + entry[1].encode()) if entry[0] == 'link' else entry[1]).hexdigest()
 
 
-def same(source, target, rel):
+def same(source: Path, target: Path, rel: str) -> bool:
     s, t = source / rel, node(target, rel)
     if s.is_symlink() or (t and t[0] == 'link'):
         return s.is_symlink() and t is not None and t == ('link', str(s.readlink()))
     return t is not None and t[1] == pack_content(source, rel)
 
 
-def shadowed(source, target):
+def shadowed(source: Path, target: Path) -> dict[str, str]:
     """Pack rules the project already has under the same name in another folder, mapped to that project rule.
 
     They are not installed, so an always-on rule such as karpathy-guidelines is not loaded twice."""
     rules = check_parents(target, target / RULES)
     found = {p.relative_to(target).as_posix() for p in rules.rglob('*.md')} if rules.is_dir() else set()
-    names = {}
+    names: dict[str, list[str]] = {}
     for rel in sorted(found):
         if node(target, rel) is not None:
             names.setdefault(posixpath.basename(rel), []).append(rel)
-    result = {}
+    result: dict[str, str] = {}
     for rel in pack_paths(source, excluded_skills(target)):
         others = [other for other in names.get(posixpath.basename(rel), []) if other != rel]
         if rel.startswith(RULES + '/') and others:
@@ -206,7 +208,7 @@ def shadowed(source, target):
     return result
 
 
-def unmanaged_outputs(source, target, kept=()):
+def unmanaged_outputs(source: Path, target: Path, kept: Iterable[str] = ()) -> list[tuple[str, str]]:
     """Conflicts: existing files at the paths of generated MCP and agent files that the project's state does not list;
     their content must be migrated into config/agent-pack.json first, and listed outputs that the project edited.
     Compare their decoded text with sync's desired output and recorded hashes. A legacy .codex/hooks.json, also through a symlink as sync reads it, is listed as legacy-hook
@@ -226,7 +228,7 @@ def unmanaged_outputs(source, target, kept=()):
         wanted = None  # sync reports the configuration error itself
     # A legacy Claude hook in .codex/hooks.json (Codex's import from Claude) is no conflict: sync --migrate archives it
     # and writes the pack's Codex hook in its place, which the preview lists.
-    plan = []
+    plan: list[tuple[str, str]] = []
     generated = (path for path in known if path in (wanted or {}) and path != 'AGENTS.md')
     for rel in dict.fromkeys([*outputs, *generated]):
         found = node(target, rel)
@@ -251,7 +253,7 @@ def unmanaged_outputs(source, target, kept=()):
     # Sync deletes listed outputs it no longer generates (an agent removed from config/agent-pack.json, a command the
     # project deleted), and stops when one was edited.
     for rel, value in known.items() if wanted is not None else ():
-        if rel in wanted or node(target, rel) is None or not (target / rel).exists() or in_excluded_skill(rel, excluded_skills(target)):
+        if rel in (wanted or {}) or node(target, rel) is None or not (target / rel).exists() or in_excluded_skill(rel, excluded_skills(target)):
             continue
         try:
             edited = value is None or digest((target / rel).read_text()) != value
@@ -262,7 +264,7 @@ def unmanaged_outputs(source, target, kept=()):
     return plan
 
 
-def legacy_hook(path):
+def legacy_hook(path: Path) -> bool:
     """A legacy Claude hook at path, read as sync reads it: through a symlink, as strict UTF-8."""
     try:
         return path.is_file() and legacy_codex_hook(path.read_text())
@@ -270,9 +272,9 @@ def legacy_hook(path):
         return False
 
 
-def inventory(source, target):
+def inventory(source: Path, target: Path) -> list[tuple[str, str]]:
     """Classify every pack path as new, same, project-owned, shadowed, conflict or replaced (link migration)."""
-    plan = []
+    plan: list[tuple[str, str]] = []
     skipped = shadowed(source, target)
     for rel in pack_paths(source, excluded_skills(target)):
         pack_rel(rel)
@@ -296,7 +298,7 @@ def inventory(source, target):
     return plan
 
 
-def cross_check_reports(root):
+def cross_check_reports(root: Path) -> str:
     """The folder of cross-check runs that config/cross-check.json names, else the default."""
     try:
         found = json.loads((root / 'config/cross-check.json').read_text()).get('reports_dir')
@@ -305,10 +307,10 @@ def cross_check_reports(root):
     return (found if isinstance(found, str) and found.strip() else 'reports/cross-check').strip().rstrip('/')
 
 
-def guard_hook_covers(groups, script, tools):
+def guard_hook_covers(groups: Any, script: str, tools: Iterable[str]) -> bool:
     """Whether a guard script runs for every one of tools (the session guard: every editing tool and Bash), even with
     separate matcher groups."""
-    covered = set()
+    covered: set[str] = set()
     for group in groups if isinstance(groups, list) else []:
         if not isinstance(group, dict) or not any(script in command and '--hook' in command
                                                   for command in commands(group.get('hooks', []))):
@@ -324,9 +326,9 @@ def guard_hook_covers(groups, script, tools):
     return covered == set(tools)
 
 
-def integration_gaps(source, root):
+def integration_gaps(source: Path, root: Path) -> list[str]:
     """What the project's own files still need or still refer to; the pack copy counts when a file is absent."""
-    gaps = []
+    gaps: list[str] = []
     gitignore = check_parents(root, root / '.gitignore')
     if gitignore.is_file():
         inside = subprocess.run(['git', '-C', str(root), 'rev-parse', '--is-inside-work-tree'],
@@ -407,9 +409,10 @@ def integration_gaps(source, root):
     return gaps
 
 
-def excludes(text):
+def excludes(text: str) -> list[re.Pattern[str]]:
     """Compiled exclude patterns of a pre-commit config: plain values and | or > blocks; unreadable ones are skipped."""
-    patterns, lines = [], text.splitlines()
+    patterns: list[re.Pattern[str]] = []
+    lines = text.splitlines()
     for index, line in enumerate(lines):
         match = re.match(r'^(\s*)(?:-\s+)?exclude:\s*(.*?)\s*$', line)
         if not match:
@@ -431,14 +434,14 @@ def excludes(text):
     return patterns
 
 
-def print_gaps(gaps):
+def print_gaps(gaps: list[str]) -> None:
     if gaps:
         print(f'MANUAL MERGE ({len(gaps)}):')
         for gap in gaps:
             print(f'  {gap}')
 
 
-def print_inventory(plan):
+def print_inventory(plan: list[tuple[str, str]]) -> None:
     labels = {'new': 'NEW (copied)', 'same': 'SAME (unchanged)',
               'project-owned': 'PROJECT-OWNED (kept; merge pack changes by hand)',
               'replaced': 'REPLACED (archived in a sync backup, then linked)',
@@ -459,7 +462,7 @@ def print_inventory(plan):
                 print(f'  {rel}')
 
 
-def install(source, target, rel):
+def install(source: Path, target: Path, rel: str) -> None:
     src, dest = source / rel, pack_destination(target, rel)
     dest.parent.mkdir(parents=True, exist_ok=True)
     if dest.is_symlink() or dest.exists():
@@ -472,24 +475,25 @@ def install(source, target, rel):
             dest.write_bytes(pack_content(source, rel))
 
 
-def local_hash(path):
+def local_hash(path: Path) -> str | None:
     if path.is_symlink():
         return hashlib.sha256(b'link:' + str(path.readlink()).encode()).hexdigest()
     return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
 
 
-def pack_hash(source, rel):
+def pack_hash(source: Path, rel: str) -> str | None:
     if (source / rel).is_symlink() or not (source / rel).exists():
         return local_hash(source / rel)
     return hashlib.sha256(pack_content(source, rel)).hexdigest()
 
 
-def pack_version(source):
+def pack_version(source: Path) -> str | None:
     path = source / 'config/agent-pack.version'
     return path.read_text().strip() if path.is_file() else None
 
 
-def write_lock(source, target, kept=None, owned_base=None):
+def write_lock(source: Path, target: Path, kept: dict[str, str] | None = None,
+               owned_base: dict[str, str] | None = None) -> None:
     """Record the pack commit, the hash of every pack file installed unchanged and task_workflow false, which tells
     load_lock (and a pack older than 0.97.0) that this lock is not from before the task workflow's removal.
 
@@ -506,7 +510,8 @@ def write_lock(source, target, kept=None, owned_base=None):
     files.update({rel: value for rel, value in previous.items() if rel not in files and in_excluded_skill(rel, excluded)
                   and local_hash(pack_destination(target, rel)) == value})
     files.update(kept or {})
-    owned, pending = {}, {}
+    owned: dict[str, Any] = {}
+    pending: dict[str, Any] = {}
     for rel in PROJECT_OWNED:
         upstream = pack_hash(source, rel)
         old = None if owned_base is None else owned_base.get(rel)
@@ -517,7 +522,7 @@ def write_lock(source, target, kept=None, owned_base=None):
         else:
             owned[rel] = upstream
     result = subprocess.run(['git', '-C', str(source), 'rev-parse', 'HEAD'], capture_output=True, text=True)
-    lock = {'version': 1, 'source': str(source), 'pack_version': pack_version(source),
+    lock: dict[str, Any] = {'version': 1, 'source': str(source), 'pack_version': pack_version(source),
             'commit': result.stdout.strip() if result.returncode == 0 else None,
             'task_workflow': False, 'files': dict(sorted(files.items())),
             'project_owned': owned}
@@ -526,7 +531,7 @@ def write_lock(source, target, kept=None, owned_base=None):
     pack_destination(target, LOCK).write_text(json.dumps(lock, indent=2) + '\n')
 
 
-def load_lock(target):
+def load_lock(target: Path) -> dict[str, Any]:
     """Read the lock and refuse entries that are not pack paths inside the project."""
     path = pack_destination(target, LOCK)
     if not path.is_file():
@@ -541,7 +546,9 @@ def load_lock(target):
         raise ValueError(f"{LOCK}: pack_version must be a string")
     if not isinstance(lock.get('task_workflow', True), bool):
         raise ValueError(f"{LOCK}: task_workflow must be true or false")
-    if not lock_state(target)[0]:
+    state = lock_state(target)
+    assert state is not None   # the lock file exists
+    if not state[0]:
         raise ValueError(upgrade_first(target, f"{LOCK} is from a pack older than 0.97.0 (pack_version "
                                                f"{lock.get('pack_version') or 'absent'}, task_workflow "
                                                f"{json.dumps(lock['task_workflow']) if 'task_workflow' in lock else 'absent'})"))
@@ -560,7 +567,7 @@ def load_lock(target):
     return lock
 
 
-def upgrade_plan(source, target):
+def upgrade_plan(source: Path, target: Path) -> tuple[list[tuple[str, str]], dict[str, str]]:
     """Three-way compare: lock hash (base), the project's file (local) and the newer pack (upstream)."""
     lock = load_lock(target)
     base = lock['files']
@@ -571,7 +578,7 @@ def upgrade_plan(source, target):
     state = node(target, STATE)
     generated = set(json.loads(state[1])) if state and state[0] == 'file' else set()
     settings = node(target, '.claude/settings.json')
-    plan = []
+    plan: list[tuple[str, str]] = []
     for rel in sorted({p for p in wanted if p not in PROJECT_OWNED} | set(base) - generated):
         local, old = node_hash(node(target, rel)), base.get(rel)
         upstream = pack_hash(source, rel) if rel in wanted else None
@@ -609,9 +616,9 @@ def upgrade_plan(source, target):
     return plan, base
 
 
-def snapshot(paths):
+def snapshot(paths: Iterable[Path]) -> dict[Path, tuple[Any, ...] | None]:
     """Contents of each path (or None when absent), so a failed apply can be undone."""
-    saved = {}
+    saved: dict[Path, tuple[Any, ...] | None] = {}
     for path in paths:
         if path.is_symlink():
             saved[path] = ('link', path.readlink())
@@ -622,7 +629,7 @@ def snapshot(paths):
     return saved
 
 
-def restore(saved):
+def restore(saved: dict[Path, tuple[Any, ...] | None]) -> None:
     for path, entry in saved.items():
         if path.is_symlink() or path.is_file():
             path.unlink()
@@ -638,12 +645,12 @@ def restore(saved):
             os.chmod(path, entry[2])
 
 
-def accept_reviews(root, paths, source=None):
+def accept_reviews(root: Path, paths: Iterable[str], source: Path | None = None) -> int:
     """Record the current pack hash for each accepted project-owned file and clear its pending review."""
     lock = load_lock(root)
     pending = dict(lock.get('pending_reviews', {}))
     owned = dict(lock.get('project_owned', {}))
-    accepted = []
+    accepted: list[str] = []
     for raw in paths:
         rel = pack_rel(raw)
         if rel not in PROJECT_OWNED:
@@ -667,11 +674,11 @@ def accept_reviews(root, paths, source=None):
     return 0
 
 
-def journal_path(root):
+def journal_path(root: Path) -> Path:
     return check_parents(root, root / JOURNAL)
 
 
-def write_journal(root, data):
+def write_journal(root: Path, data: dict[str, Any]) -> None:
     """Write the upgrade journal atomically under .agents/sync-backups/ (git-ignored), for the owner only: it holds the
     content of the files the upgrade replaces."""
     path = journal_path(root)
@@ -687,19 +694,19 @@ class JournaledRuns:
     """The sync backup IDs of one bootstrap run. append() records each in the journal before sync writes anything,
     so --recover rolls back a sync that was killed between its first write and its end."""
 
-    def __init__(self, root, journal, runs):
+    def __init__(self, root: Path, journal: dict[str, Any] | None, runs: list[str]) -> None:
         self.root, self.journal, self.runs = root, journal, runs
 
-    def append(self, run_id):
+    def append(self, run_id: str) -> None:
         self.runs.append(run_id)
         if self.journal is not None:
             self.journal['sync_runs'] = list(self.runs)
             write_journal(self.root, self.journal)
 
 
-def build_journal(source, root, plan, fresh, mode):
+def build_journal(source: Path, root: Path, plan: list[tuple[str, str]], fresh: bool, mode: str) -> dict[str, Any]:
     """Capture pre-change file snapshots and expected post-change hashes before any write."""
-    entries = {}
+    entries: dict[str, Any] = {}
     targets = [(rel, status) for status, rel in plan if status in ('new', 'add', 'update', 'delete')]
     targets.append((LOCK, 'lock'))
     if fresh:
@@ -730,7 +737,7 @@ def build_journal(source, root, plan, fresh, mode):
             'stage': 'copying', 'sync_runs': [], 'files': entries}
 
 
-def inspect_journal(root):
+def inspect_journal(root: Path) -> dict[str, Any] | None:
     """Classify each journaled path as already-clean, restorable, or kept-local-edit."""
     path = journal_path(root)
     if not path.is_file():
@@ -751,7 +758,7 @@ def inspect_journal(root):
             'kept_edits': kept_edits, 'clean': clean, 'raw': data}
 
 
-def recover_journal(root, preview=False):
+def recover_journal(root: Path, preview: bool = False) -> int:
     """Report or safely restore an interrupted bootstrap/upgrade journal without overwriting local edits."""
     report = inspect_journal(root)
     if report is None:
@@ -766,7 +773,7 @@ def recover_journal(root, preview=False):
         print("  Kept (local edits after interruption): " + ", ".join(report['kept_edits']))
     if preview:
         return 1
-    problems = []
+    problems: list[str] = []
     for run in reversed(report['sync_runs']):
         try:
             sync_pack(root, rollback=run)
@@ -793,7 +800,8 @@ def recover_journal(root, preview=False):
     return 0
 
 
-def bootstrap(target=None, preview=False, upgrade=False, accept_review=None, recover=False):
+def bootstrap(target: str | Path | None = None, preview: bool = False, upgrade: bool = False,
+              accept_review: Iterable[str] | None = None, recover: bool = False) -> int:
     if recover:
         root = ROOT if target is None else Path(target).resolve()
         return recover_journal(root, preview=preview)
@@ -845,6 +853,7 @@ def bootstrap(target=None, preview=False, upgrade=False, accept_review=None, rec
         plan = [(status, rel) for status, rel in plan if not (status == 'review' and rel in accepted_set)]
     if preview:
         if upgrade:
+            assert old_lock is not None   # --upgrade loaded the lock above
             print(f"Pack version: {old_lock.get('pack_version') or 'unknown'} -> {pack_version(ROOT) or 'unknown'}")
             print(f"Changes: {ROOT / 'docs/agent-pack-changelog.md'}")
         print_inventory(plan)
@@ -854,7 +863,9 @@ def bootstrap(target=None, preview=False, upgrade=False, accept_review=None, rec
     if conflicts:
         raise ValueError("Resolve conflicts first (see --preview): " + ", ".join(conflicts))
     changed = [rel for status, rel in plan if status in ('new', 'add', 'update', 'delete')]
-    runs, saved, journal = [], {}, None
+    runs: list[str] = []
+    saved: dict[Path, tuple[Any, ...] | None] = {}
+    journal = None
     try:
         saved = snapshot([pack_destination(root, rel) for rel in changed + [LOCK]]
                          + ([check_parents(root, root / "README.md")] if fresh else []))
@@ -890,6 +901,7 @@ def bootstrap(target=None, preview=False, upgrade=False, accept_review=None, rec
         # The lock is written last, so it never describes a half-applied install.
         owned_base = None
         if upgrade:
+            assert old_lock is not None   # --upgrade loaded the lock above
             owned_base = {rel: value for rel, value in old_lock.get('project_owned', {}).items() if rel not in accepted_set}
         write_lock(ROOT, root, kept, owned_base)
         journal_path(root).unlink(missing_ok=True)

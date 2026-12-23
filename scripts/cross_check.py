@@ -48,8 +48,10 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable, Iterable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any, cast
 from urllib.parse import quote
 
 import agent_runners as ar
@@ -186,8 +188,10 @@ from sync_backups import atomic_bytes
 # Commands
 
 
-def start(repo, config, task, name=None, max_rounds=None, with_changes=False, ref=None, efforts=None, now=None,
-          sleep=time.sleep, check=None, guards=False):  # noqa: F811 - the param shadows check()
+def start(repo: Path, config: dict[str, Any], task: str, name: str | None = None, max_rounds: int | None = None,
+          with_changes: bool = False, ref: str | None = None, efforts: dict[str, str | None] | None = None,
+          now: datetime | None = None, sleep: Callable[[float], Any] = time.sleep, check: dict[str, Any] | None = None,
+          guards: bool = False) -> dict[str, Any]:  # noqa: F811 - the param shadows check()
     """Start a run; efforts maps an agent to its effort for this run, in place of the settings'. check: the task, level
     and reason its usage records carry (check_fields). guards: the level asks for the guard check in every round."""
     if not task.strip():
@@ -215,7 +219,7 @@ def start(repo, config, task, name=None, max_rounds=None, with_changes=False, re
     run = run_id(reports, slug(name or task), now)
     folder = reports / run
     atomic_bytes(folder / 'task.md', (task.rstrip() + '\n').encode(), 0o644)
-    warnings = []
+    warnings: list[str] = []
     dirty = git(repo, 'diff', 'HEAD', '--name-only')
     untracked = len(git(repo, 'ls-files', '--others', '--exclude-standard').splitlines())
     if with_changes:
@@ -249,12 +253,15 @@ def start(repo, config, task, name=None, max_rounds=None, with_changes=False, re
     return rounds(repo, folder, config, status, sleep=sleep)
 
 
-def opening(repo, sides, triggers):
+def opening(repo: Path, sides: list[dict[str, Any]],
+            triggers: Iterable[str]) -> tuple[list[str], list[dict[str, Any]], list[str]]:
     """The agents that answer for the sides from round 0, the switches that takes, and why a side cannot start, as
     start and check see it: a side whose agent's client cannot run here (not installed, not logged in, too old) starts
     with its first fallback whose client can, when not_ready is in fallback_on, never an agent another side starts
     with; a side left without one gives its problems."""
-    agents, moves, problems = [side['agent'] for side in sides], [], []
+    agents: list[str] = [side['agent'] for side in sides]
+    moves: list[dict[str, Any]] = []
+    problems: list[str] = []
     for index, side in enumerate(sides):
         if not (found := client_problems(repo, side['agent'])):
             continue
@@ -272,7 +279,7 @@ def opening(repo, sides, triggers):
     return agents, moves, problems
 
 
-def resume(repo, config, run, sleep=time.sleep):
+def resume(repo: Path, config: dict[str, Any], run: str | None, sleep: Callable[[float], Any] = time.sleep) -> dict[str, Any]:
     folder = find_run(repo, config, run)
     status = read_status(folder)
     if status.get('status') == 'done':
@@ -285,10 +292,11 @@ def resume(repo, config, run, sleep=time.sleep):
     return rounds(repo, folder, config, status, sleep=sleep)
 
 
-def check(repo, second=None, fallback=None, step=None, pair=None):  # noqa: F811 - the param shadows pair()
+def check(repo: Path, second: str | None = None, fallback: str | None = None, step: str | None = None,
+          pair: list[str] | None = None) -> list[str]:  # noqa: F811 - the param shadows pair()
     """Why the full mode cannot run here, or [] when it can. A side's agent whose client cannot run does not count when
     a fallback's of that side can and `fallback_on` has not_ready: start then runs that fallback from round 0."""
-    problems = []
+    problems: list[str] = []
     if git(repo, 'rev-parse', '--is-inside-work-tree', check=False) != 'true':
         return ['not a Git repository']
     config = {'sides': [{'agent': name, 'fallbacks': []} for name in pair]} if pair else {'second': second}
@@ -299,15 +307,17 @@ def check(repo, second=None, fallback=None, step=None, pair=None):  # noqa: F811
     if not problems:
         return opening(repo, apart(sides_of(config)), triggers_of(config))[2]
     # With unreadable settings and no choice, the agents of the sides are not known.
-    for side in sides_of(config) if second or pair else [{'agent': 'claude', 'fallbacks': []}]:
+    claude_side: list[dict[str, Any]] = [{'agent': 'claude', 'fallbacks': []}]
+    for side in sides_of(config) if second or pair else claude_side:
         problems += client_problems(repo, side['agent'])
     return problems
 
 
-def review_check(repo, config):
+def review_check(repo: Path, config: dict[str, Any]) -> tuple[list[str], bool]:
     """check --review: the lines that say which entry of the step's chain review would use, walked as review() walks
     it without running an agent, and whether it can: an external agent is ready, or the chain reaches a subagent."""
-    lines, triggers = [], triggers_of(config)
+    lines: list[str] = []
+    triggers = triggers_of(config)
     for entry in config['chain']:
         if SUBAGENT.fullmatch(entry):
             lines.append(f"review uses the subagent {entry.partition(':')[2]}: no external agent before it is ready")
@@ -327,7 +337,7 @@ def review_check(repo, config):
     return lines + [f"review: no agent of step {config['step']} can answer"], False
 
 
-def fallback_list(value):
+def fallback_list(value: str) -> str:
     """--fallback: 'none' or a comma list of agents, checked by load_config (a step of one agent refuses claude)."""
     names = [name.strip() for name in value.split(',') if name.strip()]
     if value != 'none' and (not names or any(name not in AGENTS for name in names)):
@@ -335,7 +345,7 @@ def fallback_list(value):
     return value
 
 
-def pair_list(value):
+def pair_list(value: str) -> list[str]:
     """--pair: two different agents, comma separated."""
     names = [name.strip() for name in value.split(',')]
     if len(names) != 2 or any(name not in AGENTS for name in names) or names[0] == names[1]:
@@ -346,7 +356,7 @@ def pair_list(value):
 REVIEW_END = 'End of review.'
 
 
-def relative_paths(answer, worktree):
+def relative_paths(answer: str, worktree: Path) -> str:
     """answer with its paths into worktree, which is removed after the review, made relative to the project root
     (`file://<worktree>/a.py#L1` -> `a.py#L1`, also percent-encoded); a link to the project checkout could show
     another revision than the reviewed commit, which output's header names."""
@@ -355,7 +365,7 @@ def relative_paths(answer, worktree):
     return answer
 
 
-def ended(answer):
+def ended(answer: str) -> str | None:
     """The answer without the end line templates/cross-check/review.md asks for, or None when it lacks that line (a
     run cut off by a timeout or a broken stream can still exit 0). Markdown emphasis around the line is accepted."""
     lines = answer.rstrip().splitlines()
@@ -367,7 +377,7 @@ def ended(answer):
 FINDINGS = re.compile(r'findings:\s*(\d+)\s+blocking,\s*(\d+)\s+fix before deploy,\s*(\d+)\s+low\b', re.IGNORECASE)
 
 
-def findings_counts(answer):
+def findings_counts(answer: str) -> tuple[int, ...] | None:
     """The counts (blocking, fix before deploy, low) of the `Findings:` line templates/cross-check/review.md asks
     for as the answer's last line, or None when that line is not last (counts quoted in the body do not count)."""
     lines = answer.strip().splitlines()
@@ -375,7 +385,7 @@ def findings_counts(answer):
     return tuple(int(n) for n in found.groups()) if found else None
 
 
-def review_start(repo, ref=None, base=None, since=None):
+def review_start(repo: Path, ref: str | None = None, base: str | None = None, since: str | None = None) -> str | None:
     """Where the reviewed range of the PR comment line starts: `origin/<base> <merge base>` with base, the commit of
     since (a fixup's reviewed head) with since, else None (the head alone). Resolved before the review runs, so a
     missing ref fails before an agent is paid for."""
@@ -394,14 +404,18 @@ FINDING_BULLET = re.compile(r'^\s*[-*]\s+(.+)$')   # an item only where the sect
 FINDING_NONE = re.compile(r'(?:none|no findings?|n/a)\b', re.I)
 
 
-def previous_findings(text):
+def previous_findings(text: str) -> tuple[list[str], str]:
     """(findings, quoted): the items of the ranked sections (blocking, fix before deploy, low) of an earlier review,
     each headed by its rank and followed by its continuation lines (blank lines dropped); a ranked section with text
     but no item is one finding; with none found, the whole answer quoted instead."""
     text = re.sub(r'\A<!--.*?-->\s*', '', text, flags=re.S)
-    found, rank, items, strong, extra = [], None, [], False, []
+    found: list[str] = []
+    rank: str | None = None
+    items: list[list[str]] = []
+    strong = False
+    extra: list[str] = []
 
-    def close():
+    def close() -> None:
         nonlocal items, strong, extra
         if rank and not items and extra:   # shortcut: a section of plain text becomes one finding; none other is split
             items = [extra]
@@ -422,7 +436,7 @@ def previous_findings(text):
         bullet = None if item or strong else FINDING_BULLET.match(line)
         if item or bullet:
             strong = strong or bool(item)
-            title = (item or bullet).group(1).strip()
+            title = cast(re.Match[str], item or bullet).group(1).strip()
             if item and line.lstrip().startswith('**'):   # **1. Title** rest: the bold markers go
                 title = re.sub(r'\*\*', '', title, count=1).strip()
             items.append([title])
@@ -434,7 +448,7 @@ def previous_findings(text):
     return found, text.strip()
 
 
-def fixup_brief(repo, args):
+def fixup_brief(repo: Path, args: argparse.Namespace) -> str:
     """The skeleton of a fixup review brief: the range after --since (never --base), the fixup commits, the findings of
     the earlier review to verify one by one, and the lines only the coordinator can fill."""
     head = git(repo, 'rev-parse', '--verify', f'{args.ref or "HEAD"}^{{commit}}')
@@ -458,13 +472,13 @@ def fixup_brief(repo, args):
     return '\n'.join(lines)
 
 
-def check_fields(args):
+def check_fields(args: argparse.Namespace) -> dict[str, Any]:
     """What --task, --level and --reason say about the checked work, for its usage records; only those given."""
     return {name: value for name, value in (('task', args.task), ('level', args.level), ('reason', args.reason))
             if value is not None}
 
 
-def lacks_step(repo, step):
+def lacks_step(repo: Path, step: str) -> str | None:
     """The file whose steps lack step, or None when it has it."""
     if not (repo / CONFIG).is_file():
         return None   # load_config names the missing file
@@ -472,7 +486,7 @@ def lacks_step(repo, step):
     return None if step in agents['steps'] else source
 
 
-def step_or(repo, step, default):
+def step_or(repo: Path, step: str, default: str) -> str:
     """step, or default (with a note) when the project's config/agents.json lacks it."""
     if not (source := lacks_step(repo, step)):
         return step
@@ -480,7 +494,7 @@ def step_or(repo, step, default):
     return default
 
 
-def level_plan(repo, args):
+def level_plan(repo: Path, args: argparse.Namespace) -> dict[str, Any]:
     """What --level, and --fixup of review, choose: {'step', 'rounds', 'model', 'next', 'left'}, or {} without them. step:
     the --step given, else the level's first (a fixup's own), else the default one when the project lacks it; model: the
     fallback subagent's; next: the options of the level's further reviews; left: how many fixup reviews a change gets;
@@ -522,7 +536,8 @@ def level_plan(repo, args):
             'keep': levels['fixup']['same_reviewer'], 'guards': level['guard_mutation']}
 
 
-def comment_line(found, start=None, author=None, with_changes=False):
+def comment_line(found: dict[str, Any], start: str | None = None, author: str | None = None,
+                 with_changes: bool = False) -> str:
     """The PR comment line of step 7a of the ap-docs-sync-before-push skill for an answered review: `Review: <agent>,
     <start>..<head>, N blocking, N fix before deploy, N low` (review_start; without one only the head)."""
     head = found['sha'] + (' with uncommitted changes' if with_changes else '')
@@ -538,7 +553,7 @@ REVIEW_USAGE_NAME = 'agent-pack-review-usage.jsonl'
 REVIEW_USAGE_FALLBACK = 'reports/cross-check/review-usage.jsonl'
 
 
-def review_usage_path(repo):
+def review_usage_path(repo: str | Path) -> Path:
     """Project-scoped path for one-shot review usage: inside the Git common dir so it survives linked-worktree
     removal and never dirties a worktree, falling back to reports/cross-check/ outside Git."""
     res = subprocess.run(
@@ -550,7 +565,8 @@ def review_usage_path(repo):
     return Path(repo) / REVIEW_USAGE_FALLBACK
 
 
-def record_review_usage(repo, client, model, sha, step, used, now=None, status='answered', session=None):
+def record_review_usage(repo: str | Path, client: str, model: str, sha: str, step: str, used: Any, now: Any = None,
+                        status: str = 'answered', session: str | None = None) -> None:
     """Append one JSONL usage record for a one-shot external review run, answered or not, so usage_ledger.py can count
     ephemeral Codex, OpenCode and Antigravity reviews without double-counting transcripts. status: answered, cut_off,
     empty, changed_worktree or the run's error (limit, timeout, ...). session: the id of a session the client saved,
@@ -593,13 +609,13 @@ def record_review_usage(repo, client, model, sha, step, used, now=None, status='
 SESSION_FILE = 'session.json'
 
 
-def logs_of(output):
+def logs_of(output: Path) -> Path:
     """The folder of a review's logs, next to its output."""
     return output.parent / f'{output.stem}-logs'
 
 
 @contextlib.contextmanager
-def review_session_lock(path):
+def review_session_lock(path: Path) -> Iterator[None]:
     """Serialize claims and replacements of one review's saved session."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with (path.parent / '.session.lock').open('a') as lock:
@@ -607,11 +623,11 @@ def review_session_lock(path):
         yield
 
 
-def session_revision(stat):
+def session_revision(stat: os.stat_result) -> tuple[int, int, int, int]:
     return stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size
 
 
-def saved_review(output):
+def saved_review(output: str | Path) -> dict[str, Any] | None:
     """The session an earlier review saved next to its logs (review with keep): {'agent', 'session', 'section', 'totals',
     'home', 'sha', 'file'}, or None when there is none that can be continued."""
     path = logs_of(Path(output).resolve()) / SESSION_FILE
@@ -626,7 +642,7 @@ def saved_review(output):
     return {**found, 'file': path, 'revision': revision} if good else None
 
 
-def claim_saved_review(earlier):
+def claim_saved_review(earlier: dict[str, Any]) -> bool:
     """Consume exactly the saved session the caller read, once, before starting its continuation."""
     path = earlier['file']
     with review_session_lock(path):
@@ -639,7 +655,7 @@ def claim_saved_review(earlier):
     return True
 
 
-def session_start(config, earlier, worktree):
+def session_start(config: dict[str, Any], earlier: dict[str, Any], worktree: Path) -> tuple[bool, Path | None]:
     """Whether the session of an earlier review can go on, and the folder its run starts in (None: launch makes one).
     OpenCode makes a new empty session under an id it does not know, so it is asked first."""
     if earlier['agent'] != 'opencode':
@@ -652,7 +668,7 @@ def session_start(config, earlier, worktree):
     return start is not False, start or None
 
 
-def review_package(config, worktree, start, sha):
+def review_package(config: dict[str, Any], worktree: Path, start: str, sha: str) -> str:
     """The package of start..sha for the prompt when review_package is enabled, else ''. A package that cannot be made
     costs no review: the reviewer then collects what it needs, as without one."""
     found = {**PACKAGE_DEFAULTS, **config.get('review_package', {})}
@@ -665,8 +681,10 @@ def review_package(config, worktree, start, sha):
         return ''
 
 
-def review(repo, config, brief, output, ref=None, with_changes=False, now=None, author=None, start=None,
-           check=None, keep=False, earlier=None, guards=False):  # noqa: F811 - the param shadows check()
+def review(repo: Path, config: dict[str, Any], brief: str, output: str | Path, ref: str | None = None,
+           with_changes: bool = False, now: Any = None, author: str | None = None, start: str | None = None,
+           check: dict[str, Any] | None = None, keep: bool = False, earlier: dict[str, Any] | None = None,
+           guards: bool = False) -> dict[str, Any]:  # noqa: F811 - the param shadows check()
     """One read-only answer to brief from the first agent of the step's chain (config['chain']) whose client is ready,
     in a temporary worktree of ref (HEAD, with the uncommitted changes of tracked files when with_changes), written to
     output; logs go to the folder <output stem>-logs next to it. An agent whose run ends on a trigger of fallback_on
@@ -682,7 +700,8 @@ def review(repo, config, brief, output, ref=None, with_changes=False, now=None, 
         raise RunError('the brief is empty')
     if with_changes and ref:
         raise RunError('--with-changes applies to HEAD only, not to --ref')
-    triggers, tried, package = triggers_of(config), [], ''
+    triggers, package = triggers_of(config), ''
+    tried: list[str] = []
     sha = git(repo, 'rev-parse', '--verify', f'{ref or "HEAD"}^{{commit}}')
     output = Path(output).resolve()
     logs = logs_of(output)
@@ -778,6 +797,7 @@ def review(repo, config, brief, output, ref=None, with_changes=False, now=None, 
                 if not (body or '').strip():
                     tried.append(f'{entry}: an empty answer (log {log})')
                     continue
+                assert body is not None   # an empty or missing body continued above
                 answer = body
             if result.error:
                 tried.append(f'{entry}: {result.summary()} (log {log})')
@@ -806,7 +826,7 @@ def review(repo, config, brief, output, ref=None, with_changes=False, now=None, 
         shutil.rmtree(scratch, ignore_errors=True)
 
 
-def print_next(args, plan):
+def print_next(args: argparse.Namespace, plan: dict[str, Any]) -> None:
     """What the level still asks for after this review."""
     for options in plan.get('next', ()):
         print(f'level {args.level}: also a review of the same range by another agent: --level {args.level} {options}')
@@ -814,7 +834,7 @@ def print_next(args, plan):
         print(f"fixup reviews: at most {plan['left']} per change, then the user decides")
 
 
-def login_warning(repo, config, now=None):
+def login_warning(repo: Path, config: dict[str, Any], now: datetime | None = None) -> str | None:
     """A warning when Claude Code's stored sign-in ends before a run could end (every round at its timeout), or
     None. Claude Code 2.1.318 and later report the end as loginExpiresAt in `claude auth status`."""
     try:
@@ -832,7 +852,7 @@ def login_warning(repo, config, now=None):
             f'could end (up to {duration(longest.total_seconds())}); run `claude auth login` first')
 
 
-def main(argv=None):
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     sub = parser.add_subparsers(dest='command', required=True)
     begin = sub.add_parser('start', help='start a run; the task comes on stdin or from --task-file')
@@ -964,9 +984,9 @@ def main(argv=None):
             args.step = plan.get('step', args.step)
         if args.command == 'check' and args.review:
             config = load_config(repo, args.second, args.fallback, args.step, review=True, pair=args.pair)
-            lines, ready = review_check(repo, config)
+            lines, usable = review_check(repo, config)
             print(f"step {config['step']}: {', then '.join(config['chain'])}", *lines, sep='\n')
-            return 0 if ready else 1
+            return 0 if usable else 1
         if args.command == 'check':
             problems = check(repo, args.second, args.fallback, args.step, args.pair)
             if problems:
@@ -978,12 +998,12 @@ def main(argv=None):
             sides = sides_of(config)
             for side in sides:
                 for agent in (side['agent'], *side['fallbacks']):
-                    found = client_problems(repo, agent)
-                    ready = f"; {'not ready: ' + '; '.join(found) if found else 'ready'}"
+                    unready = client_problems(repo, agent)
+                    state = f"; {'not ready: ' + '; '.join(unready) if unready else 'ready'}"
                     print(f"{'fallback ' if agent != side['agent'] else ''}{agent}: {NAMES[agent]}, model "
                           f"{config[agent]['model']}, effort {config[agent].get('effort') or 'default'}"
                           + (f", at most ${config['max_budget_usd']} per round"
-                             if agent == 'claude' and config.get('max_budget_usd') is not None else '') + ready)
+                             if agent == 'claude' and config.get('max_budget_usd') is not None else '') + state)
                     if agent == 'opencode' and config[agent]['model'] == ar.AUTO_FREE:
                         free, failed = ar.opencode_models(config['env_allowlist'])
                         print(f'  free models: could not list them: {failed.summary()}' if failed else
@@ -1028,8 +1048,8 @@ def main(argv=None):
                 if others:
                     print('also running: ' + ', '.join(others) + ' (status RUN shows one)')
         elif args.command == 'pending':
-            found = pending(repo, config)
-            print('\n'.join(map(pending_line, found)) or 'no finished run without final-result.md')
+            unfinished = pending(repo, config)
+            print('\n'.join(map(pending_line, unfinished)) or 'no finished run without final-result.md')
             return 0
         else:
             removed = clean(repo, config)

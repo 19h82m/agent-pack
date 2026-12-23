@@ -6,6 +6,7 @@ import json
 import os
 import re
 from pathlib import Path
+from typing import cast
 
 from bootstrap import LOCK, integration_gaps, load_lock, local_hash, pack_version
 from check_clients import readiness, too_old
@@ -34,7 +35,7 @@ from sync_agents import (
 from worktrees import inspect_worktrees
 
 
-def checks(root, timeout=10):
+def checks(root: Path, timeout: float = 10) -> list[tuple[str, str, str]]:
     """(level, area, detail) for every check; level is OK, WARN or FAIL."""
     results = []
     try:
@@ -136,7 +137,7 @@ def checks(root, timeout=10):
     return results
 
 
-def excluded_skill_lines(root):
+def excluded_skill_lines(root: Path) -> list[tuple[str, str, str]]:
     """One line per skill the project leaves out (skills.exclude): OK when it is absent, WARN when a copy is still there
     or when neither the project nor the pack source the lock names (when it is on this machine) has such a skill."""
     try:
@@ -145,7 +146,7 @@ def excluded_skill_lines(root):
         source = None
     pack = Path(source) if isinstance(source, str) and Path(source).is_dir() else None
     known = known_skills(root) | known_skills(pack) if pack else None
-    lines = []
+    lines: list[tuple[str, str, str]] = []
     for name in excluded_skills(root):
         left = any((root / rel).exists() for rel in (f'.agents/skills/{name}', f'config/commands/{name}.md',
                                                      f'config/commands/{name}'))
@@ -160,7 +161,7 @@ def excluded_skill_lines(root):
     return lines
 
 
-def skill_shell(root):
+def skill_shell(root: Path) -> list[tuple[str, str, str]]:
     """(level, 'skill shell', detail) for each load-time shell line and shell pre-approval in the skills and commands:
     FAIL in the pack's own unless PACK_ALLOWED names it, WARN in the project's."""
     found = [('FAIL' if finding.own else 'WARN', 'skill shell', str(finding))
@@ -168,11 +169,11 @@ def skill_shell(root):
     return found or [('OK', 'skill shell', 'no load-time shell lines or shell pre-approvals in skills and commands')]
 
 
-def context_tokens(root):
+def context_tokens(root: Path) -> tuple[int, int, int, float]:
     """(Claude Code tokens, AGENTS.md tokens, window, warn percent): the estimated tokens every session loads before the
     first message, from the project's files (CLAUDE.md, always-on rules, AGENTS.md; not the user's own files or skill
     lists), about four characters per token."""
-    def text(rel):
+    def text(rel: str) -> str:
         path = root / rel
         return path.read_text(errors='replace') if path.is_file() else ''
     try:
@@ -186,7 +187,7 @@ def context_tokens(root):
     return claude, agents, window(root), limit
 
 
-def skill_description_tokens(root):
+def skill_description_tokens(root: Path) -> tuple[int, int]:
     """(count, estimated tokens) of skill frontmatter metadata in .agents/skills/*/SKILL.md, loaded into every
     session before the first message."""
     folder = root / '.agents/skills'
@@ -211,9 +212,10 @@ _UVX_VALUE_FLAGS = {'-p', '--python', '--with-editable', '--with-requirements', 
                     '--config-file', '--cache-dir'}
 
 
-def _mcp_packages(launcher, args):
+def _mcp_packages(launcher: str, args: list[str]) -> list[str]:
     """Every package spec declared to npx/uvx before the launched command's own arguments."""
-    explicit, positional = [], ''
+    explicit: list[str] = []
+    positional = ''
     has_primary_flag = False
     value_flags = _NPX_VALUE_FLAGS if launcher == 'npx' else _UVX_VALUE_FLAGS
     pkg_flags = ('-p', '--package') if launcher == 'npx' else ('--from', '--with', '-w')
@@ -261,7 +263,7 @@ def _mcp_packages(launcher, args):
     return [pkg for pkg in packages if pkg]
 
 
-def mcp_warnings(root):
+def mcp_warnings(root: Path) -> list[tuple[str, str, str]]:
     """(level, 'mcp', detail) for configured mcpServers in config/agent-pack.json: lists them and warns on unpinned
     or floating npx/uvx package specs."""
     path = root / 'config/agent-pack.json'
@@ -292,7 +294,7 @@ def mcp_warnings(root):
     return results
 
 
-def context_size(root):
+def context_size(root: Path) -> tuple[str, str, str]:
     """(level, 'context', detail) for the always-on context, WARN above its share of the window."""
     claude, agents, size, limit = context_tokens(root)
     skills, skill_tokens = skill_description_tokens(root)
@@ -306,45 +308,48 @@ def context_size(root):
                                'session needs scoped or on-demand, and shorten CLAUDE.md and AGENTS.md')
 
 
-def upgrade_hint(root, source):
+def upgrade_hint(root: Path, source: str | None) -> str:
     """The command that brings the lock and the project's pack files to one version."""
     if not source:
         return 'run bootstrap.py --upgrade from the pack checkout'
     return f'run python3 {source}/scripts/bootstrap.py --target {root} --upgrade --preview, then without --preview'
 
 
-def release(version):
+def release(version: str | None) -> tuple[int, ...] | None:
     """A pack version as numbers to compare, or None when it is not X.Y.Z."""
     match = re.fullmatch(r'(\d+)\.(\d+)\.(\d+)', version or '')
     return tuple(map(int, match.groups())) if match else None
 
 
-def newer_source(root, source, version):
+def newer_source(root: Path, source: str | None, version: str | None) -> str | None:
     """A warning when the pack source the lock names (on this machine) has a newer version than the project, naming
     the releases between them with a Security section in its changelog; None otherwise."""
-    if not source or not release(version) or not Path(source).is_dir() or Path(source).resolve() == root.resolve():
+    have = release(version)
+    if not source or not have or not Path(source).is_dir() or Path(source).resolve() == root.resolve():
         return None
     latest = pack_version(Path(source))
-    if not release(latest) or release(latest) <= release(version):
+    newest = release(latest)
+    if not newest or newest <= have:
         return None
     changelog = Path(source) / 'docs/agent-pack-changelog.md'
-    security, current = [], None
+    security: list[str] = []
+    current = None
     for line in (changelog.read_text(errors='replace').splitlines() if changelog.is_file() else []):
         heading = re.match(r'## \[(\d+\.\d+\.\d+)\]', line)
         if heading:
             current = heading.group(1)
-        elif line.strip() == '### Security' and current and release(version) < release(current) <= release(latest):
+        elif line.strip() == '### Security' and current and have < (release(current) or ()) <= newest:
             security.append(current)
     return (f"pack {version}; the source {source} has {latest}"
-            + (f" with security fixes ({', '.join(sorted(set(security), key=release))})" if security else '')
+            + (f" with security fixes ({', '.join(sorted(set(security), key=lambda number: release(number) or ()))})" if security else '')
             + f"; preview the upgrade with python3 {source}/scripts/bootstrap.py --target {root} --upgrade --preview")
 
 
-def codex_allow_rules():
+def codex_allow_rules() -> list[str]:
     """The commands that the user's Codex execpolicy rules allow, stated or by default (the file Codex writes for each
     "always allow"), shortened for one line."""
     folder = Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex') / 'rules'
-    found = []
+    found: list[str] = []
     for path in sorted(folder.glob('*.rules')) if folder.is_dir() else []:
         for call in path.read_text(errors='replace').split('prefix_rule(')[1:]:
             decision = re.search(r'decision\s*=\s*"(\w+)"', call)
@@ -352,14 +357,14 @@ def codex_allow_rules():
                 continue
             pattern = re.search(r'pattern\s*=\s*(\[.*?\])\s*[,)]', call, re.S)
             try:
-                command = ' '.join(json.loads(pattern.group(1)))
+                command = ' '.join(json.loads(cast(re.Match[str], pattern).group(1)))
             except (AttributeError, ValueError, TypeError):
                 command = call.strip()
             found.append(command if len(command) <= 40 else command[:39] + '…')
     return found
 
 
-def main(argv=None):
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', type=Path, default=ROOT, help='project root (default: this repository)')
     parser.add_argument('--json', action='store_true', help='print {"version": 1, "root", "results": [{level, area, detail}]} for scripts')

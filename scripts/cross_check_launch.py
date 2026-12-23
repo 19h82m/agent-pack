@@ -9,7 +9,7 @@ import time
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import agent_runners as ar
 from cross_check_common import APART, CLAUDE_TOOLS, NO_FREE_MODEL, TOKEN_KINDS, TRIGGER_OF, RunError
@@ -170,7 +170,8 @@ def launch(repo: Path, config: dict[str, Any], agent: str, worktree: Path, text:
     return result, answer, used, changed
 
 
-def record_runs(repo: Path, config: dict[str, Any], agent: str, result: ar.Result, spent: dict[str, Any] | None, status: str,
+def record_runs(repo: Path, config: dict[str, Any], agent: str, result: ar.Result | RunError, spent: dict[str, Any] | None,
+                status: str | None,
                 **fields: Any) -> str | None:
     """Write the usage record (run_usage.py) of each attempt of one launch(): the last one with status, an earlier one
     (a free model that gave way) with its own error. spent: what a single attempt used by itself, the totals of a
@@ -180,7 +181,7 @@ def record_runs(repo: Path, config: dict[str, Any], agent: str, result: ar.Resul
         used = spent if len(attempts) == 1 and attempt is result else used
         session_id = getattr(attempt, 'session_id', None) or ar.session_id(attempt.argv[0], attempt.stdout)
         run = record_external(repo, agent, attempt.stdout, used,
-                              status=status if attempt is result else attempt.error or 'answered', since=attempt.began,
+                              status=cast(str, status) if attempt is result else attempt.error or 'answered', since=attempt.began,
                               model=attempt.model or ar.reported_model(attempt) or config[agent].get('model'),
                               effort=config[agent].get('effort'), session=session_id, retry_attempt=int(index > 0), **fields)
         found = run if attempt is result else found

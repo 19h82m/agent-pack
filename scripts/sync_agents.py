@@ -13,7 +13,9 @@ import re
 import sys
 import tempfile
 import tomllib
+from collections.abc import Iterable, Iterator
 from pathlib import Path
+from typing import Any, cast
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.dont_write_bytecode = True
@@ -22,7 +24,14 @@ from check_memory import scoped_notes  # noqa: E402
 from context_watch import context_settings  # noqa: E402
 from session_guard import guard_automatic_sync, guard_settings  # noqa: E402
 from skill_shell_guard import COMMAND_SKILL_LEAD, PACK_ALLOWED, findings as skill_shell_findings  # noqa: E402
-from sync_backups import BACKUPS, apply_with_backup, check_parents, prune, rollback as restore_backup  # noqa: E402
+from sync_backups import (  # noqa: E402
+    BACKUPS,
+    Target,
+    apply_with_backup,
+    check_parents,
+    prune,
+    rollback as restore_backup,
+)
 
 START = "<!-- BEGIN SHARED AGENT RULES -->"
 END = "<!-- END SHARED AGENT RULES -->"
@@ -62,7 +71,7 @@ CONFIGS = (".mcp.json", ".codex/config.toml", ".codex/hooks.json", "opencode.jso
 # Codex also ran it from ~/.codex/memories, a git repository of its own, around spawn_agent and wait_agent (live
 # test 2026-12-14): outside a git repository or where its root has no scripts/context_watch.py the command
 # prints {} instead of an error.
-def codex_hook(script):
+def codex_hook(script: str) -> dict[str, Any]:
     return {"type": "command", "timeout": 10,
             "command": f'r="$(git rev-parse --show-toplevel 2>/dev/null)" && [ -f "$r/scripts/{script}" ] '
                        f'&& exec python3 "$r/scripts/{script}" --hook --client codex; echo "{{}}"'}
@@ -81,14 +90,14 @@ PACK_CLAUDE_HOOK = re.compile(r'\s*python3 "\$\{CLAUDE_PROJECT_DIR\}/scripts/(?:
                               r'|output_redact|notify|run_usage)\.py"(?:\s|$)')
 
 
-def commands(value):
+def commands(value: Any) -> list[str]:
     """Every command string in a hook configuration."""
     if isinstance(value, dict):
         return [c for k, v in value.items() for c in ([v] if k == 'command' and isinstance(v, str) else commands(v))]
     return [c for item in value for c in commands(item)] if isinstance(value, list) else []
 
 
-def legacy_codex_hook(text):
+def legacy_codex_hook(text: str) -> bool:
     """True when a .codex/hooks.json text runs one of the pack's Claude hook scripts via CLAUDE_PROJECT_DIR."""
     try:
         data = json.loads(text)
@@ -117,21 +126,24 @@ LOCK = "config/agent-pack.lock.json"
 SUPPORTED_LOCK = (0, 97, 0)
 
 
-def digest(text):
+def digest(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def json_text(value):
+def json_text(value: Any) -> str:
     return json.dumps(value, indent=2, ensure_ascii=False) + "\n"
 
 
-def toml_value(value):
+def toml_value(value: Any) -> str:
     # Keep non-BMP characters literal; TOML also requires DEL to be escaped.
     return json.dumps(value, ensure_ascii=False).replace('\x7f', r'\u007f')
 
 
-def mcp_configs(servers):
-    claude, opencode, antigravity, codex = {}, {}, {}, []
+def mcp_configs(servers: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], str]:
+    claude: dict[str, Any] = {}
+    opencode: dict[str, Any] = {}
+    antigravity: dict[str, Any] = {}
+    codex: list[str] = []
     for name, server in sorted(servers.items()):
         if not re.fullmatch(r"[a-zA-Z0-9_-]+", name):
             raise ValueError(f"Invalid MCP name: {name}")
@@ -146,7 +158,7 @@ def mcp_configs(servers):
             raise ValueError(f"{name}: specify command or url, exclusively")
         if (local and "headers" in server) or (not local and ("env" in server or "args" in server)):
             raise ValueError(f"{name}: headers are remote-only; env/args are local-only")
-        def convert(value, target, name=name):
+        def convert(value: Any, target: str, name: str = name) -> Any:
             if isinstance(value, dict) and set(value) == {"env"}:
                 key = value["env"]
                 if not isinstance(key, str) or not re.fullmatch(r"[A-Z_][A-Z0-9_]*", key):
@@ -179,7 +191,8 @@ def mcp_configs(servers):
         if values:
             claude[name][field] = {k: convert(v, "claude") for k, v in values.items()}
             opencode[name]["environment" if local else "headers"] = {k: convert(v, "opencode") for k, v in values.items()}
-            literals, refs = {}, {}
+            literals: dict[str, Any] = {}
+            refs: dict[str, Any] = {}
             for k, value in values.items():
                 if isinstance(value, dict):
                     if local and value["env"] != k:
@@ -205,19 +218,19 @@ def mcp_configs(servers):
     return claude, opencode, antigravity, "\n".join(codex)
 
 
-def antigravity_skipped(servers):
+def antigravity_skipped(servers: dict[str, Any]) -> list[str]:
     """The MCP servers chosen for Antigravity that it cannot use: their headers refer to environment variables, which it
     does not expand."""
     return sorted(name for name, server in servers.items()
                   if server.get("antigravity") and any(isinstance(value, dict) for value in server.get("headers", {}).values()))
 
 
-def rule(action, resource, effect):
+def rule(action: str, resource: str, effect: str) -> dict[str, str]:
     """One OpenCode permission rule."""
     return {"action": action, "resource": resource, "effect": effect}
 
 
-def merge(managed, extra, path):
+def merge(managed: dict[str, Any], extra: dict[str, Any], path: str) -> dict[str, Any]:
     """Add client settings to a generated object; values the pack manages cannot be replaced."""
     result = dict(managed)
     for key, value in extra.items():
@@ -230,15 +243,16 @@ def merge(managed, extra, path):
     return result
 
 
-def toml_table(data, prefix=""):
+def toml_table(data: dict[str, Any], prefix: str = "") -> list[str]:
     """Codex settings as TOML: keys first, then nested tables."""
-    def key(name):
+    def key(name: str) -> str:
         return name if re.fullmatch(r"[A-Za-z0-9_-]+", name) else toml_value(name)
-    def scalar(value):
+    def scalar(value: Any) -> bool:
         if isinstance(value, list):
             return all(scalar(item) for item in value)
         return isinstance(value, (str, bool, int, float))
-    lines, tables = [], []
+    lines: list[str] = []
+    tables: list[tuple[str, Any]] = []
     for name, value in data.items():
         if isinstance(value, dict):
             tables.append((name, value))
@@ -254,7 +268,7 @@ def toml_table(data, prefix=""):
     return lines
 
 
-def frontmatter_list(front, key):
+def frontmatter_list(front: str, key: str) -> list[str] | None:
     """Items of a YAML list (block, flow or a single scalar) under key; None when absent."""
     lines = front.splitlines()
     for index, line in enumerate(lines):
@@ -276,9 +290,9 @@ def frontmatter_list(front, key):
     return None
 
 
-def load_rules(root):
+def load_rules(root: Path) -> list[tuple[str, str, list[str], str, str]]:
     """Every rule under .agents/rules as (relative name, kind, paths, description, body)."""
-    rules = []
+    rules: list[tuple[str, str, list[str], str, str]] = []
     for path in sorted((root / RULES).rglob("*.md")):
         rel = path.relative_to(root).as_posix()
         match = re.match(r"^---\n(.*?)\n---\n(.*)$", path.read_text(), re.S)
@@ -295,7 +309,7 @@ def load_rules(root):
             raise ValueError(f"{rel}: an alwaysApply rule cannot have trigger; Antigravity already reads it in AGENTS.md")
         found = re.search(r"^description:[ \t]*(.*)$", front, re.M)
         description = found.group(1).strip().strip('"').strip("'") if found else ""
-        def rebase(link, rel=rel):
+        def rebase(link: re.Match[str], rel: str = rel) -> str:
             target = link.group(1)
             if ":" in target or target.startswith(("/", "#")):
                 return link.group(0)
@@ -309,7 +323,7 @@ def load_rules(root):
 AGENTS_IMPORT = re.compile(r"(?:^|\s)@(?:\./)?AGENTS\.md(?=\s|$)")
 
 
-def claude_imports_agents(root):
+def claude_imports_agents(root: Path) -> bool:
     """True when CLAUDE.md imports AGENTS.md, so Claude Code already reads the generated block.
 
     Claude Code imports an @path anywhere in the text, also inside a sentence, but not in code blocks or spans."""
@@ -325,12 +339,12 @@ def claude_imports_agents(root):
     return False
 
 
-def rule_links(root):
+def rule_links(root: Path) -> dict[str, str]:
     """Links under .claude/rules for the rules Claude Code loads natively; on-demand rules get none.
 
     Always-on rules are skipped when CLAUDE.md imports AGENTS.md, which already embeds them."""
     skip = {"on-demand"} | ({"always"} if claude_imports_agents(root) else set())
-    links = {}
+    links: dict[str, str] = {}
     for rel, kind, _, _, _ in load_rules(root):
         if kind not in skip:
             link = ".claude/rules/" + rel[len(RULES) + 1:]
@@ -338,7 +352,7 @@ def rule_links(root):
     return links
 
 
-def agent_models(name, models):
+def agent_models(name: str, models: Any) -> dict[str, dict[str, Any]]:
     """A subagent's `models`: {client: {"model", optional "effort"}} for the clients of AGENT_EFFORTS, each written only
     into that client's agent file, model first."""
     if not isinstance(models, dict):
@@ -363,7 +377,7 @@ DEFAULT_CONTEXT_WARN_PERCENT = 5
 CONTEXT_KEYS = {"always_on_warn_percent", "window_tokens", "handoff_at_percent", "subagent_handoff_at_tokens", "transition"}
 
 
-def context_warn_percent(config):
+def context_warn_percent(config: dict[str, Any]) -> float:
     """The share of the context window (percent) above which doctor warns about the always-on context."""
     context = config.get("context", {})
     if unknown := set(context) - CONTEXT_KEYS:
@@ -379,7 +393,7 @@ NEW_SESSION_MODES = ("manual", "propose", "auto")
 SKILL_NAME = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 
 
-def skills_exclude(config):
+def skills_exclude(config: dict[str, Any]) -> list[str]:
     """The pack skills the project leaves out (skills.exclude, project-owned), after checking the skills object."""
     skills = config.get("skills", {})
     if not isinstance(skills, dict) or set(skills) - {"exclude"}:
@@ -390,7 +404,7 @@ def skills_exclude(config):
     return list(dict.fromkeys(names))
 
 
-def excluded_skills(root):
+def excluded_skills(root: str | Path) -> list[str]:
     """skills.exclude of the project at root; none when its configuration is absent or unreadable (sync reports that)."""
     try:
         return skills_exclude(json.loads((Path(root) / "config/agent-pack.json").read_text()))
@@ -398,20 +412,20 @@ def excluded_skills(root):
         return []
 
 
-def known_skills(base):
+def known_skills(base: str | Path) -> set[str]:
     """Skill names a pack or project at base has: skill folders and shared commands."""
     base = Path(base)
     return ({p.parent.name for p in (base / ".agents/skills").glob("*/SKILL.md")}
             | {p.stem for p in (base / "config/commands").glob("*.md")})
 
 
-def unknown_excluded(root, pack):
+def unknown_excluded(root: Path, pack: Path) -> list[str]:
     """skills.exclude names that neither the project nor the pack has."""
     known = known_skills(root) | known_skills(pack)
     return [name for name in excluded_skills(root) if name not in known]
 
 
-def in_excluded_skill(rel, names):
+def in_excluded_skill(rel: str | Path, names: Iterable[str]) -> bool:
     """Whether the project path rel belongs to one of the excluded skills (its folder or its command source)."""
     parts = Path(rel).parts
     return len(parts) > 2 and any(
@@ -419,7 +433,7 @@ def in_excluded_skill(rel, names):
         or (parts[:2] == ("config", "commands") and parts[2] in (name, name + ".md")) for name in names)
 
 
-def auto_commands(config, names):
+def auto_commands(config: dict[str, Any], names: Iterable[str]) -> set[str]:
     """The shared commands an agent may start on its own (invocation.auto_commands; default none: every command is
     explicit-only), after checking the invocation object; names are the commands in config/commands."""
     invocation = config.get("invocation", {})
@@ -436,7 +450,7 @@ def auto_commands(config, names):
     return set(auto)
 
 
-def desired(root, pack=None, kept=()):
+def desired(root: Path, pack: Path | None = None, kept: Iterable[str] = ()) -> dict[str, str]:
     """Generated files for root. With pack (bootstrap's check before copying), a prompt_file under config/subagents/
     is read from pack when pack ships it, since the install or upgrade copies it there first, unless kept names it
     (an edited copy that an upgrade keeps)."""
@@ -550,7 +564,7 @@ def desired(root, pack=None, kept=()):
         files[f".agents/skills/{name}/agents/openai.yaml"] = ("policy:\n  allow_implicit_invocation: "
                                                               + ("false" if manual else "true") + "\n")
         commands[name] = {"description": description, "template": body.strip()}
-    oc = {"$schema": "https://opencode.ai/config.json", "mcp": {"servers": opencode}}
+    oc: dict[str, Any] = {"$schema": "https://opencode.ai/config.json", "mcp": {"servers": opencode}}
     if commands:
         oc["commands"] = commands
     settings = dict(clients.get("opencode", {}))
@@ -572,12 +586,12 @@ def desired(root, pack=None, kept=()):
     files["opencode.json"] = json_text(merge(oc, settings, "clients.opencode"))
     sections = [START, "", "Generated from .agents/rules and the Paths of docs/agent-memory notes. Edit those, "
                            "then run python3 scripts/sync_agents.py.", ""]
-    index = []
-    for rel, kind, paths, description, body in load_rules(root):
+    index: list[str] = []
+    for rel, kind, rule_paths, description, body in load_rules(root):
         if kind == "always":
             sections += [f"### Shared rule: {rel[len(RULES) + 1:-3]}", "", body.strip(), ""]
         else:
-            scope = "Paths: " + ", ".join(f"`{item}`" for item in paths) if paths else "On demand"
+            scope = "Paths: " + ", ".join(f"`{item}`" for item in rule_paths) if rule_paths else "On demand"
             index.append(f"- {rel}: {(description.rstrip('.') + '. ') if description else ''}{scope}.")
     if index:
         sections += ["### Scoped and on-demand rules", "",
@@ -602,7 +616,7 @@ def desired(root, pack=None, kept=()):
 
 
 @contextlib.contextmanager
-def pack_lock(root):
+def pack_lock(root: str | Path) -> Iterator[None]:
     lock = Path(tempfile.gettempdir()) / ("agent-pack-" + digest(str(Path(root).resolve())) + ".lock")
     with lock.open("a") as stream:
         import fcntl
@@ -610,12 +624,12 @@ def pack_lock(root):
         yield
 
 
-def prune_backups(root, keep_last, older_than_days, apply=False):
+def prune_backups(root: str | Path, keep_last: int, older_than_days: int, apply: bool = False) -> list[str]:
     with pack_lock(root):
         return prune(Path(root).resolve(), keep_last, older_than_days, apply)
 
 
-def legacy_layout(root):
+def legacy_layout(root: Path) -> list[str]:
     """Cursor-era paths that only pack 0.99 or older can migrate."""
     found = [rel for rel in (".cursor/skills", ".cursor/agent-pack-state.json")
              if (root / rel).exists() or (root / rel).is_symlink()]
@@ -626,7 +640,7 @@ def legacy_layout(root):
     return found + [".cursor/rules"] * any((root / ".cursor/rules").rglob("*.mdc"))
 
 
-def lock_state(root):
+def lock_state(root: str | Path) -> tuple[bool, bool] | None:
     """None without a lock, else (supported, workflow): supported when a pack 0.97.0 or newer wrote it, workflow when
     it may still record the removed task workflow (task_workflow true or absent; 0.99 needs --no-task-workflow then).
     An unreadable lock counts as an old one."""
@@ -641,10 +655,10 @@ def lock_state(root):
         return False, True
     workflow = lock.get("task_workflow", True) is not False
     match = re.match(r"(\d+)\.(\d+)\.(\d+)", lock["pack_version"]) if isinstance(lock.get("pack_version"), str) else None
-    return bool(match) and tuple(map(int, match.groups())) >= SUPPORTED_LOCK and not workflow, workflow
+    return bool(match) and tuple(map(int, cast(re.Match[str], match).groups())) >= SUPPORTED_LOCK and not workflow, workflow
 
 
-def upgrade_first(root, what):
+def upgrade_first(root: str | Path, what: str) -> str:
     """The error for what only pack 0.99 migrates, with the 0.99 command that fits the project."""
     state = lock_state(root)
     command = ("--target <project> --preview" if state is None else
@@ -653,7 +667,7 @@ def upgrade_first(root, what):
             f"scripts/bootstrap.py {command}, then without --preview), then with this pack")
 
 
-def refuse_legacy_layout(root):
+def refuse_legacy_layout(root: Path) -> None:
     legacy = legacy_layout(root)
     if not legacy:
         return
@@ -668,7 +682,8 @@ def refuse_legacy_layout(root):
     raise ValueError(upgrade_first(root, "Cursor-era layout (" + ", ".join(legacy) + ")"))
 
 
-def sync_pack(root, *, check=False, migrate=False, preview=False, rollback=None, backups=None, hook_event=None):
+def sync_pack(root: str | Path, *, check: bool = False, migrate: bool = False, preview: bool = False,
+              rollback: str | None = None, backups: Any = None, hook_event: dict[str, Any] | None = None) -> list[Any]:
     """Synchronize, check, preview or roll back. A changing run passes its backup ID to backups.append once the archive
     is saved, before its first write; bootstrap's append also records it in the upgrade journal."""
     root = Path(root).resolve()
@@ -682,7 +697,8 @@ def sync_pack(root, *, check=False, migrate=False, preview=False, rollback=None,
         return _sync_pack(root, check=check, migrate=migrate, preview=preview, backups=backups, hook_event=hook_event)
 
 
-def _sync_pack(root, *, check, migrate, preview=False, backups=None, hook_event=None):
+def _sync_pack(root: Path, *, check: bool, migrate: bool, preview: bool = False, backups: Any = None,
+               hook_event: dict[str, Any] | None = None) -> list[Any]:
     refuse_legacy_layout(root)
     files = desired(root)
     links = rule_links(root)
@@ -756,7 +772,7 @@ def _sync_pack(root, *, check, migrate, preview=False, backups=None, hook_event=
             "Legacy Claude hook in .codex/hooks.json (written by older packs, or by Codex importing Claude "
             "settings: turn that off with external-agent-import-sync-enabled = false in ~/.codex/config.toml); "
             "replace it with the pack's Codex hook with scripts/sync_agents.py --migrate or scripts/bootstrap.py")
-    targets = {root / rel: text for rel, text in files.items()}
+    targets: dict[Path, Target] = {root / rel: text for rel, text in files.items()}
     targets.update({root / rel: None for rel in stale})
     targets[root / STATE] = json_text(manifest)
     targets.update({root / rel: ("symlink", target) for rel, target in {**LINKS, **links}.items()})
@@ -792,9 +808,9 @@ def _sync_pack(root, *, check, migrate, preview=False, backups=None, hook_event=
     return changes
 
 
-def preview_changes(root, targets):
+def preview_changes(root: Path, targets: dict[Path, Any]) -> list[tuple[str, str, Any, Any]]:
     """Return reviewable operations, including link/type and internal state changes."""
-    changes = []
+    changes: list[tuple[str, str, Any, Any]] = []
     for path, target in sorted(targets.items()):
         if path.is_symlink():
             before = ('symlink', str(path.readlink()))
@@ -811,7 +827,7 @@ def preview_changes(root, targets):
     return changes
 
 
-def print_preview(changes):
+def print_preview(changes: list[tuple[str, str, Any, Any]]) -> None:
     if not changes:
         print('No changes.')
         return
@@ -822,7 +838,7 @@ def print_preview(changes):
             for rel in paths:
                 print(f'  {rel}')
     for _, rel, before, after in changes:
-        def lines(value):
+        def lines(value: tuple[str, str] | None) -> list[str]:
             if value is None:
                 return []
             kind, text = value
@@ -835,7 +851,7 @@ def print_preview(changes):
                 sys.stdout.write('\n\\ No newline at end of file\n')
 
 
-def hook_output(client, error):
+def hook_output(client: str | None, error: str | None) -> dict[str, Any]:
     """Hooks never block the editor; Claude Code can still show the failure to the agent."""
     if error is None or client == "plain":
         return {}
@@ -844,7 +860,7 @@ def hook_output(client, error):
     return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": message}}
 
 
-def main():
+def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--preview", action="store_true", help="show planned operations and diffs without changing project files")

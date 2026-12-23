@@ -28,25 +28,25 @@ RUFF = 'ruff@0.15.0'
 TYPESCRIPT = 'typescript@5.8.3'
 # mypy checks only the fully annotated modules (#20); add a module here once it passes these flags. typecheck reads
 # this list from the checked commit's copy of this file (checked_typed), so keep it a literal tuple. Imported modules
-# are read for their types but not reported (--follow-imports=silent), since most scripts are not annotated yet.
+# are read for their types but not reported (--follow-imports=silent), so a module outside TYPED is not reported.
 MYPY = 'mypy@2.4.1'
 MYPY_ARGS = ('--python-version', '3.11', '--follow-imports=silent', '--check-untyped-defs', '--disallow-untyped-defs')
-TYPED = ('scripts/agent_model_guard.py', 'scripts/agent_runners.py', 'scripts/auto_clear.py',
+TYPED = ('scripts/agent_model_guard.py', 'scripts/agent_runners.py', 'scripts/auto_clear.py', 'scripts/bootstrap.py',
          'scripts/bootstrap_claude_memory.py', 'scripts/check_clients.py', 'scripts/check_levels.py',
          'scripts/check_memory.py', 'scripts/clear_handoff.py', 'scripts/cli.py', 'scripts/clients.py',
-         'scripts/context_watch.py', 'scripts/cross_check_common.py', 'scripts/cross_check_config.py',
-         'scripts/cross_check_launch.py', 'scripts/cross_check_prompts.py', 'scripts/cross_check_worktree.py',
-         'scripts/day.py', 'scripts/dependency_cooldown.py', 'scripts/irreversible_guard.py', 'scripts/new_session.py',
-         'scripts/note_context.py', 'scripts/notify.py', 'scripts/output_redact.py', 'scripts/preflight.py',
-         'scripts/projects.py', 'scripts/queue_state.py', 'scripts/queue_workflow.py', 'scripts/redact.py',
-         'scripts/review_coverage.py', 'scripts/review_package.py', 'scripts/run_progress.py', 'scripts/run_usage.py',
-         'scripts/search_index.py', 'scripts/session_guard.py', 'scripts/session_work.py', 'scripts/sessions.py',
-         'scripts/size_budget.py', 'scripts/skill_shell_guard.py', 'scripts/statusline.py', 'scripts/sync_backups.py',
-         'scripts/tidy.py', 'scripts/worktrees.py')
+         'scripts/context_watch.py', 'scripts/cross_check.py', 'scripts/cross_check_common.py',
+         'scripts/cross_check_config.py', 'scripts/cross_check_launch.py', 'scripts/cross_check_prompts.py',
+         'scripts/cross_check_runner.py', 'scripts/cross_check_status.py', 'scripts/cross_check_worktree.py',
+         'scripts/day.py', 'scripts/dependency_cooldown.py', 'scripts/doctor.py', 'scripts/irreversible_guard.py',
+         'scripts/local_ci.py', 'scripts/new_session.py', 'scripts/note_context.py', 'scripts/notify.py',
+         'scripts/output_redact.py', 'scripts/preflight.py', 'scripts/projects.py', 'scripts/queue_state.py',
+         'scripts/queue_workflow.py', 'scripts/redact.py', 'scripts/review_coverage.py', 'scripts/review_package.py',
+         'scripts/run_progress.py', 'scripts/run_usage.py', 'scripts/search_index.py', 'scripts/session_guard.py',
+         'scripts/session_work.py', 'scripts/sessions.py', 'scripts/size_budget.py', 'scripts/skill_shell_guard.py',
+         'scripts/statusline.py', 'scripts/sync_agents.py', 'scripts/sync_backups.py', 'scripts/tidy.py',
+         'scripts/usage_ledger.py', 'scripts/worktrees.py')
 # Scripts mypy does not check yet: a new script goes to TYPED or here, and test_local_ci fails until it does (#250).
-UNTYPED = ('scripts/bootstrap.py', 'scripts/cross_check.py', 'scripts/cross_check_runner.py',
-           'scripts/cross_check_status.py', 'scripts/doctor.py', 'scripts/local_ci.py', 'scripts/sync_agents.py',
-           'scripts/usage_ledger.py')
+UNTYPED = ()
 # pytest with pytest-xdist runs the unittest suites in parallel (-n auto: about 55 s to 11 s for scripts/); uv adds
 # them to each Python's run, so the pack and the projects stay standard library only. pack-ci.yml repeats these pins.
 PYTEST = ('pytest==9.2.0', 'pytest-xdist==3.8.0')
@@ -57,20 +57,20 @@ PLUGIN_TSCONFIG = 'plugins/fleet-board/tsconfig.json'
 PUBLIC_CHECK = 'ci'
 
 
-def step(argv, cwd, env=None):
+def step(argv: list[str], cwd: Path, env: dict[str, str] | None = None) -> tuple[bool, str]:
     """(passed, output) of one command; the untracked-files listing passes only when it lists nothing."""
     done = subprocess.run(argv, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     untracked = argv[1:3] == ['ls-files', '--others']
     return done.returncode == 0 and not (untracked and done.stdout.strip()), done.stdout
 
 
-def public_env():
+def public_env() -> dict[str, str] | None:
     """The environment of the public check: the checkout lacks the untracked deny list, so it names ROOT's."""
     words = ROOT / '.private-words'
     return {**os.environ, 'AGENT_PACK_PRIVATE_WORDS': str(words)} if words.is_file() else None
 
 
-def steps(python, checkout=ROOT):
+def steps(python: list[str], checkout: Path = ROOT) -> list[tuple[str, list[str]]]:
     """(name, argv) of what one Python runs in checkout, in order; the last five are pack-ci.yml's fresh-checkout
     checks. The plugin and public steps run where the checked commit has them."""
     plugins = [('plugin tests', [*python, *PYTEST_ARGS, PLUGIN_TESTS])]
@@ -88,12 +88,12 @@ def steps(python, checkout=ROOT):
             ('no new files', ['git', 'ls-files', '--others', '--exclude-standard'])]
 
 
-def job(version, checkout):
+def job(version: str, checkout: Path) -> tuple[str, str, str]:
     """(label, status, detail) of one Python's steps in its checkout; it stops at the first step that fails."""
     uv = shutil.which('uv')
     if not uv:
         return f'python {version}', 'NOT RUN', 'uv is not installed (https://docs.astral.sh/uv/)'
-    done = []
+    done: list[str] = []
     python = [uv, 'run', '--no-project', '--python', version, *(f'--with={package}' for package in PYTEST), 'python']
     for name, argv in steps(python, checkout):
         passed, output = step(argv, checkout, public_env() if name == 'public check' else None)
@@ -104,7 +104,7 @@ def job(version, checkout):
     return f'python {version}', 'OK', ', '.join(done)
 
 
-def lint(checkout):
+def lint(checkout: Path) -> tuple[str, str, str]:
     """ruff on the pack's scripts, plugins and ci, where the project has ruff.toml (projects do not get one)."""
     if not (checkout / 'ruff.toml').is_file():
         return 'ruff', 'SKIP', 'no ruff.toml'
@@ -116,7 +116,7 @@ def lint(checkout):
     return 'ruff', 'OK' if passed else 'FAILED', ' '.join(paths) if passed else output.rstrip()
 
 
-def typecheck(checkout):
+def typecheck(checkout: Path) -> tuple[str, str, str]:
     """mypy on the annotated modules in the checked commit's TYPED, where the project has ruff.toml (the pack's
     repository only)."""
     if not (checkout / 'ruff.toml').is_file():
@@ -137,7 +137,7 @@ def typecheck(checkout):
     return 'mypy', 'OK' if passed else 'FAILED', f'{len(typed)} modules' if passed else output.rstrip()
 
 
-def checked_typed(checkout):
+def checked_typed(checkout: Path) -> tuple[str, ...] | None:
     """The TYPED list of checkout's own scripts/local_ci.py, so --ref <older commit> checks the modules that commit
     listed, not this checkout's; None when the file or its TYPED is missing (a commit from before mypy, #131).
     ValueError when the file cannot be read or parsed, or TYPED is not a literal tuple of path strings."""
@@ -148,7 +148,9 @@ def checked_typed(checkout):
     except (OSError, SyntaxError, UnicodeDecodeError) as error:
         raise ValueError(f'cannot read it: {error}') from error
     for node in tree.body:
-        targets = node.targets if isinstance(node, ast.Assign) else [node.target] if isinstance(node, ast.AnnAssign) else []
+        if not isinstance(node, (ast.Assign, ast.AnnAssign)):   # narrows the type for mypy; the other statements had no targets
+            continue
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
         if any(isinstance(t, ast.Name) and t.id == 'TYPED' for t in targets) and node.value:
             value = ast.literal_eval(node.value)
             if not (isinstance(value, tuple) and all(isinstance(path, str) for path in value)):
@@ -157,7 +159,7 @@ def checked_typed(checkout):
     return None
 
 
-def tsx_check(checkout):
+def tsx_check(checkout: Path) -> tuple[str, str, str]:
     """tsc --noEmit on fleet-board TSX and tests where the checkout has plugins/fleet-board/tsconfig.json.
     The native claude-code/testing runtime is bundled in Claude Code and not available as a standalone package."""
     if not (checkout / PLUGIN_TSCONFIG).is_file():
@@ -169,7 +171,7 @@ def tsx_check(checkout):
     return 'fleet-board tsc', 'OK' if passed else 'FAILED', PLUGIN_TSCONFIG if passed else output.rstrip()
 
 
-def changelog_check(checkout):
+def changelog_check(checkout: Path) -> tuple[str, str, str]:
     """ci/check_changelog.py against origin/<PR base> where the checkout has it (the pack's own repository)."""
     if not (checkout / PUBLIC_CHECK / 'check_changelog.py').is_file():
         return 'changelog', 'SKIP', f'no {PUBLIC_CHECK}/check_changelog.py'
@@ -177,7 +179,7 @@ def changelog_check(checkout):
     passed, output = step([sys.executable, '-B', f'{PUBLIC_CHECK}/check_changelog.py', '--base', base], checkout)
     return 'changelog', 'OK' if passed else 'FAILED', f'against {base}' if passed else output.rstrip()
 
-def main(argv=None):
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     parser.add_argument('--ref', default='HEAD', help='the commit to check (default HEAD)')
     parser.add_argument('--lint', action='store_true', help='run only ruff and mypy, in the working tree (what CI runs)')

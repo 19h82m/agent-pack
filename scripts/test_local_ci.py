@@ -186,7 +186,8 @@ class LocalCiTests(unittest.TestCase):
                 step.assert_not_called()
                 for module in local_ci.TYPED:
                     (Path(tmp) / module).parent.mkdir(parents=True, exist_ok=True)
-                    (Path(tmp) / module).write_text('')
+                    if module != 'scripts/local_ci.py':   # it holds the TYPED list read above
+                        (Path(tmp) / module).write_text('')
                 self.assertEqual(local_ci.typecheck(Path(tmp)), ('mypy', 'FAILED', 'scripts/x.py:1: error'))
         argv = step.call_args[0][0]
         self.assertEqual(argv[:4], ['/bin/uv', 'tool', 'run', local_ci.MYPY])
