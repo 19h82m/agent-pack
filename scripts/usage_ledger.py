@@ -42,9 +42,10 @@ import sqlite3
 import subprocess
 import sys
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import date, datetime, timedelta, tzinfo
 from pathlib import Path
+from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from run_usage import PRICES, load_config, read_records, records_path
@@ -237,7 +238,7 @@ def record(r: object) -> dict | None:
         for k in ("input_tokens", "cache_read_input_tokens", "output_tokens")
     )
     i, o, cr = price(model)
-    x = dict(
+    x: dict[str, Any] = dict(
         t=datetime.fromisoformat(r["timestamp"].replace("Z", "+00:00")),
         model=model,
         ctx=inp + rd + w5 + w1,
@@ -347,18 +348,18 @@ def instant_of(stamp: object) -> datetime | None:
         return None
 
 
-def native_window(since: datetime, keep, rows: list[dict], client: str) -> datetime:
+def native_window(since: datetime, keep: Callable[[date], bool], rows: list[dict], client: str) -> datetime:
     starts = [start for row in rows if row.get('client') == client and (day := day_of(row.get('at'))) is not None and keep(day)
               and (start := instant_of(row.get('started_at'))) is not None]
     return min([since, *starts])
 
 
-def cross_check_runner_usage(keep, rows: list[dict], native_seen: set[tuple[str, str, datetime]]) -> dict[tuple, list[int]]:
+def cross_check_runner_usage(keep: Callable[[date], bool], rows: list[dict], native_seen: set[tuple[str, str, datetime]]) -> dict[tuple, list[int]]:
     """Runner totals fill missing native attempt usage; one-shot reviews have their own ledger source."""
     out: dict[tuple, list[int]] = defaultdict(lambda: [0] * 5)
-    timestamps: dict[tuple[str, str], list[datetime]] = defaultdict(list)
-    for client, session, stamp in native_seen:
-        timestamps[(client, session)].append(stamp)
+    timestamps: dict[tuple[Any, Any], list[datetime]] = defaultdict(list)
+    for seen_client, seen_session, stamp in native_seen:
+        timestamps[(seen_client, seen_session)].append(stamp)
     for row in rows:
         day = day_of(row.get('at'))
         client, session = row.get('client'), row.get('session')
@@ -397,7 +398,7 @@ def rollout_thread(f: Path) -> object:
     return None
 
 
-def codex_usage(keep, since: datetime, paths: list[Path], runner_rows: list[dict] | None = None,
+def codex_usage(keep: Callable[[date], bool], since: datetime, paths: list[Path], runner_rows: list[dict] | None = None,
                 native_seen: set[tuple[str, str, datetime]] | None = None) -> dict[tuple, list[int]]:
     """{(day, model): [requests, input, cached, write, output]} from Codex rollouts. A token_count event carries the
     last request's usage; one whose running total did not change repeats it and is skipped. Codex input includes the
@@ -487,7 +488,7 @@ def cross_check_sessions(paths: list[Path], client: str) -> set[str]:
     return found
 
 
-def opencode_usage(keep, since: datetime, paths: list[Path], runner_rows: list[dict] | None = None,
+def opencode_usage(keep: Callable[[date], bool], since: datetime, paths: list[Path], runner_rows: list[dict] | None = None,
                    native_seen: set[tuple[str, str, datetime]] | None = None) -> dict[tuple, list[int]]:
     """{(day, model): [requests, input, cached, write, output]} from OpenCode 2's database (assistant messages; output
     includes reasoning): sessions started in the project and cross-check sessions it recorded, with their child
@@ -613,7 +614,7 @@ def review_rows(paths: list[Path], root: Path = ROOT) -> Iterator[dict]:
                 yield r
 
 
-def review_usage(keep, paths: list[Path], root: Path = ROOT) -> dict[tuple[date, str, str], list[int]]:
+def review_usage(keep: Callable[[date], bool], paths: list[Path], root: Path = ROOT) -> dict[tuple[date, str, str], list[int]]:
     """Runner-level token usage of one-shot external reviews (review_rows)."""
     counts: dict[tuple[date, str, str], list[int]] = defaultdict(lambda: [0] * 5)
     for r in review_rows(paths, root):
@@ -675,7 +676,8 @@ def write_update() -> None:
     paths = project_paths()
     keep = lambda d: first <= d < end
     days: dict[date, dict] = defaultdict(lambda: defaultdict(float))
-    seg_rows, sub_rows = [], defaultdict(lambda: [0.0, 0])
+    seg_rows: list[Any] = []
+    sub_rows: defaultdict[tuple[Any, str], list[Any]] = defaultdict(lambda: [0.0, 0])
     transcripts = list(claude_transcripts(paths))
     seen_mids: set[str] = set()
     for f, _ in transcripts:
@@ -741,12 +743,12 @@ def write_update() -> None:
     runner_rows = cross_check_runner_rows(paths)
     native_seen: set[tuple[str, str, datetime]] = set()
     for client, reader in (("codex", codex_usage), ("opencode", opencode_usage)):
-        for (d, model), v in reader(keep, since, paths, runner_rows, native_seen).items():
-            row = client_acc[(d, client, model)]
+        for (usage_day, model), v in reader(keep, since, paths, runner_rows, native_seen).items():
+            row = client_acc[(usage_day, client, model)]
             for i, val in enumerate(v):
                 row[i] += val
-    for (d, client, model), v in review_usage(keep, paths).items():
-        row = client_acc[(d, client, model)]
+    for (usage_day, client, model), v in review_usage(keep, paths).items():
+        row = client_acc[(usage_day, client, model)]
         for i, val in enumerate(v):
             row[i] += val
     for key, values in cross_check_runner_usage(keep, runner_rows, native_seen).items():
@@ -1150,7 +1152,7 @@ def _summarize_fleet_run(data: dict) -> dict[str, int]:
 
 
 def fleet_run_rows(
-    keep,
+    keep: Callable[[date], bool],
     paths: list[Path],
     project: str | None = None,
     runs_dir: Path | None = None,

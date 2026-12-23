@@ -6,9 +6,11 @@ import signal
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any, Literal
 
 import agent_runners as ar
 from cross_check_common import CONFIG, CUMULATIVE, INVALID, LIMIT_WAITS, MAX_LIMIT_WAIT, TRIGGER_OF, RunError
@@ -31,7 +33,7 @@ from redact import redact
 from sync_backups import atomic_bytes
 
 
-def made_again(home):
+def made_again(home: str | Path) -> Path | Literal[False]:
     """The folder an OpenCode session began in, made again empty and private, since OpenCode continues a session only from
     there; False when it cannot be made: it exists, or is no start folder of this script, so it is not this run's to use."""
     path = Path(home)
@@ -47,26 +49,27 @@ def made_again(home):
 class Runner:
     """Runs the agents of one cross-check run: their processes, waits for a usage limit and the status updates."""
 
-    def __init__(self, repo, folder, config, status, sleep=time.sleep, now=datetime.now):
+    def __init__(self, repo: Path, folder: Path, config: dict[str, Any], status: dict[str, Any],
+                 sleep: Callable[[float], Any] = time.sleep, now: Callable[[], datetime] = datetime.now) -> None:
         self.repo, self.folder, self.config, self.status = repo, folder, config, status
         self.sleep, self.now = sleep, now
         self.lock = threading.Lock()
-        self.pids = set()
+        self.pids: set[int] = set()
         self.stopping = False
         # Per agent, its OpenCode session and the folder it began in (OpenCode continues it only while that folder
         # exists): from the lookup before a round, or from the run that started the session.
-        self.homes = {}
+        self.homes: dict[str, tuple[Any, Any]] = {}
 
-    def save(self, **changes):
+    def save(self, **changes: Any) -> None:
         with self.lock:
             self.status.update(changes)
             write_status(self.folder, self.status)
 
-    def started(self, pid):
+    def started(self, pid: int) -> None:
         with self.lock:
             self.pids.add(pid)
 
-    def stop(self):
+    def stop(self) -> None:
         """Stop the agents still running (on an interruption)."""
         self.stopping = True
         with self.lock:
@@ -77,7 +80,7 @@ class Runner:
             except (ProcessLookupError, PermissionError):
                 pass
 
-    def take_over(self, side, agent, round_no, result, trigger):
+    def take_over(self, side: int, agent: str, round_no: int, result: Any, trigger: str) -> str | None:
         """The next ready fallback after agent in its side's chain, in place of agent whose run ended on trigger,
         recorded in the status; None for a trigger not in fallback_on, or when no fallback is left or ready (then a
         limit waits and another error fails the run, as without one). An agent never comes back and never takes the
@@ -85,7 +88,8 @@ class Runner:
         chain = chain_of(self.status, side)
         if trigger not in triggers_of(self.status) or agent not in chain:
             return None
-        used, skipped = members(self.status), []
+        used = members(self.status)
+        skipped: list[str] = []
         for candidate in chain[chain.index(agent) + 1:]:
             if candidate in used:
                 continue
@@ -121,7 +125,7 @@ class Runner:
             self.save(fallback_skipped=f'round {round_no}: ' + '; '.join(skipped))
         return None
 
-    def session_of(self, agent, round_no, worktree):
+    def session_of(self, agent: str, round_no: int, worktree: Path) -> str | None:
         """The session agent continues in this round, or None for a new one: with reuse_sessions, from round 1 on, the
         one it recorded in an earlier round of this run. A fallback that just took over has none. OpenCode makes a new,
         empty session under an id it does not know, so its session is looked up first, with the folder it began in."""
@@ -136,7 +140,7 @@ class Runner:
                 self.homes[agent] = session, found
         return session
 
-    def home_of(self, agent, session):
+    def home_of(self, agent: str, session: str | None) -> Path | Literal[False] | None:
         """The folder a continued OpenCode session began in, made again empty and private for its run; None when it is
         not known (the run then finds out). False when it cannot be made: it exists, so it is not this run's to use."""
         known, home = self.homes.get(agent, (None, None))
@@ -144,7 +148,7 @@ class Runner:
             return None
         return made_again(home)
 
-    def free_model(self, round_no, result):
+    def free_model(self, round_no: int, result: Any) -> None:
         """Record which free model an OpenCode run with auto-free answered with (None when none did) and the ones it
         skipped, with why."""
         with self.lock:
@@ -153,7 +157,7 @@ class Runner:
                 'skipped': [dict(entry) for entry in result.skipped]})
             write_status(self.folder, self.status)
 
-    def fresh(self, agent, round_no, why):
+    def fresh(self, agent: str, round_no: int, why: str) -> None:
         """Record that agent's session could not be continued in this round, which then starts a new one."""
         with self.lock:
             self.status.setdefault('session_fallback', []).append({'agent': agent, 'round': round_no, 'why': why})
@@ -161,13 +165,14 @@ class Runner:
             self.status.get('session_usage', {}).pop(agent, None)
             write_status(self.folder, self.status)
 
-    def baseline(self, agent, session):
+    def baseline(self, agent: str, session: str | None) -> dict[str, Any] | None:
         """The session totals the last answered run of agent's session reported, which a run that continues it takes
         off its own (CUMULATIVE); None for a new session."""
         return ((self.status.get('session_usage') or {}).get(agent) or None) if session else None
 
     @staticmethod
-    def own_usage(agent, spent, baseline, answered):
+    def own_usage(agent: str, spent: dict[str, Any] | None, baseline: dict[str, Any] | None,
+                  answered: bool) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
         """What one run used by itself, and the session totals the next run of its session takes off (or None). The
         counts of CUMULATIVE are the session's totals so far: a run that answered in a continued session gets its
         baseline taken off. A failed run counts what it reported as it is, never takes anything off and leaves the
@@ -175,12 +180,14 @@ class Runner:
         counted = CUMULATIVE.get(agent, ())
         if not answered:
             return spent, None
+        assert spent is not None   # a run that answered reported its usage
         totals = {key: spent[key] for key in counted if spent.get(key) is not None} or None
         return {**spent, **{key: round(spent[key] - baseline[key], 6) for key in counted if baseline
                             and isinstance(spent.get(key), (int, float)) and isinstance(baseline.get(key), (int, float))}
                 }, totals
 
-    def run(self, side, round_no, worktree):
+    def run(self, side: int, round_no: int, worktree: Path) -> tuple[str, str, dict[str, Any], dict[str, Any],
+                                                                      dict[str, Any]]:
         """One side's run of a round: returns the agent that answered, its answer and block, and the usage of each
         agent that ran (the side's agent and, after it failed on a trigger, each fallback that took over). With
         reuse_sessions an agent continues its own session of the earlier rounds and gets only the round's instructions
@@ -192,9 +199,9 @@ class Runner:
         keep = bool(self.status.get('reuse_sessions'))
         waits = retried = limit_waited = restarts = 0
         retried_why = ''
-        used = {}
+        used: dict[str, Any] = {}
         # OpenCode's auto-free within this round: the free models that refused theirs, the one a limit wait is for.
-        free_state = {}
+        free_state: dict[str, Any] = {}
         logs = self.folder / 'logs'
         while True:
             if self.stopping:
@@ -228,6 +235,7 @@ class Runner:
                 # This run started the session, in its own folder.
                 self.homes[agent] = found, getattr(result, 'home', None)
             spent, totals = self.own_usage(agent, spent, baseline, not result.error and not changed)
+            assert spent is not None   # launch gives the usage of a run that answered
             if found and totals:
                 # The next run of this session (a repeated answer in this round) counts from here.
                 baseline = totals
@@ -286,7 +294,8 @@ class Runner:
                 continue
             if result.error:
                 raise RunError(f'{agent}, round {round_no}: {result.summary()} (log {log})')
-            block, why = parse_block(answer)
+            block, block_why = parse_block(answer)
+            why = block_why or ''
             if block is None and agent == 'antigravity' and isinstance(
                     denied := ar.antigravity_result(result.stdout).get('denied_actions'), list) and denied:
                 names = ', '.join(sorted({str(d.get('action')) for d in denied if isinstance(d, dict)}))
@@ -310,7 +319,8 @@ class Runner:
             return agent, answer, block, used, {'session': found, 'totals': baseline if found else None}
 
 
-def header(status, config, agent, round_no, used=None):
+def header(status: dict[str, Any], config: dict[str, Any], agent: str, round_no: int,
+           used: dict[str, Any] | None = None) -> str:
     section = config[agent]
     return (f"<!-- cross-check {status['run']}: round {round_no}, {agent}, model {section['model']}, reported "
             f"{ar.reported_text(used)}, effort "
@@ -318,17 +328,18 @@ def header(status, config, agent, round_no, used=None):
             f"{', with uncommitted changes' if status['with_changes'] else ''} -->\n\n")
 
 
-def rounds(repo, folder, config, status, sleep=time.sleep):
+def rounds(repo: Path, folder: Path, config: dict[str, Any], status: dict[str, Any],
+           sleep: Callable[[float], Any] = time.sleep) -> dict[str, Any]:
     """Run the rounds left in a run, in a worktree removed at the end; returns the status."""
     # The run keeps its agents and their models and effort, also on resume after the settings changed.
     config = {**config, **{agent: status[agent] for agent in run_agents(status) if agent in status}}
     base = worktrees_dir(repo, config)
     runner = Runner(repo, folder, config, status, sleep=sleep)
     patch = folder / 'changes.patch' if status['with_changes'] else None
-    worktree = None
+    worktree: Path | None = None
     previous = signal.getsignal(signal.SIGTERM) if threading.current_thread() is threading.main_thread() else None
 
-    def terminated(signum, frame):
+    def terminated(signum: int, frame: Any) -> None:
         raise KeyboardInterrupt
 
     if previous is not None:
@@ -349,7 +360,7 @@ def rounds(repo, folder, config, status, sleep=time.sleep):
                 except BaseException:
                     runner.stop()
                     raise
-            warnings = []
+            warnings: list[str] = []
             for agent, answer, _, by_agent, _ in answers:
                 reported = (by_agent.get(agent) or {}).get('model')
                 atomic_bytes(folder / result_name(round_no, agent),
@@ -358,7 +369,7 @@ def rounds(repo, folder, config, status, sleep=time.sleep):
                 if (why := ar.model_mismatch(config[agent]['model'], reported)):
                     warnings.append(f'{agent}, round {round_no}: {why}')
             blocks = {agent: block for agent, _, block, _, _ in answers}
-            used = {}
+            used: dict[str, Any] = {}
             for _, _, _, by_agent, _ in answers:
                 for agent, value in by_agent.items():
                     used[agent] = combine(used.get(agent), value)
