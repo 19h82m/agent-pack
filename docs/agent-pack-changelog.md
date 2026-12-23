@@ -4,6 +4,8 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+- Typing (#253): the last eight modules, `bootstrap.py`, `cross_check.py`, `cross_check_runner.py`, `cross_check_status.py`, `doctor.py`, `local_ci.py`, `sync_agents.py` and `usage_ledger.py`, are in `local_ci.TYPED` and checked by mypy, so `local_ci.UNTYPED` is empty. No change in behavior: besides annotations only casts, asserts on values the code already needed, and renamed locals.
+
 ## [2.13.1] - 2026-12-22
 
 - `scripts/worktrees.py --gc` (and so `/ap-day end` step `worktrees --clean`) never lists a locked worktree (`git worktree lock`) as removable, missing or not: the dry run offered it, and after the yes `git worktree remove` refused it, so the step stopped with a WARN halfway through the approved list (found by a live run on a scratch repository). The report line shows `locked`; `scripts/tidy.py` still lists a locked worktree as kept (`locked`).
