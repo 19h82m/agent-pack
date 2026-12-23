@@ -4,6 +4,8 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+- Tests of `scripts/session_guard.py` no longer fail on a busy machine (#280): one Git call over the limit of 4 seconds made an expired claim count as live, as it should in a hook run, and the flag for it (`gave_up`) stayed set for the next test. The tests reset it and raise the limit, now the constant `GIT_TIME`. No change in behavior.
+
 ## [2.14.0] - 2026-12-23
 
 - `search_index.py whats-left` no longer reports Status changes that did not happen (#279): when the project fields were not read (a token without `read:project`, a forbidden or failed board), it does not compare the Status, keeps the Status of the last snapshot and says so; new, closed and commented issues are still compared and saved. Before, a changed `projects` list with a failed read saved the cleared fields as the baseline. A failed issue or open-issue read still leaves the whole snapshot alone. Tests: 1 new (search_index).
