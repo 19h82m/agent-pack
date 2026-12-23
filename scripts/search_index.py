@@ -583,7 +583,8 @@ def sync_issue_tables(con: sqlite3.Connection, root: Path, timeout: int, setting
 
     def due(dataset: str) -> bool:
         age = seconds_since(con, f"clean:{dataset}")
-        return force or age is None or age >= settings["fields_interval_seconds"]
+        failed = state_get(con, f"error:{dataset}") is not None
+        return force or failed or age is None or age >= settings["fields_interval_seconds"]
 
     try:
         started = now()
@@ -922,16 +923,18 @@ def sync_tracker(con: sqlite3.Connection, root: Path, timeout: int, wait: bool =
         errors = [e["last_error"] for e in freshness(con, settings["projects"]).values() if e["last_error"]]
         return (f"Tracker: {kind}, synced {age:.0f} s ago; not again within sync_interval_seconds"
                 f" ({settings['sync_interval_seconds']})" + "".join(f"; {e}" for e in errors) + ".")
+    # GitLab's issue rows come from the same read; GitHub's from sync_issue_tables.
+    datasets = ("documents",) if kind == "github" else ("documents", "issues")
     started = now()
     try:
         with con:
             count = sync_github(con, root, timeout) if kind == "github" else sync_gitlab(con, root, timeout)
             state_set(con, "tracker", kind)
     except RuntimeError as error:
-        record_sync(con, "documents", started, f"issues and PRs not synced ({error})")
+        for dataset in datasets:
+            record_sync(con, dataset, started, f"issues and PRs not synced ({error})")
         return f"Tracker unreachable ({error}); {tracker_age(con)}"
-    # GitLab's issue rows come from the same read; GitHub's from sync_issue_tables.
-    for dataset in ("documents",) if kind == "github" else ("documents", "issues"):
+    for dataset in datasets:
         record_sync(con, dataset, started)
     note = sync_issue_tables(con, root, timeout, settings, not wait) if kind == "github" else ""
     # The issue rows are what the outbox compares with; without them fresh, it waits for the next sync.
@@ -1421,8 +1424,8 @@ def cmd_status(root: Path) -> int:
     if path.exists():
         with contextlib.closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=60)) as con:
             con.row_factory = sqlite3.Row
+            con.execute("begin")  # one snapshot: a sync or a schema rebuild may commit between two reads
             if con.execute("pragma user_version").fetchone()[0] == SCHEMA:
-                con.execute("begin")  # one snapshot: a sync may commit between two reads
                 datasets = freshness(con, projects)
     print(json.dumps({"index": str(path), "datasets": datasets}, indent=1, ensure_ascii=False))
     return 0

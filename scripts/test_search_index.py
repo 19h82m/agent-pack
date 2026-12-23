@@ -411,6 +411,9 @@ class SearchIndexTests(unittest.TestCase):
         self.serve("gl_issues", [{**gl(3, "Queue stalls", "opened", "2026-12-06T10:00:00Z"), "labels": ["waiting:ci"],
                                   "assignees": [{"username": "bo"}], "milestone": {"title": "Q1"}}])
         self.assertIn("# Tracker: gitlab, synced now (4 updated items).", self.run_tool("index"))
+        clean = self.datasets()  # the issue rows come from the same read as the documents
+        self.assertTrue(clean["documents"]["last_success"] and clean["issues"]["last_success"])
+        self.assertIsNone(clean["project_fields"]["last_success"])
         issues, children = self.issue_tables()
         self.assertEqual({ref: (r["kind"], r["state"], r["milestone"], r["comments"], r["last_comment_at"])
                           for ref, r in issues.items()},
@@ -430,6 +433,12 @@ class SearchIndexTests(unittest.TestCase):
         self.assertIn("# 0 threads match", self.run_tool("find", "deploy", "--no-sync"))
         issue_calls = [c for c in self.calls() if any(a.startswith("projects/:id/issues?") for a in c)]
         self.assertIn("&updated_after=2026-12-06T10:00:00Z", issue_calls[1][-1])
+        (self.data / "gl_issues.json").unlink()  # the next read fails
+        self.run_tool("index", code=1)
+        for name in ("documents", "issues"):
+            found = self.datasets()[name]
+            self.assertIn("issues and PRs not synced (", found["last_error"], name)
+            self.assertEqual(found["last_success"], clean[name]["last_success"], name)
 
     def serve_tasks(self):
         """Issues #7 (open, rich), #9 (open) and #11 (closed) for the issue query; PR #8 keeps the REST path."""
@@ -668,6 +677,18 @@ class SearchIndexTests(unittest.TestCase):
         self.assertIsNone(self.datasets()["project_fields"]["last_error"])
         self.tracker({"projects": projects[:1], "sync_interval_seconds": 3600})
         self.assertIsNone(self.datasets()["project_fields"]["last_success"])  # read for another projects list
+
+    def test_a_failed_board_read_is_retried_although_its_last_clean_one_is_recent(self):
+        self.serve_tasks()
+        self.tracker({"projects": [{"owner": "example", "number": 1}], "sync_interval_seconds": 0,
+                      "fields_interval_seconds": 3600})
+        self.run_tool("index")
+        (self.data / "no_project_scope").write_text("")
+        self.run_tool("index")  # fails right after a clean read
+        (self.data / "no_project_scope").unlink()
+        self.board("example", 1, [board_item(7, "Done")])
+        self.run_tool("tasks")
+        self.assertEqual((self.status("#7"), self.datasets()["project_fields"]["last_error"]), ("Done", None))
 
     def test_a_failed_issue_query_is_an_error_of_the_issues_only(self):
         self.serve_tasks()
