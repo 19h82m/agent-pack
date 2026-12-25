@@ -321,7 +321,7 @@ it changes; a level whose `check` it changes takes no other run settings (`steps
 | `subagent_model` | `1` `sonnet`, else null | the model of the `ap-reviewer` subagent when no external agent answers; null: its own |
 | `effort` | null | `low`, `medium`, `high` or `xhigh`: the effort of the step's clients for a run with this level (`review --level N`, `start --level N`; `--effort` of `start` wins, for a named OpenCode model too), in place of the one in `config/agents.json`, and of the subagent or skill that reviews when none answers; null: as configured. OpenCode's `auto-free` takes none (a note says so); a usage record carries the effort that ran, but a review by a skill of the session has no record |
 | `rounds` | `4` 0, `5` 2 | cross-check rounds after round 0 |
-| `needs_reason` | `4` true, else false | the command refuses the level without `--reason` |
+| `needs_reason` | `4` true, else false | the command refuses the level without `--reason`; an `/ap-parallel` review whose tier names such a level, or one whose `check` is no review, then runs on its step without the level |
 | `guard_mutation` | `3`, `4`, `5` true, else false | true: the review prompt (`review --level N`) and every round prompt of a cross-check (`start --level N`) and a fixup's review with an explicit level (`review --fixup --level N`, also a continued session) ask the reviewer to list each guard the diff adds and name the test that would fail without it, by reading only; a guard with no such test is a finding with a proposed test |
 | `decides` | `5` `user`, else `agent` | who chooses the level |
 | `merge` | `5` `user`, else `project` | `user`: the merge always waits for the user; `project`: the project's rules |

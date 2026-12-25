@@ -966,7 +966,8 @@ def main(argv: list[str] | None = None) -> int:
     one.add_argument('--base', metavar='BRANCH',
                      help='the PR\'s base branch: the printed PR comment line names origin/BRANCH and the merge base')
     one.add_argument('--since', metavar='REF',
-                     help='a fixup\'s review: the reviewed head it starts after, for the printed PR comment line')
+                     help='the commit the reviewed range starts after (a fixup\'s reviewed head, the commit before a queue '
+                          'task), for the printed PR comment line and the usage record')
     one.add_argument('--author', choices=AGENTS,
                      help='the agent that wrote the work (/ap-parallel: claude); a review by it is marked not '
                           'independent')

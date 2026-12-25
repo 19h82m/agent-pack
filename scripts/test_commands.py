@@ -79,6 +79,29 @@ class CommandTests(unittest.TestCase):
         self.assertIn('pre-existing means older than the branch, not than the fixup', step7a)
         self.assertIn("unless the PR's base branch changed or the branch was rewritten", step7a)
 
+    def test_both_modes_review_with_the_tier_s_level_and_the_range_s_start(self):
+        queue = (ROOT / 'config/commands/ap-parallel/queue.md').read_text(encoding='utf-8')
+        group = (ROOT / 'config/commands/ap-parallel/review.md').read_text(encoding='utf-8')
+        self.assertIn('review --step queue.task-review --level 2 --since <prev> --ref <commit> ', queue)
+        self.assertIn('`--step parallel.review-low` in place of `queue.task-review` below and `--level 1`', queue)
+        self.assertIn('review --step parallel.review --level 2 --since <base> --ref <branch> ', group)
+        self.assertIn('on `--step parallel.review-low` (cheaper models) with `--level 1`', group)
+        self.assertIn('start that command with `--level 3`', group)
+        for text in (queue, group):
+            self.assertIn('1 low, 2 normal, 3 high', text)
+            # A refused level (no review, or one that needs --reason) must not end in the subagent's review.
+            self.assertIn('`cross-check: level N ...` line on stderr', text)
+            self.assertIn('without `--level`, as before levels', text)
+            self.assertIn('any other exit 1 (no external agent answered; note why)', text)
+            # Every review command the texts spell out names a level and a start, whatever the order of its options;
+            # `--task <ID>` alone is the shorthand that refers to that command ("as above", section 7.5).
+            commands = re.findall(r'cross_check\.py review ([^`]*)`', text)
+            for command in commands:
+                if command != '--task <ID>':
+                    self.assertRegex(command, r'(^| )--level \d( |$)')
+                    self.assertRegex(command, r'(^| )--since <\w+>( |$)')
+            self.assertEqual(len([c for c in commands if c != '--task <ID>']), 1, commands)
+
     def test_the_texts_that_check_findings_record_them_one_by_one(self):
         for name in ('.agents/skills/ap-docs-sync-before-push/SKILL.md', 'config/commands/ap-parallel/queue.md',
                      'config/commands/ap-parallel/review.md', 'docs/cross-check.md'):
