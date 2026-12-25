@@ -151,7 +151,8 @@ def agents_errors(agents: Any) -> list[str]:
         errors.append(f'fallback_on is a list of {", ".join(TRIGGERS)}')
     weak = agents.get('weak', list(DEFAULT_WEAK))
     if not isinstance(weak, list) or not all(isinstance(entry, str) and entry.partition(':')[0] in AGENTS
-                                             and (':' not in entry or entry.partition(':')[2].strip()) for entry in weak):
+                                             and (':' not in entry or entry.partition(':')[2].strip() == entry.partition(':')[2] != '')
+                                             for entry in weak):
         errors.append(f'weak is a list of client or client:model, the client one of {", ".join(AGENTS)}')
     steps = agents.get('steps')
     if not isinstance(steps, dict) or not steps:

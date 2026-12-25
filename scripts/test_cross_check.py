@@ -1776,7 +1776,8 @@ class AgentsConfigTests(CrossCheckTestCase):
         self.assertEqual(load('opencode', 'none'), ['opencode', 'subagent:ap-reviewer'])
 
     def test_weak_names_clients_or_their_models(self):
-        for wrong in ('opencode', ['cursor'], ['opencode:'], [1], None):
+        # A space around the model would never match a run's model, so the mark would be lost without a word.
+        for wrong in ('opencode', ['cursor'], ['opencode:'], ['opencode: auto-free'], ['opencode:auto-free '], [1], None):
             with self.subTest(wrong=wrong):
                 self.assertTrue(any(e.startswith('weak is a list') for e in
                                     cc.agents_errors({**self.template, 'weak': wrong})))
@@ -2770,6 +2771,29 @@ class ReviewTests(CrossCheckTestCase):
         self.assertEqual(earlier['section']['model'], 'opencode/a-free')   # no longer auto-free
         found = cc.review(self.repo, config, 'Review the fixup', self.output, keep=True, earlier=earlier)
         self.assertEqual((found['continued'], found['weak']), (True, True))
+
+    def test_a_continued_session_keeps_the_mark_of_its_first_review_s_step(self):
+        # A fixup's review runs on its own step (check-levels.json: parallel.review-low), whose settings may give the
+        # client another model than the step of the review it continues.
+        self.agents()
+        free = cc.load_config(self.repo, 'opencode', 'none', review=True)
+        paid = {**free, 'opencode': {**free['opencode'], 'model': 'opencode/paid'}}
+        self.assertEqual((cc.is_weak(free, 'opencode'), cc.is_weak(paid, 'opencode')), (True, False))
+        for first, fixup, weak in ((free, paid, True), (paid, free, False)):
+            with self.subTest(weak=weak):
+                self.assertIs(cc.review(self.repo, first, 'Review it', self.output, keep=True)['weak'], weak)
+                earlier = cc.saved_review(str(self.output))
+                self.assertIs(earlier['weak'], weak)
+                found = cc.review(self.repo, fixup, 'Review the fixup', self.output, keep=True, earlier=earlier)
+                self.assertEqual((found['continued'], found['weak']), (True, weak))
+                self.assertEqual(', weak fallback -->' in self.output.read_text().splitlines()[0], weak)
+                self.assertIs(cc.saved_review(str(self.output))['weak'], weak)   # a second fixup keeps it too
+        # A session saved before the mark existed takes the step's answer, as it did.
+        cc.review(self.repo, free, 'Review it', self.output, keep=True)
+        earlier = cc.saved_review(str(self.output))
+        del earlier['weak']
+        found = cc.review(self.repo, paid, 'Review the fixup', self.output, keep=True, earlier=earlier)
+        self.assertEqual((found['continued'], found['weak']), (True, False))
 
     def test_links_into_the_removed_worktree_point_to_the_project(self):
         self.agents()

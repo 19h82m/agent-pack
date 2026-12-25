@@ -632,7 +632,7 @@ def session_revision(stat: os.stat_result) -> tuple[int, int, int, int]:
 
 def saved_review(output: str | Path) -> dict[str, Any] | None:
     """The session an earlier review saved next to its logs (review with keep): {'agent', 'session', 'section', 'totals',
-    'home', 'sha', 'file'}, or None when there is none that can be continued."""
+    'home', 'sha', 'weak', 'file'}, or None when there is none that can be continued."""
     path = logs_of(Path(output).resolve()) / SESSION_FILE
     try:
         with path.open() as handle:
@@ -809,7 +809,9 @@ def review(repo: Path, config: dict[str, Any], brief: str, output: str | Path, r
                     continue
                 raise RunError('; '.join(tried))
             model = f"{section['model']}, reported {ar.reported_text(used)}"
-            weak = is_weak(config, entry)   # the step's model, not the free one a continued session names
+            # The step's model, not the free one that answered; a continued session keeps the mark of its first
+            # review, whose step may give the client another model than the fixup's step.
+            weak = went['weak'] if went and isinstance(went.get('weak'), bool) else is_weak(config, entry)
             atomic_bytes(output, (f"<!-- review by {entry}, model {model}, effort "
                                   f"{section.get('effort') or 'default'}, commit {sha}"
                                   f"{', with uncommitted changes' if with_changes else ''}"
@@ -822,7 +824,7 @@ def review(repo: Path, config: dict[str, Any], brief: str, output: str | Path, r
                         # auto-free: the free model that answered, not another search for one.
                         'agent': entry, 'session': session, 'totals': totals,
                         'section': {**section, 'model': getattr(result, 'model', None) or section['model']},
-                        'home': getattr(result, 'home', None), 'sha': sha}, indent=2) + '\n').encode(), 0o600)
+                        'home': getattr(result, 'home', None), 'sha': sha, 'weak': weak}, indent=2) + '\n').encode(), 0o600)
             return {'agent': entry, 'answered': True, 'kept': bool(session), 'continued': bool(went), 'tried': tried, 'usage': used, 'sha': sha, 'record': record,
                     'counts': findings_counts(answer), 'weak': weak, 'warning': ar.model_mismatch(section['model'], reported)}
         raise RunError(f"no agent of step {config.get('step')} answered: " + ('; '.join(tried) or 'none is named'))
