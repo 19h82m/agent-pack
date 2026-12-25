@@ -2483,7 +2483,7 @@ class ReviewTests(CrossCheckTestCase):
             code, out = self.main()
         self.assertEqual(code, 0, out)
         self.assertEqual(file.read_text(), filled)
-        self.assertIn(f"note: no findings file: the older {file} cannot be moved or removed, it is not this review's: "
+        self.assertIn(f"note: no findings file: the older {file} cannot be read, moved or removed, it is not this review's: "
                       '[Errno 13] Permission denied\n', out)
         run = self.run_records()[-1]['run']
         self.assertIn(f'scripts/run_usage.py outcome {run} --confirmed N --rejected N\n', out)

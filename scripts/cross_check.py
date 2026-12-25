@@ -449,7 +449,7 @@ def write_findings(output: Path, answer: str, worktree: Path) -> Path | None:
         keep_filled(path)
         path.unlink(missing_ok=True)  # of an older review with this output, untouched
     except OSError as error:   # not the answer's fault, and the path still holds the older review's findings
-        print(f"note: no findings file: the older {path} cannot be moved or removed, it is not this review's: {error}",
+        print(f"note: no findings file: the older {path} cannot be read, moved or removed, it is not this review's: {error}",
               flush=True)
         return None
     try:
