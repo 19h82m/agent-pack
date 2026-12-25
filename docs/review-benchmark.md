@@ -49,14 +49,22 @@ repository.
 
    The subagent's definition is the one of the reviewed commit, so it must exist there.
 3. `python3 -B scripts/review_bench.py blind /absolute/OUT /absolute/JUDGE`. `JUDGE` must not exist; the key is written
-   next to it as `JUDGE-key.json`, outside the folder the judges read. `--seed N` repeats a shuffle.
+   next to it as `JUDGE-key.json`, outside the folder the judges read. `--seed N` repeats a shuffle. It removes a
+   header comment and replaces client, vendor and model names (with a version after them, and those of `hide_names`)
+   with "reviewer". A name inside a path stays (`.claude/agents/x.md`, `CLAUDE.md`), since the judge opens the paths
+   a finding names; so does a name next to a `/`.
 4. The session starts the judges as subagents, one per change, on a cheaper model. Each gets `JUDGE/judge-rules.txt`,
    the change's commit and base, and only the files of that change. Save their answers in one file.
 5. `python3 -B scripts/review_bench.py merge ANSWERS /absolute/JUDGE-key.json YYYY-MM-DD` prints `CHANGED`, `NEW` and
-   `UNREAD` lines and writes nothing. Fix an `UNREAD` line, then repeat it with `--write`, once: a second write adds the
-   new defects again.
+   `UNREAD` lines and writes nothing. `UNREAD` is every line meant as an answer that cannot be taken as written, with
+   the reason for some: another layout (a list bullet, a table row, backticks, a hash shorter than 9 characters, no
+   spaces around `|`), a letter outside the key, a `K` number the change does not have, two `K` numbers on one line,
+   `REAL` without a weight, a `NEW` defect whose text the change already has. Fix those lines in `ANSWERS`, then
+   repeat it with `--write`: nothing is written while one is left. A second write of the same answers is refused,
+   since its `NEW` defects are there already. The run name (`YYYY-MM-DD`) has letters, digits, `.`, `-` and `_` only.
 6. `python3 -B scripts/review_bench.py show [COMMIT ...]` counts per review: high or medium defects found, how many of
-   those are reproduced, high, low, wrong and unsure. Add the rows to `results.csv`.
+   those are reproduced, high, low, wrong and unsure. A `COMMIT` may be a prefix; one without a line in
+   `verdicts.txt` is an error (exit 2), not a row of zeros. Add the rows to `results.csv`.
 7. Reproduce a high or medium defect with a test, then
    `python3 -B scripts/review_bench.py reproduced COMMIT N REFERENCE`: `N` is the defect's number among the lines of that
    commit (the `K` number the judges saw), `REFERENCE` the test's path or an issue, `-` clears it.
@@ -69,7 +77,8 @@ repository.
 
 - `code-review` and `subagent:NAME`: Claude Code in `dontAsk` mode with `Read`, `Grep`, `Glob` and `git diff`, `log`,
   `show`, `status`, `blame`, `merge-base` and `rev-parse`; `code-review` also `Agent`. Your own permission settings and
-  the reviewed commit's still apply, so an allow rule there adds to this list.
+  the reviewed commit's still apply, so an allow rule there adds to this list. These Git commands are not read-only
+  by themselves (`git diff --output=FILE` writes a file); see Limits.
 - `codex:NAME`: `codex exec` in its read-only sandbox, without subagents, web search, user settings or `.rules` files.
 
 Each client gets only the variables of `env_allowlist` in `config/cross-check.json`.

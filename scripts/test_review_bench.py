@@ -2,6 +2,7 @@
 import contextlib
 import io
 import json
+import os
 import random
 import shutil
 import subprocess
@@ -69,6 +70,9 @@ class ConfigTests(Base):
         self.assertIn('config/review-benchmark.json', bootstrap.PACK_FILES)
         self.assertIn('config/review-benchmark.json', bootstrap.PROJECT_OWNED)
         self.assertIn('templates/review-benchmark/judge-rules.txt', bootstrap.pack_paths(ROOT))
+        # The shipped docs/configuration.md, the folder's README and the tool itself point to the method.
+        self.assertIn('docs/review-benchmark.md', bootstrap.PACK_FILES)
+        self.assertNotIn('docs/review-benchmark.md', bootstrap.PROJECT_OWNED)
 
     def test_init_copies_the_missing_files_only(self):
         self.bench.mkdir(parents=True)
@@ -114,7 +118,8 @@ class CopyTests(Base):
         def run(argv, **kwargs):
             self.calls.append((argv, kwargs))
             if argv[0] == 'codex':
-                Path(argv[argv.index('-o') + 1]).write_text(answer)
+                if answer is not None:
+                    Path(argv[argv.index('-o') + 1]).write_text(answer)
                 stdout = ''
             else:
                 stdout = json.dumps({'type': 'result', 'result': answer, 'total_cost_usd': 1.5,
@@ -137,10 +142,11 @@ class CopyTests(Base):
         argv, kwargs = self.calls[-1]
         self.assertEqual(argv[:3], ['claude', '-p', '/code-review high --include-nits --include-pre-existing '
                                                     f'--max-findings all {base}..HEAD'])
-        tools = argv[argv.index('--allowedTools') + 1:]
-        self.assertEqual(tools[-1], 'Agent')
-        self.assertIn('Bash(git merge-base:*)', tools)
-        self.assertFalse([tool for tool in tools if 'grep:' in tool or 'rg:' in tool])
+        # Everything a review may do, spelled out: a wider mode or one more tool must fail here.
+        read_only = ['Read', 'Grep', 'Glob', 'Bash(git diff:*)', 'Bash(git log:*)', 'Bash(git show:*)',
+                     'Bash(git status:*)', 'Bash(git blame:*)', 'Bash(git merge-base:*)', 'Bash(git rev-parse:*)']
+        self.assertEqual(argv[3:], ['--output-format', 'json', '--permission-mode', 'dontAsk', '--allowedTools',
+                                    *read_only, 'Agent'])
         self.assertIsNone(kwargs['stdin_text'])
         self.assertIn('PATH', kwargs['env_allowlist'])
         self.assertEqual(kwargs['timeout'], 2400)
@@ -151,8 +157,8 @@ class CopyTests(Base):
         code, said, folder = self.review('subagent:ap-reviewer')
         self.assertEqual(code, 0, said)
         argv, kwargs = self.calls[-1]
-        self.assertEqual(argv[:6], ['claude', '-p', '--agent', 'ap-reviewer', '--effort', 'high'])
-        self.assertNotIn('Agent', argv)
+        self.assertEqual(argv, ['claude', '-p', '--agent', 'ap-reviewer', '--effort', 'high', '--output-format', 'json',
+                                '--permission-mode', 'dontAsk', '--allowedTools', *read_only])
         self.assertIn(f'Review the range {base}..{self.commits[1]}', kwargs['stdin_text'])
         self.assertIn('change 1', kwargs['stdin_text'])
         self.assertNotIn('change 2', kwargs['stdin_text'])
@@ -163,6 +169,7 @@ class CopyTests(Base):
         argv, kwargs = self.calls[-1]
         self.assertEqual(argv[:2], ['codex', 'exec'])
         self.assertEqual(argv[argv.index('-s') + 1], 'read-only')
+        self.assertEqual(argv[argv.index('--web-search') + 1], 'disabled')
         for part in ('--no-subagents', '--ignore-rules', 'developer_instructions="Look hard."',
                      'model_reasoning_effort=high'):
             self.assertIn(part, argv)
@@ -174,11 +181,20 @@ class CopyTests(Base):
 
     def test_a_failed_review_leaves_no_review_file(self):
         for kind, fake in (('code-review', {'error': 'limit'}), ('code-review', {'is_error': True}),
-                           ('codex:ap-reviewer', {'error': 'nonzero'}), ('subagent:ap-reviewer', {'answer': ''})):
+                           ('codex:ap-reviewer', {'error': 'nonzero'}), ('subagent:ap-reviewer', {'answer': ''}),
+                           ('codex:ap-reviewer', {'answer': None})):   # exit 0 and no answer file
             with self.subTest(kind=kind, fake=fake):
+                # The review of an earlier run of this cell must not pass for this one's.
+                earlier = self.tmp / 'out' / self.commits[1][:9] / f"{kind.replace(':', '-')}-high.md"
+                earlier.parent.mkdir(parents=True, exist_ok=True)
+                earlier.write_text('An earlier answer.\n')
                 code, _, folder = self.review(kind, **fake)
                 self.assertEqual(code, 1)
                 self.assertEqual(list(folder.glob('*.md')), [])
+
+    def test_git_ignores_the_caller_s_git_variables(self):
+        with mock.patch.dict(os.environ, {'GIT_DIR': str(self.tmp / 'nowhere'), 'GIT_WORK_TREE': str(self.tmp)}):
+            self.assertEqual(rb.commit_of(self.root, 'HEAD'), self.commits[2])
 
     def test_bad_arguments_fail_before_a_client_starts(self):
         base, commit = self.commits[:2]
@@ -220,7 +236,7 @@ class BlindTests(Base):
         self.assertFalse(list(judge.glob('*key*')))
         text = (judge / f'{A}-A.md').read_text()
         self.assertEqual(text.split(': ', 1)[1], 'reviewer, reviewer, reviewer, reviewer and reviewer found it.\n')
-        self.assertNotIn('gpt-9', text)
+        self.assertNotIn('<!--', text)   # the header that names the model
         self.assertEqual((judge / f'{A}-known.md').read_text(), 'K1 | lost row, x.py | REAL | HIGH\n')
         rules = (judge / 'judge-rules.txt').read_text()
         self.assertIn(f'{self.root} (an invoice tool).', rules)
@@ -241,6 +257,35 @@ class BlindTests(Base):
             rb.blind(self.root, self.out, self.tmp / f'j{number}', random.Random(seed))
             keys.append((self.tmp / f'j{number}-key.json').read_text())
         self.assertEqual(*keys)
+
+        class Reversed(random.Random):
+            def shuffle(self, x):
+                x.reverse()
+        rb.blind(self.root, self.out, self.tmp / 'j2', Reversed())
+        # The letters follow the shuffle, not the file names.
+        self.assertEqual(json.loads((self.tmp / 'j2-key.json').read_text())[A],
+                         {'A': 'codex-rev-low', 'B': 'code-review-high'})
+
+    def blinded(self, text):
+        out = self.tmp / 'one'
+        (out / A).mkdir(parents=True)
+        (out / A / 'r.md').write_text(text)
+        rb.blind(self.root, out, self.tmp / 'one-judge', random.Random(1))
+        return (self.tmp / 'one-judge' / f'{A}-A.md').read_text()
+
+    def test_paths_and_quoted_comments_stay_readable(self):
+        # The judge opens the paths a finding names, and a finding may quote a comment marker.
+        review = ('<!-- review by codex, model gpt-9 -->\n\n'
+                  '1. `.claude/agents/x.md:3`, CLAUDE.md, .codex/config.toml:1 and docs/claude/x.md disagree.\n'
+                  '2. sync drops the `<!-- BEGIN` marker.\n3. HIGH: rows are lost.\n4. the `-->` end crashes it.\n'
+                  '5. scripts/claude_hooks.py and claude_argv keep their names.\n')
+        self.assertEqual(self.blinded(review), review.split('\n\n', 1)[1])
+
+    def test_vendors_and_versions_are_hidden(self):
+        text = self.blinded('By ChatGPT (OpenAI), GPT 6.2, Anthropic, Opus 5.6, claude-fable-5-2 and Gemini-3.5-pro. '
+                            'Codex.\nSonnet 5 agrees with haiku-5.5.\n')
+        self.assertEqual(text, 'By reviewer (reviewer), reviewer, reviewer, reviewer, reviewer-reviewer and reviewer. '
+                               'reviewer.\nreviewer agrees with reviewer.\n')
 
 
 class CountTests(Base):
@@ -267,7 +312,7 @@ class CountTests(Base):
         code, said = self.merge(answers)
         self.assertEqual(code, 0, said)
         self.assertIn(f"CHANGED {A} K2 ['UNSURE', '-'] -> REAL LOW", said)
-        self.assertIn(f'NEW {A} WRONG - off by one, y.py', said)
+        self.assertIn(f'NEW {A} WRONG - off by one, y.py | y.py:3', said)
         self.assertEqual(self.rows(), before)  # no --write
         self.assertIn('written', self.merge(answers, '--write')[1])
         self.assertEqual(self.rows(), [
@@ -280,12 +325,45 @@ class CountTests(Base):
         before = self.rows()
         for line in (f'{A} | K1 | MAYBE | HIGH | A | r', f'{A} | K9 | REAL | HIGH | A | r',
                      f'{A} | K0 | REAL | HIGH | A | r', f'{A} | K1 | REAL | HIGH | Z | r',
-                     f'{B} | K1 | REAL | HIGH | A | r'):
+                     f'{B} | K1 | REAL | HIGH | A | r',
+                     # An answer in another layout is unread, never skipped as prose.
+                     f'{A[:8]} | K1 | REAL | HIGH | A | r', f'- {A} | NEW bug | REAL | HIGH | A | r',
+                     f'`{A} | NEW bug | REAL | HIGH | A | r`', f'| {A} | NEW bug | REAL | HIGH | A | r |',
+                     f'**{A}** | NEW bug | REAL | HIGH | A | r', f'{A}|NEW bug|REAL|HIGH|A|r',
+                     'K1 | REAL | HIGH | A | r',
+                     f'{A} | NEW a | b | REAL | HIGH | A | r',      # " | " inside the defect
+                     f'{A} | K1, K2 | REAL | HIGH | A | r',          # the second number would be lost
+                     f'{A} | NEW bug | REAL | - | A | r',            # show counts it in no column
+                     f'{A} | NEW FIRST | REAL | HIGH | A | r',       # known already
+                     f'{A} | NEW fine | REAL | LOW | B | again',     # twice in one file
+                     f'{A} | K3 | REAL | LOW | B | the NEW line above has no K number yet'):
             with self.subTest(line=line):
                 code, said = self.merge(f'{A} | NEW fine | REAL | LOW | A | r\n{line}\n', '--write')
                 self.assertEqual(code, 1)
                 self.assertIn('UNREAD', said)
                 self.assertEqual(self.rows(), before)
+
+    def test_prose_and_a_full_hash_are_read(self):
+        answers = (f'The pattern a | b is fine.\n{A}{"a" * 31} | K1 | REAL | HIGH | B | x.py:1\n'
+                   'Nothing else worth knowing.\n')
+        code, said = self.merge(answers, '--write')
+        self.assertEqual(code, 0, said)
+        self.assertEqual(self.rows()[0], f'{A} | first | REAL | HIGH | one@d, two@r2 | -')
+        # The same answers again add nothing; a second write of NEW lines is refused.
+        new = f'{A} | NEW fine | REAL | LOW | A | r\n'
+        self.assertEqual(self.merge(new, '--write')[0], 0)
+        before = self.rows()
+        code, said = self.merge(new, '--write')
+        self.assertEqual((code, self.rows()), (1, before))
+        self.assertIn('UNREAD (this change has a defect with the same text)', said)
+
+    def test_run_is_one_plain_word(self):
+        before = self.rows()
+        for run in ('a | b', 'a, b', ''):
+            self.answers.write_text(f'{A} | K1 | REAL | HIGH | B | r\n')
+            with self.subTest(run=run):
+                self.assertEqual(self.main('merge', self.answers, self.key, run, '--write')[0], 2)
+        self.assertEqual(self.rows(), before)
 
     def test_show_counts_and_reproduced_is_counted(self):
         code, said = self.main('reproduced', A, 1, 'tests/test_x.py')
@@ -298,6 +376,11 @@ class CountTests(Base):
                          [['one@d', '1', '1', '1', '0', '0', '0'], ['two@d', '1', '0', '0', '0', '0', '1']])
         self.assertEqual(self.main('show', B + 'ffff')[1].splitlines()[0],
                          'known high or medium 1, high 0, reproduced 0')
+        self.assertEqual(self.main('show', B[:7])[1].splitlines()[0],     # git's usual short form
+                         'known high or medium 1, high 0, reproduced 0')
+        code, said = self.main('show', A, 'c' * 9)                        # zeros would read as a result
+        self.assertEqual(code, 2)
+        self.assertIn('no defect of ccccccccc in verdicts.txt', said)
         self.assertEqual(self.main('reproduced', A, 1, '-')[0], 0)
         self.assertIn('reproduced 0', self.main('show')[1])
 

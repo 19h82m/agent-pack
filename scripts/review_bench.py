@@ -38,16 +38,22 @@ TEMPLATE_DIR = 'templates/review-benchmark'
 TEMPLATE_FILES = ('README.md', 'judge-rules.txt', 'results.csv')
 DEFAULTS: dict[str, Any] = {'dir': 'reports/review-benchmark', 'changes': [], 'project': '', 'decisions': [],
                             'integration_branch': None, 'hide_names': [], 'timeout_seconds': 2400, 'codex_model': None}
-# Client and model names a review may sign itself with.
-NAMES = (r'codex', r'antigravity', r'opencode', r'gemini[\w.-]*', r'gpt-[\w.-]*', r'big-pickle', r'claude(?: code)?',
-         r'opus', r'sonnet', r'haiku', r'fable')
+# Client, vendor and model names a review may sign itself with.
+NAMES = (r'codex', r'antigravity', r'opencode', r'openai', r'anthropic', r'chatgpt', r'gemini(?:[\w.-]*\w)?', r'gpt-[\w.-]*\w',
+         r'gpt', r'big-pickle', r'claude(?: code)?', r'opus', r'sonnet', r'haiku', r'fable')
+# A name with the version after it ("Opus 5.6"), but not inside a path (.claude/agents, CLAUDE.md, docs/codex/x.md):
+# the judge opens the paths a finding names. So a name next to a "/" stays readable.
+NAME = r'(?<![\w./])(?:{})(?:[ -]?\d+(?:[.-]\d+)*)?(?![\w/]|\.[a-z])'
 # What a Claude Code review may use. No git grep or rg: the Grep tool covers them, and git grep -O can start a program.
 TOOLS = ('Read', 'Grep', 'Glob', *(f'Bash(git {name}:*)' for name in
                                    ('diff', 'log', 'show', 'status', 'blame', 'merge-base', 'rev-parse')))
 LINE = re.compile(
-    r'\s*([0-9a-f]{9}) \| (?:K(\d+)\b.*?|NEW (.*?)) \| (REAL|WRONG|UNSURE) \| (HIGH|MEDIUM|LOW|-)'
+    r'\s*([0-9a-f]{9,40}) \| (?:K(\d+)\b(.*?)|NEW (.*?)) \| (REAL|WRONG|UNSURE) \| (HIGH|MEDIUM|LOW|-)'
     r' \| ([A-Z](?:, ?[A-Z])*) \| (.*)'
 )
+# A line LINE does not read but a judge meant as an answer: a list bullet, a table row, backticks, a short hash, no
+# spaces around "|". It stops the write; prose without these passes.
+ANSWER = re.compile(r'^\W*[0-9a-f]{7,40}\W*\||\|\s*\W*(?:K\d+|NEW|REAL|WRONG|UNSURE)\b')
 SHORT = 9
 
 
@@ -298,7 +304,7 @@ def blind(root: Path, out: Path, judge: Path, rng: random.Random) -> None:
     if not changes:
         raise ValueError(f'no reviews in {out}')
     words = [*NAMES, *(re.escape(name) for name in sorted(config['hide_names'], key=len, reverse=True))]
-    names = re.compile(rf"(?<!\w)(?:{'|'.join(words)})(?!\w)", re.I)
+    names = re.compile(NAME.format('|'.join(words)), re.I)
     rules = judge_rules(root, config)
     key_path = judge.resolve().with_name(judge.resolve().name + '-key.json')
     judge.mkdir(parents=True)
@@ -307,7 +313,8 @@ def blind(root: Path, out: Path, judge: Path, rng: random.Random) -> None:
         rng.shuffle(reviews)
         for letter, review in zip(string.ascii_uppercase, reviews, strict=False):
             key.setdefault(commit, {})[letter] = review.stem
-            text = re.sub(r'<!--.*?-->', '', review.read_text(encoding='utf-8', errors='replace'), flags=re.S)
+            # Only a header (cross_check.py review writes one that names the agent); a finding may quote "<!--".
+            text = re.sub(r'\A\s*<!--.*?-->', '', review.read_text(encoding='utf-8', errors='replace'), flags=re.S)
             (judge / f'{commit}-{letter}.md').write_text(names.sub('reviewer', text).strip() + '\n', encoding='utf-8')
         (judge / f'{commit}-known.md').write_text(''.join(
             f'K{i} | {row[1]} | {row[2]} | {row[3]}\n' for i, row in enumerate(known.get(commit, []), 1)),
@@ -319,22 +326,32 @@ def blind(root: Path, out: Path, judge: Path, rng: random.Random) -> None:
 def merge(rows: list[list[str]], answers: str, key: dict[str, dict[str, str]], run: str) -> int:
     """The judges' lines into rows; returns how many lines of a change could not be read."""
     known: dict[str, list[list[str]]] = {}
+    texts: dict[str, set[str]] = {}   # with the NEW lines read so far, which get no K number in this run
     for row in rows:
         known.setdefault(row[0], []).append(row)
+        texts.setdefault(row[0], set()).add(row[1].casefold())
     bad = 0
     for line in answers.splitlines():
         found = LINE.match(line)
         if not found:
-            if re.match(r'\s*[0-9a-f]{9} \|', line):
+            if ANSWER.search(line):
                 print('UNREAD', line[:160])
                 bad += 1
             continue
-        commit, number, new, verdict, weight, letters, reason = found.groups()
+        commit, number, more, new, verdict, weight, letters, reason = found.groups()
+        commit = commit[:SHORT]
         names = key.get(commit, {})
         given = [letter.strip() for letter in letters.split(',')]
-        if (any(letter not in names for letter in given) or ' | ' in (new or '')
-                or number and not 1 <= int(number) <= len(known.get(commit, []))):
-            print('UNREAD', line[:160])
+        mine = known.get(commit, [])
+        why = ('a letter outside the key' if any(letter not in names for letter in given)
+               else '" | " inside the defect' if ' | ' in (new or '')
+               else 'no such K number' if number and not 1 <= int(number) <= len(mine)
+               else 'one K number per line' if number and re.search(r'\bK\d', more)
+               else 'REAL needs a weight' if verdict == 'REAL' and weight == '-'
+               else 'this change has a defect with the same text' if new and new.strip().casefold() in texts.get(
+                   commit, set()) else '')
+        if why:
+            print(f'UNREAD ({why})', line[:160])
             bad += 1
             continue
         who = {f'{names[letter]}@{run}' for letter in given}
@@ -346,13 +363,17 @@ def merge(rows: list[list[str]], answers: str, key: dict[str, dict[str, str]], r
             row[4] = ', '.join(sorted(set(row[4].split(', ')) | who))
         else:
             rows.append([commit, new.strip(), verdict, weight, ', '.join(sorted(who)), '-'])
-            print('NEW', commit, verdict, weight, new.strip())
+            texts.setdefault(commit, set()).add(new.strip().casefold())
+            print('NEW', commit, verdict, weight, new.strip(), '|', reason[:120])
     return bad
 
 
 def show(rows: list[list[str]], commits: list[str]) -> None:
-    wanted = {commit[:SHORT] for commit in commits}
-    rows = [row for row in rows if not wanted or row[0] in wanted]
+    """The counts over all rows or those of commits (a prefix will do); raises ValueError for a commit without rows."""
+    wanted = tuple(commit[:SHORT] for commit in commits)
+    if missing := [commit for commit in wanted if not any(row[0].startswith(commit) for row in rows)]:
+        raise ValueError(f"no defect of {', '.join(missing)} in verdicts.txt")
+    rows = [row for row in rows if not wanted or row[0].startswith(wanted)]
     real = [row for row in rows if row[2] == 'REAL' and row[3] in ('HIGH', 'MEDIUM')]
     print(f"known high or medium {len(real)}, high {sum(row[3] == 'HIGH' for row in real)}, "
           f"reproduced {sum(row[5] != '-' for row in real)}")
@@ -432,6 +453,8 @@ def main(argv: list[str] | None = None, root: Path = ROOT) -> int:
                 print(' | '.join(reproduced(rows, args.commit, args.number, args.reference)))
                 save_verdicts(path, rows)
             else:
+                if not re.fullmatch(r'[\w.-]+', args.run):  # it becomes part of a field of verdicts.txt
+                    raise ValueError(f'RUN is a date or a name of letters, digits, ".", "-" and "_": {args.run}')
                 key = json.loads(args.key.read_text(encoding='utf-8'))
                 bad = merge(rows, args.answers.read_text(encoding='utf-8'), key, args.run)
                 if args.write and not bad:

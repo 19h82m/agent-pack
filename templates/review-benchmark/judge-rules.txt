@@ -6,7 +6,7 @@ You judge findings of several independent code reviews of the same commit of {re
 
 Read-only: no edits, checkout, worktree, tests or network. No subagents. Short command output. Do not open the key file, the raw reviews, the benchmark's folder ({folder}: verdicts.txt, results.csv, its README) or issues about the benchmark.
 
-Answer only with one line per defect that at least one letter found (leave out known defects nobody found), no "|" inside a field:
+Answer only with one line per defect that at least one letter found (leave out known defects nobody found), one K number per line, no "|" inside a field, no list bullets, table or backticks around the line; <commit> is the one of the file names:
 <commit> | K<number> or NEW <short defect, at most 15 words, file> | REAL/WRONG/UNSURE | HIGH/MEDIUM/LOW/- | letters separated by commas | reason with file:line, at most 20 words
 Mark a HIGH or MEDIUM NEW defect that is still in origin/{integration_branch} with STILL OPEN in the reason.
 Then at most three lines worth knowing.

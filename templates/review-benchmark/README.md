@@ -20,7 +20,8 @@ The fixed changes are `changes` in `config/review-benchmark.json`. Keep the raw 
 3. `python3 -B scripts/review_bench.py blind /absolute/OUT /absolute/JUDGE`, then one judge (a subagent on a cheaper
    model) per change with `JUDGE/judge-rules.txt`, told the change's commit and base.
 4. `python3 -B scripts/review_bench.py merge ANSWERS /absolute/JUDGE-key.json YYYY-MM-DD`, look at `CHANGED`, `NEW` and
-   `UNREAD`, repeat it with `--write`. `review_bench.py show` counts; a review of a later run is named `<review>@<date>`.
+   `UNREAD`, fix every `UNREAD` line in `ANSWERS`, then repeat it with `--write` (nothing is written while one is left).
+   `review_bench.py show` counts; a review of a later run is named `<review>@<date>`.
    Add the rows to `results.csv` by hand.
 5. Reproduce a high or medium defect with a test before it counts as proven:
    `python3 -B scripts/review_bench.py reproduced COMMIT N REFERENCE`.
