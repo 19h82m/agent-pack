@@ -3,8 +3,9 @@
   "default_branches": ["main", "master"],
   "force_push": true,
   "publish": ["npm publish", "pnpm publish", "yarn publish", "twine upload", "uv publish", "gh release create", "gh release upload", "gh release edit", "gh release delete", "cargo publish"],
-  "deploy": ["kubectl apply", "kubectl delete", "terraform apply", "terraform destroy", "helm upgrade", "helm install"],
+  "deploy": ["kubectl apply", "kubectl delete", "terraform apply", "terraform destroy", "terraform state rm", "helm upgrade", "helm install", "tofu apply", "tofu destroy", "tofu state rm", "terragrunt apply", "terragrunt destroy", "terragrunt state rm", "terragrunt run-all apply", "terragrunt run-all destroy", "terragrunt run apply", "terragrunt run destroy", "terragrunt run state rm", "cdk deploy", "cdk destroy", "npx cdk deploy", "npx cdk destroy", "pulumi up", "pulumi update", "pulumi destroy", "aws s3 rm --recursive", "aws s3 rb", "aws iam attach-role-policy", "aws cloudformation delete-stack"],
   "outbound": ["sendmail", "msmtp"],
+  "no_dry_run": ["tofu", "terragrunt", "cdk", "pulumi", "aws"],
   "sql_clients": ["psql", "mysql", "mariadb", "sqlite3", "sqlcmd", "duckdb", "clickhouse-client"],
   "destructive_sql": ["\\bDROP\\s+[A-Z]", "\\bTRUNCATE\\b"],
   "sql_without_where": ["\\bDELETE\\s+FROM\\b"]
