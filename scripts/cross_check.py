@@ -27,7 +27,8 @@ side's agent and did not take part yet, which reruns that round and keeps the si
 has no fallback left, a usage limit waits for the reset and any other error fails the run.
 
 review runs the brief on stdin as one read-only answer of the first ready agent of a step (queue.task-review by default),
-falling back along its chain; a `subagent:NAME` entry ends the chain with exit 3, for the session to run that subagent.
+falling back along its chain; a `subagent:NAME` or `skill:NAME` entry ends the chain with exit 3, for the session to run that
+subagent or skill.
 
 resume RUN continues from the last finished round, status [RUN] shows where a run is, pending lists this project's runs
 that ended without final-result.md, clean removes leftover worktrees and check says whether the full mode can run here
@@ -55,7 +56,7 @@ from typing import Any, cast
 from urllib.parse import quote
 
 import agent_runners as ar
-from check_levels import LEVELS, load_levels, on_model
+from check_levels import LEVELS, at_effort, load_levels, on_model
 from cross_check_common import (  # noqa: F401 - re-exported for `import cross_check as cc`
     AGENTS,
     AGENTS_CONFIG,
@@ -78,10 +79,10 @@ from cross_check_common import (  # noqa: F401 - re-exported for `import cross_c
     REVIEW_STEPS,
     ROOT,
     SECONDS,
+    SESSION_RUN,
     STATUS_BLOCK,
     STEP_NAME,
     STEPS,
-    SUBAGENT,
     TEMPLATES,
     TOKEN_KINDS,
     TRANSLIT,
@@ -125,6 +126,7 @@ from cross_check_config import (  # noqa: F401 - re-exported for `import cross_c
     switches,
     triggers_of,
     when_text,
+    with_effort,
     worktrees_dir,
 )
 from cross_check_launch import (  # noqa: F401 - re-exported for `import cross_check as cc`
@@ -317,12 +319,13 @@ def check(repo: Path, second: str | None = None, fallback: str | None = None, st
 
 def review_check(repo: Path, config: dict[str, Any]) -> tuple[list[str], bool]:
     """check --review: the lines that say which entry of the step's chain review would use, walked as review() walks
-    it without running an agent, and whether it can: an external agent is ready, or the chain reaches a subagent."""
+    it without running an agent, and whether it can: an external agent is ready, or the chain reaches a
+    subagent or a skill of the session."""
     lines: list[str] = []
     triggers = triggers_of(config)
     for entry in config['chain']:
-        if SUBAGENT.fullmatch(entry):
-            lines.append(f"review uses the subagent {entry.partition(':')[2]}: no external agent before it is ready")
+        if SESSION_RUN.fullmatch(entry):
+            lines.append(f"review uses the {entry.replace(':', ' ')}: no external agent before it is ready")
             return lines, True
         problems = client_problems(repo, entry)
         if not problems and entry == 'antigravity':
@@ -497,9 +500,10 @@ def step_or(repo: Path, step: str, default: str) -> str:
 
 
 def level_plan(repo: Path, args: argparse.Namespace) -> dict[str, Any]:
-    """What --level, and --fixup of review, choose: {'step', 'rounds', 'model', 'next', 'left'}, or {} without them. step:
-    the --step given, else the level's first (a fixup's own), else the default one when the project lacks it; model: the
-    fallback subagent's; next: the options of the level's further reviews; left: how many fixup reviews a change gets;
+    """What --level, and --fixup of review, choose: {'step', 'rounds', 'model', 'effort', 'next', 'left'}, or {} without
+    them. step: the --step given, else the level's first (a fixup's own), else the default one when the project lacks it;
+    model: the fallback subagent's; effort: the agents' for this run, None for the configured ones; next: the options of
+    the level's further reviews; left: how many fixup reviews a change gets;
     keep: save the reviewer's session for its fixup (fixup.same_reviewer); guards: the level asks for guard mutation.
     Refuses a level whose check is another command's and one that needs a reason and has none."""
     fixup = getattr(args, 'fixup', False)
@@ -520,7 +524,7 @@ def level_plan(repo: Path, args: argparse.Namespace) -> dict[str, Any]:
         # An explicit level keeps its guard check on the fixup's review too (docs/configuration.md, guard_mutation).
         guards = args.level is not None and levels['levels'][args.level]['guard_mutation']
         return {'step': args.step or step_or(repo, found['step'], REVIEW_STEP), 'model': found['subagent_model'],
-                'next': [], 'left': found['max_rounds'], 'keep': found['same_reviewer'], 'guards': guards}
+                'effort': found['effort'], 'next': [], 'left': found['max_rounds'], 'keep': found['same_reviewer'], 'guards': guards}
     level = levels['levels'][args.level]
     wanted = 'review' if args.command == 'review' or getattr(args, 'review', False) else 'cross-check'
     if level['check'] != wanted:
@@ -534,16 +538,21 @@ def level_plan(repo: Path, args: argparse.Namespace) -> dict[str, Any]:
     # A further step the project lacks would go along the first one's chain again, so another agent is named instead.
     further = [] if args.step else [f'--step {step} --second <an agent that has not reviewed it> --fallback none'
                                     if lacks_step(repo, other) else f'--step {other}' for other in level['steps'][1:]]
-    return {'step': step, 'rounds': level['rounds'], 'model': level['subagent_model'], 'next': further,
-            'keep': levels['fixup']['same_reviewer'], 'guards': level['guard_mutation']}
+    return {'step': step, 'rounds': level['rounds'], 'model': level['subagent_model'],
+            'effort': level['effort'], 'next': further, 'keep': levels['fixup']['same_reviewer'], 'guards': level['guard_mutation']}
+
+
+def reviewed_range(sha: str, start: str | None = None, with_changes: bool = False) -> str:
+    """`<start>..<head>` of a review (review_start), or the head alone without a start."""
+    head = sha + (' with uncommitted changes' if with_changes else '')
+    return f'{start}..{head}' if start else head
 
 
 def comment_line(found: dict[str, Any], start: str | None = None, author: str | None = None,
                  with_changes: bool = False) -> str:
     """The PR comment line of step 7a of the ap-docs-sync-before-push skill for an answered review: `Review: <agent>,
     <start>..<head>, N blocking, N fix before deploy, N low` (review_start; without one only the head)."""
-    head = found['sha'] + (' with uncommitted changes' if with_changes else '')
-    span = f'{start}..{head}' if start else head
+    span = reviewed_range(found['sha'], start, with_changes)
     counts = found.get('counts')
     ranks = (f'{counts[0]} blocking, {counts[1]} fix before deploy, {counts[2]} low' if counts
              else 'counts unknown (no Findings line in the answer)')
@@ -692,7 +701,8 @@ def review(repo: Path, config: dict[str, Any], brief: str, output: str | Path, r
     in a temporary worktree of ref (HEAD, with the uncommitted changes of tracked files when with_changes), written to
     output; logs go to the folder <output stem>-logs next to it. An agent whose run ends on a trigger of fallback_on
     hands over to the next; no usage limit is waited for. Returns {'agent', 'answered', 'tried', 'usage'}: answered
-    False when the chain reached a `subagent:NAME` entry (agent), which the session then runs. With author, the agent
+    False when the chain reached a `subagent:NAME` or `skill:NAME` entry ('agent' its name, 'kind' which of the two),
+    which the session then runs. With author, the agent
     that wrote the work, an answer by that same agent is marked not independent in output's header; one by an agent
     in `weak` of config/agents.json is marked weak fallback there ('weak' in the result). Paths into the
     temporary worktree in the answer become relative to the project root, since the worktree is removed. start: the commit
@@ -725,8 +735,9 @@ def review(repo: Path, config: dict[str, Any], brief: str, output: str | Path, r
         patch.write_bytes(found.stdout)
     try:
         for entry, went in [*([(earlier['agent'], earlier)] if earlier else []), *((name, None) for name in config['chain'])]:
-            if SUBAGENT.fullmatch(entry):
-                return {'agent': entry.partition(':')[2], 'answered': False, 'tried': tried, 'usage': None}
+            if SESSION_RUN.fullmatch(entry):
+                kind, _, own = entry.partition(':')
+                return {'agent': own, 'kind': kind, 'answered': False, 'tried': tried, 'usage': None}
             problems = client_problems(repo, entry)
             if not problems and entry == 'antigravity':
                 try:
@@ -888,10 +899,10 @@ def main(argv: list[str] | None = None) -> int:
     ready = sub.add_parser('check', help='exit 0 when the full mode can run here')
     ready.add_argument('--review', action='store_true',
                        help=f'check a step for review instead (default {REVIEW_STEP}): exit 0 when an external agent is '
-                            'ready or the chain reaches a subagent')
+                            'ready or the chain reaches a subagent or a skill')
     one = sub.add_parser('review', help=f'one read-only answer of the first ready agent of a step (default {REVIEW_STEP}); '
                                         f'the brief comes on stdin or from --task-file; exit {USE_SUBAGENT}: run the '
-                                        'subagent it names')
+                                        'subagent or the skill it names')
     one.add_argument('--output', required=True, help='the file the answer is written to')
     one.add_argument('--task-file')
     one.add_argument('--ref')
@@ -912,8 +923,8 @@ def main(argv: list[str] | None = None) -> int:
         command.add_argument('--reason', help='why that level, for the usage record')
     for command in (begin, ready, one):  # noqa: F402 - shadows command() only here
         command.add_argument('--level', choices=LEVELS,
-                             help='the check level chosen for it (config/check-levels.json): sets the step, and for '
-                                  'start the rounds, unless given; also for the usage record')
+                             help='the check level chosen for it (config/check-levels.json): sets the step, the effort and '
+                                  'for start the rounds, unless given; also for the usage record')
         command.add_argument('--step', help=f'the step of {AGENTS_CONFIG} that names the agents and their fallbacks '
                                             f'(default {DEFAULT_STEP}, for review {REVIEW_STEP})')
         command.add_argument('--second', choices=SECONDS,
@@ -934,6 +945,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == 'review':
             plan = level_plan(repo, args)
             config = load_config(repo, args.second, args.fallback, plan.get('step', args.step), review=True)
+            config = with_effort(config, [a for a in config['chain'] if a in AGENTS], plan.get('effort'))
             brief = Path(args.task_file).read_text() if args.task_file else sys.stdin.read()
             head = git(repo, 'rev-parse', '--verify', f'{args.ref or "HEAD"}^{{commit}}')   # one head for both
             review_from = review_start(repo, head, args.base, args.since)
@@ -952,18 +964,27 @@ def main(argv: list[str] | None = None) -> int:
             except RunError as error:
                 if not plan:
                     raise
-                raise RunError(f"{error}; a subagent that reviews instead runs {on_model(plan['model'])}") from error
+                raise RunError(f"{error}; a subagent that reviews instead runs {on_model(plan['model'])}"
+                               f"{at_effort(plan['effort'])}") from error
             print('\n'.join(f'skipped {line}' for line in found['tried']))
             if not found['answered']:
-                print(f"review: no external agent of step {config['step']} answered; run the subagent {found['agent']}"
-                      + (f" {on_model(plan['model'])}" if plan else ''))
+                effort, own = plan.get('effort'), f"the {found['kind']} {found['agent']}"
+                since = (review_from or '').rpartition(' ')[2]   # a Git range: without the base's name
+                span = reviewed_range(head, since, args.with_changes)
+                print(f"review: no external agent of step {config['step']} answered; run {own}"
+                      + (f" {on_model(plan['model'])}" if plan and found['kind'] == 'subagent' else '')
+                      + at_effort(effort) + f' on {span}')
+                if found['kind'] == 'skill':
+                    print(f"review: in Claude Code: /{found['agent']} {effort + ' ' if effort else ''}"
+                          + (span if since and not args.with_changes else '<the range of the brief>')
+                          + '; a client without that skill reviews the range itself')
                 if plan.get('guards'):
-                    print('review: the level asks for the guard check, so the subagent review must include it: '
+                    print('review: the level asks for the guard check, so the ' + found['kind'] + ' review must include it: '
                           + GUARD_MUTATION)
-                if args.author == 'claude':   # every subagent runs in Claude Code
-                    print(f"review: not independent: the subagent {found['agent']} runs in Claude Code, which wrote "
+                if args.author == 'claude':   # every subagent and skill of the session runs in Claude Code
+                    print(f"review: not independent: {own} runs in Claude Code, which wrote "
                           'the work; say so with its findings')
-                elif args.author:             # another client has no subagent: the session reads the diff itself
+                elif args.author:             # another client has neither: the session reads the diff itself
                     print(f'review: not independent: without an external agent this session reviews the work of '
                           f'{NAMES[args.author]} itself; say so with its findings')
                 print_next(args, plan)
@@ -995,6 +1016,7 @@ def main(argv: list[str] | None = None) -> int:
             args.step = plan.get('step', args.step)
         if args.command == 'check' and args.review:
             config = load_config(repo, args.second, args.fallback, args.step, review=True, pair=args.pair)
+            config = with_effort(config, [a for a in config['chain'] if a in AGENTS], plan.get('effort'))
             lines, usable = review_check(repo, config)
             print(f"step {config['step']}: {', then '.join(config['chain'])}", *lines, sep='\n')
             return 0 if usable else 1
@@ -1005,6 +1027,7 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
             config = load_config(repo, args.second, args.fallback, args.step, pair=args.pair)
             config['rounds'] = plan.get('rounds', config['rounds'])
+            config = with_effort(config, run_agents(config), plan.get('effort'))
             print('full mode: ready', f"rounds: {config['rounds']}", sep='\n')
             sides = sides_of(config)
             for side in sides:
@@ -1045,6 +1068,9 @@ def main(argv: list[str] | None = None) -> int:
             # depend on the model, so only --opencode-effort sets one.
             efforts = {a: getattr(args, f'{a}_effort') or (args.effort if a != 'opencode' and a in run_agents(config)
                                                            else None) for a in AGENTS}
+            # --effort replaces the level's for the whole run, --CLIENT-effort for that client.
+            if not args.effort:
+                config = with_effort(config, [a for a in run_agents(config) if not efforts[a]], plan.get('effort'))
             status = start(repo, config, task, args.name, plan.get('rounds') if args.rounds is None else args.rounds,
                            args.with_changes, args.ref, efforts, check=check_fields(args),
                            guards=plan.get('guards', False))

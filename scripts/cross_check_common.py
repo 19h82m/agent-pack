@@ -34,17 +34,18 @@ WHY = {'limit': 'hit its usage limit', 'not_ready': 'could not run here', 'auth'
 WHEN = {'limit': 'hits its usage limit', 'not_ready': 'cannot run', 'auth': 'is not signed in',
         'model': 'refuses its model', 'timeout': 'times out'}
 # The steps of config/agents.json the pack's commands use. Projects may add their own; cross-check runs (start, check)
-# take only external agents, review also ends in a subagent of the session.
+# take only external agents, review also ends in a subagent or a skill of the session.
 DEFAULT_STEP = 'cross-check.second'
 REVIEW_STEP = 'queue.task-review'
 STEPS = (DEFAULT_STEP, 'parallel.review', 'queue.held-review', REVIEW_STEP)
 # The steps the pack's commands run `review` on.
 REVIEW_STEPS = ('parallel.review', 'parallel.review-2', 'parallel.review-low', REVIEW_STEP)
-SUBAGENT = re.compile(r'subagent:[a-z0-9][a-z0-9-]*')
+# The entry a review chain may end in, which the session runs itself: one of its subagents or its skills.
+SESSION_RUN = re.compile(r'(subagent|skill):[a-z0-9][a-z0-9-]*')
 STEP_NAME = re.compile(r'[a-z0-9][a-z0-9.-]*')
 # The worktree of a review (review_name): its time, the pid and the start time of its process, the thread.
 REVIEW_NAME = re.compile(r'review-\d{8}-\d{6}-(\d+)-(\d+)-\d+')
-# review's exit code when the chain reached a subagent: the session runs it.
+# review's exit code when the chain reached a subagent or a skill: the session runs it.
 USE_SUBAGENT = 3
 # How much of the file list Antigravity gets, which can neither search nor list.
 FILES_LIMIT = 60_000

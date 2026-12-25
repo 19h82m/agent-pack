@@ -1483,6 +1483,31 @@ class LevelStartTests(CrossCheckTestCase):
         self.assertEqual(self.main('--name', 'off', '--level', '5')[0], 0)
         self.assertFalse(any('Guard check' in call['stdin'] for call in self.calls()[before:]))
 
+    def efforts(self, *args):
+        """The effort each agent of a run was started with, and its output."""
+        before, records = len(self.calls()), len(run_usage.read_records(self.repo))
+        code, out = self.main('--name', 'e', '--level', '4', '--reason', 'a contract', *args)
+        self.assertEqual(code, 0, out)
+        calls = {call['name']: call['argv'] for call in self.calls()[before:]}
+        found = {'codex': next(a for a in calls['codex'] if a.startswith('model_reasoning_effort=')).partition('=')[2],
+                 'antigravity': calls['agy'][calls['agy'].index('--effort') + 1]}
+        self.assertEqual({r['client']: r['effort'] for r in run_usage.read_records(self.repo)[records:]}, found)
+        return found, out
+
+    def test_the_level_s_effort_reaches_both_sides_and_an_option_wins(self):
+        self.assertEqual(self.efforts()[0], {'codex': 'medium', 'antigravity': 'medium'})
+        (self.repo / 'config/check-levels.json').write_text('{"levels": {"4": {"effort": "xhigh"}}}')
+        found, out = self.efforts()
+        self.assertEqual(found, {'codex': 'xhigh', 'antigravity': 'xhigh'})
+        self.assertIn("note: OpenCode's auto-free takes no effort; the level's xhigh does not apply to it", out)
+        found, out = self.efforts('--effort', 'low')
+        self.assertEqual(found, {'codex': 'low', 'antigravity': 'low'})
+        self.assertNotIn('note: OpenCode', out)
+        self.assertEqual(self.efforts('--codex-effort', 'low')[0], {'codex': 'low', 'antigravity': 'xhigh'})
+        code, out = self.main('--level', '4', command='check')
+        self.assertEqual(code, 0, out)
+        self.assertRegex(out, r'codex: Codex, model \S+, effort xhigh')
+
     def test_a_review_level_and_a_missing_reason_are_refused(self):
         for args, message in ((('--level', '2'), 'level 2 is a review: use review --level 2'),
                               (('--level', '4'), 'level 4 needs --reason')):
@@ -1851,6 +1876,36 @@ class AgentsConfigTests(CrossCheckTestCase):
         code, out = self.check_review('--step', 'parallel.review-2')
         self.assertEqual(code, 1, out)
         self.assertIn('review: no agent of step parallel.review-2 can answer', out)
+
+    def test_a_skill_of_the_session_may_only_end_the_chain_of_a_step_of_one_agent(self):
+        steps = self.template['steps']
+
+        def errors(name, step):
+            return cc.agents_errors({**self.template, 'steps': {**steps, name: step}})
+
+        for step in ({'agent': 'codex', 'fallbacks': ['antigravity', 'skill:code-review']}, {'agent': 'skill:code-review'}):
+            self.assertEqual(errors(cc.REVIEW_STEP, step), [])
+        for step in ({'agent': 'skill:code-review', 'fallbacks': ['codex']},
+                     {'agent': 'codex', 'fallbacks': ['skill:code-review', 'subagent:ap-reviewer']}):
+            self.assertIn('a subagent or a skill can only be the last entry', ' '.join(errors(cc.REVIEW_STEP, step)))
+        self.assertIn('or skill:NAME', ' '.join(errors(cc.REVIEW_STEP, {'agent': 'skill:'})))
+        for side in ({'agent': 'skill:code-review'}, {'agent': 'codex', 'fallbacks': ['skill:code-review']}):
+            self.assertIn('no subagent or skill', ' '.join(errors(cc.DEFAULT_STEP, {'sides': [{'agent': 'antigravity'}, side]})))
+        self.write({**self.template, 'steps': {**steps, cc.REVIEW_STEP: {'agent': 'codex', 'fallbacks': ['skill:code-review']}}})
+        with self.assertRaisesRegex(cc.RunError, 'names skill:code-review; a cross-check run takes'):
+            cc.load_config(self.repo, step=cc.REVIEW_STEP)
+        # The command line replaces the external agents only.
+        self.assertEqual(cc.load_config(self.repo, 'antigravity', 'none', review=True)['chain'],
+                         ['antigravity', 'skill:code-review'])
+
+    def test_check_review_accepts_a_step_that_ends_in_a_skill(self):
+        self.template['steps'][cc.REVIEW_STEP]['fallbacks'] = ['skill:code-review']
+        self.write(self.template)
+        self.assertIn('review uses codex (Codex)', self.check_review()[1])
+        (self.bin / 'codex').unlink()
+        code, out = self.check_review()
+        self.assertEqual(code, 0, out)
+        self.assertIn('review uses the skill code-review', out)
 
     def test_errors(self):
         steps = self.template['steps']
@@ -2605,6 +2660,80 @@ class ReviewTests(CrossCheckTestCase):
                                                                  '--second', 'codex'))
         (self.repo / 'config/check-levels.json').write_text('{"fixup": {"same_reviewer": true}}')
         self.assertIn('x saved none', self.main('--fixup', '--since', 'HEAD', '--continue', 'x')[1])
+
+    def levels(self, **values):
+        (self.repo / 'config/check-levels.json').write_text(json.dumps(values))
+
+    def test_the_level_s_effort_reaches_the_clients_and_the_usage_record(self):
+        self.agents()
+        self.levels(levels={'2': {'effort': 'xhigh'}}, fixup={'effort': 'low'})
+        self.behave(codex=['limit'])
+        for args, effort in ((('--level', '2'), 'xhigh'), (('--fixup', '--since', 'HEAD'), 'low'),
+                             (('--level', '2', '--fixup', '--since', 'HEAD'), 'low'), ((), 'medium'),
+                             (('--level', '3'), 'medium')):
+            with self.subTest(args=args):
+                code, out = self.main(*args)
+                self.assertEqual(code, 0, out)
+                self.assertIn(f'model_reasoning_effort={effort}', self.calls('codex')[-1]['argv'])
+                agy = self.calls('agy')[-1]['argv']
+                self.assertEqual(agy[agy.index('--effort') + 1], effort)
+                self.assertEqual([(r['client'], r['effort']) for r in self.run_records()[-2:]],
+                                 [('codex', effort), ('antigravity', effort)])
+                self.assertIn(f', effort {effort}, commit', self.output.read_text().splitlines()[0])
+
+    def test_an_effort_a_client_does_not_take_is_an_error_but_for_auto_free(self):
+        self.agents()
+        self.levels(levels={'2': {'effort': 'high'}})
+        by_hand = ('--level', '2', '--second', 'opencode', '--fallback', 'none')
+        code, out = self.main(*by_hand)
+        self.assertEqual(code, 0, out)
+        self.assertIn("note: OpenCode's auto-free takes no effort; the level's high does not apply to it", out)
+        self.assertIsNone(self.run_records()[-1]['effort'])
+        agents = json.loads((self.repo / cc.AGENTS_CONFIG).read_text())
+        before = len(self.calls())
+        agents['clients']['opencode'] = {'model': 'p/m#x', 'effort': None}
+        (self.repo / cc.AGENTS_CONFIG).write_text(json.dumps(agents))
+        self.assertIn("opencode: the level's effort high: p/m#x already names a variant", self.refused(*by_hand))
+        self.assertEqual(len(self.calls()), before)
+        config = {'opencode': {'model': 'p/m', 'effort': None}}
+        self.assertEqual(cc.with_effort(config, ['opencode'], 'high')['opencode']['effort'], 'high')
+        self.assertIs(cc.with_effort(config, ['opencode'], None), config)
+
+    def test_a_chain_that_ends_in_a_skill_names_it_with_the_range_and_the_effort(self):
+        agents = json.loads((cc.ROOT / 'templates/agents.json').read_text())
+        agents['steps'][cc.REVIEW_STEP]['fallbacks'] = ['skill:code-review']
+        (self.repo / cc.AGENTS_CONFIG).write_text(json.dumps(agents))
+        self.levels(levels={'2': {'effort': 'xhigh'}})
+        self.behave(codex=['limit'])
+        first = self.sha
+        git(self.repo, 'commit', '--allow-empty', '-q', '-m', 'a change')
+        head = git(self.repo, 'rev-parse', 'HEAD')
+        git(self.repo, 'update-ref', 'refs/remotes/origin/main', first)
+        for args in (('--since', first), ('--base', 'main')):   # the base's name is no part of a Git range
+            with self.subTest(args=args):
+                code, out = self.main('--level', '2', '--author', 'claude', *args)
+                self.assertEqual(code, cc.USE_SUBAGENT, out)
+                self.assertIn(f'run the skill code-review at effort xhigh on {first}..{head}\n', out)
+                self.assertIn(f'/code-review xhigh {first}..{head};', out)
+                self.assertIn('not independent: the skill code-review runs in Claude Code, which wrote the work', out)
+                self.assertNotIn('weak fallback', out)
+                self.assertFalse(self.output.exists())
+        code, out = self.main()   # no level and no range: neither is made up
+        self.assertEqual(code, cc.USE_SUBAGENT, out)
+        self.assertIn(f'run the skill code-review on {head}\n', out)
+        self.assertIn('/code-review <the range of the brief>;', out)
+        found = cc.review(self.repo, cc.load_config(self.repo, review=True), 'Review it', self.output)
+        self.assertEqual((found['kind'], found['agent'], 'weak' in found), ('skill', 'code-review', False))
+
+    def test_the_subagent_fallback_names_the_level_s_effort(self):
+        self.levels(levels={'2': {'effort': 'high'}})
+        code, out = self.main('--level', '2')   # no config/agents.json: the chain is the subagent
+        self.assertEqual(code, cc.USE_SUBAGENT, out)
+        self.assertIn(f'run the subagent ap-reviewer on its own model at effort high on {self.sha}\n', out)
+        self.agents()
+        self.levels(levels={'1': {'effort': 'high'}})
+        self.behave(codex=['auth'], agy=['auth'], opencode=['auth'])
+        self.assertIn('instead runs with model sonnet at effort high', self.refused('--level', '1'))
 
     def test_a_missing_step_falls_back_and_the_subagent_s_model_is_named(self):
         # Without config/agents.json there is no parallel.review-low, and the default step is the subagent.

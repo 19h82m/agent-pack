@@ -72,6 +72,9 @@ class CheckLevelsTests(unittest.TestCase):
                 ({'levels': {'5': {'merge': 'never'}}}, 'merge must be'),
                 ({'levels': {'1': {'for': ''}}}, 'for must say'),
                 ({'levels': {'1': {'subagent_model': ''}}}, r'levels\.1: subagent_model'),
+                ({'levels': {'2': {'effort': 'extreme'}}}, r'levels\.2: effort must be one of low, medium, high, xhigh'),
+                ({'levels': {'2': {'effort': 'max'}}}, r'levels\.2: effort'), ({'levels': {'2': {'effort': ['low']}}}, 'effort must'),
+                ({'fixup': {'effort': 'extreme'}}, r'fixup\.effort must be one of'),
                 ({'fixup': {'step': None}}, r'fixup\.step'), ({'fixup': {'rounds': 1}}, 'unknown key rounds in fixup'),
                 ({'fixup': {'subagent_model': 1}}, r'fixup\.subagent_model'),
                 ({'fixup': {'max_rounds': 1.5}}, r'fixup\.max_rounds'),
@@ -81,6 +84,20 @@ class CheckLevelsTests(unittest.TestCase):
         (self.root / cl.CONFIG).write_text('{')
         with self.assertRaisesRegex(ValueError, cl.CONFIG):
             cl.load_levels(self.root)
+
+    def test_no_default_level_sets_an_effort_and_a_project_may(self):
+        found = cl.load_levels(self.root)
+        self.assertEqual([level['effort'] for level in (*found['levels'].values(), found['fixup'])], [None] * 7)
+        found = self.load(levels={'3': {'effort': 'xhigh'}}, fixup={'effort': 'low'})
+        self.assertEqual((found['levels']['3']['effort'], found['levels']['2']['effort'], found['fixup']['effort']),
+                         ('xhigh', None, 'low'))
+
+    def test_the_table_shows_the_effort(self):
+        rows = [line.split(' | ') for line in cl.table(self.load(levels={'3': {'effort': 'xhigh'}})).splitlines()]
+        self.assertEqual(rows[0][2], 'Effort')
+        self.assertEqual([row[2] for row in rows[2:8]], ['-', *['as configured'] * 2, 'xhigh', *['as configured'] * 2])
+        self.assertNotIn('at effort', cl.table(cl.load_levels(self.root)))
+        self.assertIn('(subagent with model sonnet) at effort low, at most', cl.table(self.load(fixup={'effort': 'low'})))
 
     def test_the_command_prints_the_table(self):
         done = subprocess.run([sys.executable, '-B', cl.__file__], capture_output=True, text=True)

@@ -13,10 +13,13 @@ CONFIG = 'config/check-levels.json'
 TEMPLATE = ROOT / 'templates/check-levels.json'
 LEVELS = ('0', '1', '2', '3', '4', '5')
 CHECKS = ('none', 'review', 'cross-check')
+# The efforts every client that takes one knows (agent_runners.EFFORTS), and Claude Code's subagents and /code-review.
+EFFORTS = ('low', 'medium', 'high', 'xhigh')
 # The keys of a level the template leaves out where they say nothing.
-OPTIONAL: dict[str, Any] = {'steps': [], 'subagent_model': None, 'rounds': 0, 'needs_reason': False}
+OPTIONAL: dict[str, Any] = {'steps': [], 'subagent_model': None, 'effort': None, 'rounds': 0, 'needs_reason': False}
 LEVEL_KEYS = ('check', 'for', 'decides', 'merge', 'guard_mutation', *OPTIONAL)
-FIXUP_KEYS = ('step', 'subagent_model', 'max_rounds', 'same_reviewer')
+FIXUP_KEYS = ('step', 'subagent_model', 'effort', 'max_rounds', 'same_reviewer')
+EFFORT_ERROR = f"effort must be one of {', '.join(EFFORTS)}, or null for each client's configured one"
 
 
 def whole(value: object) -> bool:
@@ -25,6 +28,10 @@ def whole(value: object) -> bool:
 
 def text(value: object) -> bool:
     return isinstance(value, str) and bool(value.strip())
+
+
+def effort_ok(value: object) -> bool:
+    return value is None or value in EFFORTS
 
 
 def section(value: object, name: str, known: tuple[str, ...]) -> dict[str, Any]:
@@ -48,6 +55,8 @@ def level_errors(name: str, level: dict[str, Any]) -> list[str]:
         errors.append('a cross-check needs exactly one step in steps')
     if level['subagent_model'] is not None and not text(level['subagent_model']):
         errors.append("subagent_model must be a model name, or null for the subagent's own")
+    if not effort_ok(level['effort']):
+        errors.append(EFFORT_ERROR)
     if not whole(level['rounds']):
         errors.append('rounds must be a whole number from 0')
     if not isinstance(level['needs_reason'], bool):
@@ -89,6 +98,8 @@ def load_levels(root: Path = ROOT) -> dict[str, Any]:
         errors.append('fixup.step must be a step name of config/agents.json')
     if fixup['subagent_model'] is not None and not text(fixup['subagent_model']):
         errors.append("fixup.subagent_model must be a model name, or null for the subagent's own")
+    if not effort_ok(fixup['effort']):
+        errors.append(f'fixup.{EFFORT_ERROR}')
     if not whole(fixup['max_rounds']):
         errors.append('fixup.max_rounds must be a whole number from 0')
     if not isinstance(fixup['same_reviewer'], bool):
@@ -102,6 +113,11 @@ def on_model(model: str | None) -> str:
     return f'with model {model}' if model else 'on its own model'
 
 
+def at_effort(effort: str | None) -> str:
+    """` at effort high`, or nothing without one."""
+    return f' at effort {effort}' if effort else ''
+
+
 def check_text(level: dict[str, Any]) -> str:
     """What a level runs, in words: `two reviews: a, then b by another agent`."""
     if level['check'] == 'none':
@@ -113,15 +129,16 @@ def check_text(level: dict[str, Any]) -> str:
 
 
 def table(found: dict[str, Any]) -> str:
-    rows = ['| Level | Check | For | Who decides | Merge |', '|---|---|---|---|---|']
+    rows = ['| Level | Check | Effort | For | Who decides | Merge |', '|---|---|---|---|---|---|']
     for name, level in found['levels'].items():
         decides = level['decides'] + (', with a recorded reason' if level['needs_reason'] else '')
         merge = 'waits for the user' if level['merge'] == 'user' else 'project rules'
-        rows.append(f"| {name} | {check_text(level)} | {level['for']} | {decides} | {merge} |")
+        effort = '-' if level['check'] == 'none' else level['effort'] or 'as configured'
+        rows.append(f"| {name} | {check_text(level)} | {effort} | {level['for']} | {decides} | {merge} |")
     fixup = found['fixup']
     same = 'in the first review\'s session, else ' if fixup['same_reviewer'] else ''
     return '\n'.join([*rows, '', f"Fixup: review of its own diff {same}on {fixup['step']} (subagent "
-                      f"{on_model(fixup['subagent_model'])}), at most {fixup['max_rounds']} per change, then the user decides.",
+                      f"{on_model(fixup['subagent_model'])}){at_effort(fixup['effort'])}, at most {fixup['max_rounds']} per change, then the user decides.",
                       f"A level the user decides waits {found['wait_minutes']} minutes for the answer."])
 
 
