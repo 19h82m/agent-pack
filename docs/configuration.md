@@ -17,6 +17,7 @@ The detailed behaviour stays in the linked pages; this page is the map. After an
 | `config/usage.json` | project | the usage record of each agent run: on or off, what counts as a large output, how input is sorted by source | [below](#configusagejson) |
 | `config/check-levels.json` | project | the check levels 0-5 of a change: which review or cross-check each runs, who decides it, and the lighter review of a fixup | [below](#configcheck-levelsjson) |
 | `config/guard.json` | project | what the irreversible-action gate holds for a person: pushes to the default branch, force pushes, publish, deploy, outbound messages, destructive SQL | [below](#configguardjson) |
+| `config/review-benchmark.json` | project | the hand-started review benchmark: its folder, the fixed changes and what the judges are told | [below](#configreview-benchmarkjson), [review benchmark](review-benchmark.md) |
 | `.claude/settings.json` | project | Claude Code hooks (sync, notify, context watch, model guard, irreversible-action gate, skill shell guard, output redaction) and permissions | [shared context](shared-agent-context.md) |
 | `config/subagents/*.md`, `config/commands/` | pack | the shipped subagent prompts and shared commands; replaced on upgrade | a project's own prompt goes inline (`prompt`) or in a file outside `config/subagents/` |
 | `config/agent-pack.version`, `config/agent-pack.lock.json` | pack, bootstrap | the pack version and the installed files | not settings |
@@ -304,6 +305,22 @@ it changes; a level whose `check` it changes takes no other run settings (`steps
 | `merge` | `5` `user`, else `project` | `user`: the merge always waits for the user; `project`: the project's rules |
 | `fixup` | `step` `parallel.review-low`, `subagent_model` `sonnet`, `max_rounds` 2, `same_reviewer` false | the review of a fixup's own diff (`review --fixup --since <reviewed head>`) at every level; after `max_rounds` of them per change the user decides |
 | `same_reviewer` | false | true: reviews with `--level` or `--fixup` save the reviewer's session, and `--continue <the earlier --output>` reviews the fixup in it, with that review's model; it knows the change already, but each step carries its whole earlier context. A session that cannot go on gives way to a new one on the fixup's step |
+
+## config/review-benchmark.json
+
+Read only by `scripts/review_bench.py`, which a person starts; see [review benchmark](review-benchmark.md). Doctor warns
+about an invalid file.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `dir` | `reports/review-benchmark` | the project's folder of the benchmark: `verdicts.txt`, `results.csv`, its README and judge rules; relative to the project root |
+| `changes` | `[]` | the fixed merged changes every run reviews, each `{"base": "<commit>", "commit": "<commit>"}` |
+| `project` | `""` | one line that says what the repository is, for the review request and the judges |
+| `decisions` | `[]` | files a judge treats as documented decisions |
+| `integration_branch` | null | the branch of `origin` against which the judges mark a defect `STILL OPEN`; null: no such rule |
+| `hide_names` | `[]` | further words `blind` replaces with "reviewer", besides the built-in client and model names |
+| `timeout_seconds` | 2400 | the time limit of one review |
+| `codex_model` | null | the model of a `codex:NAME` review; null: the `codex` model of `config/agents.json` |
 
 ## config/guard.json
 

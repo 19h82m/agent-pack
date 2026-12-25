@@ -291,6 +291,13 @@ class DoctorTests(DoctorTestCase):
         self.assertEqual(self.levels('usage'),
                          [('WARN', 'config/usage.json: large_output_chars must be a positive integer')])
 
+    def test_an_invalid_review_benchmark_config_warns(self):
+        self.assertEqual(self.levels('review benchmark'), [])
+        (self.root / 'config').mkdir(exist_ok=True)
+        (self.root / 'config/review-benchmark.json').write_text('{"timeout_seconds": 0}')
+        self.assertEqual(self.levels('review benchmark'),
+                         [('WARN', 'config/review-benchmark.json: timeout_seconds must be a positive integer')])
+
     def test_an_excluded_skill_is_named_once_and_a_left_copy_warns(self):
         (self.root / 'config/agent-pack.json').write_text('{"skills": {"exclude": ["ap-ui-mockup", "ap-usage"]}}')
         (self.root / '.agents/skills/ap-usage').mkdir(parents=True)

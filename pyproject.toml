@@ -49,6 +49,7 @@ py-modules = [
   "queue_state",
   "queue_workflow",
   "redact",
+  "review_bench",
   "review_coverage",
   "review_package",
   "run_progress",

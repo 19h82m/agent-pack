@@ -1,0 +1,79 @@
+# Review benchmark
+
+`scripts/review_bench.py` measures which code review finds the most real defects in your project, at what time and
+price. A person starts a run; no command, hook, check level or schedule calls it, and it is not a review step before a
+merge.
+
+## Method
+
+- A few merged changes stay fixed (`changes` in `config/review-benchmark.json`), so runs are comparable. A run adds a few
+  risky changes merged since the last one.
+- Every candidate reviews every change in a copy of the repository without later history, so it cannot read the fix.
+- Judges get the reviews under letters, without client and model names, and check each finding in the code as of that
+  commit. Known defects are matched, new ones are added. The record only grows.
+- A judge only reads code. A defect also reproduced by a test is the firm part, and is counted apart.
+
+## Files
+
+| File | What |
+|---|---|
+| `scripts/review_bench.py` | the tool |
+| `config/review-benchmark.json` | the settings ([keys](configuration.md#configreview-benchmarkjson)) |
+| `templates/review-benchmark/` | the judges' instructions, an empty `results.csv` and a README for the folder |
+| `<dir>/verdicts.txt` | every judged defect: commit, defect, verdict, weight, who found it, reproduction reference (`-`: none) |
+| `<dir>/results.csv` | one row per review, model and effort of a run, added by hand |
+| `<dir>/judge-rules.txt`, `<dir>/README.md` | the project's copies; its `judge-rules.txt` replaces the pack's |
+
+`<dir>` is `reports/review-benchmark` by default. Commit it to keep the results; if your `.gitignore` leaves `reports/`
+out, add an exception or choose another `dir`. `verdicts.txt` names defects of your code, so think about who can read the
+repository.
+
+## A run, step by step
+
+1. Once: `python3 -B scripts/review_bench.py init` copies the README, `judge-rules.txt` and `results.csv` into `<dir>`
+   (a file that is there stays). Fill `changes`, and optionally `project` and `decisions`.
+2. One review per change and candidate, a few at a time:
+
+       python3 -B scripts/review_bench.py run KIND BASE COMMIT EFFORT /absolute/OUT
+
+   `OUT` is an absolute folder outside the repository: it holds the raw reviews. It prints the kind, commit, effort,
+   exit code, seconds, price (or `subscription`), length and the copy's folder. The review goes to
+   `OUT/<commit>/<kind>-<effort>.md` (a `:` becomes `-`), the client's output, with likely secrets masked, to the `.log`
+   next to it. A run that fails or answers nothing leaves no `.md`.
+
+   | KIND | What runs | Effort |
+   |---|---|---|
+   | `code-review` | Claude Code's `/code-review` on the range | Claude Code's |
+   | `subagent:NAME` | the subagent `.claude/agents/NAME.md` in Claude Code | Claude Code's |
+   | `codex:NAME` | the instructions of `.codex/agents/NAME.toml` in Codex | Codex's |
+
+   The subagent's definition is the one of the reviewed commit, so it must exist there.
+3. `python3 -B scripts/review_bench.py blind /absolute/OUT /absolute/JUDGE`. `JUDGE` must not exist; the key is written
+   next to it as `JUDGE-key.json`, outside the folder the judges read. `--seed N` repeats a shuffle.
+4. The session starts the judges as subagents, one per change, on a cheaper model. Each gets `JUDGE/judge-rules.txt`,
+   the change's commit and base, and only the files of that change. Save their answers in one file.
+5. `python3 -B scripts/review_bench.py merge ANSWERS /absolute/JUDGE-key.json YYYY-MM-DD` prints `CHANGED`, `NEW` and
+   `UNREAD` lines and writes nothing. Fix an `UNREAD` line, then repeat it with `--write`, once: a second write adds the
+   new defects again.
+6. `python3 -B scripts/review_bench.py show [COMMIT ...]` counts per review: high or medium defects found, how many of
+   those are reproduced, high, low, wrong and unsure. Add the rows to `results.csv`.
+7. Reproduce a high or medium defect with a test, then
+   `python3 -B scripts/review_bench.py reproduced COMMIT N REFERENCE`: `N` is the defect's number among the lines of that
+   commit (the `K` number the judges saw), `REFERENCE` the test's path or an issue, `-` clears it.
+
+## What a review may use
+
+- `code-review` and `subagent:NAME`: Claude Code in `dontAsk` mode with `Read`, `Grep`, `Glob` and `git diff`, `log`,
+  `show`, `status`, `blame`, `merge-base` and `rev-parse`; `code-review` also `Agent`. Your own permission settings and
+  the reviewed commit's still apply, so an allow rule there adds to this list.
+- `codex:NAME`: `codex exec` in its read-only sandbox, without subagents, web search, user settings or `.rules` files.
+
+Each client gets only the variables of `env_allowlist` in `config/cross-check.json`.
+
+## Limits
+
+- Few changes and one run per cell: two or three defects of difference mean little.
+- The judges are models that read code and run no tests, and they may all come from one vendor.
+- **The copy is not a sandbox.** It borrows the repository's objects, so a commit whose hash is known can still be read,
+  and Claude Code runs the hooks and settings the reviewed commit holds. Use it only on changes already merged.
+- The copies stay in the system's temporary folder; delete them when a run is done.

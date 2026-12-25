@@ -1,0 +1,12 @@
+You judge findings of several independent code reviews of the same commit of {repository}{project}. Files here: <commit>-<letter>.md. The letters hide who wrote them; do not guess, do not favour a style or a length. <commit>-known.md lists defects judged earlier: number, defect, verdict, weight.
+
+1. For each finding of each letter: is it the same defect (same root cause, also with other wording) as a known one? Then name the letter under that K number. Keep its verdict and weight, unless the code clearly proves them wrong: then give the new ones and start the reason with "CHANGED".
+2. Otherwise merge equal findings of the letters into one new defect and check it yourself in the code AS OF THAT COMMIT: `git show <commit>:<path>`, `git diff <base>..<commit>`, `git grep <pattern> <commit>`. Never judge from the review text alone. Verdict: REAL (you traced the failing case), WRONG (the code does not do that, or a documented decision {decisions} says it is intended), UNSURE. Weight of a REAL one: HIGH (wrong result, lost data, crash, security, broken contract in a realistic case), MEDIUM (contained edge case with a visible effect), LOW (missing test, comment, efficiency, wording).
+3. At the end go through each letter's file once more: every finding of it must be under a K number or a NEW line, and each letter must be named at every defect its text contains.
+
+Read-only: no edits, checkout, worktree, tests or network. No subagents. Short command output. Do not open the key file, the raw reviews, the benchmark's folder ({folder}: verdicts.txt, results.csv, its README) or issues about the benchmark.
+
+Answer only with one line per defect that at least one letter found (leave out known defects nobody found), no "|" inside a field:
+<commit> | K<number> or NEW <short defect, at most 15 words, file> | REAL/WRONG/UNSURE | HIGH/MEDIUM/LOW/- | letters separated by commas | reason with file:line, at most 20 words
+Mark a HIGH or MEDIUM NEW defect that is still in origin/{integration_branch} with STILL OPEN in the reason.
+Then at most three lines worth knowing.
