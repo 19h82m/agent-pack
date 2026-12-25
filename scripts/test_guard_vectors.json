@@ -548,5 +548,326 @@
     "command": "git push origin feature-x 3>log",
     "classes": [],
     "source": "issue 247 (Python-only tests)"
+  },
+  {
+    "command": "tofu apply",
+    "classes": [
+      "deploy"
+    ],
+    "source": "issue 299"
+  },
+  {
+    "command": "tofu destroy -auto-approve",
+    "classes": [
+      "deploy"
+    ],
+    "source": "issue 299"
+  },
+  {
+    "command": "tofu -chdir=infra apply",
+    "classes": [
+      "deploy"
+    ],
+    "source": "issue 299"
+  },
+  {
+    "command": "tofu apply --dry-run",
+    "classes": [
+      "deploy"
+    ],
+    "source": "issue 299"
+  },
+  {
+    "command": "terragrunt apply",
+    "classes": [
+      "deploy"
+    ],
+    "source": "issue 299"
+  },
+  {
+    "command": "terragrunt destroy",
+    "classes": [
+      "deploy"
+    ],
+    "source": "issue 299"
+  },
+  {
+    "command": "terragrunt run-all apply",
+    "classes": [
+      "deploy"
+    ],
+    "source": "issue 299"
+  },
+  {
+    "command": "terragrunt run-all destroy",
+    "classes": [
+      "deploy"
+    ],
+    "source": "issue 299"
+  },
+  {
+    "command": "terragrunt run --all apply",
+    "classes": [
+      "deploy"
+    ],
+    "source": "issue 299"
+  },
+  {
+    "command": "terragrunt run --all -- destroy -auto-approve",
+    "classes": [
+      "deploy"
+    ],
+    "source": "issue 299"
+  },
+  {
+    "command": "cdk deploy",
+    "classes": [
+      "deploy"
+    ],
+    "source": "issue 299"
+  },
+  {
+    "command": "cdk destroy MyStack",
+    "classes": [
+      "deploy"
+    ],
+    "source": "issue 299"
+  },
+  {
+    "command": "npx cdk deploy --all",
+    "classes": [
+      "deploy"
+    ],
+    "source": "issue 299"
+  },
+  {
+    "command": "cdk deploy --dry-run",
+    "classes": [
+      "deploy"
+    ],
+    "source": "issue 299"
+  },
+  {
+    "command": "pulumi up",
+    "classes": [
+      "deploy"
+    ],
+    "source": "issue 299"
+  },
+  {
+    "command": "pulumi up --yes --stack prod",
+    "classes": [
+      "deploy"
+    ],
+    "source": "issue 299"
+  },
+  {
+    "command": "pulumi --stack prod destroy",
+    "classes": [
+      "deploy"
+    ],
+    "source": "issue 299"
+  },
+  {
+    "command": "pulumi up --dry-run",
+    "classes": [
+      "deploy"
+    ],
+    "source": "issue 299"
+  },
+  {
+    "command": "terraform state rm aws_s3_bucket.logs",
+    "classes": [
+      "deploy"
+    ],
+    "source": "issue 299"
+  },
+  {
+    "command": "tofu state rm aws_s3_bucket.logs",
+    "classes": [
+      "deploy"
+    ],
+    "source": "issue 299"
+  },
+  {
+    "command": "terragrunt state rm aws_s3_bucket.logs",
+    "classes": [
+      "deploy"
+    ],
+    "source": "issue 299"
+  },
+  {
+    "command": "aws s3 rm s3://bucket/prefix --recursive",
+    "classes": [
+      "deploy"
+    ],
+    "source": "issue 299"
+  },
+  {
+    "command": "aws s3 rm --recursive s3://bucket/prefix",
+    "classes": [
+      "deploy"
+    ],
+    "source": "issue 299"
+  },
+  {
+    "command": "aws s3 rm s3://bucket/prefix --rec",
+    "classes": [
+      "deploy"
+    ],
+    "source": "issue 299"
+  },
+  {
+    "command": "aws --profile prod s3 rm s3://bucket/prefix --recursive",
+    "classes": [
+      "deploy"
+    ],
+    "source": "issue 299"
+  },
+  {
+    "command": "aws s3 rm s3://bucket/prefix --recursive --dry-run",
+    "classes": [
+      "deploy"
+    ],
+    "source": "issue 299"
+  },
+  {
+    "command": "aws s3 rb s3://bucket --force",
+    "classes": [
+      "deploy"
+    ],
+    "source": "issue 299"
+  },
+  {
+    "command": "aws s3 rb s3://bucket",
+    "classes": [
+      "deploy"
+    ],
+    "source": "issue 299"
+  },
+  {
+    "command": "env AWS_PROFILE=prod aws s3 rb s3://bucket --force",
+    "classes": [
+      "deploy"
+    ],
+    "source": "issue 299"
+  },
+  {
+    "command": "aws iam attach-role-policy --role-name app --policy-arn arn:aws:iam::aws:policy/AdministratorAccess",
+    "classes": [
+      "deploy"
+    ],
+    "source": "issue 299"
+  },
+  {
+    "command": "aws cloudformation delete-stack --stack-name app",
+    "classes": [
+      "deploy"
+    ],
+    "source": "issue 299"
+  },
+  {
+    "command": "aws --region eu-west-1 cloudformation delete-stack --stack-name app",
+    "classes": [
+      "deploy"
+    ],
+    "source": "issue 299"
+  },
+  {
+    "command": "sh -c \"cd infra && tofu apply -auto-approve\"",
+    "classes": [
+      "deploy"
+    ],
+    "source": "issue 299"
+  },
+  {
+    "command": "tofu plan",
+    "classes": [],
+    "source": "issue 299"
+  },
+  {
+    "command": "terragrunt plan",
+    "classes": [],
+    "source": "issue 299"
+  },
+  {
+    "command": "terragrunt run-all plan",
+    "classes": [],
+    "source": "issue 299"
+  },
+  {
+    "command": "terragrunt run --all plan",
+    "classes": [],
+    "source": "issue 299"
+  },
+  {
+    "command": "cdk diff",
+    "classes": [],
+    "source": "issue 299"
+  },
+  {
+    "command": "cdk synth",
+    "classes": [],
+    "source": "issue 299"
+  },
+  {
+    "command": "npx cdk diff",
+    "classes": [],
+    "source": "issue 299"
+  },
+  {
+    "command": "pulumi preview",
+    "classes": [],
+    "source": "issue 299"
+  },
+  {
+    "command": "terraform state list",
+    "classes": [],
+    "source": "issue 299"
+  },
+  {
+    "command": "tofu state list",
+    "classes": [],
+    "source": "issue 299"
+  },
+  {
+    "command": "aws s3 ls",
+    "classes": [],
+    "source": "issue 299"
+  },
+  {
+    "command": "aws s3 ls s3://bucket --recursive",
+    "classes": [],
+    "source": "issue 299"
+  },
+  {
+    "command": "aws s3 rm s3://bucket/key",
+    "classes": [],
+    "source": "issue 299"
+  },
+  {
+    "command": "aws s3 rm s3://bucket/key --region eu-west-1",
+    "classes": [],
+    "source": "issue 299"
+  },
+  {
+    "command": "aws s3 rm s3://bucket/key --request-payer requester",
+    "classes": [],
+    "source": "issue 299"
+  },
+  {
+    "command": "aws iam list-attached-role-policies --role-name app",
+    "classes": [],
+    "source": "issue 299"
+  },
+  {
+    "command": "aws cloudformation describe-stacks",
+    "classes": [],
+    "source": "issue 299"
+  },
+  {
+    "command": "git commit -m \"tofu apply and aws s3 rb\"",
+    "classes": [],
+    "source": "issue 299"
   }
 ]

@@ -2,8 +2,8 @@
 """PreToolUse hook of shell commands: hold an irreversible action for a person, even in auto mode and under allow rules.
 
 Held, with a reason that names the class: a push to the default branch (default_branches, or the remote's HEAD), a
-force push (--force, -f, a +refspec; --force-with-lease to another branch passes), publish and deploy commands, outbound
-messages and, in a command that runs an SQL client, destructive SQL (DROP, TRUNCATE, DELETE FROM without WHERE). The
+force push (--force, -f, a +refspec; --force-with-lease to another branch passes), publish and deploy commands (also
+infrastructure changes: OpenTofu, Terragrunt, CDK, Pulumi, destructive AWS CLI calls), outbound messages and, in a command that runs an SQL client, destructive SQL (DROP, TRUNCATE, DELETE FROM without WHERE). The
 patterns are in config/guard.json over templates/guard.json, key by key. Everything else, read-only calls included,
 passes without a word.
 
@@ -39,7 +39,8 @@ ROOT = Path(__file__).resolve().parents[1]
 CONFIG = 'config/guard.json'
 TEMPLATE = ROOT / 'templates/guard.json'
 FLAGS = ('push_to_default_branch', 'force_push')
-LISTS = ('default_branches', 'publish', 'deploy', 'outbound', 'sql_clients', 'destructive_sql', 'sql_without_where')
+LISTS = ('default_branches', 'publish', 'deploy', 'outbound', 'no_dry_run', 'sql_clients', 'destructive_sql',
+         'sql_without_where')
 REGEXES = ('destructive_sql', 'sql_without_where')
 COMMANDS = {'publish': 'publish', 'deploy': 'deploy', 'outbound': 'outbound message'}
 # Words in front of the program that do not change what runs, with their options that take a value.
@@ -260,13 +261,25 @@ def push_classes(words: list[str], cwd: Path, found: dict[str, Any]) -> list[str
     return classes
 
 
-def runs_prefix(words: list[str], entry: str) -> bool:
+def gives(word: str, option: str) -> bool:
+    """Whether a command word is an entry's option: the same word, or a long one with a value or cut short (`--rec`
+    for `--recursive`, as the AWS CLI reads it; an ambiguous cut fails there, so holding it costs nothing)."""
+    name = word.split('=', 1)[0]
+    return name == option or (option.startswith('--') and len(name) > 2 and option.startswith(name))
+
+
+def runs_prefix(words: list[str], entry: str, dry_runs: bool = True) -> bool:
     """True when words run the command of a config entry such as `kubectl apply`: the same program, then the entry's
     other words as its leading subcommand words, with only options and their values in between (`kubectl --context
     prod apply`), so `cargo test publish` passes. A word after a known value option is read both ways, as the option's
-    value and as a subcommand word (`npm -s publish`): either match holds. A --dry-run option passes too."""
-    wanted = entry.split()
-    if os.path.basename(words[0]) != wanted[0]:
+    value and as a subcommand word (`npm -s publish`): either match holds. An option word of the entry (`aws s3 rm
+    --recursive`) is no subcommand word: the command must give it as well, anywhere (gives). A --dry-run option
+    passes too, unless dry_runs is False (the entry names a program of no_dry_run)."""
+    program, *rest = entry.split()
+    wanted = [program] + [word for word in rest if not word.startswith('-')]
+    options = [word for word in rest if word.startswith('-')]
+    if os.path.basename(words[0]) != program or not all(any(gives(word, option) for word in words[1:])
+                                                        for option in options):
         return False
     # States (position in words, entry words matched); the word in front of a position is the previous one.
     todo, seen = [(1, 0)], set()
@@ -276,7 +289,7 @@ def runs_prefix(words: list[str], entry: str) -> bool:
             continue
         seen.add((at, done))
         if done == len(wanted) - 1:
-            return not dry_run(words)
+            return not (dry_runs and dry_run(words))
         if at >= len(words):
             continue
         word, previous = words[at], words[at - 1]
@@ -339,7 +352,7 @@ def classes_of(command: str, cwd: Path, found: dict[str, Any]) -> list[str]:
         elif os.path.basename(words[0]) == 'git':
             classes += push_classes(words, folder, found)
         for key, name in COMMANDS.items():
-            if any(runs_prefix(words, entry) for entry in found[key]):
+            if any(runs_prefix(words, entry, not set(entry.split()) & set(found['no_dry_run'])) for entry in found[key]):
                 classes.append(name)
     if any(os.path.basename(words[0]) in found['sql_clients'] for words in runs):
         # The SQL: each word, each simple command (`echo DROP TABLE t | psql`) and each here-document body; a statement

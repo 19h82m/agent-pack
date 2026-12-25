@@ -228,6 +228,27 @@ class IrreversibleGuardTests(unittest.TestCase):
         self.assert_held('git push origin release', 'push to the default branch')
         self.assert_held('npm publish', 'publish')   # a key the file leaves out keeps the template's value
 
+    def test_an_entry_s_option_must_be_given_anywhere_also_cut_short(self):
+        (self.root / 'config').mkdir()
+        (self.root / 'config/guard.json').write_text(json.dumps({'deploy': ['tool rm --force', '--force', 'tool wipe -f']}))
+        for command in ('tool rm x --force', 'tool --force rm x', 'tool rm x --for', 'tool rm x --f', 'tool rm x --force=yes',
+                        'tool rm -- x --force', 'tool wipe -f x'):
+            self.assert_held(command, 'deploy')
+        # Without the option, with another one, under another subcommand; an entry that is only an option holds nothing.
+        for command in ('tool rm x', 'tool rm x --forceful', 'tool rm x --', 'tool rm x -f', 'tool ls --force',
+                        'tool wipe -x', 'other --force'):
+            self.assertIsNone(self.held(command), command)
+
+    def test_a_dry_run_option_does_not_free_a_program_of_no_dry_run(self):
+        for command in ('cdk deploy --dry-run', 'npx cdk deploy --dry-run', 'pulumi up --dry-run=true',
+                        'aws s3 rb s3://bucket --dry-run'):
+            self.assert_held(command, 'deploy')
+        self.assertIsNone(self.held('helm upgrade app ./c --dry-run'))
+        (self.root / 'config').mkdir()
+        (self.root / 'config/guard.json').write_text(json.dumps({'no_dry_run': ['helm']}))
+        self.assert_held('helm upgrade app ./c --dry-run', 'deploy')
+        self.assertIsNone(self.held('cdk deploy --dry-run'))
+
     def test_the_env_turns_it_off(self):
         os.environ['AGENT_PACK_IRREVERSIBLE_GUARD'] = '0'
         self.assertIsNone(self.held('git push origin main'))
@@ -237,7 +258,7 @@ class IrreversibleGuardTests(unittest.TestCase):
         (self.root / 'config').mkdir()
         event = {'tool_name': 'Bash', 'tool_input': {'command': 'npm publish'}, 'cwd': str(self.repo)}
         for text in ('{not json', '[]', '{"unknown": 1}', '{"publish": "npm publish"}', '{"force_push": "yes"}',
-                     '{"destructive_sql": ["("]}', '{"outbound": [""]}'):
+                     '{"destructive_sql": ["("]}', '{"outbound": [""]}', '{"no_dry_run": "cdk"}'):
             with self.subTest(config=text):
                 (self.root / 'config/guard.json').write_text(text)
                 output, err = self.run_hook(event)
