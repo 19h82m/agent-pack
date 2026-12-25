@@ -266,7 +266,7 @@ def gives(word: str, option: str) -> bool:
     (`--force=yes`), and a long one cut short (`--rec` for `--recursive`, as the AWS CLI reads it; an ambiguous cut
     fails there, so holding it costs nothing). An entry's option with a value (`-chdir=prod`) is only itself, and a
     short one is not looked for inside a cluster (`-rf`)."""
-    if word == option or '=' in option:
+    if '=' in option:
         return word == option
     name = word.split('=', 1)[0]
     return name == option or (option.startswith('--') and len(name) > 2 and option.startswith(name))
