@@ -90,7 +90,8 @@ or subagent), model and effort:
 Read the two side by side, not as one number. In the benchmark every candidate reviews the same changes and blind judges
 decide; here each reviewer gets other changes, more or fewer of them, and the coordinator who decides sees who wrote the
 finding. Compare per review, and trust `only` more than `found`, since it compares equal ranges. A review run without
-`--base` or `--since`, with `--with-changes` or by a subagent has no recorded range, so it never enters `only`. There is no
+`--base` or `--since`, with `--with-changes` or by a subagent has no recorded range, so it never enters `only`; the
+external reviews of `/ap-parallel` pass `--since`. There is no
 `reproduced` column, a missed defect shows only as another line's `only` or as a finding with status `escaped`, which is
 not counted as found, and a review by a skill leaves no usage record. The rounds of a cross-check are left out.
 

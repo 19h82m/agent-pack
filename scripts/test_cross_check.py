@@ -2356,6 +2356,18 @@ class ReviewTests(CrossCheckTestCase):
                              ('T-1', '2', 'ordinary logic', self.sha))
         self.assertIn(f"usage record: {answered['run']}; once its findings", out)
 
+    def test_a_named_step_with_a_level_and_a_start_records_all_three(self):
+        # What the /ap-parallel texts run: the tier's step, its check level and the commit the range starts after.
+        self.agents()
+        self.levels(levels={'3': {'effort': 'high'}})
+        code, out = self.main('--step', 'parallel.review-2', '--level', '3', '--since', 'HEAD', '--task', 'T-1')
+        self.assertEqual(code, 0, out)
+        row = self.run_records()[-1]
+        self.assertEqual([row[key] for key in ('step', 'level', 'effort', 'start', 'sha', 'task')],
+                         ['parallel.review-2', '3', 'high', self.sha, self.sha, 'T-1'])
+        self.assertNotIn('also a review', out)
+        self.assertIn(f'{self.sha}..{self.sha}', out.split('pr-comment: ')[1])
+
     def test_the_usage_record_id_is_on_a_line_of_its_own(self):
         self.agents()
         code, out = self.main('--task', 'T-1')
