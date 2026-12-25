@@ -201,7 +201,12 @@ class CopyTests(Base):
         inside = self.root / 'out'
         linked = self.tmp / 'linked'
         git(self.root, 'worktree', 'add', '-q', '--detach', str(linked))
+        link = self.tmp / 'linked-out'
+        link.mkdir()
+        (link / commit[:9]).symlink_to(self.root, target_is_directory=True)
         for args in (('gemini', base, commit, 'high', self.tmp / 'out'),
+                     ('code-review', base, commit, 'high', link),          # OUT/<commit> leads into the repository
+                     ('code-review', self.commits[2], commit, 'high', self.tmp / 'out'),   # a base after the commit
                      ('subagent:../x', base, commit, 'high', self.tmp / 'out'),
                      ('subagent:none', base, commit, 'high', self.tmp / 'out'),
                      ('codex:ap-reviewer', base, commit, 'max', self.tmp / 'out'),
@@ -212,7 +217,12 @@ class CopyTests(Base):
             with self.subTest(args=args), mock.patch.object(ar, 'run', self.fake_run()), \
                     mock.patch.object(tempfile, 'tempdir', str(self.tmp)):
                 self.assertEqual(self.main('run', *args)[0], 2)
+        with mock.patch.object(ar, 'run', self.fake_run()), mock.patch.object(tempfile, 'tempdir', str(self.root)):
+            code, said = self.main('run', 'code-review', base, commit, 'high', self.tmp / 'out')
+        self.assertEqual(code, 2)
+        self.assertIn('the temporary folder must be outside the repository', said)
         self.assertEqual(self.calls, [])
+        self.assertEqual(list(self.root.glob('review-bench-*')), [])   # no copy was made there
 
 
 class BlindTests(Base):
@@ -244,6 +254,11 @@ class BlindTests(Base):
         self.assertNotIn('STILL OPEN', rules)
         self.assertNotRegex(rules, r'\{\w+\}')
         self.assertEqual(self.main('blind', self.out, judge)[0], 2)  # JUDGE exists
+        # A key without its folder belongs to an earlier run; its answers are still to be merged with it.
+        judge.rename(self.tmp / 'moved')
+        before = (self.tmp / 'judge-key.json').read_text()
+        self.assertEqual(self.main('blind', self.out, judge, '--seed', 2)[0], 2)
+        self.assertEqual(((self.tmp / 'judge-key.json').read_text(), judge.exists()), (before, False))
 
     def test_the_integration_rule_and_the_projects_own_rules(self):
         self.settings(integration_branch='trunk')

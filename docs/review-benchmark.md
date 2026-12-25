@@ -36,7 +36,8 @@ repository.
 
        python3 -B scripts/review_bench.py run KIND BASE COMMIT EFFORT /absolute/OUT
 
-   `OUT` is an absolute folder outside the repository: it holds the raw reviews. It prints the kind, commit, effort,
+   `OUT` is an absolute folder outside the repository (so is the system's temporary folder, where the copy goes): it
+   holds the raw reviews. `BASE` is an ancestor of `COMMIT`. It prints the kind, commit, effort,
    exit code, seconds, price (or `subscription`), length and the copy's folder. The review goes to
    `OUT/<commit>/<kind>-<effort>.md` (a `:` becomes `-`), the client's output, with likely secrets masked, to the `.log`
    next to it. A run that fails or answers nothing leaves no `.md`.
@@ -49,7 +50,7 @@ repository.
 
    The subagent's definition is the one of the reviewed commit, so it must exist there.
 3. `python3 -B scripts/review_bench.py blind /absolute/OUT /absolute/JUDGE`. `JUDGE` must not exist; the key is written
-   next to it as `JUDGE-key.json`, outside the folder the judges read. `--seed N` repeats a shuffle. It removes a
+   next to it as `JUDGE-key.json`, outside the folder the judges read, and a key of an earlier run is never replaced. `--seed N` repeats a shuffle. It removes a
    header comment and replaces client, vendor and model names (with a version after them, and those of `hide_names`)
    with "reviewer". A name inside a path stays (`.claude/agents/x.md`, `CLAUDE.md`), since the judge opens the paths
    a finding names; so does a name next to a `/`.

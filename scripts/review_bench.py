@@ -201,12 +201,20 @@ def run_review(root: Path, kind: str, base: str, commit: str, effort: str, out: 
     if not out.is_absolute() or not outside_repository(root, out):
         raise ValueError(f'OUT must be an absolute path outside the repository: {out}')
     base, commit = commit_of(root, base), commit_of(root, commit)
+    try:  # a later base would become origin/<integration_branch> in the copy and name the fix
+        git(root, 'merge-base', '--is-ancestor', base, commit)
+    except ValueError:
+        raise ValueError(f'BASE {base[:SHORT]} is not an ancestor of COMMIT {commit[:SHORT]}') from None
     allowlist = read_json(root, 'config/cross-check.json', 'templates/cross-check.json').get('env_allowlist')
     if not isinstance(allowlist, list):
         raise ValueError('config/cross-check.json: env_allowlist is a list of variable names')
+    folder = out / commit[:SHORT]
+    # OUT/<commit> may be a link into the repository, and TMPDIR a folder of it.
+    for what, path in (('OUT', folder), ('the temporary folder', Path(tempfile.gettempdir()))):
+        if not outside_repository(root, path):
+            raise ValueError(f'{what} must be outside the repository: {path.resolve()}')
     work = Path(tempfile.mkdtemp(prefix='review-bench-'))
     copy = make_copy(root, base, commit, work, config['integration_branch'])
-    folder = out / commit[:SHORT]
     folder.mkdir(parents=True, exist_ok=True)
     stem = f"{kind.replace(':', '-')}-{effort}"
     review = folder / f'{stem}.md'
@@ -307,6 +315,8 @@ def blind(root: Path, out: Path, judge: Path, rng: random.Random) -> None:
     names = re.compile(NAME.format('|'.join(words)), re.I)
     rules = judge_rules(root, config)
     key_path = judge.resolve().with_name(judge.resolve().name + '-key.json')
+    if key_path.exists():  # of an earlier run whose folder was moved: its answers still need it
+        raise ValueError(f'{key_path} exists already')
     judge.mkdir(parents=True)
     key: dict[str, dict[str, str]] = {}
     for commit, reviews in changes.items():
