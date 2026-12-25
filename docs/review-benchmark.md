@@ -60,6 +60,10 @@ repository.
 7. Reproduce a high or medium defect with a test, then
    `python3 -B scripts/review_bench.py reproduced COMMIT N REFERENCE`: `N` is the defect's number among the lines of that
    commit (the `K` number the judges saw), `REFERENCE` the test's path or an issue, `-` clears it.
+8. Before reading "two reviews of different vendors find more than one" from the numbers, measure its control: the
+   same review twice (A+A) against two different ones (A+B). Run the kind once more into another `OUT`, copy its
+   file next to the first as `<kind>-<effort>-2.md` before `blind`, and count in `verdicts.txt` the defects that
+   either review of a pair found. `show` counts single reviews only, so a pair is counted by hand.
 
 ## What a review may use
 

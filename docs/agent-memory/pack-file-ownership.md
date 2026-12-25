@@ -2,13 +2,14 @@
 
 Status: approved
 Created: 2026-10-27
-Updated: 2026-12-23
+Updated: 2026-12-25
 Source: Commits f9fc88d and e1c7ff7 (scripts/bootstrap.py PROJECT_OWNED, inventory, upgrade_plan); user asked for this candidate note 2026-10-27, see sessions/2026-10-27-codex-review-improvements.md
 Paths: `scripts/bootstrap.py`
 Review after: 2027-01-31
 
 ## Validation
 
+- 2026-12-25: Branch for #290 (review benchmark): `config/review-benchmark.json` joins PACK_FILES and PROJECT_OWNED (template `templates/review-benchmark.json`), so an upgrade adds it to a project without one; PROJECT_OWNED is now the 16 files listed below. `scripts/review_bench.py` and `templates/review-benchmark/` ship through PACK_TREES, pack-owned; the project's copies that `review_bench.py init` writes into its benchmark folder are the project's. The other decisions are unchanged.
 - 2026-12-23: Checked the 5 commits 2315150..a98ca0d that changed scripts/bootstrap.py: PROJECT_OWNED still equals the 15 files listed below. `skills.exclude` (#259) leaves named pack skills out; an unchanged earlier copy is removed and an edited one is kept, as for other pack files. The other commits add the auto_clear Stop hook check (#246) and type annotations (#253). The decisions still hold.
 - 2026-12-22: Branch for #238 and #240 (skill shell guard, output redaction): HOOKS gains the PreSkillShellCommand command of `scripts/skill_shell_guard.py` and the PostToolUse and PreToolUse commands of `scripts/output_redact.py`, which MANUAL MERGE asks for; GUARD_HOOK_TOOLS is keyed by (event, script), so the upgrade report checks that each matcher covers its tools (`Bash|PowerShell`, `Bash`, `Edit|Write|MultiEdit|NotebookEdit`). Both scripts are pack-owned like the other scripts; no file joins PROJECT_OWNED. The other decisions are unchanged.
 - 2026-12-22: Branch for #235 (irreversible-action gate): `config/guard.json` joins PACK_FILES and PROJECT_OWNED (template `templates/guard.json`), so an upgrade adds it to a project without one; `.opencode/plugins/agent-pack-irreversible-guard/index.ts` joins PACK_FILES, pack-owned; HOOKS gains the PreToolUse command, which MANUAL MERGE asks for with matcher Bash. The generated `.codex/hooks.json` and `.agents/hooks.json` carry the gate too (generated, pack-owned like before). The other decisions are unchanged.
@@ -47,7 +48,7 @@ Bootstrap and upgrade sort every path into pack-managed, project-owned or genera
 
 ## Decisions (why)
 
-- Project-owned files (AGENTS.md, CLAUDE.md, .gitignore, config/agent-pack.json, config/cross-check.json, config/parallel.json, config/agents.json, config/ci-checks.json, config/tracker.json, config/usage.json, config/check-levels.json, config/guard.json, docs/agent-memory/README.md, .claude/settings.json, .pre-commit-config.yaml) are copied only when absent and never overwritten; an upgrade also adds one the pack introduced after the lock was written. Projects customise them, so a pack update can only flag them for a manual merge.
+- Project-owned files (AGENTS.md, CLAUDE.md, .gitignore, config/agent-pack.json, config/cross-check.json, config/parallel.json, config/agents.json, config/ci-checks.json, config/tracker.json, config/usage.json, config/check-levels.json, config/guard.json, config/review-benchmark.json, docs/agent-memory/README.md, .claude/settings.json, .pre-commit-config.yaml) are copied only when absent and never overwritten; an upgrade also adds one the pack introduced after the lock was written. Projects customise them, so a pack update can only flag them for a manual merge.
 - Defaults of a project-owned file that tests or tools need live in a separate pack-managed copy (templates/cross-check.json): the project's own file may differ, and an upgrade must still keep the defaults current.
 - The pack has no task workflow since 2026-11-25. Since 1.0 a lock older than 0.97.0 (or one that may still record the workflow) is refused in every bootstrap mode with the 0.99 command, which removes it with --no-task-workflow, so the removal is never silent or skipped; the new lock says false.
 - config/agent-pack.lock.json is the base for a three-way upgrade. Without a base, a local edit cannot be told apart from an outdated copy.
