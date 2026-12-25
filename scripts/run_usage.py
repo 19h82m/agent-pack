@@ -3,7 +3,8 @@
 
   python3 scripts/run_usage.py report [--days N] [--task TEXT]   # the recorded runs, newest last
   python3 scripts/run_usage.py baseline [--days N]               # observational measurements as JSON
-  python3 scripts/run_usage.py findings RUN --file FILE          # adjudicated finding IDs and evidence
+  python3 scripts/run_usage.py reviews [--days N]                # what each reviewer, model and effort found
+  python3 scripts/run_usage.py findings RUN --file FILE          # a review's adjudicated findings, one by one
   python3 scripts/run_usage.py outcome RUN --confirmed N --rejected N [--fixups N]
                                                                  # what became of a review's findings
   python3 scripts/run_usage.py --hook                            # Claude Code SubagentStop, JSON on stdin
@@ -55,6 +56,12 @@ SETTLED_SECONDS, SETTLE_DEADLINE = 1.0, 15.0
 # Sources whose calls name files without reading them whole, so they are no repeated reads (docs/configuration.md).
 NOT_READS = ('diff', 'search', 'tests')
 MOST_REPEATED = 5  # how many of the files read again a record names
+# What became of a finding, and the words review_bench.py's judges use (its LINE) for what the finding is.
+STATUSES = ('fixed', 'accepted', 'rejected', 'duplicate', 'open', 'escaped')
+VERDICTS, WEIGHTS = ('REAL', 'WRONG', 'UNSURE'), ('HIGH', 'MEDIUM', 'LOW')
+NOT_FOUND = ('duplicate', 'escaped')  # a repeat inside one review, a defect the review missed: no finds of it
+SHORT_FINDING = {'id', 'status', 'reference'}  # the shape without a verdict
+JUDGED_FINDING = SHORT_FINDING | {'defect', 'verdict'}  # weight and defect_id are optional
 
 # One tool call of a run: what it ran ("read PATH", a shell command), how many characters came back (None: unknown) and
 # the file a file tool named (None for a shell command).
@@ -441,7 +448,8 @@ def record_subagent(data: dict[str, Any]) -> None:
 
 
 def read_records(repo: Path) -> list[dict[str, Any]]:
-    """The records in the order they began, later lines of a run merged into its first."""
+    """The records in the order they began, later lines of a run merged into its first. The confirmed and rejected
+    counts of a run whose findings have verdicts come from them."""
     try:
         text = records_path(repo).read_text(encoding='utf-8')
     except OSError:
@@ -450,14 +458,62 @@ def read_records(repo: Path) -> list[dict[str, Any]]:
     for row in events(text):
         if isinstance(row.get('run'), str):
             runs.setdefault(row['run'], {}).update(row)
+    for row in runs.values():
+        if (counts := verdict_counts(row)) is not None:
+            row['confirmed'], row['rejected'] = counts
     return list(runs.values())
 
 
+def judged(row: dict[str, Any]) -> list[dict[str, Any]] | None:
+    """The findings of a run when each has a verdict (an empty list: a review that found nothing), else None. A stored
+    list that `findings` would refuse (the usage file edited by hand) is None too, so it stops no reader."""
+    found = row.get('finding_outcomes')
+    if not isinstance(found, list) or not all(isinstance(finding, dict) for finding in found):
+        return None
+    try:
+        for finding in found:
+            check_judged(finding, 'stored')
+    except ValueError:
+        return None
+    return found
+
+
+def verdict_counts(row: dict[str, Any]) -> tuple[int, int] | None:
+    """(confirmed, rejected) of a run by its findings' verdicts: REAL and WRONG ones; None without verdicts."""
+    if (findings := judged(row)) is None:
+        return None
+    verdicts = [f['verdict'] for f in findings if f['status'] not in NOT_FOUND]
+    return verdicts.count('REAL'), verdicts.count('WRONG')
+
+
 def outcome(repo: Path, run: str, confirmed: int, rejected: int, fixups: int | None) -> None:
-    if run not in {row['run'] for row in read_records(repo)}:
+    row = next((row for row in read_records(repo) if row['run'] == run), None)
+    if row is None:
         raise SystemExit(f'run_usage: no recorded run {run}')
+    counts = verdict_counts(row)
+    if counts not in (None, (confirmed, rejected)):
+        raise SystemExit(f'run_usage: --confirmed {confirmed} --rejected {rejected} disagrees with the recorded findings '
+                         f'of {run}: {counts[0]} confirmed, {counts[1]} rejected; correct one of them')
     append(repo, {'run': run, 'confirmed': confirmed, 'rejected': rejected,
                   **({'fixups': fixups} if fixups is not None else {})})
+
+
+def check_judged(finding: dict[str, Any], name: str) -> None:
+    """Raise ValueError unless finding is a whole one with a verdict that its status does not contradict."""
+    if missing := sorted(JUDGED_FINDING - set(finding)):
+        raise ValueError(f"{name}: no {', '.join(missing)}")
+    if unknown := sorted(set(finding) - JUDGED_FINDING - {'weight', 'defect_id'}):
+        raise ValueError(f"{name}: unknown key {', '.join(unknown)}")
+    if empty := sorted(key for key, value in finding.items() if not isinstance(value, str) or not value.strip()):
+        raise ValueError(f"{name}: {', '.join(empty)} must be filled with text")
+    for key, allowed in (('status', STATUSES), ('verdict', VERDICTS), ('weight', WEIGHTS)):
+        if key in finding and finding[key] not in allowed:
+            raise ValueError(f"{name}: {key} {finding[key]!r} is not one of {', '.join(allowed)}")
+    status, verdict = finding['status'], finding['verdict']
+    if verdict == 'REAL' and 'weight' not in finding:
+        raise ValueError(f'{name}: REAL needs a weight')
+    if verdict == 'REAL' and status == 'rejected' or verdict == 'WRONG' and status not in ('rejected', 'duplicate'):
+        raise ValueError(f'{name}: verdict {verdict} contradicts status {status}')
 
 
 def finding_outcome(repo: Path, run: str, findings: object) -> None:
@@ -467,13 +523,23 @@ def finding_outcome(repo: Path, run: str, findings: object) -> None:
     if not isinstance(findings, list):
         raise ValueError('findings must be a list')
     seen: set[str] = set()
-    for finding in findings:
-        if (not isinstance(finding, dict) or set(finding) != {'id', 'status', 'reference'}
-                or not all(isinstance(value, str) and value.strip() for value in finding.values())
-                or finding['status'] not in ('fixed', 'accepted', 'rejected', 'duplicate', 'open', 'escaped')
-                or finding['id'] in seen):
+    defects: set[str] = set()
+    short = [isinstance(finding, dict) and set(finding) == SHORT_FINDING for finding in findings]
+    if any(short) and not all(short):
+        raise ValueError('either every finding of a file has a verdict and a defect, or none')
+    for number, finding in enumerate(findings, 1):
+        if not isinstance(finding, dict):
+            raise ValueError(f'finding {number} must be an object')
+        if not short[number - 1]:
+            check_judged(finding, f"finding {number} ({finding.get('id')})")
+        if (not all(isinstance(value, str) and value.strip() for value in finding.values())
+                or finding['status'] not in STATUSES or finding['id'] in seen):
             raise ValueError('each finding needs a unique id, status and evidence reference')
         seen.add(finding['id'])
+        if (defect := finding.get('defect_id')) and finding['status'] != 'duplicate':
+            if defect in defects:
+                raise ValueError(f'defect_id {defect} is twice in one review: the repeat has status duplicate')
+            defects.add(defect)
     append(repo, {'run': run, 'finding_outcomes': findings})
 
 
@@ -587,6 +653,58 @@ def report(repo: Path, days: int, task: str | None = None) -> str:
     return '\n'.join(lines)
 
 
+def reviews(repo: Path, days: int) -> str:
+    """The columns of review_bench.py show over the answered reviews of the last days, a line per reviewer, model and
+    effort. only: real high or medium defects (by defect_id) no other line found, over the ranges (start and sha) two
+    lines reviewed. The rounds of a cross-check are no reviews."""
+    since = datetime.now(UTC) - timedelta(days=days)
+    history = [row for row in read_records(repo) if row.get('status') == 'answered' and not row.get('cross_check')
+               and (str(row.get('role')).endswith(('review', 'reviewer')) or judged(row) is not None)]
+    rows = [row for row in history if recent(row.get('at'), since)]
+    if not rows:
+        return f'no recorded reviews in the last {days} days ({records_path(repo)})'
+
+    def line_of(row: dict[str, Any]) -> str:
+        who = row.get('client') if row.get('role') == 'review' else row.get('role')
+        return ', '.join(str(value or '-') for value in (who, row.get('model'), row.get('effort')))
+
+    def found(row: dict[str, Any]) -> list[dict[str, Any]]:
+        return [f for f in judged(row) or [] if f['status'] not in NOT_FOUND]
+
+    def serious(finding: dict[str, Any]) -> bool:
+        return finding['verdict'] == 'REAL' and finding['weight'] in ('HIGH', 'MEDIUM')
+
+    # Who reviewed each range, and who named each defect there: a repeat counts, a missed defect does not.
+    reviewers: dict[tuple[Any, Any], set[str]] = defaultdict(set)
+    finders: dict[tuple[str, str, str], set[str]] = defaultdict(set)
+    for row in history:
+        if row.get('start') and row.get('sha') and (findings := judged(row)) is not None:
+            reviewers[row['start'], row['sha']].add(line_of(row))
+            for finding in findings:
+                if finding.get('defect_id') and finding['status'] != 'escaped':
+                    finders[row['start'], row['sha'], finding['defect_id']].add(line_of(row))
+    groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in rows:
+        groups[line_of(row)].append(row)
+    width = max(40, *(len(name) + 1 for name in groups))
+    lines = [f'reviews of the last {days} days; unrecorded: without a verdict per finding, so not in the counts',
+             f"{'review':{width}}reviews unrecorded found high  low wrong unsure only"]
+    for name, sample in sorted(groups.items()):
+        known = [row for row in sample if judged(row) is not None]
+        mine = [finding for row in known for finding in found(row)]
+        compared = [row for row in known if len(reviewers.get((row.get('start'), row.get('sha')), ())) > 1]
+        alone = {(row['start'], row['sha'], finding['defect_id']) for row in compared for finding in found(row)
+                 if serious(finding) and finding.get('defect_id')
+                 and finders[row['start'], row['sha'], finding['defect_id']] == {name}}
+        real = Counter(finding['weight'] for finding in mine if finding['verdict'] == 'REAL')
+        verdicts = Counter(finding['verdict'] for finding in mine)
+        counts = [real['HIGH'] + real['MEDIUM'], real['HIGH'], real['LOW'], verdicts['WRONG'], verdicts['UNSURE']]
+        cells = [*(counts if known else ['-'] * len(counts)), len(alone) if compared else '-']
+        lines.append(f'{name:{width}}{len(known):7}{len(sample) - len(known):11}'
+                     + ''.join(f'{cell:>{size}}' for cell, size in zip(cells, (6, 5, 5, 6, 7, 5), strict=True)))
+    return '\n'.join(lines)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or '').split('\n\n')[0])
     parser.add_argument('--hook', action='store_true', help='Claude Code SubagentStop: JSON on stdin; always exits 0')
@@ -596,6 +714,8 @@ def main(argv: list[str] | None = None) -> int:
     show.add_argument('--task', help='only runs whose task contains this text')
     base = sub.add_parser('baseline', help='observational usage and outcome measurements as JSON')
     base.add_argument('--days', type=int, default=30)
+    table = sub.add_parser('reviews', help='what the daily reviews found, per reviewer, model and effort')
+    table.add_argument('--days', type=int, default=30)
     evidence = sub.add_parser('findings', help='record adjudicated findings from a JSON file')
     evidence.add_argument('run')
     evidence.add_argument('--file', type=Path, required=True)
@@ -614,6 +734,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == 'report':
         print(report(ROOT, args.days, args.task))
+        return 0
+    if args.command == 'reviews':
+        print(reviews(ROOT, args.days))
         return 0
     if args.command == 'baseline':
         since = datetime.now(UTC) - timedelta(days=args.days)

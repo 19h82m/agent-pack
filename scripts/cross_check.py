@@ -44,6 +44,7 @@ import fcntl
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -390,6 +391,57 @@ def findings_counts(answer: str) -> tuple[int, ...] | None:
     return tuple(int(n) for n in found.groups()) if found else None
 
 
+FINDING_BLOCK = re.compile(r'^[ \t]*```json[ \t\r]*\n(.*?)^[ \t]*```[ \t\r]*$', re.M | re.S | re.I)
+# The weight (run_usage.WEIGHTS) a rank of templates/cross-check/review.md starts with; the coordinator may change it.
+RANK_WEIGHTS = {'blocking': 'HIGH', 'fix before deploy': 'MEDIUM', 'low': 'LOW'}
+
+
+def finding_list(answer: str) -> tuple[list[dict[str, str]], str]:
+    """(findings, rest): the findings of the JSON block templates/cross-check/review.md asks for, the last one in the
+    answer, each {'rank', 'reference', 'title'}, and the answer without it; raises ValueError when there is none."""
+    blocks = list(FINDING_BLOCK.finditer(answer))
+    if not blocks:
+        raise ValueError('the answer has none')
+    try:
+        data = json.loads(blocks[-1][1])
+    except RecursionError:
+        raise ValueError('nested too deep') from None
+    if not isinstance(data, list):
+        raise ValueError('it is not a list')
+    found = []
+    for number, item in enumerate(data, 1):
+        item = item if isinstance(item, dict) else {}
+        rank, file, line, title = (item.get(key) for key in ('rank', 'file', 'line', 'title'))
+        if not (isinstance(rank, str) and rank.strip().lower() in RANK_WEIGHTS and isinstance(file, str) and file.strip()
+                and isinstance(title, str) and title.strip() and isinstance(line, int | str | None)
+                and not isinstance(line, bool)):
+            raise ValueError(f'entry {number} needs rank ({", ".join(RANK_WEIGHTS)}), file, line and title')
+        found.append({'rank': rank.strip().lower(), 'reference': f'{file.strip()}:{line or ""}'.rstrip(': '),
+                      'title': ' '.join(title.split())})
+    return found, answer[:blocks[-1].start()] + answer[blocks[-1].end():]
+
+
+def write_findings(output: Path, answer: str, worktree: Path) -> Path | None:
+    """Write <output stem>-findings.json, the file `run_usage.py findings` takes, with verdict and status left empty for
+    the coordinator; None, with a note, when the answer has no valid block. It never fails the paid review."""
+    path = output.with_name(f'{output.stem}-findings.json')
+    try:
+        path.unlink(missing_ok=True)  # of an older review with this output
+        found, _ = finding_list(answer)
+        rows = [{'id': f'F{number}', 'defect': item['title'], 'reference': item['reference'],
+                 'weight': RANK_WEIGHTS[item['rank']], 'verdict': '', 'status': ''} for number, item in enumerate(found, 1)]
+        for row in rows:
+            row.update({key: redact(relative_paths(row[key], worktree)) for key in ('defect', 'reference')})
+        atomic_bytes(path, (json.dumps(rows, indent=2, ensure_ascii=False) + '\n').encode(), 0o644)
+    except (OSError, ValueError) as error:
+        print(f'note: no findings file, the JSON list of findings cannot be used: {error}', flush=True)
+        return None
+    counts, listed = findings_counts(answer), [item['rank'] for item in found]
+    if counts and counts != tuple(listed.count(rank) for rank in RANK_WEIGHTS):
+        print(f'note: {path} lists other findings than the Findings line counts; compare it with the answer', flush=True)
+    return path
+
+
 def review_start(repo: Path, ref: str | None = None, base: str | None = None, since: str | None = None) -> str | None:
     """Where the reviewed range of the PR comment line starts: `origin/<base> <merge base>` with base, the commit of
     since (a fixup's reviewed head) with since, else None (the head alone). Resolved before the review runs, so a
@@ -413,7 +465,9 @@ def previous_findings(text: str) -> tuple[list[str], str]:
     """(findings, quoted): the items of the ranked sections (blocking, fix before deploy, low) of an earlier review,
     each headed by its rank and followed by its continuation lines (blank lines dropped); a ranked section with text
     but no item is one finding; with none found, the whole answer quoted instead."""
-    text = re.sub(r'\A<!--.*?-->\s*', '', text, flags=re.S)
+    text = whole = re.sub(r'\A<!--.*?-->\s*', '', text, flags=re.S)
+    with contextlib.suppress(ValueError):   # the JSON list repeats the findings: no part of the last one
+        text = finding_list(text)[1]
     found: list[str] = []
     rank: str | None = None
     items: list[list[str]] = []
@@ -450,7 +504,7 @@ def previous_findings(text: str) -> tuple[list[str], str]:
         else:
             extra.append(line.strip())
     close()
-    return found, text.strip()
+    return found, whole.strip()
 
 
 def fixup_brief(repo: Path, args: argparse.Namespace) -> str:
@@ -829,6 +883,7 @@ def review(repo: Path, config: dict[str, Any], brief: str, output: str | Path, r
                                   f"{f', not independent: the author is also {entry}' if entry == author else ''}"
                                   f"{', weak fallback' if weak else ''} -->\n\n"
                                   + redact(relative_paths(answer.strip(), worktree)) + '\n').encode(), 0o644)
+            listed = write_findings(output, answer, worktree)
             if session:
                 with review_session_lock(destination_session):
                     atomic_bytes(logs / SESSION_FILE, (json.dumps({
@@ -836,7 +891,7 @@ def review(repo: Path, config: dict[str, Any], brief: str, output: str | Path, r
                         'agent': entry, 'session': session, 'totals': totals,
                         'section': {**section, 'model': getattr(result, 'model', None) or section['model']},
                         'home': getattr(result, 'home', None), 'sha': sha, 'weak': weak}, indent=2) + '\n').encode(), 0o600)
-            return {'agent': entry, 'answered': True, 'kept': bool(session), 'continued': bool(went), 'tried': tried, 'usage': used, 'sha': sha, 'record': record,
+            return {'agent': entry, 'answered': True, 'kept': bool(session), 'continued': bool(went), 'tried': tried, 'usage': used, 'sha': sha, 'record': record, 'findings_file': listed,
                     'counts': findings_counts(answer), 'weak': weak, 'warning': ar.model_mismatch(section['model'], reported)}
         raise RunError(f"no agent of step {config.get('step')} answered: " + ('; '.join(tried) or 'none is named'))
     finally:
@@ -1006,8 +1061,12 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"review: weak fallback: {NAMES[found['agent']]} is listed in weak of {AGENTS_CONFIG}; "
                       'say so with its findings')
             if found.get('record'):
-                print(f"usage record: {found['record']}; once its findings are checked: python3 -B scripts/run_usage.py "
-                      f"outcome {found['record']} --confirmed N --rejected N")
+                file, checked = found['findings_file'], 'once its findings are checked'
+                then = f"outcome {found['record']} --confirmed N --rejected N"
+                if file:
+                    checked += ', with verdict and status filled in the file'
+                    then = f"findings {found['record']} --file {shlex.quote(str(file))}"
+                print(f"usage record: {found['record']}; {checked}: python3 -B scripts/run_usage.py {then}")
                 print(f"usage record id: {found['record']}")
             print('pr-comment: ' + comment_line(found, review_from, args.author, args.with_changes))
             print_next(args, plan)

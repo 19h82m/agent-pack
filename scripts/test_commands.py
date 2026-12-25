@@ -4,6 +4,8 @@ import re
 import unittest
 from pathlib import Path
 
+import cross_check
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -76,6 +78,24 @@ class CommandTests(unittest.TestCase):
         self.assertIn("the commit in its header is that head; for a fallback review, record the head it read", step7a)
         self.assertIn('pre-existing means older than the branch, not than the fixup', step7a)
         self.assertIn("unless the PR's base branch changed or the branch was rewritten", step7a)
+
+    def test_the_texts_that_check_findings_record_them_one_by_one(self):
+        for name in ('.agents/skills/ap-docs-sync-before-push/SKILL.md', 'config/commands/ap-parallel/queue.md',
+                     'config/commands/ap-parallel/review.md', 'docs/cross-check.md'):
+            with self.subTest(name=name):
+                self.assertIn('run_usage.py findings', (ROOT / name).read_text(encoding='utf-8'))
+        doc = (ROOT / 'docs/cross-check.md').read_text(encoding='utf-8')
+        self.assertIn('\n## Record what became of each finding\n', doc)
+        self.assertIn('(#record-what-became-of-each-finding)', step_7a_rules())
+        for name in ('queue.md', 'review.md'):
+            text = (ROOT / 'config/commands/ap-parallel' / name).read_text(encoding='utf-8')
+            self.assertIn('Record what became of each finding', text)
+            self.assertIn('`defect_id`', text)
+        for name in ('review.md', 'review-fixup.md'):
+            with self.subTest(template=name):
+                text = (ROOT / 'templates/cross-check' / name).read_text(encoding='utf-8')
+                self.assertLess(text.index('```json\n'), text.index('End your answer with the line `Findings:'))
+                self.assertEqual(cross_check.finding_list(text)[0][0]['rank'], 'fix before deploy')
 
     def test_the_texts_that_act_on_exit_3_say_how_to_run_a_named_skill(self):
         gate = (ROOT / '.agents/skills/ap-docs-sync-before-push/SKILL.md').read_text(encoding='utf-8')
