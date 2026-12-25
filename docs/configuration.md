@@ -124,7 +124,7 @@ The watch uses the last recorded request's fresh input, cache reads, cache write
 | `clients` | Claude `opus`, Codex `gpt-6.2-sol`, Antigravity `gemini-4-neon`, all `medium`; OpenCode `auto-free` | `model` and `effort` of each client when the pack starts it as an external agent (cross-check, reviews) |
 | `fallback_on` | `limit`, `not_ready`, `auth`, `model`, `timeout` | which failures of an agent hand its side (or a review) to the next fallback; any other error stops the run |
 | `weak` | `opencode:auto-free` (also when the key is missing) | `client` or `client:model` entries whose review is marked `weak fallback` in its output file, on stdout and in the PR comment line; it still counts. `[]` marks none |
-| `steps` | the six steps above | `{"sides": [{"agent": A, "fallbacks": [B]}, {"agent": C, "fallbacks": [D]}]}` (a cross-check of any two different agents of `claude`, `codex`, `antigravity`, `opencode`, each side with its own fallbacks; `review` refuses it), `{"agent": A, "fallbacks": [B, C]}` (A against Claude Code, or one review agent) or `{"inherit": "other step"}`; `subagent:NAME` may end a review chain. A step of the first two forms may add `"clients": {CLIENT: {"model", "effort"}}`, which overrides the top-level `clients` for that step only (the template does it for `parallel.review-low`) |
+| `steps` | the six steps above | `{"sides": [{"agent": A, "fallbacks": [B]}, {"agent": C, "fallbacks": [D]}]}` (a cross-check of any two different agents of `claude`, `codex`, `antigravity`, `opencode`, each side with its own fallbacks; `review` refuses it), `{"agent": A, "fallbacks": [B, C]}` (A against Claude Code, or one review agent) or `{"inherit": "other step"}`; `subagent:NAME` or `skill:NAME` (a skill the session runs itself, such as `skill:code-review`; [how](cross-check.md#a-skill-at-the-end-of-a-chain)) may end a review chain; no default step names a skill. A step of the first two forms may add `"clients": {CLIENT: {"model", "effort"}}`, which overrides the top-level `clients` for that step only (the template does it for `parallel.review-low`) |
 
 Without this file the steps use `second` and `fallback` of `config/cross-check.json`.
 
@@ -287,8 +287,8 @@ and settings before changing models or review levels; escaped defects need indep
 
 One level is chosen per change and levels do not add up; [cross-check](cross-check.md#check-levels) says how.
 `python3 -B scripts/check_levels.py` prints them as they apply here. A project's file may name only the levels and keys
-it changes; a level whose `check` it changes takes no other run settings (`steps`, `subagent_model`, `rounds`,
-`needs_reason`) from the template. Doctor warns about an invalid file.
+it changes; a level whose `check` it changes takes no other run settings (`steps`, `subagent_model`, `effort`,
+`rounds`, `needs_reason`) from the template. Doctor warns about an invalid file.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -298,13 +298,14 @@ it changes; a level whose `check` it changes takes no other run settings (`steps
 | `for` | | which changes take the level, in words, for the agent that chooses |
 | `steps` | `1` `parallel.review-low`; `2` `queue.task-review`; `3` `queue.task-review` and `parallel.review-2`; `4`, `5` `cross-check.second` | steps of `config/agents.json`: a review runs each, by different agents; a cross-check takes one |
 | `subagent_model` | `1` `sonnet`, else null | the model of the `ap-reviewer` subagent when no external agent answers; null: its own |
+| `effort` | null | `low`, `medium`, `high` or `xhigh`: the effort of the step's clients for a run with this level (`review --level N`, `start --level N`; `--effort` of `start` wins, for a named OpenCode model too), in place of the one in `config/agents.json`, and of the subagent or skill that reviews when none answers; null: as configured. OpenCode's `auto-free` takes none (a note says so); a usage record carries the effort that ran, but a review by a skill of the session has no record |
 | `rounds` | `4` 0, `5` 2 | cross-check rounds after round 0 |
 | `needs_reason` | `4` true, else false | the command refuses the level without `--reason` |
 | `guard_mutation` | `3`, `4`, `5` true, else false | true: the review prompt (`review --level N`) and every round prompt of a cross-check (`start --level N`) and a fixup's review with an explicit level (`review --fixup --level N`, also a continued session) ask the reviewer to list each guard the diff adds and name the test that would fail without it, by reading only; a guard with no such test is a finding with a proposed test |
 | `decides` | `5` `user`, else `agent` | who chooses the level |
 | `merge` | `5` `user`, else `project` | `user`: the merge always waits for the user; `project`: the project's rules |
-| `fixup` | `step` `parallel.review-low`, `subagent_model` `sonnet`, `max_rounds` 2, `same_reviewer` false | the review of a fixup's own diff (`review --fixup --since <reviewed head>`) at every level; after `max_rounds` of them per change the user decides |
-| `same_reviewer` | false | true: reviews with `--level` or `--fixup` save the reviewer's session, and `--continue <the earlier --output>` reviews the fixup in it, with that review's model; it knows the change already, but each step carries its whole earlier context. A session that cannot go on gives way to a new one on the fixup's step |
+| `fixup` | `step` `parallel.review-low`, `subagent_model` `sonnet`, `effort` null, `max_rounds` 2, `same_reviewer` false | the review of a fixup's own diff (`review --fixup --since <reviewed head>`) at every level, at its own `effort` (as above; never the level's); after `max_rounds` of them per change the user decides |
+| `same_reviewer` | false | true: reviews with `--level` or `--fixup` save the reviewer's session, and `--continue <the earlier --output>` reviews the fixup in it, with that review's model and effort; it knows the change already, but each step carries its whole earlier context. A session that cannot go on gives way to a new one on the fixup's step |
 
 ## config/review-benchmark.json
 

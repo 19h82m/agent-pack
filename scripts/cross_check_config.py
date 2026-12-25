@@ -23,8 +23,8 @@ from cross_check_common import (
     REVIEW_STEP,
     REVIEW_STEPS,
     SECONDS,
+    SESSION_RUN,
     STEP_NAME,
-    SUBAGENT,
     TRIGGERS,
     WHEN,
     RunError,
@@ -171,12 +171,12 @@ def agents_errors(agents: Any) -> list[str]:
         else:
             chain = [step.get('agent'), *(step.get('fallbacks') or [])]
             errors += step_clients_errors(name, step)
-            if any(entry not in SECONDS and not (isinstance(entry, str) and SUBAGENT.fullmatch(entry)) for entry in chain):
-                errors.append(f'steps.{name}: each agent is {", ".join(SECONDS)} or subagent:NAME')
+            if any(entry not in SECONDS and not (isinstance(entry, str) and SESSION_RUN.fullmatch(entry)) for entry in chain):
+                errors.append(f'steps.{name}: each agent is {", ".join(SECONDS)} subagent:NAME or skill:NAME')
             elif len(set(chain)) != len(chain):
                 errors.append(f'steps.{name}: an agent comes once')
-            elif any(SUBAGENT.fullmatch(entry) for entry in chain[:-1]):
-                errors.append(f'steps.{name}: a subagent can only be the last entry')
+            elif any(SESSION_RUN.fullmatch(entry) for entry in chain[:-1]):
+                errors.append(f'steps.{name}: a subagent or a skill can only be the last entry')
     if not errors:
         for name in steps:
             try:
@@ -219,8 +219,8 @@ def sides_errors(name: str, step: dict[str, Any]) -> list[str]:
         return [f'steps.{name}.sides is a list of two {{"agent", "fallbacks"}}, alone']
     for side in sides:
         chain = [side.get('agent'), *(side.get('fallbacks') or [])]
-        if any(isinstance(entry, str) and SUBAGENT.fullmatch(entry) for entry in chain):
-            return [f'steps.{name}.sides: no subagent; a side is {", ".join(AGENTS)}']
+        if any(isinstance(entry, str) and SESSION_RUN.fullmatch(entry) for entry in chain):
+            return [f'steps.{name}.sides: no subagent or skill; a side is {", ".join(AGENTS)}']
         if any(entry not in AGENTS for entry in chain):
             return [f'steps.{name}.sides: each agent is {", ".join(AGENTS)}']
         if len(set(chain)) != len(chain):
@@ -270,10 +270,10 @@ def load_config(repo: Path, second: str | None = None, fallback: str | None = No
     step of one agent also `second`, `fallbacks` and `chain`) and `fallback_on` of config/agents.json, else as
     derived_agents(). A step of one agent runs it against Claude Code, which has no fallbacks. second and fallback (a
     comma list of agents, or 'none') replace the step's external agents for one run; a --second that is one of the
-    fallbacks leaves that one out, and a `subagent:` entry of the step stays last. On a step of two sides fallback
+    fallbacks leaves that one out, and a `subagent:` or `skill:` entry of the step stays last. On a step of two sides fallback
     replaces each side's fallbacks, and second is refused. pair (two agents) replaces the agents of both sides for one
     run; each side keeps its fallbacks. A side's fallbacks never name its own agent or the other side's. review: the
-    step may end in a subagent (or be one), whose entry stays in `chain` only; a step of two sides is refused.
+    step may end in a subagent or a skill (or be one), whose entry stays in `chain` only; a step of two sides is refused.
     settings_only (resume, status, clean): config/cross-check.json alone, without the agents, which a run keeps in its
     status.json."""
     path = repo / CONFIG
@@ -314,15 +314,15 @@ def load_config(repo: Path, second: str | None = None, fallback: str | None = No
             raise RunError(f'{CONFIG}: ' + '; '.join(errors))
         return config
     chain = step_chain(agents, step)
-    # The command line changes the external agents only; the session's subagent stays the last resort.
-    subagents = [entry for entry in chain if isinstance(entry, str) and SUBAGENT.fullmatch(entry)]
-    chain = [entry for entry in chain if entry not in subagents]
+    # The command line changes the external agents only; the session's subagent or skill stays the last resort.
+    own = [entry for entry in chain if isinstance(entry, str) and SESSION_RUN.fullmatch(entry)]
+    chain = [entry for entry in chain if entry not in own]
     if second:
         chain = [second, *(entry for entry in chain[1:] if entry != second)]
     if fallback:
         chain = [*chain[:1], *([] if fallback == 'none' else [f.strip() for f in fallback.split(',') if f.strip()])]
-    chain += subagents
-    external = [entry for entry in chain if entry in SECONDS or not (isinstance(entry, str) and SUBAGENT.fullmatch(entry))]
+    chain += own
+    external = [entry for entry in chain if entry in SECONDS or not (isinstance(entry, str) and SESSION_RUN.fullmatch(entry))]
     if not review and len(external) < len(chain):
         raise RunError(f'{source}: step {step} names {", ".join(sorted(set(chain) - set(external)))}; a cross-check '
                        f'run takes {", ".join(SECONDS)} only')
@@ -412,6 +412,25 @@ def config_errors(config: dict[str, Any], review: bool = False, agents: bool = T
     if not isinstance(config.get('env_allowlist'), list):
         errors.append('env_allowlist is a list of variable names')
     return errors
+
+
+def with_effort(config: dict[str, Any], agents: Iterable[str], effort: str | None) -> dict[str, Any]:
+    """The settings with a check level's effort for these agents (config/check-levels.json); None changes nothing.
+    OpenCode's auto-free takes no effort: it keeps its settings, with a note."""
+    if effort is None:
+        return config
+    found, errors = dict(config), []
+    for name in agents:
+        model = config[name]['model']
+        if name == 'opencode' and model == ar.AUTO_FREE:
+            print(f"note: OpenCode's {model} takes no effort; the level's {effort} does not apply to it", flush=True)
+        elif why := ar.effort_error(name, model, effort):
+            errors.append(f"{name}: the level's effort {effort}: {why}")
+        else:
+            found[name] = {**config[name], 'effort': effort}
+    if errors:
+        raise RunError('; '.join(errors))
+    return found
 
 
 def is_weak(config: dict[str, Any], agent: str) -> bool:

@@ -77,6 +77,19 @@ class CommandTests(unittest.TestCase):
         self.assertIn('pre-existing means older than the branch, not than the fixup', step7a)
         self.assertIn("unless the PR's base branch changed or the branch was rewritten", step7a)
 
+    def test_the_texts_that_act_on_exit_3_say_how_to_run_a_named_skill(self):
+        gate = (ROOT / '.agents/skills/ap-docs-sync-before-push/SKILL.md').read_text(encoding='utf-8')
+        self.assertIn('a skill: `/NAME <effort> <range>`, never `--fix` or `--comment`, report to `--output`.', gate)
+        for name, report in (('ap-parallel/queue.md', '`reviews/<ID>.md`'), ('ap-parallel/review.md', 'the `--output` file')):
+            with self.subTest(name=name):
+                text = (ROOT / 'config/commands' / name).read_text(encoding='utf-8').split('`run the skill NAME`', 1)[1]
+                for phrase in ('`/code-review [<effort>] ', 'never `--fix` or `--comment`',
+                               f'writes the findings, ranked as the brief asks, to {report}', '`not independent`'):
+                    self.assertIn(phrase, text)
+        command = (ROOT / 'config/commands/ap-cross-check.md').read_text(encoding='utf-8')
+        self.assertIn('exit 3: run the subagent or the skill it names, at the model and effort it names', command)
+        self.assertIn('never `--fix` or `--comment`) and write its report to the `--output` file', command)
+
     def test_the_gate_reviews_only_the_fixup_after_the_first_review(self):
         gate = (ROOT / '.agents/skills/ap-docs-sync-before-push/SKILL.md').read_text(encoding='utf-8')
         step7a = step_7a_rules()
