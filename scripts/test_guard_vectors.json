@@ -869,5 +869,129 @@
     "command": "git commit -m \"tofu apply and aws s3 rb\"",
     "classes": [],
     "source": "issue 299"
+  },
+  {
+    "command": "terragrunt run -- state rm aws_s3_bucket.logs",
+    "classes": [
+      "deploy"
+    ],
+    "source": "review-299.md"
+  },
+  {
+    "command": "terragrunt run -- state list",
+    "classes": [],
+    "source": "review-299.md"
+  },
+  {
+    "command": "npx --yes cdk deploy",
+    "classes": [
+      "deploy"
+    ],
+    "source": "review-299.md"
+  },
+  {
+    "command": "aws --profile s3 s3 rm s3://bucket/prefix --recursive",
+    "classes": [
+      "deploy"
+    ],
+    "source": "review-299-2.md"
+  },
+  {
+    "command": "aws --profile s3 s3 rb s3://bucket",
+    "classes": [
+      "deploy"
+    ],
+    "source": "review-299-2.md"
+  },
+  {
+    "command": "aws --profile iam iam attach-role-policy --role-name app --policy-arn arn:aws:iam::aws:policy/AdministratorAccess",
+    "classes": [
+      "deploy"
+    ],
+    "source": "review-299-2.md"
+  },
+  {
+    "command": "terragrunt --working-dir run run apply",
+    "classes": [
+      "deploy"
+    ],
+    "source": "review-299-2.md"
+  },
+  {
+    "command": "terragrunt --working-dir state state rm aws_s3_bucket.logs",
+    "classes": [
+      "deploy"
+    ],
+    "source": "review-299-2.md"
+  },
+  {
+    "command": "pulumi update",
+    "classes": [
+      "deploy"
+    ],
+    "source": "review-299-2.md"
+  },
+  {
+    "command": "pulumi update --yes --stack prod",
+    "classes": [
+      "deploy"
+    ],
+    "source": "review-299-2.md"
+  },
+  {
+    "command": "aws --profile prod --region eu-west-1 s3 rm s3://bucket/prefix --recursive",
+    "classes": [
+      "deploy"
+    ],
+    "source": "review-299-2.md"
+  },
+  {
+    "command": "pulumi -C dir up",
+    "classes": [
+      "deploy"
+    ],
+    "source": "review-299-2.md"
+  },
+  {
+    "command": "terragrunt --working-dir d run --all -- apply",
+    "classes": [
+      "deploy"
+    ],
+    "source": "review-299-2.md"
+  },
+  {
+    "command": "aws --profile s3 s3 ls",
+    "classes": [],
+    "source": "review-299-2.md"
+  },
+  {
+    "command": "aws s3 cp s3://a s3://b --recursive",
+    "classes": [],
+    "source": "review-299-2.md"
+  },
+  {
+    "command": "cdk list",
+    "classes": [],
+    "source": "review-299-2.md"
+  },
+  {
+    "command": "pulumi stack ls",
+    "classes": [],
+    "source": "review-299-2.md"
+  },
+  {
+    "command": "npx eslint .",
+    "classes": [],
+    "source": "review-299-2.md"
+  },
+  {
+    "command": "echo \"tofu apply\"",
+    "classes": [],
+    "source": "review-299-2.md"
+  },
+  {
+    "command": "rg tofu apply",
+    "classes": [],
+    "source": "review-299-2.md"
   }
 ]

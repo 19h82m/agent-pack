@@ -230,13 +230,18 @@ class IrreversibleGuardTests(unittest.TestCase):
 
     def test_an_entry_s_option_must_be_given_anywhere_also_cut_short(self):
         (self.root / 'config').mkdir()
-        (self.root / 'config/guard.json').write_text(json.dumps({'deploy': ['tool rm --force', '--force', 'tool wipe -f']}))
+        (self.root / 'config/guard.json').write_text(json.dumps({'deploy': [
+            'tool rm --force', '--force', 'tool wipe -f', 'tool apply -force', 'tool drop -mode=prod', 'tool --env=prod sync']}))
         for command in ('tool rm x --force', 'tool --force rm x', 'tool rm x --for', 'tool rm x --f', 'tool rm x --force=yes',
-                        'tool rm -- x --force', 'tool wipe -f x'):
+                        'tool rm -- x --force', 'tool wipe -f x', 'tool apply -force', 'tool apply x -force=1',
+                        # An entry's option with a value is that word alone, as before options could stand anywhere.
+                        'tool drop -mode=prod', 'tool drop x -mode=prod', 'tool --env=prod sync'):
             self.assert_held(command, 'deploy')
         # Without the option, with another one, under another subcommand; an entry that is only an option holds nothing.
+        # Only a long option is cut short, a short one is not read inside a cluster, a value in the entry must be the same.
         for command in ('tool rm x', 'tool rm x --forceful', 'tool rm x --', 'tool rm x -f', 'tool ls --force',
-                        'tool wipe -x', 'other --force'):
+                        'tool wipe -x', 'other --force', 'tool apply -for', 'tool wipe -rf x', 'tool drop -mode=dev',
+                        'tool drop -mode', 'tool --env=dev sync', 'tool --env sync'):
             self.assertIsNone(self.held(command), command)
 
     def test_a_dry_run_option_does_not_free_a_program_of_no_dry_run(self):

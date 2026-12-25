@@ -262,8 +262,12 @@ def push_classes(words: list[str], cwd: Path, found: dict[str, Any]) -> list[str
 
 
 def gives(word: str, option: str) -> bool:
-    """Whether a command word is an entry's option: the same word, or a long one with a value or cut short (`--rec`
-    for `--recursive`, as the AWS CLI reads it; an ambiguous cut fails there, so holding it costs nothing)."""
+    """Whether a command word is an entry's option: the same word; when the entry's option has no value, also with one
+    (`--force=yes`), and a long one cut short (`--rec` for `--recursive`, as the AWS CLI reads it; an ambiguous cut
+    fails there, so holding it costs nothing). An entry's option with a value (`-chdir=prod`) is only itself, and a
+    short one is not looked for inside a cluster (`-rf`)."""
+    if word == option or '=' in option:
+        return word == option
     name = word.split('=', 1)[0]
     return name == option or (option.startswith('--') and len(name) > 2 and option.startswith(name))
 
@@ -272,7 +276,8 @@ def runs_prefix(words: list[str], entry: str, dry_runs: bool = True) -> bool:
     """True when words run the command of a config entry such as `kubectl apply`: the same program, then the entry's
     other words as its leading subcommand words, with only options and their values in between (`kubectl --context
     prod apply`), so `cargo test publish` passes. A word after a known value option is read both ways, as the option's
-    value and as a subcommand word (`npm -s publish`): either match holds. An option word of the entry (`aws s3 rm
+    value and as a subcommand word (`npm -s publish`), and so is a subcommand word right after any other option
+    (`aws --profile s3 s3 rb`): either match holds. An option word of the entry (`aws s3 rm
     --recursive`) is no subcommand word: the command must give it as well, anywhere (gives). A --dry-run option
     passes too, unless dry_runs is False (the entry names a program of no_dry_run)."""
     program, *rest = entry.split()
@@ -295,7 +300,7 @@ def runs_prefix(words: list[str], entry: str, dry_runs: bool = True) -> bool:
         word, previous = words[at], words[at - 1]
         if word == wanted[done + 1]:
             todo.append((at + 1, done + 1))
-        elif word.startswith('-'):
+        if word.startswith('-'):
             todo.append((at + 1, done))
             if word in VALUE_OPTIONS and at + 1 < len(words):
                 todo.append((at + 2, done))   # the next word as the option's value
