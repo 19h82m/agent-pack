@@ -85,7 +85,7 @@ or subagent), model and effort:
 | `reviews` | reviews with recorded verdicts, a review without findings (`[]`) included; all other columns count these |
 | `unrecorded` | reviews of that line without verdicts: the larger it is, the less the counts say |
 | `found`, `high`, `low`, `wrong`, `unsure` | as in `show`: real high or medium, high, low, wrong, unsure; `-` when no review of the line has verdicts |
-| `only` | real high or medium defects that no other line named, among the ranges (same start and head) which at least two lines reviewed with recorded verdicts; `-` when there is none. Only defects with a `defect_id` count |
+| `only` | real high or medium defects that no other line named, among the ranges (same start and head) which at least two lines reviewed with recorded verdicts; `-` when there is none. Only defects with a `defect_id` count; a review older than the days shown is still the other line of its range |
 
 Read the two side by side, not as one number. In the benchmark every candidate reviews the same changes and blind judges
 decide; here each reviewer gets other changes, more or fewer of them, and the coordinator who decides sees who wrote the

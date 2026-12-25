@@ -290,8 +290,9 @@ cross-check and explicitly adjudicate duplicates.
 The shape with verdicts is the one to use ([how to fill it](cross-check.md#record-what-became-of-each-finding)); the
 short one, exactly `id`, `status` and `reference`, is still accepted. A `REAL` finding cannot be `rejected`, and a `WRONG`
 one is `rejected` or `duplicate`; `UNSURE` goes with every status. With verdicts, a run's confirmed count is its `REAL`
-findings and its rejected count its `WRONG` ones, `duplicate` and `escaped` left out, so `outcome` is needed only for
-`--fixups`, and refuses numbers that disagree with the record. An empty list (`[]`) records a review without findings:
+findings and its rejected count its `WRONG` ones, `duplicate` and `escaped` left out, so `outcome` is needed only to add
+`--fixups`: it still takes both counts and refuses numbers that disagree with the record. A stored list that `findings`
+would refuse (the usage file edited by hand) counts as not recorded. An empty list (`[]`) records a review without findings:
 0 confirmed, 0 rejected. Runs with the short shape or without a file keep the counts `outcome` gave them.
 
 `run_usage.py reviews [--days N]` (default 30) counts the findings with verdicts per reviewer (client or subagent), model

@@ -318,6 +318,25 @@ class RunUsageTests(unittest.TestCase):
         self.review('none')   # an empty list: a review without findings
         self.assertEqual([ru.read_records(self.root)[2][key] for key in ('confirmed', 'rejected')], [0, 0])
 
+    def test_a_stored_list_that_findings_would_refuse_counts_as_not_recorded(self):
+        self.review('ok', self.finding('F1'))
+        good = self.finding('F1')
+        stored = ([{'verdict': 'REAL'}], [{**good, 'defect_id': ['x']}], ['x', good], [{**good, 'weight': None}])
+        for number, findings in enumerate(stored):
+            self.review(f'bad{number}', None)
+            ru.append(self.root, {'run': f'bad{number}', 'finding_outcomes': findings})   # as an edit by hand leaves it
+        self.assertEqual([row.get('confirmed') for row in ru.read_records(self.root)], [1, None, None, None, None])
+        self.assertEqual(self.table()['codex, m, high'][:3], ['1', '4', '1'])
+        self.assertIn('| 1/0/-', ru.report(self.root, 7))
+        ru.outcome(self.root, 'bad0', 2, 0, None)
+        ru.finding_outcome(self.root, 'bad1', [good])   # and the record can be corrected
+        self.assertEqual([row.get('confirmed') for row in ru.read_records(self.root)], [1, 2, 1, None, None])
+
+    def test_a_review_older_than_the_window_is_still_the_other_reviewer_of_its_range(self):
+        self.review('old', self.finding('F1', defect_id='his'), client='agy', days=40)
+        self.review('new', self.finding('F1', defect_id='mine'))
+        self.assertEqual(self.table(), {'codex, m, high': ['1', '0', '1', '1', '0', '0', '0', '1']})
+
     def table(self, days=30):
         with contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(ru.main(['reviews', '--days', str(days)]), 0)

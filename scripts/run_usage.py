@@ -465,9 +465,17 @@ def read_records(repo: Path) -> list[dict[str, Any]]:
 
 
 def judged(row: dict[str, Any]) -> list[dict[str, Any]] | None:
-    """The findings of a run when each has a verdict (an empty list: a review that found nothing), else None."""
+    """The findings of a run when each has a verdict (an empty list: a review that found nothing), else None. A stored
+    list that `findings` would refuse (the usage file edited by hand) is None too, so it stops no reader."""
     found = row.get('finding_outcomes')
-    return found if isinstance(found, list) and all(isinstance(f, dict) and 'verdict' in f for f in found) else None
+    if not isinstance(found, list) or not all(isinstance(finding, dict) for finding in found):
+        return None
+    try:
+        for finding in found:
+            check_judged(finding, 'stored')
+    except ValueError:
+        return None
+    return found
 
 
 def verdict_counts(row: dict[str, Any]) -> tuple[int, int] | None:
