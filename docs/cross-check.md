@@ -104,7 +104,7 @@ Once the PR is open, post the result as a PR comment (`Review: <agent>[, not ind
 
 ## Record what became of each finding
 
-The reviewer ends its answer with a JSON list of its findings (rank, file, line, title). When that list is valid, `cross_check.py review` writes `<output stem>-findings.json` next to `--output`, one entry per finding: `id` (`F1`, `F2`, ...), `defect` from the title, `reference` from file and line, `weight` from the rank (blocking `HIGH`, fix before deploy `MEDIUM`, low `LOW`), and `verdict` and `status` empty. Without a valid list it prints a note, writes no file, and the review counts as always. A new review with the same `--output` replaces the file or removes the old one.
+The reviewer ends its answer with a JSON list of its findings (rank, file, line, title). When that list is valid, `cross_check.py review` writes `<output stem>-findings.json` next to `--output`, one entry per finding: `id` (`F1`, `F2`, ...), `defect` from the title, `reference` from file and line, `weight` from the rank (blocking `HIGH`, fix before deploy `MEDIUM`, low `LOW`), and `verdict` and `status` empty. Without a valid list it prints a note, writes no file, and the review counts as always. A new review with the same `--output` replaces the file or removes the old one. An older file that is not a review's untouched list (a `verdict` or `status` is filled in, or the file was written by hand) is first kept next to it as `<output stem>-findings.N.json`, with the first free `N`, and a `note:` line names both paths: record its verdicts from there, then delete it.
 
 The script never decides a verdict. After checking each finding against the code, the coordinator:
 

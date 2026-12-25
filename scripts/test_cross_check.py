@@ -2439,6 +2439,27 @@ class ReviewTests(CrossCheckTestCase):
                 self.assertIn(f"scripts/run_usage.py outcome {run['run']} --confirmed N --rejected N\n", out)
                 self.assertIn('0 blocking, 1 fix before deploy, 0 low\n', out)
 
+    def test_an_older_findings_file_that_is_not_the_untouched_list_is_kept_under_another_name(self):
+        self.agents()
+        file = self.output.with_name(f'{self.output.stem}-findings.json')
+        file.parent.mkdir(parents=True)
+        filled = json.dumps([{'id': 'F1', 'defect': 'x', 'reference': 'a.py:1', 'weight': 'LOW', 'verdict': 'REAL',
+                              'status': 'fixed'}])
+        none = 'Findings: 0 blocking, 0 fix before deploy, 0 low'
+        for number, (older, answer) in enumerate(((filled, self.LISTED), (filled, none), ('by hand', self.LISTED),
+                                                  (filled.replace('fixed', ''), none)), 1):
+            with self.subTest(number):
+                file.write_text(older)
+                self.behave(codex=['answer:' + answer])
+                code, out = self.main()
+                self.assertEqual(code, 0, out)
+                kept = file.with_name(f'{self.output.stem}-findings.{number}.json')
+                self.assertEqual(kept.read_text(), older)   # the first free number: the earlier ones stay
+                self.assertIn(f'note: {file} was filled in or not written by a review; kept as {kept}\n', out)
+                self.assertEqual(file.exists(), answer is self.LISTED)
+                if file.exists():
+                    self.assertEqual([row['verdict'] for row in json.loads(file.read_text())], ['', ''])
+
     def test_the_findings_file_masks_secrets_and_a_list_that_differs_from_the_count_is_named(self):
         self.agents()
         token = 'ghp_' + 'a' * 36
