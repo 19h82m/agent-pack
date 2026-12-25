@@ -967,7 +967,7 @@ class RedGreenTests(GitRepoCase):
 
     def test_no_tests_and_a_deleted_test_file_is_ignored(self):
         (self.repo / 'test_old.py').write_text('assert True\n')
-        self.configure(command='exit 1')
+        self.configure(command='exit 1 # {tests}')
         (self.repo / 'test_old.py').unlink()
         self.commit('delete')
         code, result = self.report()
@@ -978,7 +978,7 @@ class RedGreenTests(GitRepoCase):
         self.assertEqual(self.report()[1]['red_green']['tests'], ['test_a.py'])
 
     def test_a_timeout_is_unknown_and_leaves_no_worktree(self):
-        self.configure(command='sleep 30', timeout_seconds=0.2)
+        self.configure(command='sleep 30 # {tests}', timeout_seconds=0.2)
         self.change(self.NEEDS_CHANGE)
         code, result = self.report()
         self.assertEqual((code, result['ok'], result['red_green']['status']), (0, True, 'unknown'))
@@ -988,7 +988,7 @@ class RedGreenTests(GitRepoCase):
 
     def test_a_command_that_cannot_run_is_unknown(self):
         self.change(self.NEEDS_CHANGE)
-        for command in ('no-such-runner-288 {tests}', 'exit 75'):
+        for command in ('no-such-runner-288 {tests}', 'exit 75 # {tests}'):
             self.configure(command=command)
             (self.repo / 'test_a.py').write_text(f'{self.NEEDS_CHANGE}# {command}\n')
             self.commit('change')
@@ -1000,7 +1000,7 @@ class RedGreenTests(GitRepoCase):
         self.assert_no_worktree_left()
 
     def test_a_command_that_removes_its_git_file_still_leaves_no_worktree(self):
-        self.configure(command='rm .git')
+        self.configure(command='rm .git # {tests}')
         self.change(self.NEEDS_CHANGE)
         self.verify()
         self.assert_no_worktree_left()
@@ -1051,8 +1051,18 @@ class RedGreenTests(GitRepoCase):
         with self.assertRaisesRegex(ValueError, r'^config/parallel\.json: '):
             queue_state.red_green(self.repo, self.base, 'work')
 
+    def test_a_command_without_the_tests_placeholder_is_refused(self):
+        self.configure(command='exit 0')   # would report a result for test files it never got
+        self.change(self.NEEDS_CHANGE)
+        with patch.object(queue_state.preflight, 'run_shell', side_effect=AssertionError('ran')), \
+                self.assertRaisesRegex(ValueError, r"'red_green\.command' must contain \{tests\}"):
+            queue_state.red_green(self.repo, self.base, 'work')
+        self.assert_no_worktree_left()
+
     def test_validate_config_rejects_a_wrong_shape(self):
         self.assertEqual(queue_state.parallel_errors({'red_green': {'command': 'pytest {tests}'}}), [])
+        self.assertEqual(queue_state.parallel_errors({'red_green': {'command': None}}), [])
+        self.assertEqual(len(queue_state.parallel_errors({'red_green': {'command': 'pytest test_a.py'}})), 1)
         for value in ('pytest', {'cmd': 'x'}, {'command': 1}, {'command': ' '}, {'tests': '**/*.py'},
                       {'tests': ['']}, {'timeout_seconds': 0}, {'timeout_seconds': True}, {'require_red': 'yes'}):
             self.assertTrue(queue_state.parallel_errors({'red_green': value}), value)

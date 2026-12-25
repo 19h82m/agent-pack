@@ -194,7 +194,7 @@ With a `red_green.command`, `queue_state.py verify` (plain, `--json`, `--record`
 | `no_tests` | no changed file matches `tests` | passes |
 | `unknown` | timeout, the worktree or the command could not start (exit 75, 126, 127), or the base is not an ancestor | printed; no problem by itself, never a pass |
 
-- `{tests}` becomes the shell-quoted paths; do not quote it again.
+- `{tests}` becomes the shell-quoted paths; do not quote it again. A command without `{tests}` is refused: it would report a result for test files it never ran.
 - The worktrees hold committed files only: a command that needs installed packages or other untracked files must set them up itself. Every other non-zero exit on the base counts as red, so make a setup step that fails exit 75, or its failure on the base reads as `red_green`: `(npm ci || exit 75) && npx vitest run {tests}`.
 - The command must stop what it starts: only a timeout kills its process group, so a server left by the run on the branch could answer the run on the base.
 - The command gets the session's environment, not `line_env`; when the tests use a shared database, port or service, put the lock in the command. Exit 75 (the lock stayed busy) reads as `unknown`.
