@@ -881,7 +881,8 @@ def main(argv: list[str] | None = None) -> int:
     begin.add_argument('--with-changes', action='store_true')
     begin.add_argument('--ref')
     begin.add_argument('--effort', help='effort of both sides\' agents and the fallbacks for this run, OpenCode excepted (its '
-                                        'effort is a model variant: --opencode-effort; default: the settings)')
+                                        'effort is a model variant: --opencode-effort; default: the settings); with a '
+                                        '--level that sets an effort it replaces that one, for a named OpenCode model too')
     for agent in AGENTS:
         begin.add_argument(f'--{agent}-effort', help=f'effort of {agent} for this run (overrides --effort)')
     fix = sub.add_parser('fixup-brief', help='print the skeleton of a fixup review brief (use with review --fixup --since)')
@@ -1068,9 +1069,13 @@ def main(argv: list[str] | None = None) -> int:
             # depend on the model, so only --opencode-effort sets one.
             efforts = {a: getattr(args, f'{a}_effort') or (args.effort if a != 'opencode' and a in run_agents(config)
                                                            else None) for a in AGENTS}
-            # --effort replaces the level's for the whole run, --CLIENT-effort for that client.
+            # --effort replaces the level's for the whole run, --CLIENT-effort for that client. A named OpenCode model
+            # would take the level's as its variant, so it takes --effort in its place; without a level's it stays out.
             if not args.effort:
                 config = with_effort(config, [a for a in run_agents(config) if not efforts[a]], plan.get('effort'))
+            elif (plan.get('effort') and not efforts['opencode'] and 'opencode' in run_agents(config)
+                  and config['opencode']['model'] != ar.AUTO_FREE):
+                efforts['opencode'] = args.effort
             status = start(repo, config, task, args.name, plan.get('rounds') if args.rounds is None else args.rounds,
                            args.with_changes, args.ref, efforts, check=check_fields(args),
                            guards=plan.get('guards', False))

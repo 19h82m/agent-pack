@@ -1508,6 +1508,31 @@ class LevelStartTests(CrossCheckTestCase):
         self.assertEqual(code, 0, out)
         self.assertRegex(out, r'codex: Codex, model \S+, effort xhigh')
 
+    def test_effort_takes_the_level_s_place_for_a_named_opencode_model_too(self):
+        seen = []
+
+        def started(*args, **kwargs):
+            seen.append((args[1]['opencode']['effort'], args[7]['opencode']))   # from the level, from an option
+            raise cc.RunError('stop')
+
+        def run(*args):
+            with patch.object(cc, 'start', started):
+                self.assertEqual(self.main('--level', '4', '--reason', 'a contract', *args)[0], 1)
+            return seen[-1]
+
+        levels = self.repo / 'config/check-levels.json'
+        levels.write_text('{"levels": {"4": {"effort": "high"}}}')
+        self.assertEqual(run('--effort', 'low'), (None, None))   # auto-free takes none
+        agents = json.loads((self.repo / cc.AGENTS_CONFIG).read_text())
+        agents['clients']['opencode'] = {'model': 'opencode/paid', 'effort': None}
+        (self.repo / cc.AGENTS_CONFIG).write_text(json.dumps(agents))
+        self.assertEqual(run(), ('high', None))
+        self.assertEqual(run('--effort', 'low'), (None, 'low'))
+        self.assertEqual(run('--effort', 'low', '--opencode-effort', 'max'), (None, 'max'))
+        self.assertEqual(run('--codex-effort', 'low'), ('high', None))
+        levels.unlink()   # no level's effort: --effort leaves OpenCode out, as before
+        self.assertEqual(run('--effort', 'low'), (None, None))
+
     def test_a_review_level_and_a_missing_reason_are_refused(self):
         for args, message in ((('--level', '2'), 'level 2 is a review: use review --level 2'),
                               (('--level', '4'), 'level 4 needs --reason')):
