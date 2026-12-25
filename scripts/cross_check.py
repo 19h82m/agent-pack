@@ -421,12 +421,38 @@ def finding_list(answer: str) -> tuple[list[dict[str, str]], str]:
     return found, answer[:blocks[-1].start()] + answer[blocks[-1].end():]
 
 
+def keep_filled(path: Path) -> None:
+    """Move an older findings file aside, to the first free <stem>.N.json, unless it is a review's untouched list
+    (every verdict and status the empty text it was written with): verdicts not yet recorded, or a file by hand, are
+    not this review's to delete."""
+    try:
+        rows = json.loads(path.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return
+    except (ValueError, RecursionError):   # RecursionError: deeply nested brackets
+        rows = None
+    if isinstance(rows, list) and all(isinstance(row, dict) and row.get('verdict') == '' and row.get('status') == ''
+                                      for row in rows):
+        return
+    number = 1
+    while os.path.lexists(kept := path.with_name(f'{path.stem}.{number}.json')):   # a dangling link is taken too
+        number += 1
+    path.replace(kept)
+    print(f'note: {path} was filled in or not written by a review; kept as {kept}', flush=True)
+
+
 def write_findings(output: Path, answer: str, worktree: Path) -> Path | None:
     """Write <output stem>-findings.json, the file `run_usage.py findings` takes, with verdict and status left empty for
     the coordinator; None, with a note, when the answer has no valid block. It never fails the paid review."""
     path = output.with_name(f'{output.stem}-findings.json')
     try:
-        path.unlink(missing_ok=True)  # of an older review with this output
+        keep_filled(path)
+        path.unlink(missing_ok=True)  # of an older review with this output, untouched
+    except OSError as error:   # not the answer's fault, and the path still holds the older review's findings
+        print(f"note: no findings file: the older {path} cannot be read, moved or removed, it is not this review's: {error}",
+              flush=True)
+        return None
+    try:
         found, _ = finding_list(answer)
         rows = [{'id': f'F{number}', 'defect': item['title'], 'reference': item['reference'],
                  'weight': RANK_WEIGHTS[item['rank']], 'verdict': '', 'status': ''} for number, item in enumerate(found, 1)]
