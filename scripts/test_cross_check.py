@@ -2360,13 +2360,29 @@ class ReviewTests(CrossCheckTestCase):
         # What the /ap-parallel texts run: the tier's step, its check level and the commit the range starts after.
         self.agents()
         self.levels(levels={'3': {'effort': 'high'}})
-        code, out = self.main('--step', 'parallel.review-2', '--level', '3', '--since', 'HEAD', '--task', 'T-1')
+        (self.repo / 'app.py').write_text('print(2)\n')
+        git(self.repo, 'commit', '-q', '-am', 'the task')
+        head = git(self.repo, 'rev-parse', 'HEAD')
+        code, out = self.main('--step', 'parallel.review-2', '--level', '3', '--since', self.sha, '--task', 'T-1')
         self.assertEqual(code, 0, out)
         row = self.run_records()[-1]
         self.assertEqual([row[key] for key in ('step', 'level', 'effort', 'start', 'sha', 'task')],
-                         ['parallel.review-2', '3', 'high', self.sha, self.sha, 'T-1'])
+                         ['parallel.review-2', '3', 'high', self.sha, head, 'T-1'])
         self.assertNotIn('also a review', out)
-        self.assertIn(f'{self.sha}..{self.sha}', out.split('pr-comment: ')[1])
+        self.assertIn(f'{self.sha}..{head}', out.split('pr-comment: ')[1])
+
+    def test_a_level_the_project_refuses_stops_before_any_agent_and_the_step_alone_still_reviews(self):
+        # What the /ap-parallel texts tell the coordinator on this exit 1: the same command without --level.
+        self.agents()
+        for own, said in (({'needs_reason': True}, 'cross-check: level 3 needs --reason'),
+                          ({'check': 'cross-check', 'steps': ['cross-check.second']}, 'cross-check: level 3 is a cross-check')):
+            with self.subTest(own=own):
+                self.levels(levels={'3': own})
+                self.assertIn(said, self.refused('--step', 'parallel.review-2', '--level', '3', '--since', 'HEAD'))
+                self.assertEqual(self.calls(), [])
+        code, out = self.main('--step', 'parallel.review-2', '--since', 'HEAD', '--task', 'T-1')
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.run_records()[-1]['step'], self.run_records()[-1].get('level')), ('parallel.review-2', None))
 
     def test_the_usage_record_id_is_on_a_line_of_its_own(self):
         self.agents()

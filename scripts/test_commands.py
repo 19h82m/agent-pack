@@ -89,9 +89,18 @@ class CommandTests(unittest.TestCase):
         self.assertIn('start that command with `--level 3`', group)
         for text in (queue, group):
             self.assertIn('1 low, 2 normal, 3 high', text)
-            # Every review command the texts spell out names a level, or is the fixup's, which has its own step.
-            for command in re.findall(r'cross_check\.py review --step [^`]*`', text):
-                self.assertIn(' --level ', command)
+            # A refused level (no review, or one that needs --reason) must not end in the subagent's review.
+            self.assertIn('`cross-check: level N ...` line on stderr', text)
+            self.assertIn('without `--level`, as before levels', text)
+            self.assertIn('any other exit 1 (no external agent answered; note why)', text)
+            # Every review command the texts spell out names a level and a start, whatever the order of its options;
+            # `--task <ID>` alone is the shorthand that refers to that command ("as above", section 7.5).
+            commands = re.findall(r'cross_check\.py review ([^`]*)`', text)
+            for command in commands:
+                if command != '--task <ID>':
+                    self.assertRegex(command, r'(^| )--level \d( |$)')
+                    self.assertRegex(command, r'(^| )--since <\w+>( |$)')
+            self.assertEqual(len([c for c in commands if c != '--task <ID>']), 1, commands)
 
     def test_the_texts_that_check_findings_record_them_one_by_one(self):
         for name in ('.agents/skills/ap-docs-sync-before-push/SKILL.md', 'config/commands/ap-parallel/queue.md',
