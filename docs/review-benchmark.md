@@ -74,6 +74,26 @@ repository.
    file next to the first as `<kind>-<effort>-2.md` before `blind`, and count in `verdicts.txt` the defects that
    either review of a pair found. `show` counts single reviews only, so a pair is counted by hand.
 
+## The daily reviews beside it
+
+`python3 -B scripts/run_usage.py reviews [--days N]` counts the findings of the daily reviews in the columns of `show`, from
+the verdicts the coordinator [recorded](cross-check.md#record-what-became-of-each-finding), one line per reviewer (client
+or subagent), model and effort:
+
+| Column | Meaning |
+|---|---|
+| `reviews` | reviews with recorded verdicts, a review without findings (`[]`) included; all other columns count these |
+| `unrecorded` | reviews of that line without verdicts: the larger it is, the less the counts say |
+| `found`, `high`, `low`, `wrong`, `unsure` | as in `show`: real high or medium, high, low, wrong, unsure; `-` when no review of the line has verdicts |
+| `only` | real high or medium defects that no other line named, among the ranges (same start and head) which at least two lines reviewed with recorded verdicts; `-` when there is none. Only defects with a `defect_id` count |
+
+Read the two side by side, not as one number. In the benchmark every candidate reviews the same changes and blind judges
+decide; here each reviewer gets other changes, more or fewer of them, and the coordinator who decides sees who wrote the
+finding. Compare per review, and trust `only` more than `found`, since it compares equal ranges. A review run without
+`--base` or `--since`, with `--with-changes` or by a subagent has no recorded range, so it never enters `only`. There is no
+`reproduced` column, a missed defect shows only as another line's `only` or as a finding with status `escaped`, which is
+not counted as found, and a review by a skill leaves no usage record. The rounds of a cross-check are left out.
+
 ## What a review may use
 
 - `code-review` and `subagent:NAME`: Claude Code in `dontAsk` mode with `Read`, `Grep`, `Glob` and `git diff`, `log`,

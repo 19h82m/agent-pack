@@ -154,6 +154,8 @@ if counts:
     text += '```cross-check-status\n' + json.dumps(dict(zip(('open', 'new', 'decisions'), counts))) + '\n```\n'
 if step == 'findings':
     text += '**Findings: 1 blocking, 0 fix before deploy, 2 low**\n'
+if step.startswith('answer:'):
+    text += step[7:] + '\n'
 if 'End of review.' in stdin and step != 'unfinished':
     text += '\nEnd of review.\n'  # a review that ran to its end
 if name == 'agy':
@@ -2360,6 +2362,74 @@ class ReviewTests(CrossCheckTestCase):
         self.assertEqual(code, 0, out)
         run = self.run_records()[-1]['run']
         self.assertIn(f'\nusage record id: {run}\n', out)
+
+    LISTED = ('## Blocking\n1. **a.py:3** crashes\n\n## Low\n1. **b.py** no test\n\n```json\n[{"rank": "blocking", '
+              '"file": "a.py", "line": 3, "title": "Crashes on\\n empty input"},\n {"rank": "Low", "file": "b.py", '
+              '"line": null, "title": "No test, липсва"}]\n```\n\nFindings: 1 blocking, 0 fix before deploy, 1 low')
+
+    def test_a_json_list_of_findings_becomes_a_file_the_coordinator_fills(self):
+        self.agents()
+        self.behave(codex=['answer:' + self.LISTED])
+        code, out = self.main()
+        self.assertEqual(code, 0, out)
+        file = self.output.resolve().with_name(f'{self.output.stem}-findings.json')
+        rows = json.loads(file.read_text())
+        self.assertEqual(rows, [
+            {'id': 'F1', 'defect': 'Crashes on empty input', 'reference': 'a.py:3', 'weight': 'HIGH', 'verdict': '', 'status': ''},
+            {'id': 'F2', 'defect': 'No test, липсва', 'reference': 'b.py', 'weight': 'LOW', 'verdict': '', 'status': ''}])
+        run = self.run_records()[-1]['run']
+        self.assertIn(f'usage record: {run}; once its findings are checked, with verdict and status filled in the file: '
+                      f'python3 -B scripts/run_usage.py findings {run} --file {file}\n', out)
+        self.assertIn(f'\nusage record id: {run}\n', out)
+        self.assertNotIn('note:', out)
+        self.assertIn('1 blocking, 0 fix before deploy, 1 low\n', out)   # the Findings line still counts
+        # As written it is refused; filled in, the same file is recorded.
+        with self.assertRaisesRegex(ValueError, r'finding 1 \(F1\): status, verdict must be filled'):
+            run_usage.finding_outcome(self.repo, run, rows)
+        rows[0].update(verdict='REAL', status='fixed')
+        rows[1].update(verdict='WRONG', status='rejected')
+        run_usage.finding_outcome(self.repo, run, rows)
+        self.assertEqual([self.run_records()[-1][key] for key in ('confirmed', 'rejected')], [1, 1])
+
+    def test_an_answer_without_a_valid_list_counts_as_before_and_leaves_no_older_file(self):
+        self.agents()
+        file = self.output.with_name(f'{self.output.stem}-findings.json')
+        file.parent.mkdir(parents=True)
+        entry = '{"rank": "low", "file": "a.py", "line": 1, "title": "x"}'
+        for block in ('', '```json\n[{"rank": \n```', '```json\n{"rank": "low"}\n```', '```json\n["x"]\n```',
+                      f"```json\n[{entry.replace('low', 'urgent')}]\n```", f"```json\n[{entry.replace('1', 'true')}]\n```",
+                      '```json\n' + '[' * 100000 + '\n```'):
+            with self.subTest(block[:40]):
+                file.write_text('[]')
+                self.behave(codex=[f'answer:{block}\nFindings: 0 blocking, 1 fix before deploy, 0 low'])
+                code, out = self.main()
+                self.assertEqual(code, 0, out)
+                self.assertIn('note: no findings file', out)
+                self.assertFalse(file.exists())
+                run = self.run_records()[-1]
+                self.assertEqual((run['status'], run['findings']), ('answered', [0, 1, 0]))
+                self.assertIn(f"scripts/run_usage.py outcome {run['run']} --confirmed N --rejected N\n", out)
+                self.assertIn('0 blocking, 1 fix before deploy, 0 low\n', out)
+
+    def test_the_findings_file_masks_secrets_and_a_list_that_differs_from_the_count_is_named(self):
+        self.agents()
+        token = 'ghp_' + 'a' * 36
+        listed = json.dumps([{'rank': 'fix before deploy', 'file': 'a.py', 'line': '3-5', 'title': f'Logs {token}'}])
+        # An earlier JSON block of the answer is no list of findings: the last one counts.
+        self.behave(codex=[f'answer:```json\n{{"a": 1}}\n```\n```json\n{listed}\n```\n'
+                           'Findings: 0 blocking, 2 fix before deploy, 0 low'])
+        code, out = self.main()
+        self.assertEqual(code, 0, out)
+        text = self.output.with_name(f'{self.output.stem}-findings.json').read_text()
+        self.assertNotIn(token, text)
+        self.assertEqual([(r['reference'], r['weight']) for r in json.loads(text)], [('a.py:3-5', 'MEDIUM')])
+        self.assertIn('lists other findings than the Findings line counts', out)
+
+    def test_the_json_list_is_no_part_of_a_parsed_finding(self):
+        found, quoted = cc.previous_findings(self.LISTED)
+        self.assertEqual([line.split('\n')[0] for line in found], ['[blocking] **a.py:3** crashes', '[low] **b.py** no test'])
+        self.assertNotIn('"rank"', ''.join(found))
+        self.assertIn('"rank"', quoted)
 
     def fixup_brief(self, *args, previous=None):
         (self.repo / 'a.txt').write_text('fix\n')

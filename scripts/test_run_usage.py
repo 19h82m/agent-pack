@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
+import review_bench
 import run_usage as ru
 from cross_check_launch import record_runs
 
@@ -259,6 +260,107 @@ class RunUsageTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ru.finding_outcome(self.root, 'review-a', [{**finding, 'reference': ''}])
         self.assertEqual(ru.baseline(ru.read_records(self.root))['total']['finding_outcomes'], {'fixed': 1})
+
+    @staticmethod
+    def finding(name, verdict='REAL', status='open', weight='HIGH', **more):
+        return {'id': name, 'status': status, 'reference': 'a.py:1', 'defect': 'x', 'verdict': verdict, 'weight': weight, **more}
+
+    def review(self, run, *findings, client='codex', model='m', effort='high', start='s', sha='h', days=0, **more):
+        ru.append(self.root, {'run': run, 'at': (datetime.now(UTC) - timedelta(days=days)).isoformat(), 'role': 'review',
+                              'status': 'answered', 'client': client, 'model': model, 'effort': effort, 'start': start,
+                              'sha': sha, **more})
+        if findings != (None,):
+            ru.finding_outcome(self.root, run, list(findings))
+
+    def test_a_finding_with_a_verdict_is_checked(self):
+        ru.append(self.root, {'run': 'r'})
+        good = self.finding('F1')
+        no_weight = {key: value for key, value in good.items() if key != 'weight'}
+        for bad, said in (
+                ([{**good, 'verdict': ''}], r'finding 1 \(F1\): verdict must be filled'),
+                ([{**good, 'status': ' '}], 'status must be filled'), ([{**good, 'defect_id': None}], 'defect_id must be filled'),
+                ([{**good, 'verdict': 'MAYBE'}], 'REAL, WRONG, UNSURE'), ([{**good, 'weight': '-'}], 'HIGH, MEDIUM, LOW'),
+                ([{**good, 'status': 'done'}], 'status .done. is not'), ([no_weight], 'REAL needs a weight'),
+                ([{**good, 'severity': 'x'}], 'unknown key severity'),
+                ([{key: value for key, value in good.items() if key != 'defect'}], 'no defect'),
+                ([self.finding('F1', 'REAL', 'rejected')], 'REAL contradicts status rejected'),
+                *(([self.finding('F1', 'WRONG', status)], f'WRONG contradicts status {status}')
+                  for status in ('fixed', 'accepted', 'open', 'escaped')),
+                ([good, good], 'unique id'), ([good, 'x'], 'finding 2 must be an object'),
+                ([good, {'id': 'F2', 'status': 'fixed', 'reference': 'c'}], 'or none'),
+                ([self.finding('F1', defect_id='d'), self.finding('F2', defect_id='d')], 'defect_id d is twice')):
+            with self.subTest(said), self.assertRaisesRegex(ValueError, said):
+                ru.finding_outcome(self.root, 'r', bad)
+        self.assertNotIn('finding_outcomes', ru.read_records(self.root)[0])
+        ru.finding_outcome(self.root, 'r', [
+            self.finding('F1', defect_id='d'), self.finding('F2', status='duplicate', defect_id='d'),
+            {**no_weight, 'id': 'F3', 'verdict': 'WRONG', 'status': 'rejected'}, self.finding('F4', 'UNSURE', 'rejected')])
+
+    def test_the_verdicts_and_weights_are_the_words_of_the_benchmark(self):
+        for verdict in ru.VERDICTS:
+            for weight in ru.WEIGHTS:
+                self.assertTrue(review_bench.LINE.match(f'123456789 | NEW x | {verdict} | {weight} | A | y'))
+
+    def test_outcome_agrees_with_the_recorded_verdicts(self):
+        self.review('r', self.finding('F1'), self.finding('F2', 'WRONG', 'rejected'), self.finding('F3', 'UNSURE'),
+                    self.finding('F4', status='duplicate'), self.finding('F5', status='escaped'))
+        self.assertIn('| 1/1/-', ru.report(self.root, 7))
+        self.assertEqual(ru.baseline(ru.read_records(self.root))['total']['metrics']['confirmed'], {'known': 1, 'sum': 1})
+        with self.assertRaisesRegex(SystemExit, '--confirmed 2 --rejected 1 disagrees .* of r: 1 confirmed, 1 rejected'):
+            ru.outcome(self.root, 'r', 2, 1, None)
+        ru.outcome(self.root, 'r', 1, 1, 2)
+        self.assertIn('| 1/1/2', ru.report(self.root, 7))
+        # The short shape keeps the counts outcome gives, whatever its statuses say.
+        self.review('old', None)
+        ru.finding_outcome(self.root, 'old', [{'id': 'F1', 'status': 'fixed', 'reference': 'c'}])
+        ru.outcome(self.root, 'old', 3, 0, None)
+        self.assertEqual([ru.read_records(self.root)[1][key] for key in ('confirmed', 'rejected')], [3, 0])
+        self.review('none')   # an empty list: a review without findings
+        self.assertEqual([ru.read_records(self.root)[2][key] for key in ('confirmed', 'rejected')], [0, 0])
+
+    def table(self, days=30):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(ru.main(['reviews', '--days', str(days)]), 0)
+        return {line.split('  ')[0]: line.split('  ', 1)[1].split() for line in out.getvalue().splitlines()[2:]}
+
+    def test_reviews_counts_per_reviewer_model_and_effort(self):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            ru.main(['reviews'])
+        self.assertIn('no recorded reviews in the last 30 days', out.getvalue())
+        self.review('a', self.finding('F1'), self.finding('F2', weight='MEDIUM'), self.finding('F3', weight='LOW'),
+                    self.finding('F4', 'WRONG', 'rejected'), self.finding('F5', 'UNSURE'),
+                    self.finding('F6', status='duplicate'), self.finding('F7', status='escaped'))
+        self.review('b', self.finding('F1'), sha='h2')
+        self.review('c', None, sha='h3')
+        self.review('d', effort='low')
+        self.review('e', self.finding('F1'), model='n')
+        self.review('f', self.finding('F1'), client='claude', role='ap-reviewer', start=None, sha=None)
+        self.review('g', None, client='claude', role='ap-reviewer', model='z')
+        self.review('no', None, client='claude', role='ap-explorer')
+        self.review('failed', None, status='limit')
+        self.review('round', self.finding('F1'), cross_check='x', round=0)
+        self.review('old', self.finding('F1'), days=40)
+        rows = self.table()
+        self.assertEqual({name: cells[:-1] for name, cells in rows.items()}, {
+            'codex, m, high': ['2', '1', '3', '2', '1', '1', '1'], 'codex, m, low': ['1', '0', '0', '0', '0', '0', '0'],
+            'codex, n, high': ['1', '0', '1', '1', '0', '0', '0'], 'ap-reviewer, m, high': ['1', '0', '1', '1', '0', '0', '0'],
+            'ap-reviewer, z, high': ['0', '1', '-', '-', '-', '-', '-']})
+        self.assertEqual(self.table(60)['codex, m, high'][0], '3')
+
+    def test_reviews_counts_what_only_one_reviewer_of_the_same_range_found(self):
+        both, real = self.finding('F1', defect_id='both'), self.finding
+        self.review('a', both, real('F2', defect_id='mine'), real('F3', weight='LOW', defect_id='low'), real('F4'),
+                    real('F5', defect_id='repeat'))
+        self.review('again', real('F1', defect_id='mine'))   # the same line on the same range: still one defect
+        self.review('b', both, real('F2', defect_id='mine', status='escaped'), real('F3', defect_id='his'),
+                    real('F4', status='duplicate', defect_id='repeat'), client='agy')
+        self.review('other-range', real('F1', defect_id='mine'), client='claude', sha='h2')
+        self.review('no-range', real('F1', defect_id='mine'), client='opencode', start=None)
+        self.review('no-range-2', real('F1', defect_id='mine'), client='opencode', start=None, model='n')
+        self.review('unknown', None, client='claude', model='n', sha='h2')   # no verdicts: nothing to compare with
+        self.assertEqual({name: cells[-1] for name, cells in self.table().items()}, {
+            'codex, m, high': '1', 'agy, m, high': '1', 'claude, m, high': '-', 'claude, n, high': '-',
+            'opencode, m, high': '-', 'opencode, n, high': '-'})
 
     def test_marginal_round_outcomes_count_stable_ids_once(self):
         rows = [dict(cross_check='run', round=1, finding_outcomes=[{'id': 'F1', 'status': 'fixed'}]),

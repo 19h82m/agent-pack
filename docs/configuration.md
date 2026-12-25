@@ -273,10 +273,30 @@ For an observational baseline, run `python3 -B scripts/run_usage.py baseline --d
 client, model and check level, reports known counts and subtotals (null for wholly missing measurements), and lists
 comparisons only when the exact start, head and check level are recorded, with answered-run and answered-variant counts
 so failed attempts cannot be mistaken for successful comparisons. These totals overlap the daily usage ledger.
-Record adjudicated findings with `run_usage.py findings RUN --file FILE`, where FILE is a JSON list of objects with
-`id`, `status` (`fixed`, `accepted`, `rejected`, `duplicate`, `open`, or `escaped`) and `reference` to a fix or decision.
-The file replaces the run’s earlier finding list. Use stable finding IDs within a review or cross-check and explicitly
-adjudicate duplicates. The report counts adjudicated statuses and reports known fixup and round data, including newly
+Record adjudicated findings with `run_usage.py findings RUN --file FILE`, where FILE is a JSON list of objects, all of
+one of two shapes. The file replaces the run’s earlier finding list. Use stable finding IDs within a review or
+cross-check and explicitly adjudicate duplicates.
+
+| Field | Shape | Meaning |
+|---|---|---|
+| `id` | both | unique in the file |
+| `status` | both | `fixed`, `accepted`, `rejected`, `duplicate` (repeats another finding of the same review), `open`, or `escaped` (a defect the review missed) |
+| `reference` | both | `file:line`, the fixing commit, an issue or a decision |
+| `defect` | with verdicts | the defect in a short text |
+| `verdict` | with verdicts | `REAL`, `WRONG` or `UNSURE`, as in the [review benchmark](review-benchmark.md) |
+| `weight` | with verdicts | `HIGH`, `MEDIUM` or `LOW`; required for `REAL` |
+| `defect_id` | with verdicts, optional | the same text in the files of two runs that reviewed the same range marks the same defect; once per file, except for a `duplicate` |
+
+The shape with verdicts is the one to use ([how to fill it](cross-check.md#record-what-became-of-each-finding)); the
+short one, exactly `id`, `status` and `reference`, is still accepted. A `REAL` finding cannot be `rejected`, and a `WRONG`
+one is `rejected` or `duplicate`; `UNSURE` goes with every status. With verdicts, a run's confirmed count is its `REAL`
+findings and its rejected count its `WRONG` ones, `duplicate` and `escaped` left out, so `outcome` is needed only for
+`--fixups`, and refuses numbers that disagree with the record. An empty list (`[]`) records a review without findings:
+0 confirmed, 0 rejected. Runs with the short shape or without a file keep the counts `outcome` gave them.
+
+`run_usage.py reviews [--days N]` (default 30) counts the findings with verdicts per reviewer (client or subagent), model
+and effort, in the columns of the benchmark; see [how to read it](review-benchmark.md#the-daily-reviews-beside-it).
+The baseline counts adjudicated statuses and reports known fixup and round data, including newly
 confirmed IDs among the adjudicated cross-check attempts in each round, using earlier recorded rounds even outside the report period; historical missing data remains unknown. Review records also capture
 package length and exact range, and launch attempts indicate retries. Compare matched ranges with identical instructions
 and settings before changing models or review levels; escaped defects need independently verified follow-up evidence.

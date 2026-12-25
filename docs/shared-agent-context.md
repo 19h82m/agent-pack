@@ -720,7 +720,7 @@ machine, never committed): role, task, check level and reason (`--task`, `--leve
 review` and `start`), model and effort, fresh, cache read, cache write and output tokens, requests, first and largest
 context, characters of input by source, files read again, large outputs, the size of the reviewed diff and the counts of
 findings. It holds sizes, kinds and file paths, never the text of a command or its output; from a shell command only words that are
-tracked files count as paths. `cross_check.py` writes the
+tracked files count as paths. The one text about the code is the short `defect` of a finding the coordinator records. `cross_check.py` writes the
 record right after each external run, from the client's own output, so nothing depends on finding a log later; Claude
 Code subagents are recorded by the SubagentStop hook, which runs with `async` and waits up to 15 seconds for the
 transcript to stop growing, since Claude Code writes it asynchronously. A subagent that is resumed is recorded again and
@@ -729,10 +729,13 @@ the later line replaces the earlier. What a client does not report is null: sing
 of a Claude Code round whose transcript is not found, and sizes Antigravity leaves out.
 `run_usage.py baseline --days N` reports coverage, totals and same-range comparisons with answered-variant counts;
 marginal confirmed IDs account for earlier recorded rounds outside the period.
-`run_usage.py findings RUN --file FILE` attaches adjudicated finding IDs with evidence references. See
+`run_usage.py findings RUN --file FILE` attaches the adjudicated findings of a review, each with its verdict, weight,
+status and reference; `cross_check.py review` prepares that file from the JSON list in the reviewer's answer
+([how](cross-check.md#record-what-became-of-each-finding)). `run_usage.py reviews [--days N]` counts them per reviewer,
+model and effort, in the review benchmark's columns. See
 [usage configuration](configuration.md#configusagejson).
 `run_usage.py report [--days N] [--task TEXT]` lists the runs; `run_usage.py outcome RUN --confirmed N --rejected N
-[--fixups N]` adds what became of a review's findings. The records overlap with the ledger above, which does not read
+[--fixups N]` adds what became of a review's findings as counts, which must agree with its recorded verdicts. The records overlap with the ledger above, which does not read
 them, so never add the two. Settings: config/usage.json ([configuration](configuration.md#configusagejson)).
 
 The optional wiki skill creates llm-wiki/ on first ingest (raw/ sources, wiki/ articles). Never ingest agent
