@@ -2,7 +2,9 @@
 import contextlib
 import io
 import json
+import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 from datetime import UTC, datetime, timedelta
@@ -890,6 +892,147 @@ class VerifyTests(GitRepoCase):
         self.assertEqual(code, 1)
         self.assertIn('outside the write set: a.py', out)
 
+
+
+class RedGreenTests(GitRepoCase):
+    """verify runs the changed test files: they must fail on the base and pass on the head."""
+    def configure(self, command=None, **settings):
+        command = f'{shlex.quote(sys.executable)} -B {{tests}}' if command is None else command or None
+        (self.repo / 'config').mkdir(exist_ok=True)
+        (self.repo / 'config/parallel.json').write_text(json.dumps({'red_green': {'command': command, **settings}}))
+        self.commit('config')
+        self.base = self.git('rev-parse', 'HEAD')
+
+    def change(self, test, name='test_a.py'):
+        (self.repo / 'a.py').write_text('a2\n')
+        (self.repo / name).write_text(test)
+        self.commit('change')
+
+    def verify(self, *extra):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = queue_state.main(['verify', '--repo', str(self.repo), '--base', self.base, '--branch', 'work',
+                                     '--write', '**', *extra])
+        return code, out.getvalue()
+
+    def report(self, *extra):
+        code, out = self.verify('--json', *extra)
+        return code, json.loads(out)
+
+    def assert_no_worktree_left(self):
+        self.assertEqual(self.git('worktree', 'list', '--porcelain').count('worktree '), 1)
+        self.assertEqual(self.git('status', '--porcelain'), '')
+
+    NEEDS_CHANGE = "assert open('a.py').read() == 'a2\\n'\n"
+
+    def test_red_green(self):
+        self.configure()
+        self.change(self.NEEDS_CHANGE, 'test_a b.py')   # the path is quoted
+        code, result = self.report()
+        self.assertEqual((code, result['ok']), (0, True))
+        self.assertEqual(result['red_green'],
+                         {'status': 'red_green', 'tests': ['test_a b.py'], 'base_exit': 1, 'head_exit': 0})
+        code, out = self.verify()
+        self.assertEqual(code, 0)
+        self.assertIn('OK: work has 1 commit(s)', out)
+        self.assertIn('red-green red_green: failed on the base (exit 1), passed on the head', out)
+        self.assert_no_worktree_left()
+
+    def test_not_green_is_a_problem(self):
+        self.configure()
+        self.change('raise SystemExit(3)\n')
+        code, result = self.report()
+        self.assertEqual((code, result['ok'], result['red_green']['status']), (1, False, 'not_green'))
+        self.assertEqual(result['red_green']['head_exit'], 3)
+        self.assertIn('red-green not_green', result['problems'][0])
+        code, out = self.verify()
+        self.assertEqual(code, 1)
+        self.assertNotIn('OK:', out)
+        self.assert_no_worktree_left()
+
+    def test_not_red_is_a_problem_only_with_require_red(self):
+        self.configure()
+        self.change('assert True\n')   # passes on the base only because the branch's test file is checked out there
+        code, result = self.report()
+        self.assertEqual((code, result['problems']), (0, []))
+        self.assertEqual(result['red_green'],
+                         {'status': 'not_red', 'tests': ['test_a.py'], 'base_exit': 0, 'head_exit': 0})
+        self.assertIn('red-green not_red', self.verify()[1])
+        config = self.repo / 'config/parallel.json'
+        data = json.loads(config.read_text())
+        data['red_green']['require_red'] = True
+        config.write_text(json.dumps(data))
+        code, result = self.report()
+        self.assertEqual((code, result['ok']), (1, False))
+        self.assertIn('red-green not_red', result['problems'][0])
+
+    def test_no_tests_and_a_deleted_test_file_is_ignored(self):
+        (self.repo / 'test_old.py').write_text('assert True\n')
+        self.configure(command='exit 1')
+        (self.repo / 'test_old.py').unlink()
+        self.commit('delete')
+        code, result = self.report()
+        self.assertEqual(code, 0)
+        self.assertEqual(result['red_green'],
+                         {'status': 'no_tests', 'tests': [], 'base_exit': None, 'head_exit': None})
+        self.change(self.NEEDS_CHANGE)
+        self.assertEqual(self.report()[1]['red_green']['tests'], ['test_a.py'])
+
+    def test_a_timeout_is_unknown_and_leaves_no_worktree(self):
+        self.configure(command='sleep 30', timeout_seconds=0.2)
+        self.change(self.NEEDS_CHANGE)
+        code, result = self.report()
+        self.assertEqual((code, result['ok'], result['red_green']['status']), (0, True, 'unknown'))
+        self.assertIsNone(result['red_green']['head_exit'])
+        self.assertIn('not a pass', self.verify()[1])
+        self.assert_no_worktree_left()
+
+    def test_a_command_that_cannot_run_is_unknown(self):
+        self.change(self.NEEDS_CHANGE)
+        for command in ('no-such-runner-288 {tests}', 'exit 75'):
+            self.configure(command=command)
+            (self.repo / 'test_a.py').write_text(f'{self.NEEDS_CHANGE}# {command}\n')
+            self.commit('change')
+            self.assertEqual(self.report()[1]['red_green']['status'], 'unknown', command)
+        with patch.object(queue_state.preflight, 'run_shell', side_effect=OSError('no shell')):
+            code, out = self.verify()
+        self.assertEqual(code, 0)
+        self.assertIn('red-green unknown: not checked, not a pass: no shell', out)
+        self.assert_no_worktree_left()
+
+    def test_a_command_that_removes_its_git_file_still_leaves_no_worktree(self):
+        self.configure(command='rm .git')
+        self.change(self.NEEDS_CHANGE)
+        self.verify()
+        self.assert_no_worktree_left()
+
+    def test_command_null_runs_nothing(self):
+        self.configure(command='')
+        self.change(self.NEEDS_CHANGE)
+        with patch.object(queue_state.preflight, 'run_shell', side_effect=AssertionError('ran')):
+            self.assertEqual(self.verify(), (0, f'OK: work has 1 commit(s) on {self.base[:12]}, 2 file(s) in the write '
+                                                'set\n'))
+            self.assertNotIn('red_green', self.report()[1])
+
+    def test_record_carries_the_result(self):
+        self.configure()
+        self.change(self.NEEDS_CHANGE)
+        queue, tasks = Path(self._tmp.name) / 'queue.json', Path(self._tmp.name) / 'tasks.json'
+        tasks.write_text(json.dumps([{'id': 'T-1', 'line': 'A', 'writes': ['**']}]))
+        with contextlib.redirect_stdout(io.StringIO()):
+            queue_state.main(['init', '--file', str(queue), '--tasks', str(tasks)])
+            queue_state.claim_task(queue, 'T-1', 'A')
+            code = queue_state.main(['verify', '--repo', str(self.repo), '--base', self.base, '--branch', 'work',
+                                     '--file', str(queue), '--task', 'T-1', '--one-commit', '--worktree',
+                                     str(self.repo), '--record'])
+        self.assertEqual(code, 0)
+        recorded = json.loads(queue.read_text())['tasks'][0]['verifications'][0]
+        self.assertEqual(recorded['red_green']['status'], 'red_green')
+
+    def test_validate_config_rejects_a_wrong_shape(self):
+        self.assertEqual(queue_state.parallel_errors({'red_green': {'command': 'pytest {tests}'}}), [])
+        for value in ('pytest', {'cmd': 'x'}, {'command': 1}, {'command': ' '}, {'tests': '**/*.py'},
+                      {'tests': ['']}, {'timeout_seconds': 0}, {'timeout_seconds': True}, {'require_red': 'yes'}):
+            self.assertTrue(queue_state.parallel_errors({'red_green': value}), value)
 
 
 class WaveCheckTests(GitRepoCase):

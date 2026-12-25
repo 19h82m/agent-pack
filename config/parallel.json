@@ -28,6 +28,12 @@
   "line_env": {},
   "checks": [],
   "prechecks": [],
+  "red_green": {
+    "command": null,
+    "tests": ["**/test_*.py", "**/*_test.py", "**/*.test.*", "**/*.spec.*"],
+    "timeout_seconds": 600,
+    "require_red": false
+  },
   "constraints": [],
   "cross_check_command": "/ap-cross-check --ref {branch} --step queue.held-review",
   "wait_poll_minutes": 3,

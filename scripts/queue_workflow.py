@@ -129,6 +129,8 @@ def record_verification(path: Path, task_id: str, data: dict, expected: dict, re
             if any(previous.get(key) != data.get(key) for key in immutable):
                 raise ValueError(f'verification for {data["head"]} already recorded with different evidence')
             previous['checks'] = data['checks']
+            if 'red_green' in data:
+                previous['red_green'] = data['red_green']
         task['committed'] = True
         write_queue(path, queue)
 
