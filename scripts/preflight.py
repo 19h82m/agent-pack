@@ -246,7 +246,7 @@ def run_shell(cmd: str, root: Path, timeout: float) -> tuple[int | None, str]:
     command started cannot keep the pipe open; a child that left the group (setsid, a daemon) is not killed, but its hold
     on the pipe is given up after KILL_GRACE seconds."""
     process = subprocess.Popen(cmd, shell=True, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                               text=True, start_new_session=True)
+                               text=True, errors='replace', start_new_session=True)
     try:
         output, _ = process.communicate(timeout=timeout)
         return process.returncode, output

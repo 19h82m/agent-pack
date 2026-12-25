@@ -8,15 +8,18 @@ import fcntl
 import json
 import os
 import re
+import shlex
+import shutil
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable, Collection, Iterable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import preflight
-from check_memory import glob_regex
+from check_memory import glob_regex, matches
 from run_progress import parallel_setting
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -74,6 +77,12 @@ _SIGNATURE_STRIPS = (
 )
 VALID_AUTOSTART = ('off', 'clear', 'clear-and-held')
 VALID_PUSH = ('hold', 'backup', 'pr')
+# The red-green check of verify (config/parallel.json "red_green"; command null: off).
+RED_GREEN_DEFAULTS: dict[str, Any] = {
+    'command': None, 'tests': ['**/test_*.py', '**/*_test.py', '**/*.test.*', '**/*.spec.*'],
+    'timeout_seconds': 600, 'require_red': False}
+# The command did not run: a test_lock that stayed busy (75), or the shell could not start it (126, 127).
+NOT_RUN_EXITS = (75, 126, 127)
 
 
 def now_iso() -> str:
@@ -84,6 +93,24 @@ def set_status(task: dict, status: str) -> None:
     """Change a task's status and stamp the time, so summary can tell a task a dead session left behind."""
     task['status'] = status
     task['changed_at'] = now_iso()
+
+
+def red_green_errors(value: object) -> list[str]:
+    """Problems of the red_green object of config/parallel.json; a key left out takes its default."""
+    if not isinstance(value, dict):
+        return ["'red_green' must be an object"]
+    errors = [f"unknown key 'red_green.{key}' in config/parallel.json" for key in value if key not in RED_GREEN_DEFAULTS]
+    settings = {**RED_GREEN_DEFAULTS, **value}
+    command, tests = settings['command'], settings['tests']
+    if command is not None and (not isinstance(command, str) or not command.strip()):
+        errors.append("'red_green.command' must be a non-empty string or null")
+    if not isinstance(tests, list) or not all(isinstance(glob, str) and glob for glob in tests):
+        errors.append("'red_green.tests' must be a list of globs")
+    if not preflight.positive(settings['timeout_seconds']):
+        errors.append("'red_green.timeout_seconds' must be a positive number")
+    if not isinstance(settings['require_red'], bool):
+        errors.append("'red_green.require_red' must be a boolean")
+    return errors
 
 
 def parallel_errors(config: dict, template: dict | None = None) -> list[str]:
@@ -111,6 +138,8 @@ def parallel_errors(config: dict, template: dict | None = None) -> list[str]:
         elif isinstance(expected, str):
             if not isinstance(value, str):
                 errors.append(f"'{key}' must be a string")
+        elif key == 'red_green':
+            errors.extend(red_green_errors(value))
         elif isinstance(expected, list):
             if not isinstance(value, list):
                 errors.append(f"'{key}' must be a list")
@@ -712,6 +741,82 @@ def verify_branch(repo: Path, base: str, branch: str, writes: list[str], one_com
     return problems, f'OK: {branch} has {count} commit(s) on {base[:12]}, {len(changed)} file(s) in the write set'
 
 
+def _exit_in_worktree(repo: Path, commit: str, command: str, timeout: float,
+                      overlay: tuple[str, list[str]] | None = None) -> int | None:
+    """Exit code of command in a temporary detached worktree of commit, with the files of overlay (a commit and paths)
+    checked out over it; None when it timed out. The worktree is removed on every path."""
+    with tempfile.TemporaryDirectory(prefix='red-green-', ignore_cleanup_errors=True) as tmp:
+        tree = Path(tmp) / 'tree'
+        try:
+            _git(repo, 'worktree', 'add', '--detach', str(tree), commit)
+            if overlay:
+                _git(tree, 'checkout', overlay[0], '--', *(f':(literal){path}' for path in overlay[1]))
+            return preflight.run_shell(command, tree, timeout)[0]
+        finally:
+            _remove_worktree(repo, tree)
+
+
+def _remove_worktree(repo: Path, tree: Path) -> None:
+    # Git refuses a worktree the command damaged (its .git file gone); without the folder it drops the entry.
+    for _ in range(2):
+        with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
+            _git(repo, 'worktree', 'remove', '--force', '--force', str(tree))
+            return
+        shutil.rmtree(tree, ignore_errors=True)
+
+
+def _ran(code: int | None) -> bool:
+    return code is not None and code >= 0 and code not in NOT_RUN_EXITS
+
+
+def red_green(repo: Path, base: str, branch: str) -> tuple[dict, str, bool] | None:
+    """Run the test files base..branch adds or changes: they must fail on base and pass on branch. Returns the report,
+    its line and whether it is a problem; None when off. The settings are those of repo, never of the worker's worktree."""
+    path = repo / 'config/parallel.json'
+    try:
+        config = json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
+    except ValueError as unreadable:
+        raise ValueError(f'config/parallel.json: {unreadable}') from None
+    value = config.get('red_green') if isinstance(config, dict) else None
+    if value is None or (isinstance(value, dict) and value.get('command') is None):
+        return None
+    if errors := red_green_errors(value):
+        raise ValueError('; '.join(errors))
+    settings = {**RED_GREEN_DEFAULTS, **value}
+    base, head = resolved_commit(repo, base), resolved_commit(repo, branch)
+    report: dict[str, Any] = {'status': 'unknown', 'tests': [], 'base_exit': None, 'head_exit': None}
+    if _git(repo, 'merge-base', '--is-ancestor', base, head, ok=(0, 1)).returncode:
+        return report, 'red-green unknown: the base is not an ancestor of the branch; not a pass', False
+    # shortcut: whole files, so a file counts as red when the command fails on it for any reason (also a helper it
+    # needs that is no test file and so is missing on the base); run single test functions if that hides empty tests.
+    added = _git(repo, 'diff', '--name-only', '--no-renames', '--diff-filter=AMT', '-z', base, head).stdout.split('\0')
+    tests = report['tests'] = [name for name in added if name and matches(settings['tests'], name)]
+    if not tests:
+        report['status'] = 'no_tests'
+        return report, 'red-green no_tests: no added or modified file matches red_green.tests', False
+    command = settings['command'].replace('{tests}', shlex.join(tests))
+    timeout = settings['timeout_seconds']
+    error = ''
+    try:
+        report['head_exit'] = _exit_in_worktree(repo, head, command, timeout)
+        report['base_exit'] = _exit_in_worktree(repo, base, command, timeout, (head, tests))
+    except (OSError, ValueError, subprocess.SubprocessError) as failure:
+        error = str(failure)
+    on_base, on_head = report['base_exit'], report['head_exit']
+    if _ran(on_head) and on_head != 0:
+        status, text = 'not_green', f'the changed tests fail on the head (exit {on_head})'
+    elif not (_ran(on_head) and _ran(on_base)):
+        why = error or f'timed out or the command did not run (head exit {on_head}, base exit {on_base})'
+        status, text = 'unknown', f'not checked, not a pass: {why}'
+    elif on_base == 0:
+        status, text = 'not_red', 'the changed tests also pass on the base; check what they prove'
+    else:
+        status, text = 'red_green', f'failed on the base (exit {on_base}), passed on the head'
+    report['status'] = status
+    problem = status == 'not_green' or (status == 'not_red' and settings['require_red'])
+    return report, f'red-green {status}: {text}: {", ".join(tests)}', problem
+
+
 def _merge_conflicts(repo: Path, left: str, right: str) -> list[str]:
     """Conflicted paths from a dry-run three-way merge of left and right, or [] when clean; never touches the tree."""
     result = _git(repo, 'merge-tree', '--write-tree', '--name-only', '-z', left, right, ok=(0, 1))
@@ -1035,13 +1140,22 @@ def main(argv: list[str] | None = None) -> int:
             if args.json or args.record:
                 result = task_verification(args.repo, args.base, args.branch, writes, args.worktree,
                                            args.one_commit, task, args.task_text, policy)
+                if check := red_green(args.repo, result['base'], result['head']):
+                    result['red_green'], line, problem = check
+                    if problem:
+                        result['problems'].append(line)
+                        result['ok'] = False
                 if args.record and result['ok'] and task is not None:
                     record_verification(args.file, args.task, result, task, args.replace)
                 print(json.dumps(result, indent=2))
                 return 0 if result['ok'] else 1
             problems, ok_line = verify_branch(args.repo, args.base, args.branch, writes, args.one_commit,
                                               args.worktree)
-            print('\n'.join(problems) if problems else ok_line)
+            notes = []
+            if check := red_green(args.repo, args.base, args.branch):
+                _, line, problem = check
+                (problems if problem else notes).append(line)
+            print('\n'.join([*(problems or [ok_line]), *notes]))
             return 1 if problems else 0
         elif args.command == 'merge-check':
             problems, ok_line = merge_check(args.repo, args.branches, args.into)

@@ -167,6 +167,7 @@ Each key is described in `config/commands/ap-parallel/queue.md`, section 7.1.
 | `line_setup`, `line_teardown`, `line_env` | null, null, `{}` | give each line its own test resource and its environment |
 | `checks` | `[]` | commands every task runs before its commit (linter, type checker) |
 | `prechecks` | `[]` | fast read-only checks after each commit, by paths or keywords |
+| `red_green` (`command`, `tests`, `timeout_seconds`, `require_red`) | `command` null (off), `test_*.py`, `*_test.py`, `*.test.*`, `*.spec.*` at any depth, 600, false | `queue_state.py verify` runs the changed test files on the base and on the branch; [below](#red-green-check) |
 | `constraints` | `[]` | free-text rules every task brief carries |
 | `cross_check_command` | `/ap-cross-check --ref {branch} --step queue.held-review` | the line the end page gives for a held branch |
 | `wait_poll_minutes` | 3 | how often a waiting task's event is checked |
@@ -174,6 +175,33 @@ Each key is described in `config/commands/ap-parallel/queue.md`, section 7.1.
 | `tier_models` (`low`, `normal`, `high`, `fixup`) | `sonnet`, `sonnet`, `opus`, `sonnet` | the model of the agent that implements a task or group of that tier, and of a fixup with concrete findings; a tier left out takes its default |
 | `stale_hours` | 2 | `queue_state.py summary` marks a running or reviewing task unchanged this long as `[stale]`; 0: off |
 | `keep_days_done`, `keep_days_stale` | 7, 30 | retention of this project’s old run folders; explicit cleanup options override it |
+
+### Red-green check
+
+With a `red_green.command`, `queue_state.py verify` (plain, `--json`, `--record`) takes the files added or modified between the base and the branch that match `tests` (deleted files are ignored) and runs the command twice, each time in a temporary detached worktree that it removes afterwards: on the branch, and on the base with the branch's versions of those files checked out over it.
+
+```json
+{"red_green": {"command": "python3 -B -m pytest -q -p no:cacheprovider {tests}"}}
+```
+
+| Status | Meaning | `verify` |
+|---|---|---|
+| `red_green` | failed on the base, passed on the branch | passes |
+| `not_green` | fails on the branch | problem, exit 1 |
+| `not_red` | passes on the base too: the tests may prove nothing, or cover behaviour that already worked | printed and recorded; exit 1 with `require_red: true` |
+| `no_tests` | no changed file matches `tests` | passes |
+| `unknown` | timeout, the worktree or the command could not start (exit 75, 126, 127), or the base is not an ancestor | printed; no problem by itself, never a pass |
+
+- `{tests}` becomes the shell-quoted paths; do not quote it again.
+- The worktrees hold committed files only: a command that needs installed packages or other untracked files must set them up itself. Every other non-zero exit on the base counts as red, so make a setup step that fails exit 75, or its failure on the base reads as `red_green`: `(npm ci || exit 75) && npx vitest run {tests}`.
+- The command must stop what it starts: only a timeout kills its process group, so a server left by the run on the branch could answer the run on the base.
+- The command gets the session's environment, not `line_env`; when the tests use a shared database, port or service, put the lock in the command. Exit 75 (the lock stayed busy) reads as `unknown`.
+- `timeout_seconds` applies to each run. Give the call that runs `verify` that much time or run it in the background: a killed `verify` leaves its temporary worktree (`git worktree remove --force <path>`).
+- The settings are those of the checkout `verify` runs in (`--repo`), not of the worker's worktree.
+- Granularity is the file, not the test function: a file is red when the command fails on it on the base for any reason. A test that needs a helper the branch also adds or changes (`conftest.py`, a fixture module) fails there only because the helper is missing; add such files' globs to `tests`, and they are then checked out over the base and passed in `{tests}` too.
+- The default `**/*.test.*` also matches a snapshot such as `__snapshots__/a.test.ts.snap`: a branch that changes only the snapshot hands the runner a file it cannot run (`not_green`). Narrow `tests` to your test files' extensions (`**/*.test.ts`) when the project keeps snapshots.
+
+`--json` and `--record` carry `red_green: {"status", "tests", "base_exit", "head_exit"}`.
 
 ### Example: a project with Postgres and pytest
 
