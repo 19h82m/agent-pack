@@ -1027,6 +1027,29 @@ class RedGreenTests(GitRepoCase):
         self.assertEqual(code, 0)
         recorded = json.loads(queue.read_text())['tasks'][0]['verifications'][0]
         self.assertEqual(recorded['red_green']['status'], 'red_green')
+        # A second verify of the same head refreshes the result; one with the check off keeps the recorded one.
+        again = ['verify', '--repo', str(self.repo), '--base', self.base, '--branch', 'work', '--file', str(queue),
+                 '--task', 'T-1', '--one-commit', '--worktree', str(self.repo), '--record']
+        later = {'status': 'not_red', 'tests': ['test_a.py'], 'base_exit': 0, 'head_exit': 0}
+        for result in ((later, 'red-green not_red', False), None):
+            with patch.object(queue_state, 'red_green', return_value=result), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(queue_state.main(again), 0)
+            recorded = json.loads(queue.read_text())['tasks'][0]['verifications']
+            self.assertEqual([entry['red_green'] for entry in recorded], [later])
+
+    def test_output_that_is_not_utf8_keeps_the_exit_code(self):
+        self.configure()
+        self.change("import sys\nsys.stdout.buffer.write(b'\\xff')\nsys.exit(3)\n")
+        code, result = self.report()
+        self.assertEqual((code, result['red_green']['status'], result['red_green']['head_exit']), (1, 'not_green', 3))
+
+    def test_an_unreadable_config_names_its_file(self):
+        self.configure()
+        self.change(self.NEEDS_CHANGE)
+        (self.repo / 'config/parallel.json').write_text('{bad')
+        with self.assertRaisesRegex(ValueError, r'^config/parallel\.json: '):
+            queue_state.red_green(self.repo, self.base, 'work')
 
     def test_validate_config_rejects_a_wrong_shape(self):
         self.assertEqual(queue_state.parallel_errors({'red_green': {'command': 'pytest {tests}'}}), [])

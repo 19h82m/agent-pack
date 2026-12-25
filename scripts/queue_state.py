@@ -773,7 +773,10 @@ def red_green(repo: Path, base: str, branch: str) -> tuple[dict, str, bool] | No
     """Run the test files base..branch adds or changes: they must fail on base and pass on branch. Returns the report,
     its line and whether it is a problem; None when off. The settings are those of repo, never of the worker's worktree."""
     path = repo / 'config/parallel.json'
-    config = json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
+    try:
+        config = json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
+    except ValueError as unreadable:
+        raise ValueError(f'config/parallel.json: {unreadable}') from None
     value = config.get('red_green') if isinstance(config, dict) else None
     if value is None or (isinstance(value, dict) and value.get('command') is None):
         return None

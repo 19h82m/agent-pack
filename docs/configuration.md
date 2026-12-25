@@ -193,11 +193,13 @@ With a `red_green.command`, `queue_state.py verify` (plain, `--json`, `--record`
 | `unknown` | timeout, the worktree or the command could not start (exit 75, 126, 127), or the base is not an ancestor | printed; no problem by itself, never a pass |
 
 - `{tests}` becomes the shell-quoted paths; do not quote it again.
-- The worktrees hold committed files only: a command that needs installed packages or other untracked files must set them up itself.
+- The worktrees hold committed files only: a command that needs installed packages or other untracked files must set them up itself. Every other non-zero exit on the base counts as red, so make a setup step that fails exit 75, or its failure on the base reads as `red_green`: `(npm ci || exit 75) && npx vitest run {tests}`.
+- The command must stop what it starts: only a timeout kills its process group, so a server left by the run on the branch could answer the run on the base.
 - The command gets the session's environment, not `line_env`; when the tests use a shared database, port or service, put the lock in the command. Exit 75 (the lock stayed busy) reads as `unknown`.
 - `timeout_seconds` applies to each run. Give the call that runs `verify` that much time or run it in the background: a killed `verify` leaves its temporary worktree (`git worktree remove --force <path>`).
 - The settings are those of the checkout `verify` runs in (`--repo`), not of the worker's worktree.
-- Granularity is the file, not the test function.
+- Granularity is the file, not the test function: a file is red when the command fails on it on the base for any reason. A test that needs a helper the branch also adds or changes (`conftest.py`, a fixture module) fails there only because the helper is missing; add such files' globs to `tests`, and they are then checked out over the base and passed in `{tests}` too.
+- The default `**/*.test.*` also matches a snapshot such as `__snapshots__/a.test.ts.snap`: a branch that changes only the snapshot hands the runner a file it cannot run (`not_green`). Narrow `tests` to your test files' extensions (`**/*.test.ts`) when the project keeps snapshots.
 
 `--json` and `--record` carry `red_green: {"status", "tests", "base_exit", "head_exit"}`.
 

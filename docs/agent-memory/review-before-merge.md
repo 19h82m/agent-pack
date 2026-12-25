@@ -2,12 +2,13 @@
 
 Status: approved
 Created: 2026-12-10
-Updated: 2026-12-23
+Updated: 2026-12-25
 Source: User decisions 2026-12-10 (review on commit as variant B; review only the fixup; mixed coverage) and 2026-12-11 (review before the push); #138, #139, #141, #145, #146 (`preflight.py --review-needed`, step 7a of the ap-docs-sync-before-push skill)
 Paths: `scripts/preflight.py`, `.agents/skills/ap-docs-sync-before-push/SKILL.md`, `docs/cross-check.md`
 
 ## Validation
 
+- 2026-12-25: Checked the review fixup of #288 in `scripts/preflight.py`: `run_shell` now decodes a command's output with `errors='replace'`, so output that is not UTF-8 keeps the exit code; `--review-needed`, `--check-pr` and step 7a are unchanged. The decisions still hold.
 - 2026-12-23: Checked the commits c8db6f8..a98ca0d that changed `scripts/preflight.py`, step 7a and docs/cross-check.md: they add the prepared review package, `review_coverage.py`, `cross_check.py fixup-brief`, an optional fixup review in the first reviewer's own session (off by default) and a question about untested guards at levels 3-5. `config/check-levels.json` still gives a fixup `parallel.review-low` and at most 2 rounds; when a review is needed or counts is unchanged. The decisions still hold.
 - 2026-12-18: User decisions (check levels 0-5; lighter fixup reviews, on the user's instruction to build them), recorded in the handoffs 2026-12-18-audit-fixes-and-review-cost.md and 2026-12-18-check-levels.md; branch feat/check-levels implements them in `config/check-levels.json`, step 7a and docs/cross-check.md. The decisions below still hold with the two entries added.
 - 2026-12-10: User decisions, recorded in the 2026-12-10 handoff and in the changelog entries of #138 and #141; checked against main @ f98bd02: `preflight.py --review-needed [PR]` and step 7a implement them. The user merged #141 by hand (not an unknown actor).

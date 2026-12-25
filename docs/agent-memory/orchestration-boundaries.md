@@ -2,12 +2,13 @@
 
 Status: approved
 Created: 2026-12-06
-Updated: 2026-12-23
+Updated: 2026-12-25
 Source: User decision 2026-12-06 on items 7-9 of the external analyses triage (sessions/2026-12-06-external-analyses.md); docs/cross-check.md (first role, issue 5); user decision 2026-12-08 on the cross-check pair (any two agents, default Antigravity + Codex, the session checks every task; branch feat/cross-check-any-pair)
 Paths: `config/commands/ap-parallel.md`, `config/commands/ap-parallel/**`, `scripts/queue_state.py`, `scripts/cross_check*.py`, `plugins/fleet-board/hooks/register.tsx`
 
 ## Validation
 
+- 2026-12-25: Checked the branch for #288 (e001bc0 and its review fixup) on these paths: the red-green check is a step of `queue_state.py verify`, the script the session calls, and runs the project's own test command in temporary worktrees that it removes; the command texts only say what to do with each status. No daemon, `claude -p` worker or sandbox profile was added. The decisions still hold.
 - 2026-12-23: Checked the commits c4992b5..a98ca0d on these paths by their subjects and messages, the command text and config/agents.json: dispatch, review evidence, repeat-failure and token-budget stops went into deterministic helpers (`queue_state.py`, `review_coverage.py`) that the session calls; no daemon, `claude -p` worker or sandbox profile was added, and the default sides are still Antigravity and Codex with OpenCode, then Claude Code as fallbacks. The decisions still hold. `scripts/cross_check.py` grew from 559 lines after its split to 1066 and `ap-parallel/queue.md` from 26 KB to 48 KB; no split was made.
 - 2026-12-10: User decided not to build a durable worker (a background process that takes queue tasks without an open session) and not to add sandbox profiles (named read-only / worktree-write / no-network profiles per step, translated to each client's flags); see Decisions.
 - 2026-12-09: Checked the commits since 2b3dbb2 (#117-#126) and the `merge-check` addition: deterministic post-task, stale-task, pre-merge dry-run and wave integration checks live in `queue_state.py` (`verify`, `summary [stale]`, `merge-check`, `wave-check`), cross-check records reported models, marks a review by the work's author `not independent`, needs a review's end line and masks quoted credentials; judgment (what to do on a failure or conflict) stays in ap-parallel.md and queue.md. The first real `/ap-parallel` run (#123) used `verify`, `wave-check` and `review --author` as scripts with the coordinator deciding on failures; no runtime was needed. The decisions still hold.
