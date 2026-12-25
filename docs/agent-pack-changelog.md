@@ -4,6 +4,8 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+- `queue_state.py verify` can run a red-green check (#288): with `red_green.command` in `config/parallel.json`, the test files a branch adds or changes must fail on the base (with the branch's versions of those files) and pass on the branch, each run in a temporary detached worktree. Before, "the new tests fail without the change" was only a claim in the implementer's report. `not_green` is a problem (exit 1), `not_red` only with `require_red: true`; `unknown` (a timeout, a command that could not start, exit 75, 126 or 127) is never a pass. `--json` and `--record` carry `red_green`, and both `/ap-parallel` modes say what to do with each status. Off by default (`command: null`); granularity is the file. Tests: 10 new (queue_state).
+
 - `search_index.py status` names the boards it reads (#286): `projects` (`["owner/5"]`, `[]` for none) and `settings_root`, the main checkout whose `config/tracker.json` counts for every worktree. Before, no configured board looked like a clean read of all boards. When the worktree configures other boards than the main checkout (for example one that is behind), `status` warns on stderr; stdout stays JSON. Tests: 2 new (search_index).
 
 - Tests of `scripts/session_guard.py` no longer fail on a busy machine (#280): one Git call over the limit of 4 seconds made an expired claim count as live, as it should in a hook run, and the flag for it (`gave_up`) stayed set for the next test. The tests reset it and raise the limit, now the constant `GIT_TIME`. No change in behavior.
