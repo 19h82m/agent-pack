@@ -65,7 +65,8 @@ class CommandTests(unittest.TestCase):
         self.assertLess(len(step7a.split()), 400)
         self.assertIn('docs/cross-check.md#review-before-the-push-step-7a', step7a)
         for text in ('--review-needed', 'cross_check.py review --level N', '--fallback none', '`ap-reviewer`',
-                     '`<reviewed head>..<new head>`', '`Review: <agent>, origin/<name> <merge base>..<head>, N blocking',
+                     '`<reviewed head>..<new head>`',
+                     '`Review: <agent>[, not independent][, weak fallback], origin/<name> <merge base>..<head>, N blocking',
                      'A release range is level 1', '`--fixup --since <reviewed head>`'):
             self.assertIn(text, step7a)
         # Fewer review rounds: after the first fixup only its own blocking or fix-before-deploy findings hold the push.
@@ -136,7 +137,7 @@ class CommandTests(unittest.TestCase):
         self.assertIn('only when the PR still targets the reviewed base branch (the `against origin/<name>` it prints)', step7a)
         self.assertIn('a retargeted PR, even one whose merge base stayed', step7a)
         self.assertIn('when its base branch, merge base or head differ from the reviewed ones, or the reviewed base branch cannot be established', step7a)
-        self.assertIn('`Review: <agent>, origin/<name> <merge base>..<head>, N blocking', step7a)
+        self.assertIn('`Review: <agent>[, not independent][, weak fallback], origin/<name> <merge base>..<head>, N blocking', step7a)
 
     def test_sync_check_and_pr_checks_are_described_once_in_the_gate(self):
         import re

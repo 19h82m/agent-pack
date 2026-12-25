@@ -64,6 +64,7 @@ from cross_check_common import (  # noqa: F401 - re-exported for `import cross_c
     CONFIG,
     CUMULATIVE,
     DEFAULT_STEP,
+    DEFAULT_WEAK,
     FILES_LIMIT,
     INVALID,
     LEGACY_TRIGGERS,
@@ -108,6 +109,7 @@ from cross_check_config import (  # noqa: F401 - re-exported for `import cross_c
     derived_agents,
     fallbacks_left,
     fallbacks_of,
+    is_weak,
     load_agents,
     load_config,
     members,
@@ -546,6 +548,7 @@ def comment_line(found: dict[str, Any], start: str | None = None, author: str | 
     ranks = (f'{counts[0]} blocking, {counts[1]} fix before deploy, {counts[2]} low' if counts
              else 'counts unknown (no Findings line in the answer)')
     mark = ', not independent' if found['agent'] == author else ''
+    mark += ', weak fallback' if found.get('weak') else ''
     return f"Review: {found['agent']}{mark}, {span}, {ranks}"
 
 
@@ -629,7 +632,7 @@ def session_revision(stat: os.stat_result) -> tuple[int, int, int, int]:
 
 def saved_review(output: str | Path) -> dict[str, Any] | None:
     """The session an earlier review saved next to its logs (review with keep): {'agent', 'session', 'section', 'totals',
-    'home', 'sha', 'file'}, or None when there is none that can be continued."""
+    'home', 'sha', 'weak', 'file'}, or None when there is none that can be continued."""
     path = logs_of(Path(output).resolve()) / SESSION_FILE
     try:
         with path.open() as handle:
@@ -690,7 +693,8 @@ def review(repo: Path, config: dict[str, Any], brief: str, output: str | Path, r
     output; logs go to the folder <output stem>-logs next to it. An agent whose run ends on a trigger of fallback_on
     hands over to the next; no usage limit is waited for. Returns {'agent', 'answered', 'tried', 'usage'}: answered
     False when the chain reached a `subagent:NAME` entry (agent), which the session then runs. With author, the agent
-    that wrote the work, an answer by that same agent is marked not independent in output's header. Paths into the
+    that wrote the work, an answer by that same agent is marked not independent in output's header; one by an agent
+    in `weak` of config/agents.json is marked weak fallback there ('weak' in the result). Paths into the
     temporary worktree in the answer become relative to the project root, since the worktree is removed. start: the commit
     the reviewed range begins at, and check (check_fields): both only for the usage record, whose id is 'record'. keep: save
     the session next to the logs, for a fixup's review. earlier (saved_review): this is that fixup's review, which first
@@ -805,10 +809,14 @@ def review(repo: Path, config: dict[str, Any], brief: str, output: str | Path, r
                     continue
                 raise RunError('; '.join(tried))
             model = f"{section['model']}, reported {ar.reported_text(used)}"
+            # The step's model, not the free one that answered; a continued session keeps the mark of its first
+            # review, whose step may give the client another model than the fixup's step.
+            weak = went['weak'] if went and isinstance(went.get('weak'), bool) else is_weak(config, entry)
             atomic_bytes(output, (f"<!-- review by {entry}, model {model}, effort "
                                   f"{section.get('effort') or 'default'}, commit {sha}"
                                   f"{', with uncommitted changes' if with_changes else ''}"
-                                  f"{f', not independent: the author is also {entry}' if entry == author else ''} -->\n\n"
+                                  f"{f', not independent: the author is also {entry}' if entry == author else ''}"
+                                  f"{', weak fallback' if weak else ''} -->\n\n"
                                   + redact(relative_paths(answer.strip(), worktree)) + '\n').encode(), 0o644)
             if session:
                 with review_session_lock(destination_session):
@@ -816,9 +824,9 @@ def review(repo: Path, config: dict[str, Any], brief: str, output: str | Path, r
                         # auto-free: the free model that answered, not another search for one.
                         'agent': entry, 'session': session, 'totals': totals,
                         'section': {**section, 'model': getattr(result, 'model', None) or section['model']},
-                        'home': getattr(result, 'home', None), 'sha': sha}, indent=2) + '\n').encode(), 0o600)
+                        'home': getattr(result, 'home', None), 'sha': sha, 'weak': weak}, indent=2) + '\n').encode(), 0o600)
             return {'agent': entry, 'answered': True, 'kept': bool(session), 'continued': bool(went), 'tried': tried, 'usage': used, 'sha': sha, 'record': record,
-                    'counts': findings_counts(answer), 'warning': ar.model_mismatch(section['model'], reported)}
+                    'counts': findings_counts(answer), 'weak': weak, 'warning': ar.model_mismatch(section['model'], reported)}
         raise RunError(f"no agent of step {config.get('step')} answered: " + ('; '.join(tried) or 'none is named'))
     finally:
         if worktree is not None:
@@ -971,6 +979,9 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"warning: {found['agent']} {found['warning']}")
             if found['agent'] == args.author:
                 print(f"review: not independent: {NAMES[args.author]} reviewed work written by {NAMES[args.author]}; "
+                      'say so with its findings')
+            if found['weak']:
+                print(f"review: weak fallback: {NAMES[found['agent']]} is listed in weak of {AGENTS_CONFIG}; "
                       'say so with its findings')
             if found.get('record'):
                 print(f"usage record: {found['record']}; once its findings are checked: python3 -B scripts/run_usage.py "
