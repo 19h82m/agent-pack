@@ -76,6 +76,12 @@ class CoverageTests(GitRepoCase):
         rc.record(self.repo, self.file, self.scope(), 'review', 'two reports', ['codex', 'opencode'], True, level=3)
         self.assertTrue(self.report()['ready'])
 
+    def test_a_weak_fallback_review_counts(self):
+        self.change('first')
+        row = rc.record(self.repo, self.file, self.scope(), 'review', 'weak.md', 'opencode, weak fallback', True)
+        self.assertEqual(row['reviewers'], ['opencode, weak fallback'])
+        self.assertTrue(self.report()['ready'])
+
     def test_rewritten_branch_and_unaccepted_records_do_not_cover(self):
         first = self.change('first')
         rc.record(self.repo, self.file, self.scope(), 'review', 'pending.md', 'codex', False)

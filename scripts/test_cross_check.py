@@ -1655,8 +1655,9 @@ class AgentsConfigTests(CrossCheckTestCase):
         self.assertEqual(self.template['fallback_on'], list(cc.TRIGGERS))
         self.assertEqual(cc.step_of(self.template, 'queue.held-review'), self.template['steps'][cc.DEFAULT_STEP])
         # Decision 3 of issue 5: an external agent reviews each queue task, the reviewer subagent only when none can.
-        self.assertEqual(cc.step_chain(self.template, cc.REVIEW_STEP)[-1], 'subagent:ap-reviewer')
-        self.assertIn(cc.step_chain(self.template, cc.REVIEW_STEP)[0], cc.SECONDS)
+        # OpenCode's free models are weaker than the reviewer subagent, so the chain leaves them out (#289).
+        self.assertEqual(cc.step_chain(self.template, cc.REVIEW_STEP), ['codex', 'antigravity', 'subagent:ap-reviewer'])
+        self.assertEqual(self.template['weak'], list(cc.DEFAULT_WEAK))
         # /ap-parallel's high tier: a second review by other external agents than the first one's agent.
         self.assertEqual(cc.step_chain(self.template, 'parallel.review-2'), ['antigravity', 'opencode'])
         self.assertNotIn(cc.step_chain(self.template, 'parallel.review')[0],
@@ -1772,6 +1773,23 @@ class AgentsConfigTests(CrossCheckTestCase):
         self.assertEqual(load(fallback='opencode'), ['codex', 'opencode', 'subagent:ap-reviewer'])
         self.assertEqual(load(fallback='none'), ['codex', 'subagent:ap-reviewer'])
         self.assertEqual(load('opencode'), ['opencode', 'antigravity', 'subagent:ap-reviewer'])
+        self.assertEqual(load('opencode', 'none'), ['opencode', 'subagent:ap-reviewer'])
+
+    def test_weak_names_clients_or_their_models(self):
+        for wrong in ('opencode', ['cursor'], ['opencode:'], [1], None):
+            with self.subTest(wrong=wrong):
+                self.assertTrue(any(e.startswith('weak is a list') for e in
+                                    cc.agents_errors({**self.template, 'weak': wrong})))
+        for right in ([], ['codex'], ['opencode:ollama/qwen3.5:2b']):
+            self.assertEqual(cc.agents_errors({**self.template, 'weak': right}), [])
+
+    def test_a_missing_weak_takes_the_default(self):
+        load = lambda: cc.load_config(self.repo, review=True)['weak']
+        self.assertEqual(load(), ['opencode:auto-free'])   # without agents.json
+        self.write({k: v for k, v in self.template.items() if k != 'weak'})
+        self.assertEqual(load(), ['opencode:auto-free'])
+        self.write({**self.template, 'weak': []})
+        self.assertEqual(load(), [])
 
     def test_effort_leaves_the_opencode_variant_alone(self):
         self.write(self.template)
@@ -1807,7 +1825,7 @@ class AgentsConfigTests(CrossCheckTestCase):
         with self.assertRaisesRegex(cc.RunError, 'step queue.task-review names subagent:ap-reviewer'):
             cc.load_config(self.repo, step=cc.REVIEW_STEP)
         config = cc.load_config(self.repo, review=True)
-        self.assertEqual((config['chain'][-1], config['fallbacks']), ('subagent:ap-reviewer', ['antigravity', 'opencode']))
+        self.assertEqual((config['chain'][-1], config['fallbacks']), ('subagent:ap-reviewer', ['antigravity']))
 
     def check_review(self, *args):
         out = io.StringIO()
@@ -2654,7 +2672,10 @@ class ReviewTests(CrossCheckTestCase):
         self.assertTrue(rows[-1]['session'])
 
     def test_it_falls_back_along_the_chain_and_ends_in_the_subagent(self):
-        self.agents()
+        # A project's own chain with OpenCode before the subagent; the template's leaves it out.
+        agents = json.loads((cc.ROOT / 'templates/agents.json').read_text())
+        agents['steps'][cc.REVIEW_STEP]['fallbacks'] = ['antigravity', 'opencode', 'subagent:ap-reviewer']
+        (self.repo / cc.AGENTS_CONFIG).write_text(json.dumps(agents))
         self.behave(codex=['limit'], agy=['auth'])
         code, out = self.main()
         self.assertEqual(code, 0, out)
@@ -2725,6 +2746,30 @@ class ReviewTests(CrossCheckTestCase):
         code, out = self.main('--author', 'claude')
         self.assertEqual(code, 0, out)
         self.assertNotIn('not independent', out + self.output.read_text())   # codex reviews Claude's work
+
+    def test_a_weak_fallback_s_review_is_marked_and_a_codex_one_is_not(self):
+        self.agents()
+        by_hand = ('--second', 'opencode', '--fallback', 'none')
+        code, out = self.main(*by_hand, '--author', 'claude')
+        self.assertEqual(code, 0, out)
+        self.assertIn(', weak fallback -->', self.output.read_text().splitlines()[0])
+        self.assertIn('review: weak fallback: OpenCode is listed in weak of config/agents.json', out)
+        self.assertIn('pr-comment: Review: opencode, weak fallback, ', out)
+        code, out = self.main(*by_hand, '--author', 'opencode')
+        self.assertIn('not independent: the author is also opencode, weak fallback -->', self.output.read_text())
+        self.assertIn('pr-comment: Review: opencode, not independent, weak fallback, ', out)
+        code, out = self.main('--author', 'claude')
+        self.assertIn('review: codex (Codex) answered', out)
+        self.assertNotIn('weak fallback', out + self.output.read_text())
+
+    def test_a_continued_session_of_a_free_model_keeps_the_weak_mark(self):
+        self.agents()
+        config = cc.load_config(self.repo, 'opencode', 'none', review=True)
+        cc.review(self.repo, config, 'Review it', self.output, keep=True)
+        earlier = cc.saved_review(str(self.output))
+        self.assertEqual(earlier['section']['model'], 'opencode/a-free')   # no longer auto-free
+        found = cc.review(self.repo, config, 'Review the fixup', self.output, keep=True, earlier=earlier)
+        self.assertEqual((found['continued'], found['weak']), (True, True))
 
     def test_links_into_the_removed_worktree_point_to_the_project(self):
         self.agents()

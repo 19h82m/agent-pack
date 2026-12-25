@@ -16,6 +16,7 @@ from cross_check_common import (
     APART,
     CONFIG,
     DEFAULT_STEP,
+    DEFAULT_WEAK,
     LEGACY_TRIGGERS,
     LIMIT_WAITS,
     MAX_LIMIT_WAIT,
@@ -148,6 +149,10 @@ def agents_errors(agents: Any) -> list[str]:
     triggers = agents.get('fallback_on', list(TRIGGERS))
     if not isinstance(triggers, list) or any(t not in TRIGGERS for t in triggers):
         errors.append(f'fallback_on is a list of {", ".join(TRIGGERS)}')
+    weak = agents.get('weak', list(DEFAULT_WEAK))
+    if not isinstance(weak, list) or not all(isinstance(entry, str) and entry.partition(':')[0] in AGENTS
+                                             and (':' not in entry or entry.partition(':')[2].strip()) for entry in weak):
+        errors.append(f'weak is a list of client or client:model, the client one of {", ".join(AGENTS)}')
     steps = agents.get('steps')
     if not isinstance(steps, dict) or not steps:
         return [*errors, 'steps maps a step name to {"agent", "fallbacks"}, {"sides"} or {"inherit"}']
@@ -322,6 +327,7 @@ def load_config(repo: Path, second: str | None = None, fallback: str | None = No
                        f'run takes {", ".join(SECONDS)} only')
     config.update(clients_of(agents, step, config),
                   step=step, chain=chain, fallback_on=agents.get('fallback_on', list(TRIGGERS)),
+                  weak=agents.get('weak', list(DEFAULT_WEAK)),
                   second=external[0] if external and chain[0] == external[0] else None, fallbacks=external[1:])
     if config['second'] is None:
         config['fallbacks'] = []
@@ -405,6 +411,12 @@ def config_errors(config: dict[str, Any], review: bool = False, agents: bool = T
     if not isinstance(config.get('env_allowlist'), list):
         errors.append('env_allowlist is a list of variable names')
     return errors
+
+
+def is_weak(config: dict[str, Any], agent: str) -> bool:
+    """Whether `weak` of config/agents.json names the agent, alone or with the model the run's settings give it."""
+    weak = config.get('weak') or []
+    return agent in weak or f"{agent}:{(config.get(agent) or {}).get('model')}" in weak
 
 
 def when_text(triggers: Iterable[str]) -> str:

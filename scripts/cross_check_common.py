@@ -24,6 +24,9 @@ NAMES = {'claude': 'Claude Code', 'codex': 'Codex', 'antigravity': 'Antigravity'
 # the first two, as before it existed.
 TRIGGERS = ('limit', 'not_ready', 'auth', 'model', 'timeout')
 LEGACY_TRIGGERS = ('limit', 'not_ready')
+# The agents whose review is marked `weak fallback` when config/agents.json has no `weak` (or there is no file):
+# OpenCode's free models find few real defects and many wrong ones.
+DEFAULT_WEAK = ('opencode:auto-free',)
 # The trigger of each error of agent_runners.run.
 TRIGGER_OF = {'limit': 'limit', 'missing_cli': 'not_ready', 'auth': 'auth', 'model': 'model', 'timeout': 'timeout'}
 WHY = {'limit': 'hit its usage limit', 'not_ready': 'could not run here', 'auth': 'was not signed in',

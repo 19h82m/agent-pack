@@ -60,7 +60,7 @@ generates it for every client, and upgrades keep it.
 | `parallel.review` | `/ap-parallel`, review of normal and high tier groups | Codex, then Antigravity, then OpenCode |
 | `parallel.review-low` | `/ap-parallel` and `/ap-parallel --queue`, review of low tier groups and tasks, on cheaper models (`gpt-6.1-terra`, `gemini-4-hydrogen`); `parallel.review` takes over when the file lacks the step, and a project without the file gets the `ap-reviewer` subagent in queue mode | Codex, then Antigravity, then OpenCode |
 | `parallel.review-2` | `/ap-parallel`, second review of the high tier | Antigravity, then OpenCode |
-| `queue.task-review` | `/ap-parallel --queue`, review of each normal or high task | Codex, Antigravity, OpenCode, then the `ap-reviewer` subagent |
+| `queue.task-review` | `/ap-parallel --queue`, review of each normal or high task | Codex, Antigravity, then the `ap-reviewer` subagent |
 | `queue.held-review` | the cross-check the end page offers for a held branch | as `cross-check.second` |
 
 Why another client reviews: a model from another vendor tends to miss other things than the one that wrote the code.
@@ -122,6 +122,7 @@ The watch uses the last recorded request's fresh input, cache reads, cache write
 |---|---|---|
 | `clients` | Claude `opus`, Codex `gpt-6.2-sol`, Antigravity `gemini-4-neon`, all `medium`; OpenCode `auto-free` | `model` and `effort` of each client when the pack starts it as an external agent (cross-check, reviews) |
 | `fallback_on` | `limit`, `not_ready`, `auth`, `model`, `timeout` | which failures of an agent hand its side (or a review) to the next fallback; any other error stops the run |
+| `weak` | `opencode:auto-free` (also when the key is missing) | `client` or `client:model` entries whose review is marked `weak fallback` in its output file, on stdout and in the PR comment line; it still counts. `[]` marks none |
 | `steps` | the six steps above | `{"sides": [{"agent": A, "fallbacks": [B]}, {"agent": C, "fallbacks": [D]}]}` (a cross-check of any two different agents of `claude`, `codex`, `antigravity`, `opencode`, each side with its own fallbacks; `review` refuses it), `{"agent": A, "fallbacks": [B, C]}` (A against Claude Code, or one review agent) or `{"inherit": "other step"}`; `subagent:NAME` may end a review chain. A step of the first two forms may add `"clients": {CLIENT: {"model", "effort"}}`, which overrides the top-level `clients` for that step only (the template does it for `parallel.review-low`) |
 
 Without this file the steps use `second` and `fallback` of `config/cross-check.json`.
