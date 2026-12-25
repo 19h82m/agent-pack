@@ -17,6 +17,7 @@ from context_watch import window
 from irreversible_guard import load as guard_config
 from preflight import workflow_drift
 from queue_state import parallel_errors
+from review_bench import load_config as review_bench_config
 from run_usage import load_config as usage_config
 from sessions import tracker_config
 from skill_shell_guard import PACK_ALLOWED, findings as skill_shell_findings
@@ -120,6 +121,10 @@ def checks(root: Path, timeout: float = 10) -> list[tuple[str, str, str]]:
         usage_config(root)
     except ValueError as error:
         results.append(('WARN', 'usage', str(error)))
+    try:
+        review_bench_config(root)
+    except ValueError as error:
+        results.append(('WARN', 'review benchmark', str(error)))
     try:
         load_levels(root)
     except ValueError as error:

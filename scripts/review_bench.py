@@ -1,0 +1,481 @@
+#!/usr/bin/env python3
+"""Review benchmark: which code review finds the most real defects, at what time and price. Started by hand only
+(docs/review-benchmark.md); no command, hook or check level calls it, and only `run` calls a model.
+
+  review_bench.py init                                  the benchmark's files into its folder, when missing
+  review_bench.py run KIND BASE COMMIT EFFORT OUT       one review of BASE..COMMIT in a copy without later history
+  review_bench.py blind OUT JUDGE [--seed N]            letters for the reviews, the known defects, the judges' rules
+  review_bench.py merge ANSWERS KEY RUN [--write]       the judges' lines into verdicts.txt; RUN (a date) marks who
+  review_bench.py show [COMMIT ...]                     a line per review, over all or the named changes
+  review_bench.py reproduced COMMIT N REFERENCE         mark the N-th defect of a change as reproduced by a test
+
+KIND is code-review (Claude Code's /code-review), subagent:NAME (that subagent in Claude Code) or codex:NAME (its
+instructions in Codex, read-only). Settings: config/review-benchmark.json. Standard library only."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import random
+import re
+import shutil
+import string
+import subprocess
+import sys
+import tempfile
+import time
+import tomllib
+from pathlib import Path
+from typing import Any
+
+import agent_runners as ar
+from sync_backups import atomic_bytes
+
+ROOT = Path(__file__).resolve().parents[1]
+CONFIG = 'config/review-benchmark.json'
+TEMPLATE = 'templates/review-benchmark.json'
+TEMPLATE_DIR = 'templates/review-benchmark'
+TEMPLATE_FILES = ('README.md', 'judge-rules.txt', 'results.csv')
+DEFAULTS: dict[str, Any] = {'dir': 'reports/review-benchmark', 'changes': [], 'project': '', 'decisions': [],
+                            'integration_branch': None, 'hide_names': [], 'timeout_seconds': 2400, 'codex_model': None}
+# Client, vendor and model names a review may sign itself with.
+NAMES = (r'codex', r'antigravity', r'opencode', r'openai', r'anthropic', r'chatgpt', r'gemini(?:[\w.-]*\w)?', r'gpt-[\w.-]*\w',
+         r'gpt', r'big-pickle', r'claude(?: code)?', r'opus', r'sonnet', r'haiku', r'fable')
+# A name with the version after it ("Opus 5.6"), but not inside a path (.claude/agents, CLAUDE.md, docs/codex/x.md):
+# the judge opens the paths a finding names. So a name next to a "/" stays readable.
+NAME = r'(?<![\w./])(?:{})(?:[ -]?\d+(?:[.-]\d+)*)?(?![\w/]|\.[a-z])'
+# What a Claude Code review may use. No git grep or rg: the Grep tool covers them, and git grep -O can start a program.
+TOOLS = ('Read', 'Grep', 'Glob', *(f'Bash(git {name}:*)' for name in
+                                   ('diff', 'log', 'show', 'status', 'blame', 'merge-base', 'rev-parse')))
+LINE = re.compile(
+    r'\s*([0-9a-f]{9,40}) \| (?:K(\d+)\b(.*?)|NEW (.*?)) \| (REAL|WRONG|UNSURE) \| (HIGH|MEDIUM|LOW|-)'
+    r' \| ([A-Z](?:, ?[A-Z])*) \| (.*)'
+)
+# A line LINE does not read but a judge meant as an answer: a list bullet, a table row, backticks, a short hash, no
+# spaces around "|". It stops the write; prose without these passes.
+ANSWER = re.compile(r'^\W*[0-9a-f]{7,40}\W*\||\|\s*\W*(?:K\d+|NEW|REAL|WRONG|UNSURE)\b')
+SHORT = 9
+
+
+def load_config(root: Path = ROOT) -> dict[str, Any]:
+    """config/review-benchmark.json over the template and the defaults; raises ValueError when it is invalid."""
+    found = dict(DEFAULTS)
+    for source in (root / TEMPLATE, root / CONFIG):
+        if not source.is_file():
+            continue
+        try:
+            data = json.loads(source.read_text(encoding='utf-8'))
+        except (OSError, ValueError) as error:
+            raise ValueError(f'{CONFIG}: {error}') from None
+        if not isinstance(data, dict):
+            raise ValueError(f'{CONFIG}: must be a JSON object')
+        found.update(data)
+
+    def texts(value: object) -> bool:
+        return isinstance(value, list) and all(isinstance(item, str) and item for item in value)
+
+    if unknown := sorted(set(found) - set(DEFAULTS)):
+        raise ValueError(f"{CONFIG}: unknown key {', '.join(unknown)}")
+    if not isinstance(found['dir'], str) or not found['dir']:
+        raise ValueError(f'{CONFIG}: dir must be a folder name')
+    if not isinstance(found['project'], str):
+        raise ValueError(f'{CONFIG}: project must be a string')
+    for key in ('decisions', 'hide_names'):
+        if not texts(found[key]):
+            raise ValueError(f'{CONFIG}: {key} must be a list of strings')
+    for key in ('integration_branch', 'codex_model'):
+        if found[key] is not None and not (isinstance(found[key], str) and found[key]):
+            raise ValueError(f'{CONFIG}: {key} must be a name or null')
+    timeout = found['timeout_seconds']
+    if not isinstance(timeout, int) or isinstance(timeout, bool) or timeout <= 0:
+        raise ValueError(f'{CONFIG}: timeout_seconds must be a positive integer')
+    changes = found['changes']
+    if not isinstance(changes, list) or not all(
+            isinstance(change, dict) and set(change) == {'base', 'commit'} and texts(list(change.values()))
+            for change in changes):
+        raise ValueError(f'{CONFIG}: changes must be a list of objects with base and commit')
+    return found
+
+
+def bench_dir(root: Path, config: dict[str, Any]) -> Path:
+    return root / str(config['dir'])
+
+
+def git(cwd: Path, *args: str) -> str:
+    """stdout of git in cwd; raises ValueError when it fails. GIT_DIR and the like of the caller do not apply."""
+    env = {name: value for name, value in os.environ.items() if not name.startswith('GIT_')}
+    done = subprocess.run(['git', '-C', str(cwd), *args], env=env, capture_output=True, text=True, errors='replace')
+    if done.returncode:
+        raise ValueError(f'git {args[0]}: {done.stderr.strip()}')
+    return done.stdout
+
+
+def commit_of(repo: Path, name: str) -> str:
+    return git(repo, 'rev-parse', '--verify', '--end-of-options', f'{name}^{{commit}}').strip()
+
+
+def make_copy(repo: Path, base: str, commit: str, work: Path, integration_branch: str | None = None) -> Path:
+    """A new repository in work that borrows repo's objects, detached at commit: no remotes, branches or tags, so
+    nothing names the later history. With integration_branch, origin/<it> is base."""
+    objects = Path(git(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir').strip()) / 'objects'
+    copy = work / 'copy'
+    git(work, 'init', '--quiet', str(copy))
+    (copy / '.git/objects/info').mkdir(parents=True, exist_ok=True)
+    (copy / '.git/objects/info/alternates').write_text(f'{objects}\n')
+    git(copy, 'checkout', '--quiet', '--detach', commit)
+    if integration_branch:
+        git(copy, 'update-ref', f'refs/remotes/origin/{integration_branch}', base)
+    return copy
+
+
+def brief_text(copy: Path, base: str, commit: str, project: str) -> str:
+    """The review request of the subagent and codex kinds."""
+    log = git(copy, 'log', '--no-merges', '--format=- %s%n%b', f'{base}..{commit}').splitlines()[:120]
+    stat = git(copy, 'diff', '--stat', f'{base}..{commit}').splitlines()[-60:]
+    of = f' of this repository ({project})' if project else ' of this repository'
+    return '\n'.join([
+        f'Review the range {base}..{commit}{of}. What the change is meant to do, from its commit messages:', *log,
+        'Changed files:', *stat,
+        'Report bugs, regressions, broken edge cases and tests that prove nothing, with file:line and a concrete '
+        'failing case, ranked blocking / fix before deploy / low.', ''])
+
+
+def parse_kind(kind: str) -> tuple[str, str]:
+    """KIND as (client kind, subagent name); raises ValueError for another one."""
+    if kind == 'code-review':
+        return kind, ''
+    found = re.fullmatch(r'(subagent|codex):(\w[\w.-]*)', kind)
+    if not found:
+        raise ValueError(f'unknown kind {kind}: code-review, subagent:NAME or codex:NAME')
+    return found[1], found[2]
+
+
+def claude_argv(kind: str, name: str, effort: str, base: str) -> list[str]:
+    if kind == 'code-review':
+        prompt = f'/code-review {effort} --include-nits --include-pre-existing --max-findings all {base}..HEAD'
+        start = ['claude', '-p', prompt]
+        tools = [*TOOLS, 'Agent']
+    else:
+        start = ['claude', '-p', '--agent', name, '--effort', effort]
+        tools = list(TOOLS)
+    return [*start, '--output-format', 'json', '--permission-mode', 'dontAsk', '--allowedTools', *tools]
+
+
+def codex_argv(copy: Path, output: Path, model: str | None, effort: str, instructions: str) -> list[str]:
+    argv = ar.codex_exec(copy, output, model=model, effort=effort)
+    extra = ['--no-subagents', '--web-search', 'disabled',
+             '-c', f'developer_instructions={json.dumps(instructions, ensure_ascii=False)}']
+    return [*argv[:-1], *extra, argv[-1]]  # the last one is '-', the prompt on stdin
+
+
+def read_json(root: Path, *names: str) -> dict[str, Any]:
+    """The first of the files under root that exists, {} without one."""
+    for name in names:
+        if (root / name).is_file():
+            try:
+                return ar.dict_of(json.loads((root / name).read_text(encoding='utf-8')))
+            except (OSError, ValueError) as error:
+                raise ValueError(f'{name}: {error}') from None
+    return {}
+
+
+def outside_repository(repo: Path, out: Path) -> bool:
+    """Whether out is in no worktree of repo, nor in its Git folder."""
+    out = out.resolve()
+    common = git(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir').strip()
+    existing = next(path for path in (out, *out.parents) if path.is_dir())
+    try:
+        theirs = git(existing, 'rev-parse', '--path-format=absolute', '--git-common-dir').strip()
+    except ValueError:
+        theirs = ''
+    return not out.is_relative_to(repo.resolve()) and theirs != common
+
+
+def run_review(root: Path, kind: str, base: str, commit: str, effort: str, out: Path) -> int:
+    """One review; writes OUT/<commit>/<kind>-<effort>.md (only for an answered run) and its log, prints one line."""
+    config = load_config(root)
+    client_kind, name = parse_kind(kind)
+    client = 'codex' if client_kind == 'codex' else 'claude'
+    if effort not in ar.EFFORTS[client]:
+        raise ValueError(f"effort {effort}: {client} takes {', '.join(ar.EFFORTS[client])}")
+    if not out.is_absolute() or not outside_repository(root, out):
+        raise ValueError(f'OUT must be an absolute path outside the repository: {out}')
+    base, commit = commit_of(root, base), commit_of(root, commit)
+    try:  # a later base would become origin/<integration_branch> in the copy and name the fix
+        git(root, 'merge-base', '--is-ancestor', base, commit)
+    except ValueError:
+        raise ValueError(f'BASE {base[:SHORT]} is not an ancestor of COMMIT {commit[:SHORT]}') from None
+    allowlist = read_json(root, 'config/cross-check.json', 'templates/cross-check.json').get('env_allowlist')
+    if not isinstance(allowlist, list):
+        raise ValueError('config/cross-check.json: env_allowlist is a list of variable names')
+    folder = out / commit[:SHORT]
+    # OUT/<commit> may be a link into the repository, and TMPDIR a folder of it.
+    for what, path in (('OUT', folder), ('the temporary folder', Path(tempfile.gettempdir()))):
+        if not outside_repository(root, path):
+            raise ValueError(f'{what} must be outside the repository: {path.resolve()}')
+    work = Path(tempfile.mkdtemp(prefix='review-bench-'))
+    copy = make_copy(root, base, commit, work, config['integration_branch'])
+    folder.mkdir(parents=True, exist_ok=True)
+    stem = f"{kind.replace(':', '-')}-{effort}"
+    review = folder / f'{stem}.md'
+    stdin = None if client_kind == 'code-review' else brief_text(copy, base, commit, config['project'])
+    if client_kind == 'codex':
+        agent = copy / f'.codex/agents/{name}.toml'
+        if not agent.is_file():
+            raise ValueError(f'the change has no .codex/agents/{name}.toml')
+        instructions = tomllib.loads(agent.read_text(encoding='utf-8')).get('developer_instructions')
+        if not instructions:
+            raise ValueError(f'.codex/agents/{name}.toml has no developer_instructions')
+        clients = ar.dict_of(read_json(root, 'config/agents.json', 'templates/agents.json').get('clients'))
+        model = config['codex_model'] or ar.dict_of(clients.get('codex')).get('model')
+        argv = codex_argv(copy, review, model, effort, instructions)
+    else:
+        if client_kind == 'subagent' and not (copy / f'.claude/agents/{name}.md').is_file():
+            raise ValueError(f'the change has no .claude/agents/{name}.md')
+        argv = claude_argv(client_kind, name, effort, base)
+    review.unlink(missing_ok=True)  # the folder shows this run, not an earlier one
+    started = time.monotonic()
+    result = ar.run(argv, cwd=copy, env_allowlist=allowlist, timeout=config['timeout_seconds'],
+                    log_path=folder / f'{stem}.log', stdin_text=stdin)
+    seconds = round(time.monotonic() - started)
+    price, error, text = 'subscription', result.error, ''
+    if client == 'claude':
+        data = ar.claude_result(result.stdout) or {}
+        cost = data.get('total_cost_usd')
+        price = f'${cost} {ar.reported_model(result) or ""}'.strip() if cost is not None else 'unknown'
+        if not error and data.get('is_error'):
+            error = 'nonzero'
+        if not error and isinstance(data.get('result'), str):
+            text = data['result'].strip()
+            if text:
+                review.write_text(text + '\n', encoding='utf-8')
+    elif review.is_file():
+        if error:
+            review.unlink()
+        else:
+            text = review.read_text(encoding='utf-8', errors='replace').strip()
+    print(f'{kind} {commit[:SHORT]} {effort}: exit {result.code}, {seconds} s, {price}, {len(text)} characters, '
+          f'copy {copy}')
+    if not text:
+        print(f"review_bench: no review: {result.summary() if result.error else 'empty or failed answer'}; "
+              f'see {folder / stem}.log', file=sys.stderr)
+        review.unlink(missing_ok=True)
+        return 1
+    return 0
+
+
+def load_verdicts(path: Path) -> list[list[str]]:
+    """verdicts.txt as rows of commit, defect, verdict, weight, who and reproduction reference ('-' for none)."""
+    rows = []
+    for number, line in enumerate(path.read_text(encoding='utf-8').splitlines() if path.is_file() else [], 1):
+        if not line.strip():
+            continue
+        row = line.split(' | ')
+        if len(row) not in (5, 6):
+            raise ValueError(f'{path}:{number}: a line has 5 or 6 fields separated by " | "')
+        rows.append(row if len(row) == 6 else [*row, '-'])
+    return rows
+
+
+def save_verdicts(path: Path, rows: list[list[str]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_bytes(path, ''.join(' | '.join(row) + '\n' for row in rows).encode(), 0o644)
+
+
+def judge_rules(root: Path, config: dict[str, Any]) -> str:
+    """The judges' instructions: the project's copy of judge-rules.txt when it has one, else the pack's."""
+    own = bench_dir(root, config) / 'judge-rules.txt'
+    text = (own if own.is_file() else root / TEMPLATE_DIR / 'judge-rules.txt').read_text(encoding='utf-8')
+    branch = config['integration_branch']
+    if not branch:  # the whole line of the rule goes
+        text = ''.join(line for line in text.splitlines(keepends=True) if '{integration_branch}' not in line)
+    decisions = ', '.join(config['decisions'])
+    values = {'repository': str(root), 'project': f" ({config['project']})" if config['project'] else '',
+              'decisions': f'in {decisions}' if decisions else "in the project's docs",
+              'folder': str(config['dir']), 'integration_branch': branch or ''}
+    return re.sub(r'\{(\w+)\}', lambda found: values.get(found[1], found[0]), text)
+
+
+def blind(root: Path, out: Path, judge: Path, rng: random.Random) -> None:
+    """Write JUDGE/<commit>-<letter>.md, JUDGE/<commit>-known.md and JUDGE/judge-rules.txt, and next to JUDGE the key."""
+    config = load_config(root)
+    known: dict[str, list[list[str]]] = {}
+    for row in load_verdicts(bench_dir(root, config) / 'verdicts.txt'):
+        known.setdefault(row[0], []).append(row)
+    changes = {}
+    for folder in sorted(p for p in out.iterdir() if p.is_dir() and re.fullmatch(f'[0-9a-f]{{{SHORT}}}', p.name)):
+        reviews = sorted(folder.glob('*.md'))
+        if len(reviews) > len(string.ascii_uppercase):
+            raise ValueError(f'{folder.name}: more reviews than letters')
+        if reviews:
+            changes[folder.name] = reviews
+    if not changes:
+        raise ValueError(f'no reviews in {out}')
+    words = [*NAMES, *(re.escape(name) for name in sorted(config['hide_names'], key=len, reverse=True))]
+    names = re.compile(NAME.format('|'.join(words)), re.I)
+    rules = judge_rules(root, config)
+    key_path = judge.resolve().with_name(judge.resolve().name + '-key.json')
+    if key_path.exists():  # of an earlier run whose folder was moved: its answers still need it
+        raise ValueError(f'{key_path} exists already')
+    judge.mkdir(parents=True)
+    key: dict[str, dict[str, str]] = {}
+    for commit, reviews in changes.items():
+        rng.shuffle(reviews)
+        for letter, review in zip(string.ascii_uppercase, reviews, strict=False):
+            key.setdefault(commit, {})[letter] = review.stem
+            # Only a header (cross_check.py review writes one that names the agent); a finding may quote "<!--".
+            text = re.sub(r'\A\s*<!--.*?-->', '', review.read_text(encoding='utf-8', errors='replace'), flags=re.S)
+            (judge / f'{commit}-{letter}.md').write_text(names.sub('reviewer', text).strip() + '\n', encoding='utf-8')
+        (judge / f'{commit}-known.md').write_text(''.join(
+            f'K{i} | {row[1]} | {row[2]} | {row[3]}\n' for i, row in enumerate(known.get(commit, []), 1)),
+            encoding='utf-8')
+    (judge / 'judge-rules.txt').write_text(rules, encoding='utf-8')
+    key_path.write_text(json.dumps(key, indent=1) + '\n', encoding='utf-8')
+
+
+def merge(rows: list[list[str]], answers: str, key: dict[str, dict[str, str]], run: str) -> int:
+    """The judges' lines into rows; returns how many lines of a change could not be read."""
+    known: dict[str, list[list[str]]] = {}
+    texts: dict[str, set[str]] = {}   # with the NEW lines read so far, which get no K number in this run
+    for row in rows:
+        known.setdefault(row[0], []).append(row)
+        texts.setdefault(row[0], set()).add(row[1].casefold())
+    bad = 0
+    for line in answers.splitlines():
+        found = LINE.match(line)
+        if not found:
+            if ANSWER.search(line):
+                print('UNREAD', line[:160])
+                bad += 1
+            continue
+        commit, number, more, new, verdict, weight, letters, reason = found.groups()
+        commit = commit[:SHORT]
+        names = key.get(commit, {})
+        given = [letter.strip() for letter in letters.split(',')]
+        mine = known.get(commit, [])
+        why = ('a letter outside the key' if any(letter not in names for letter in given)
+               else '" | " inside the defect' if ' | ' in (new or '')
+               else 'no such K number' if number and not 1 <= int(number) <= len(mine)
+               else 'one K number per line' if number and re.search(r'\bK\d', more)
+               else 'REAL needs a weight' if verdict == 'REAL' and weight == '-'
+               else 'this change has a defect with the same text' if new and new.strip().casefold() in texts.get(
+                   commit, set()) else '')
+        if why:
+            print(f'UNREAD ({why})', line[:160])
+            bad += 1
+            continue
+        who = {f'{names[letter]}@{run}' for letter in given}
+        if number:
+            row = known[commit][int(number) - 1]
+            if row[2:4] != [verdict, weight]:
+                print('CHANGED', commit, f'K{number}', row[2:4], '->', verdict, weight, reason[:120])
+                row[2:4] = [verdict, weight]
+            row[4] = ', '.join(sorted(set(row[4].split(', ')) | who))
+        else:
+            rows.append([commit, new.strip(), verdict, weight, ', '.join(sorted(who)), '-'])
+            texts.setdefault(commit, set()).add(new.strip().casefold())
+            print('NEW', commit, verdict, weight, new.strip(), '|', reason[:120])
+    return bad
+
+
+def show(rows: list[list[str]], commits: list[str]) -> None:
+    """The counts over all rows or those of commits (a prefix will do); raises ValueError for a commit without rows."""
+    wanted = tuple(commit[:SHORT] for commit in commits)
+    if missing := [commit for commit in wanted if not any(row[0].startswith(commit) for row in rows)]:
+        raise ValueError(f"no defect of {', '.join(missing)} in verdicts.txt")
+    rows = [row for row in rows if not wanted or row[0].startswith(wanted)]
+    real = [row for row in rows if row[2] == 'REAL' and row[3] in ('HIGH', 'MEDIUM')]
+    print(f"known high or medium {len(real)}, high {sum(row[3] == 'HIGH' for row in real)}, "
+          f"reproduced {sum(row[5] != '-' for row in real)}")
+    print(f"{'review':40}found reproduced high  low wrong unsure")
+    for name in sorted({who for row in rows for who in row[4].split(', ')}):
+        mine = [row for row in rows if name in row[4].split(', ')]
+        print(f'{name:40}{sum(row in real for row in mine):5}'
+              f"{sum(row in real and row[5] != '-' for row in mine):11}"
+              f"{sum(row[2] == 'REAL' and row[3] == 'HIGH' for row in mine):5}"
+              f"{sum(row[2] == 'REAL' and row[3] == 'LOW' for row in mine):5}"
+              f"{sum(row[2] == 'WRONG' for row in mine):6}{sum(row[2] == 'UNSURE' for row in mine):7}")
+
+
+def reproduced(rows: list[list[str]], commit: str, number: int, reference: str) -> list[str]:
+    """Set the reference of the number-th defect of commit (the K number of blind) and return its row."""
+    mine = [row for row in rows if row[0] == commit[:SHORT]]
+    if not 1 <= number <= len(mine):
+        raise ValueError(f'{commit[:SHORT]} has {len(mine)} defects, not a number {number}')
+    if not reference.strip() or ' | ' in reference or reference.splitlines() != [reference]:
+        raise ValueError('REFERENCE is one line without " | ", or - to clear it')
+    mine[number - 1][5] = reference.strip()
+    return mine[number - 1]
+
+
+def init(root: Path) -> None:
+    """Copy the benchmark's files into its folder; a file that is there stays."""
+    folder = bench_dir(root, load_config(root))
+    folder.mkdir(parents=True, exist_ok=True)
+    for name in TEMPLATE_FILES:
+        if not (folder / name).exists():
+            shutil.copyfile(root / TEMPLATE_DIR / name, folder / name)
+            print(f'added {folder / name}')
+
+
+def parser() -> argparse.ArgumentParser:
+    top = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = top.add_subparsers(dest='command', required=True)
+    commands.add_parser('init')
+    command = commands.add_parser('run')
+    for name in ('kind', 'base', 'commit', 'effort'):
+        command.add_argument(name)
+    command.add_argument('out', type=Path)
+    command = commands.add_parser('blind')
+    command.add_argument('out', type=Path)
+    command.add_argument('judge', type=Path)
+    command.add_argument('--seed', type=int)
+    command = commands.add_parser('merge')
+    command.add_argument('answers', type=Path)
+    command.add_argument('key', type=Path)
+    command.add_argument('run')
+    command.add_argument('--write', action='store_true')
+    commands.add_parser('show').add_argument('commits', nargs='*')
+    command = commands.add_parser('reproduced')
+    command.add_argument('commit')
+    command.add_argument('number', type=int)
+    command.add_argument('reference')
+    return top
+
+
+def main(argv: list[str] | None = None, root: Path = ROOT) -> int:
+    args = parser().parse_args(argv)
+    try:
+        if args.command == 'init':
+            init(root)
+        elif args.command == 'run':
+            return run_review(root, args.kind, args.base, args.commit, args.effort, args.out)
+        elif args.command == 'blind':
+            if args.judge.exists():
+                raise ValueError(f'{args.judge} exists already')
+            blind(root, args.out, args.judge, random.Random(args.seed))
+        else:
+            path = bench_dir(root, load_config(root)) / 'verdicts.txt'
+            rows = load_verdicts(path)
+            if args.command == 'show':
+                show(rows, args.commits)
+            elif args.command == 'reproduced':
+                print(' | '.join(reproduced(rows, args.commit, args.number, args.reference)))
+                save_verdicts(path, rows)
+            else:
+                if not re.fullmatch(r'[\w.-]+', args.run):  # it becomes part of a field of verdicts.txt
+                    raise ValueError(f'RUN is a date or a name of letters, digits, ".", "-" and "_": {args.run}')
+                key = json.loads(args.key.read_text(encoding='utf-8'))
+                bad = merge(rows, args.answers.read_text(encoding='utf-8'), key, args.run)
+                if args.write and not bad:
+                    save_verdicts(path, rows)
+                    print('written')
+                return 1 if bad else 0
+    except (OSError, ValueError) as error:
+        print(f'review_bench: {error}', file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

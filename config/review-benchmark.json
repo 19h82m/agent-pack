@@ -1,0 +1,10 @@
+{
+  "dir": "reports/review-benchmark",
+  "changes": [],
+  "project": "",
+  "decisions": [],
+  "integration_branch": null,
+  "hide_names": [],
+  "timeout_seconds": 2400,
+  "codex_model": null
+}

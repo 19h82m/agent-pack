@@ -533,6 +533,7 @@ Dates use an exclusive end for report periods. Use dates relevant to your projec
 | `scripts/size_budget.py` | Optional code-size budget for a `config/ci-checks.json` check: `--max-lines N` fails when the branch adds more counted lines than that, unless a commit has a `Size-Budget: <reason>` trailer; exits 2 when git fails. |
 | `config/tracker.json` | GitHub/GitLab tracker selection and issue-creation behavior. |
 | `config/usage.json` | Usage prices and reporting settings. |
+| `config/review-benchmark.json` | The hand-started review benchmark: folder, fixed changes and what the judges are told. |
 
 See the complete [configuration reference](docs/configuration.md) for defaults, environment overrides and examples.
 
@@ -616,6 +617,7 @@ Full documentation:
 - [docs/shared-agent-context.md](docs/shared-agent-context.md) — adapter internals, hooks, memory and parallel work
 - [docs/cross-check.md](docs/cross-check.md) — cross-check rounds, external reviews, OpenCode/Antigravity isolation
 - [docs/fleet-board.md](docs/fleet-board.md) — Fleet Board installation, panel approvals and UI
+- [docs/review-benchmark.md](docs/review-benchmark.md) — measure which code review finds the most real defects (`scripts/review_bench.py`, started by hand)
 - [docs/compatibility.md](docs/compatibility.md) — OS and client version matrix
 - [docs/agent-pack-changelog.md](docs/agent-pack-changelog.md) — release notes and upgrade instructions
 
