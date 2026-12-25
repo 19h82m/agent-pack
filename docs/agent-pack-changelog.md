@@ -4,6 +4,8 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+- `red_green.command` in `config/parallel.json` must contain `{tests}`. Without it the command ran as written, so one that runs other tests could report `red_green` for changed test files it never got. `verify` and the config check now refuse such a command and say why; null (off) stays valid. Tests: 1 new, 1 extended (queue_state).
+
 ## [2.15.0] - 2026-12-25
 
 - `cross_check.py review` no longer deletes a findings file somebody filled in (#302). A second review with the same `--output` removed `<output stem>-findings.json` before reading the new answer, so verdicts not yet recorded with `run_usage.py findings` were lost without a word, as was a hand-written file of that name. An older file that is not a review's untouched list (every `verdict` and `status` empty) is now kept next to it as `<output stem>-findings.N.json`, and a `note:` line names both paths. An untouched one is replaced or removed as before, and the review itself never fails over it.

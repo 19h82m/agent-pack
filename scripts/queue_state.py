@@ -104,6 +104,8 @@ def red_green_errors(value: object) -> list[str]:
     command, tests = settings['command'], settings['tests']
     if command is not None and (not isinstance(command, str) or not command.strip()):
         errors.append("'red_green.command' must be a non-empty string or null")
+    elif command is not None and '{tests}' not in command:
+        errors.append("'red_green.command' must contain {tests}: without it the changed test files never reach the command")
     if not isinstance(tests, list) or not all(isinstance(glob, str) and glob for glob in tests):
         errors.append("'red_green.tests' must be a list of globs")
     if not preflight.positive(settings['timeout_seconds']):
