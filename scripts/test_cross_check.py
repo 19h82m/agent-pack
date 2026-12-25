@@ -2446,8 +2446,11 @@ class ReviewTests(CrossCheckTestCase):
         filled = json.dumps([{'id': 'F1', 'defect': 'x', 'reference': 'a.py:1', 'weight': 'LOW', 'verdict': 'REAL',
                               'status': 'fixed'}])
         none = 'Findings: 0 blocking, 0 fix before deploy, 0 low'
-        for number, (older, answer) in enumerate(((filled, self.LISTED), (filled, none), ('by hand', self.LISTED),
-                                                  (filled.replace('fixed', ''), none)), 1):
+        for number, (older, answer) in enumerate((
+                (filled, self.LISTED), (filled, none), ('by hand', self.LISTED), (filled.replace('fixed', ''), none),
+                # A list by hand without the two fields, a value that is not the empty text, brackets too deep to read.
+                ('[{"id": "F1", "defect": "by hand"}]', none), ('[{"verdict": false, "status": ""}]', none),
+                ('[{"verdict": "", "status": null}]', none), ('[' * 100000, none)), 1):
             with self.subTest(number):
                 file.write_text(older)
                 self.behave(codex=['answer:' + answer])
@@ -2459,6 +2462,33 @@ class ReviewTests(CrossCheckTestCase):
                 self.assertEqual(file.exists(), answer is self.LISTED)
                 if file.exists():
                     self.assertEqual([row['verdict'] for row in json.loads(file.read_text())], ['', ''])
+
+    def test_a_kept_findings_file_takes_no_name_in_use_and_one_that_cannot_be_moved_is_named(self):
+        self.agents()
+        file = self.output.with_name(f'{self.output.stem}-findings.json')
+        file.parent.mkdir(parents=True)
+        filled = '[{"verdict": "REAL", "status": "fixed"}]'
+        file.write_text(filled)
+        link = file.with_name(f'{self.output.stem}-findings.1.json')
+        link.symlink_to(file.parent / 'missing')   # dangling: exists() is false for it
+        self.behave(codex=['answer:' + self.LISTED])
+        code, out = self.main()
+        self.assertEqual(code, 0, out)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(file.with_name(f'{self.output.stem}-findings.2.json').read_text(), filled)
+        # The move fails: the review still ends, the older file stays, and no command names it for this run.
+        file.write_text(filled)
+        self.behave(codex=['answer:' + self.LISTED])
+        with patch.object(cc.Path, 'replace', side_effect=PermissionError(13, 'Permission denied')):
+            code, out = self.main()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(file.read_text(), filled)
+        self.assertIn(f"note: no findings file: the older {file} cannot be moved or removed, it is not this review's: "
+                      '[Errno 13] Permission denied\n', out)
+        run = self.run_records()[-1]['run']
+        self.assertIn(f'scripts/run_usage.py outcome {run} --confirmed N --rejected N\n', out)
+        self.assertNotIn('run_usage.py findings', out)
+        self.assertIn('1 blocking, 0 fix before deploy, 1 low\n', out)
 
     def test_the_findings_file_masks_secrets_and_a_list_that_differs_from_the_count_is_named(self):
         self.agents()
