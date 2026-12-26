@@ -3915,11 +3915,24 @@ class FinalCheckTests(CrossCheckTestCase):
             self.assertEqual(cc.final_problems(self.run_folder(tasks, name=f'2026-12-27-140{number}-span'))[0], expected, cited)
 
     def test_a_line_number_too_long_for_int_is_past_the_end(self):
+        short = self.sha[:12]
         tasks = self.TASK.replace('`app.py:1`', '`app.py:1`, app.py:' + '1' * 4301 + ' and app.py:1-' + '9' * 4301)
-        problems, summary = cc.final_problems(self.run_folder(tasks))
-        self.assertEqual(problems, [
-            f'T1 (X-01, A-02): app.py:111111111 is past the end of the file at {self.sha[:12]} (1 line)',
-            f'T1 (X-01, A-02): app.py:1-999999999 is past the end of the file at {self.sha[:12]} (1 line)'])
+        self.assertEqual(cc.final_problems(self.run_folder(tasks))[0], [
+            f'T1 (X-01, A-02): app.py:111111111... is past the end of the file at {short} (1 line)',
+            f'T1 (X-01, A-02): app.py:1-999999999... is past the end of the file at {short} (1 line)'])
+        # A long number is read whole: its first digits are not another line, nor the citation of another file.
+        for number, (cited, expected) in enumerate((
+                ('app.py:1-0000000010', f'app.py:1-000000001... is past the end of the file at {short} (1 line)'),
+                ('app.py:0000000010-0000000011', f'app.py:000000001...-000000001... is past the end of the file at {short} (1 line)'),
+                ('`gone/my app.py:0000000010`', f'gone/my app.py:000000001... names no file at {short}; '
+                                                'write the path from the repository root'),
+                # Only the line numbers are cut in a message, not the digits of a path.
+                ('lib/20261227103000_none.py:3', f'lib/20261227103000_none.py:3 names no file at {short}; '
+                                                 'write the path from the repository root'),
+                ('`app.py:0000000001-' + '0' * 4300 + '1`', None))):
+            tasks = self.TASK.replace('`app.py:1`', cited)
+            problems = cc.final_problems(self.run_folder(tasks, name=f'2026-12-27-160{number}-digits'))[0]
+            self.assertEqual(problems, [f'T1 (X-01, A-02): {expected}'] if expected else [], cited[:60])
 
     def test_a_label_followed_by_white_space_only_is_empty(self):
         for number, rest in enumerate(('\t', ' \t ', '\xa0', '\r')):

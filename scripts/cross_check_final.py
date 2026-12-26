@@ -24,9 +24,8 @@ PART = re.compile(r'\s*(?:[-*]\s+)?\**(?:Checked scenarios|Evidence|Defect|Unres
                   r'|Acceptance|Found by)\b[^:\n]{0,40}:', re.I)
 # path:line or path:line-line, the path from the repository root. An extension starts with a letter (127.0.0.1:8080
 # is no citation), and a path under / or ~ is not the repository's. A backtick span that is one citation and nothing
-# else is one path, so `src/my file.py:1` is not file.py:1; any other span is read like the text around it. A line
-# number is read up to nine digits: no file is that long, and int() refuses a number of more than 4300 digits.
-LINES = r':(\d{1,9})(?:-(\d{1,9}))?'
+# else is one path, so `src/my file.py:1` is not file.py:1; any other span is read like the text around it.
+LINES = r':(\d+)(?:-(\d+))?'
 CITATION = re.compile(r'`((?:[\w.-][\w. -]*/)*[\w.-][\w. -]*\.[A-Za-z]\w*)' + LINES + '`'
                       r'|(?<![\w./~-])((?:[\w.-]+/)*[\w.-]+\.[A-Za-z]\w*)' + LINES)
 
@@ -89,13 +88,20 @@ def items_of(lines: list[str]) -> dict[str, str]:
     return {label: re.sub(r'^[\s*]+|[\s*]+$', '', text) for label, text in found.items()}
 
 
-def citations(text: str) -> list[tuple[str, str, str, str | None]]:
+def citations(text: str) -> list[tuple[str, str, int, int]]:
     """The places the text cites, each once, in the order met: as written, the path, the line and the last line of a
-    range."""
-    found: dict[tuple[str, str, str, str | None], None] = {}
+    range (the line again without one). A number of more than nine digits is printed by its first nine and counts as
+    a line no file has: int() refuses more than 4300 digits, and the first digits alone would be another line."""
+    def line(digits: str) -> int:
+        digits = digits.lstrip('0')
+        return int(digits or 0) if len(digits) < 10 else 10 ** 9
+
+    found: dict[tuple[str, str, int, int], None] = {}
     for match in CITATION.finditer(text):
         path, first, last = match.group(1, 2, 3) if match[1] else match.group(4, 5, 6)
-        found[match[0].strip('`'), path.removeprefix('./'), first, last] = None
+        written, lines = match[0].strip('`').rsplit(':', 1)
+        place = written + ':' + re.sub(r'(\d{9})\d+', r'\1...', lines)
+        found[place, path.removeprefix('./'), line(first), line(last or first)] = None
     return list(found)
 
 
@@ -149,7 +155,7 @@ def final_problems(folder: Path) -> tuple[list[str], str]:
             places += 1
             if size is None:
                 problems.append(f'{name}: {place} names no file at {sha[:12]}; write the path from the repository root')
-            elif not 1 <= int(first) <= int(last or first) <= size:
+            elif not 1 <= first <= last <= size:
                 problems.append(f"{name}: {place} is past the end of the file at {sha[:12]} ({count(size, 'line')})")
     if not read:
         return done(problems, f"{count(len(tasks), 'task')}; cited places not read: the run applied uncommitted changes, "
