@@ -2,13 +2,14 @@
 
 Status: approved
 Created: 2026-10-27
-Updated: 2026-12-25
+Updated: 2026-12-27
 Source: Commits f9fc88d and e1c7ff7 (scripts/bootstrap.py PROJECT_OWNED, inventory, upgrade_plan); user asked for this candidate note 2026-10-27, see sessions/2026-10-27-codex-review-improvements.md
 Paths: `scripts/bootstrap.py`
 Review after: 2027-01-31
 
 ## Validation
 
+- 2026-12-27: Branch for #313 (the `/ap-preflight` command removed, commit ba42d3d): `config/commands/ap-preflight.md` leaves PACK_TREES `config/commands`, so an upgrade deletes an unchanged copy like any removed pack file. `config/agent-pack.json` stays project-owned and the upgrade does not edit it: when its `invocation.auto_commands` still names the removed command, `sync_agents.auto_commands` passes over the name (`REMOVED_COMMANDS`) and bootstrap prints a note asking to delete it (`removed_auto_commands`), the same flag-only handling as for the other project-owned files. PROJECT_OWNED still equals the 16 files listed below. Tested in scripts/test_bootstrap.py (test_an_upgrade_that_removes_a_command_passes_while_auto_commands_still_names_it). Not verified: no installed project was upgraded with this pack. The decisions are unchanged.
 - 2026-12-25: Branch for #290 (review benchmark): `config/review-benchmark.json` joins PACK_FILES and PROJECT_OWNED (template `templates/review-benchmark.json`), so an upgrade adds it to a project without one; PROJECT_OWNED is now the 16 files listed below. `scripts/review_bench.py` and `templates/review-benchmark/` ship through PACK_TREES and `docs/review-benchmark.md` through PACK_FILES (added by the review fixup: the shipped `docs/configuration.md` and the folder's README link it), all pack-owned; the project's copies that `review_bench.py init` writes into its benchmark folder are the project's. The other decisions are unchanged.
 - 2026-12-23: Checked the 5 commits 2315150..a98ca0d that changed scripts/bootstrap.py: PROJECT_OWNED still equals the 15 files listed below. `skills.exclude` (#259) leaves named pack skills out; an unchanged earlier copy is removed and an edited one is kept, as for other pack files. The other commits add the auto_clear Stop hook check (#246) and type annotations (#253). The decisions still hold.
 - 2026-12-22: Branch for #238 and #240 (skill shell guard, output redaction): HOOKS gains the PreSkillShellCommand command of `scripts/skill_shell_guard.py` and the PostToolUse and PreToolUse commands of `scripts/output_redact.py`, which MANUAL MERGE asks for; GUARD_HOOK_TOOLS is keyed by (event, script), so the upgrade report checks that each matcher covers its tools (`Bash|PowerShell`, `Bash`, `Edit|Write|MultiEdit|NotebookEdit`). Both scripts are pack-owned like the other scripts; no file joins PROJECT_OWNED. The other decisions are unchanged.
