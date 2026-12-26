@@ -34,13 +34,14 @@ config/parallel.json: the level, the steps and the subagent's model), one after 
 line per review and `next:` lines for what the session still runs (exit 3), or `next: nothing to run` (exit 0).
 
 resume RUN continues from the last finished round, status [RUN] shows where a run is, pending lists this project's runs
-that ended without final-result.md, clean removes leftover worktrees and check says whether the full mode can run here
-(exit 0) or why not.
+that ended without final-result.md, final-check [RUN] checks the form of a run's final-result.md before the plan is
+approved (exit 1 with a line per problem), clean removes leftover worktrees and check says whether the full mode can
+run here (exit 0) or why not.
 
 This file is the command line and the commands; the rest is in cross_check_common (constants, names), cross_check_config
 (settings, steps, sides), cross_check_status (status.json, tables, summary), cross_check_worktree,
-cross_check_prompts, cross_check_launch (one agent run) and cross_check_runner (the rounds). Every name stays
-importable from cross_check."""
+cross_check_prompts, cross_check_launch (one agent run), cross_check_runner (the rounds) and cross_check_final (the
+form check of final-result.md). Every name stays importable from cross_check."""
 import argparse
 import contextlib
 import fcntl
@@ -133,6 +134,7 @@ from cross_check_config import (  # noqa: F401 - re-exported for `import cross_c
     with_effort,
     worktrees_dir,
 )
+from cross_check_final import final_problems
 from cross_check_launch import (  # noqa: F401 - re-exported for `import cross_check as cc`
     changed_text,
     claude_answer,
@@ -1209,6 +1211,9 @@ def main(argv: list[str] | None = None) -> int:
     show.add_argument('run', nargs='?')
     sub.add_parser('pending', help="list this project's runs that ended without final-result.md")
     sub.add_parser('clean', help='remove leftover worktrees of this project')
+    form = sub.add_parser('final-check', help="check the form of a run's final-result.md before the plan is approved "
+                                              '(the newest run without RUN): exit 1 with a line per problem')
+    form.add_argument('run', nargs='?')
     ready = sub.add_parser('check', help='exit 0 when the full mode can run here')
     ready.add_argument('--review', action='store_true',
                        help=f'check a step for review instead (default {REVIEW_STEP}): exit 0 when an external agent is '
@@ -1345,6 +1350,10 @@ def main(argv: list[str] | None = None) -> int:
                           and alive(read_status(folder))]
                 if others:
                     print('also running: ' + ', '.join(others) + ' (status RUN shows one)')
+        elif args.command == 'final-check':
+            problems, summed = final_problems(find_run(repo, config, args.run))
+            print('\n'.join([f'final-result: {problem}' for problem in problems] + [summed]))
+            return int(bool(problems))
         elif args.command == 'pending':
             unfinished = pending(repo, config)
             print('\n'.join(map(pending_line, unfinished)) or 'no finished run without final-result.md')

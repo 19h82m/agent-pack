@@ -21,6 +21,7 @@ from unittest.mock import patch
 import agent_runners as ar
 import bootstrap
 import cross_check as cc
+import cross_check_final as ccf
 import cross_check_launch as ccl
 import cross_check_prompts as ccp
 import cross_check_runner as ccr
@@ -3728,6 +3729,103 @@ class SidesTests(CrossCheckTestCase):
                                                            {'agent': 'codex', 'fallbacks': []}])
 
 
+class FinalCheckTests(CrossCheckTestCase):
+    """#315: the form of final-result.md is checked before the person approves the plan."""
+    TASK = ('### T1 (X-01, A-02): the import is unused\n\n'
+            '- Checked scenarios: a start of the app.\n'
+            '- Evidence: `app.py:1` prints and imports nothing.\n'
+            '- Defect: none of the imports is used.\n'
+            '- Proposed change: drop the line.\n'
+            '- Acceptance criteria: a test that fails at the checked commit.\n'
+            '- Found by: both agents; confirmed by reading the cited line.\n')
+
+    def run_folder(self, tasks, with_changes=False, name='2026-12-27-1000-final'):
+        folder = cc.reports_dir(self.repo, self.config) / name
+        folder.mkdir(parents=True)
+        cc.write_status(folder, {'run': name, 'status': 'done', 'repo': str(self.repo), 'sha': self.sha,
+                                 'with_changes': with_changes, 'created': '2026-12-27T10:00:00'})
+        if tasks is not None:
+            (folder / 'final-result.md').write_text('# Final result\n\n- Checked commit: `' + self.sha + '`\n\n## Tasks\n\n'
+                                                    + tasks + '\n## Decisions and questions\n\nNone.\n')
+        return folder
+
+    def test_a_file_in_the_form_of_the_template_passes(self):
+        problems, summary = cc.final_problems(self.run_folder(self.TASK))
+        self.assertEqual(problems, [])
+        self.assertEqual(summary, f'final-result: form ok (1 task, 1 cited place read at {self.sha[:12]})')
+        # Bold labels are the same labels, and a section without tasks is a result too.
+        bold = re.sub(r'- ([A-Z][a-z ]+):', r'- **\1:**', self.TASK)
+        self.assertIn('**Found by:**', bold)
+        self.assertEqual(cc.final_problems(self.run_folder(bold, name='2026-12-27-1001-bold'))[0], [])
+        # Labels as real files wrote them: words between the label and its colon, or no colon.
+        loose = (self.TASK.replace('- Acceptance criteria:', '- Acceptance (fix):')
+                 .replace('- Found by: both agents;', '- Found by both agents;'))
+        self.assertEqual(cc.final_problems(self.run_folder(loose, name='2026-12-27-1005-loose'))[0], [])
+        problems, summary = cc.final_problems(self.run_folder('None.\n', name='2026-12-27-1002-none'))
+        self.assertEqual((problems, summary), ([], f'final-result: form ok (0 tasks, 0 cited places read at {self.sha[:12]})'))
+
+    def test_a_task_without_a_part_or_with_a_wrong_citation_is_named(self):
+        def without(label):
+            return ''.join(line for line in self.TASK.splitlines(True) if not line.startswith(f'- {label}'))
+        tasks = (without('Acceptance') + '\n'
+                 + without('Found by').replace('T1', 'T2') + '\n'
+                 + without('Evidence').replace('T1', 'T3') + '\n'
+                 + self.TASK.replace('T1', 'T4').replace('`app.py:1`', 'the first line of the app') + '\n'
+                 + self.TASK.replace('T1', 'T5').replace('app.py:1', 'lib/none.py:3') + '\n'
+                 + self.TASK.replace('T1', 'T6').replace('app.py:1', 'app.py:1-7') + '\n'
+                 + self.TASK.replace('T1', 'T7').replace('Acceptance criteria: a test that fails at the checked commit.',
+                                                         'Acceptance criteria:'))
+        problems, summary = cc.final_problems(self.run_folder(tasks))
+        short = self.sha[:12]
+        self.assertEqual(problems, [
+            'T1 (X-01, A-02): no `Acceptance criteria:` item',
+            'T2 (X-01, A-02): no `Found by:` item (who found it and how this session confirmed it)',
+            'T3 (X-01, A-02): no `Evidence:` item',
+            'T4 (X-01, A-02): its `Evidence:` item cites no path:line',
+            f'T5 (X-01, A-02): lib/none.py:3 names no file at {short}; write the path from the repository root',
+            f'T6 (X-01, A-02): app.py:1-7 is past the end of the file at {short} (1 line)',
+            'T7 (X-01, A-02): no `Acceptance criteria:` item'])
+        self.assertEqual(summary, 'final-result: 7 problems; correct final-result.md and run final-check again')
+
+    def test_a_citation_is_read_at_the_checked_commit_not_in_the_working_tree(self):
+        folder = self.run_folder(self.TASK.replace('app.py:1', 'app.py:3'))
+        (self.repo / 'app.py').write_text('print(1)\nprint(2)\nprint(3)\n')
+        git(self.repo, 'commit', '-q', '-am', 'later')
+        self.assertEqual(cc.final_problems(folder)[0],
+                         [f'T1 (X-01, A-02): app.py:3 is past the end of the file at {self.sha[:12]} (1 line)'])
+
+    def test_a_run_with_uncommitted_changes_checks_the_form_only(self):
+        folder = self.run_folder(self.TASK.replace('app.py:1', 'app.py:3'), with_changes=True)
+        problems, summary = cc.final_problems(folder)
+        self.assertEqual(problems, [])
+        self.assertEqual(summary, 'final-result: form ok (1 task; cited places not read: the run applied uncommitted '
+                                  'changes, so its lines are not those of the commit)')
+
+    def test_the_command_runs_the_check_and_the_template_names_the_labels_it_reads(self):
+        command = (cc.ROOT / 'config/commands/ap-cross-check.md').read_text()
+        template = (cc.ROOT / 'templates/cross-check/final.md').read_text()
+        self.assertIn('scripts/cross_check.py final-check RUN', command)
+        self.assertLess(command.index('final-check RUN'), command.index('Then ask for approval of that plan'))
+        for text in ('`## Tasks`', *(f'`{label}`' for _, label, _ in ccf.PARTS)):
+            self.assertIn(text, template)
+
+    def test_a_missing_file_or_tasks_section_is_a_problem_and_the_command_exits_1(self):
+        self.assertEqual(cc.final_problems(self.run_folder(None))[0], ['no final-result.md in the run folder'])
+        folder = self.run_folder(self.TASK, name='2026-12-27-1003-headless')
+        (folder / 'final-result.md').write_text('# Final result\n\n' + self.TASK)
+        self.assertEqual(cc.final_problems(folder)[0], ['no `## Tasks` section'])
+        good = self.run_folder(self.TASK, name='2026-12-27-1004-good')
+        for run, code, last in ((folder.name, 1, 'final-result: 1 problem; correct final-result.md and run final-check again'),
+                                (good.name, 0, f'final-result: form ok (1 task, 1 cited place read at {self.sha[:12]})'),
+                                (None, 0, f'final-result: form ok (1 task, 1 cited place read at {self.sha[:12]})')):
+            out = io.StringIO()
+            with patch.object(cc, 'ROOT', self.repo), patch.object(cc, 'load_config', lambda *a, **k: self.config), \
+                    contextlib.redirect_stdout(out):
+                self.assertEqual(cc.main(['final-check'] + ([run] if run else [])), code)
+            self.assertEqual(out.getvalue().splitlines()[-1], last)
+            self.assertEqual('final-result: no `## Tasks` section' in out.getvalue().splitlines(), code == 1)
+
+
 class BootstrapTests(CrossCheckTestCase):
     def test_files_are_in_the_pack(self):
         paths = bootstrap.pack_paths(bootstrap.ROOT)
@@ -3740,8 +3838,8 @@ class BootstrapTests(CrossCheckTestCase):
         import tomllib
         installed = tomllib.loads((cc.ROOT / 'pyproject.toml').read_text())['tool']['setuptools']['py-modules']
         modules = sorted(path.stem for path in (cc.ROOT / 'scripts').glob('cross_check_*.py'))
-        self.assertEqual(modules, [f'cross_check_{m}' for m in ('common', 'config', 'launch', 'prompts', 'runner',
-                                                                 'status', 'worktree')])
+        self.assertEqual(modules, [f'cross_check_{m}' for m in ('common', 'config', 'final', 'launch', 'prompts',
+                                                                 'runner', 'status', 'worktree')])
         for module in modules:
             self.assertIn(f'scripts/{module}.py', paths)
             self.assertIn(module, installed)
