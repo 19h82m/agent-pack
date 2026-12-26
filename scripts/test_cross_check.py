@@ -3825,6 +3825,115 @@ class FinalCheckTests(CrossCheckTestCase):
             self.assertEqual(out.getvalue().splitlines()[-1], last)
             self.assertEqual('final-result: no `## Tasks` section' in out.getvalue().splitlines(), code == 1)
 
+    def check(self, run):
+        """`final-check RUN` as the command line runs it: exit code, stdout lines, stderr."""
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(cc, 'ROOT', self.repo), patch.object(cc, 'load_config', lambda *a, **k: self.config), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cc.main(['final-check', run])
+        return code, out.getvalue().splitlines(), err.getvalue()
+
+    def test_an_unreadable_status_or_file_is_a_message_not_a_traceback(self):
+        for number, written in enumerate(('{not json', '{}', '[]', json.dumps({'repo': str(self.repo)}),
+                                          json.dumps({'repo': str(self.repo), 'sha': 7}))):
+            folder = self.run_folder(self.TASK, name=f'2026-12-27-110{number}-status')
+            (folder / 'status.json').write_text(written)
+            code, out, err = self.check(folder.name)
+            self.assertEqual((code, out), (1, []), written)
+            self.assertRegex(err, rf'^cross-check: {folder.name}: status\.json (cannot be read|names no repo and sha)', written)
+        folder = self.run_folder(self.TASK, name='2026-12-27-1109-bytes')
+        (folder / 'final-result.md').write_bytes(b'## Tasks\n\n\xff\xfe\n')
+        self.assertEqual(self.check(folder.name), (1, [
+            'final-result: final-result.md is not UTF-8 text',
+            'final-result: 1 problem; correct final-result.md and run final-check again'], ''))
+
+    def test_a_code_fence_supplies_no_label_and_hides_no_task(self):
+        missing = ['no `Evidence:` item', 'no `Acceptance criteria:` item',
+                   'no `Found by:` item (who found it and how this session confirmed it)']
+        items = ''.join(self.TASK.splitlines(True)[2:])
+        # An example of the form inside a fence is text: the task has no item of its own.
+        for number, (start, end) in enumerate((('```', '```'), ('~~~md', '~~~'), ('````', '````'))):
+            example = f'### T1: an example only\n\n{start}\n{items}{end}\n'
+            problems = cc.final_problems(self.run_folder(example, name=f'2026-12-27-120{number}-fence'))[0]
+            self.assertEqual(problems, [f'T1: {problem}' for problem in missing], start)
+        # A longer fence holds a shorter one and a heading as text; the task after it is still read.
+        nested = (self.TASK + '\n````md\n```\n### T9: not a task\n```\n````\n\n~~~\n```\n~~~\n\n'
+                  + '### T2: after the fences\n\n' + items.replace('- Found by: both agents;', '- Checked by: both agents;'))
+        problems, summary = cc.final_problems(self.run_folder(nested, name='2026-12-27-1205-nested'))
+        self.assertEqual(problems, ['T2: no `Found by:` item (who found it and how this session confirmed it)'])
+        # A fence under a label is that item's text, blank lines and all.
+        quoted = self.TASK.replace('- Evidence: `app.py:1` prints and imports nothing.\n',
+                                   '- Evidence:\n  ```\n\n  app.py:1: print(1)\n  ```\n')
+        self.assertIn('- Evidence:\n  ```', quoted)
+        self.assertEqual(cc.final_problems(self.run_folder(quoted, name='2026-12-27-1206-quoted')),
+                         ([], f'final-result: form ok (1 task, 1 cited place read at {self.sha[:12]})'))
+
+    def test_a_nested_line_is_the_text_of_its_item_not_another_label(self):
+        # An empty item is not filled by the sibling a writer indented under it.
+        empty = self.TASK.replace('- Proposed change: drop the line.\n- Acceptance criteria: a test that fails at the checked commit.\n',
+                                  '- Acceptance criteria:\n  - Proposed change: drop the line.\n')
+        self.assertIn('- Acceptance criteria:\n  - Proposed', empty)
+        nested = self.TASK.replace('- Found by:', '  - Found by:')
+        self.assertIn('checked commit.\n  - Found by:', nested)
+        for number, (tasks, expected) in enumerate((
+                (empty, ['T1 (X-01, A-02): no `Acceptance criteria:` item']),
+                (nested, ['T1 (X-01, A-02): no `Found by:` item (who found it and how this session confirmed it)']),
+                # A nested list is the item's text, and items indented alike are still the items.
+                (self.TASK.replace('- Acceptance criteria: a test that fails at the checked commit.\n',
+                                   '- Acceptance criteria:\n  - Unit: a test fails before the change\n'), []),
+                (self.TASK.replace('- Acceptance criteria: a test that fails at the checked commit.\n',
+                                   '- Acceptance criteria:\n\t- Acceptance tests pass\n'), []),
+                (re.sub(r'(?m)^- ', '  - ', self.TASK), []))):
+            problems = cc.final_problems(self.run_folder(tasks, name=f'2026-12-27-130{number}-nested'))[0]
+            self.assertEqual(problems, expected, tasks)
+
+    def test_a_citation_in_the_heading_of_a_task_is_read(self):
+        tasks = self.TASK.replace('the import is unused', 'the import of lib/none.py:9 is unused')
+        self.assertEqual(cc.final_problems(self.run_folder(tasks))[0], [
+            f'T1 (X-01, A-02): lib/none.py:9 names no file at {self.sha[:12]}; write the path from the repository root'])
+
+    def test_a_citation_in_backticks_is_one_path(self):
+        (self.repo / 'src').mkdir()
+        (self.repo / 'src/my file.py').write_text('one\ntwo\n')
+        git(self.repo, 'add', '-A')
+        git(self.repo, 'commit', '-q', '-m', 'a path with a space')
+        self.sha = git(self.repo, 'rev-parse', 'HEAD')
+        short = self.sha[:12]
+        for number, (cited, expected) in enumerate((
+                ('`src/my file.py:2`', []),
+                ('`./src/my file.py:1-2`', []),
+                # The file after the space exists at the root; the cited one does not.
+                ('`gone/my app.py:1`', [f'T1 (X-01, A-02): gone/my app.py:1 names no file at {short}; '
+                                        'write the path from the repository root']),
+                ('`src/my file.py:3`', [f'T1 (X-01, A-02): src/my file.py:3 is past the end of the file at {short} (2 lines)']),
+                # A span that holds more than one citation is read as before.
+                ('`rg -n "print" app.py:1`', []),
+                ('`app.py:1, app.py:1-1`', []),
+                ('`/etc/app.py:1` and `~/app.py:1`, but app.py:1', []))):
+            tasks = self.TASK.replace('`app.py:1`', cited)
+            self.assertIn(cited, tasks)
+            self.assertEqual(cc.final_problems(self.run_folder(tasks, name=f'2026-12-27-140{number}-span'))[0], expected, cited)
+
+    def test_a_line_number_too_long_for_int_is_past_the_end(self):
+        tasks = self.TASK.replace('`app.py:1`', '`app.py:1`, app.py:' + '1' * 4301 + ' and app.py:1-' + '9' * 4301)
+        problems, summary = cc.final_problems(self.run_folder(tasks))
+        self.assertEqual(problems, [
+            f'T1 (X-01, A-02): app.py:111111111 is past the end of the file at {self.sha[:12]} (1 line)',
+            f'T1 (X-01, A-02): app.py:1-999999999 is past the end of the file at {self.sha[:12]} (1 line)'])
+
+    def test_a_label_followed_by_white_space_only_is_empty(self):
+        for number, rest in enumerate(('\t', ' \t ', '\xa0', '\r')):
+            tasks = re.sub(r'- ([A-Z][a-z ]+):', r'- **\1:**', self.TASK).replace(
+                '**Acceptance criteria:** a test that fails at the checked commit.', '**Acceptance criteria:**' + rest)
+            self.assertIn('**Acceptance criteria:**' + rest + '\n', tasks)
+            folder = self.run_folder(tasks, name=f'2026-12-27-150{number}-blank')
+            (folder / 'final-result.md').write_bytes((folder / 'final-result.md').read_bytes().replace(b'\n', b'\r\n'))
+            self.assertEqual(cc.final_problems(folder)[0], ['T1 (X-01, A-02): no `Acceptance criteria:` item'], repr(rest))
+
+    def test_the_template_says_when_the_cited_places_are_not_read(self):
+        template = (cc.ROOT / 'templates/cross-check/final.md').read_text()
+        self.assertIn('`--with-changes`', template[template.index('`Evidence:`'):template.index('3. **Decisions')])
+
 
 class BootstrapTests(CrossCheckTestCase):
     def test_files_are_in_the_pack(self):
