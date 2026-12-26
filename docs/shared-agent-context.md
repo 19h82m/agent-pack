@@ -32,7 +32,11 @@ synchronize private chats or session histories, credentials, account settings or
   invocation, so Claude and Antigravity run it as /NAME and Codex as $NAME, never on their own. OpenCode runs commands
   as /NAME and skills only as @skill-id, so opencode.json gets a native command NAME and a permission rule that denies
   the duplicate skill. A command named in invocation.auto_commands of config/agent-pack.json gets no such flag or
-  deny rule and allow_implicit_invocation: true, so a model may start it on its own. $ARGUMENTS means the user's task input; Codex reads it as an instruction, not shell substitution.
+  deny rule and allow_implicit_invocation: true, so a model may start it on its own. A name there with no command
+  fails the sync, except the name of a command the pack removed (`ap-preflight`, `REMOVED_COMMANDS` in
+  scripts/sync_agents.py): config/agent-pack.json is the project's, so sync passes over the name and bootstrap
+  (also `--upgrade` and `--preview`) prints a note to delete it, unless the project keeps a command file of that
+  name. $ARGUMENTS means the user's task input; Codex reads it as an instruction, not shell substitution.
   A command must not share a name with an existing skill. Shell expansion, client-specific agent/model fields and file
   directives are not portable. A long command keeps the text of one mode or case in config/commands/NAME/*.md and names
   it by that path (the agent reads it only when it applies, as /ap-parallel does with ap-parallel/queue.md); sync reads
