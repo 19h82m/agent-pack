@@ -842,6 +842,63 @@ class GitRepoCase(unittest.TestCase):
         self.git('commit', '-q', '-m', message)
 
 
+class ClassifyTests(GitRepoCase):
+    def setUp(self):
+        super().setUp()
+        for name in ('db/migrations/0001.py', 'db/models.py', 'config/parallel.json'):
+            (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / name).write_text('x\n')
+        (self.repo / 'config/parallel.json').write_text(json.dumps(
+            {'risky': {'paths': ['**/migrations/**', '**/*.sql'], 'keywords': ['schema']}}))
+        self.commit('risky areas')
+
+    def rows(self, tasks):
+        path = Path(self._tmp.name) / 'tasks.json'
+        path.write_text(json.dumps(tasks))
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(queue_state.main(['classify', '--tasks', str(path), '--policy-root', str(self.repo)]), 0)
+        return {row['id']: row for row in json.loads(output.getvalue())}
+
+    def test_a_task_is_risky_by_its_write_set_or_a_keyword_of_its_text(self):
+        rows = self.rows([
+            {'id': 'clear', 'title': 'Fix a', 'done_when': 'the schemas page loads', 'writes': ['a.py', 'docs']},
+            {'id': 'path', 'title': 'Add a table', 'writes': ['db/migrations/0002.py', 'a.py']},
+            {'id': 'glob', 'writes': ['db/migrations/**']},
+            {'id': 'folder', 'writes': ['db/migrations']},
+            {'id': 'title', 'title': 'Change the Schema', 'writes': ['a.py']},
+            {'id': 'done-when', 'done_when': 'the schema loads', 'writes': ['a.py']},
+            {'id': 'text', 'text': 'Rename a column.\nIt changes the schema.', 'writes': ['a.py']},
+        ])
+        self.assertEqual(rows['clear'], {'id': 'clear', 'risky': False, 'paths': [], 'keywords': [], 'reaches': []})
+        self.assertEqual(rows['path'], {'id': 'path', 'risky': True, 'paths': ['db/migrations/0002.py'], 'keywords': [],
+                                        'reaches': []})
+        self.assertEqual((rows['glob']['risky'], rows['glob']['paths']), (True, ['db/migrations/**']))
+        self.assertEqual((rows['folder']['risky'], rows['folder']['paths'], rows['folder']['reaches']),
+                         (True, ['db/migrations'], []))
+        for name in ('title', 'done-when', 'text'):
+            self.assertEqual((rows[name]['risky'], rows[name]['keywords']), (True, ['schema']), name)
+
+    def test_a_folder_or_glob_of_the_write_set_names_the_risky_files_it_reaches(self):
+        # Not risky by the script: the session judges whether the task touches them.
+        rows = self.rows([{'id': 'folder', 'writes': ['db']}, {'id': 'glob', 'writes': ['db/**/*.py']},
+                          {'id': 'beside', 'writes': ['db/models.py']}])
+        for name in ('folder', 'glob'):
+            self.assertEqual((rows[name]['risky'], rows[name]['reaches']), (False, ['db/migrations/0001.py']), name)
+        self.assertEqual(rows['beside']['reaches'], [])
+        for number in range(2, 9):
+            (self.repo / f'db/migrations/000{number}.py').write_text('x\n')
+        self.commit('more migrations')
+        row = self.rows([{'id': 'folder', 'writes': ['db/']}])['folder']
+        self.assertEqual((len(row['reaches']), row['reaches_total']), (5, 8))
+
+    def test_a_tasks_file_that_is_no_list_of_tasks_with_an_id_is_refused(self):
+        for tasks in ({'id': 'T1'}, ['T1'], [{'title': 'no id'}], [{'id': 'T1', 'writes': 'a.py'}]):
+            path = Path(self._tmp.name) / 'tasks.json'
+            path.write_text(json.dumps(tasks))
+            with self.subTest(tasks=tasks), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(queue_state.main(['classify', '--tasks', str(path), '--policy-root', str(self.repo)]), 1)
+
+
 class BriefTests(GitRepoCase):
     def test_brief_uses_task_and_git_facts(self):
         rules = self.repo / '.agents/rules'

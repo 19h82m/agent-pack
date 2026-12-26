@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 from pathlib import Path
 
 import check_levels
@@ -13,6 +14,7 @@ from check_memory import glob_regex
 from queue_state import (
     _find,
     _git,
+    _in_write_set,
     _merge_conflicts,
     changed_files,
     locked_queue,
@@ -94,6 +96,73 @@ def task_verification(repo: Path, base: str, branch: str, writes: list[str], wor
             'checks': {'declared': declared, 'status': status, 'passed': code == 0,
                        'worker_checks': config.get('checks', [])},
             'prechecks': matching_prechecks(config, changed, text)}
+
+
+def done_commands(queue: Path, task: dict, result: dict, policy: dict | None) -> list[dict]:
+    """The commands that end a verified task (DONE of /ap-parallel --queue), in order, with the task's values filled
+    in; <...> is what the session supplies. Advice of one verify call: nothing of it is recorded."""
+    policy = policy or {}
+    file, task_id, head = shlex.quote(str(queue)), shlex.quote(task['id']), result['head']
+    state = 'python3 -B scripts/queue_state.py'
+    check = f'{state} record-check --file {file} --task {task_id} --head {head}'
+    record = f'{state} record-review --file {file} {task_id}'
+    rows = []
+    if result.get('checks', {}).get('worker_checks'):
+        rows.append(('worker checks', f'{check} --reference <test report>'))
+    rows += [(f"precheck {entry['index']}", f"{check} --precheck {entry['index']} --result <GO|BLOCKED> "
+                                            '--reference <its output or report>') for entry in result['prechecks']]
+    if not policy.get('review_each_task', True):
+        return [{'step': step, 'command': command} for step, command in [*rows, ('record review', record)]]
+    count = reviews_needed(policy, task.get('tier'))
+    reviewers = ' '.join(f"--reviewer <reviewer{f' {number}' if count > 1 else ''}>" for number in range(1, count + 1))
+    # A fixup task's review is the review of a fixup, of its own commit; --tier refuses --fixup.
+    kind = '--fixup' if task.get('fixes') else f"--tier {task.get('tier') or '<tier>'} --mode queue"
+    report = shlex.quote(str(queue.parent / 'reviews' / f"{task['id']}.md"))
+    evidence = shlex.quote(str(queue.parent / 'review-evidence.json'))
+    rows += [
+        ('review', f"python3 -B scripts/cross_check.py review {kind} --since {result['base']} --ref {head} "
+                   f'--author <client> --task {task_id} --output {report}'),
+        ('next task', f'{state} release --file {file} {task_id} --status reviewing'),
+        ('record review', f'{record} --blocking <N> --fix-before-deploy <N> --low <N> {reviewers}'),
+        ('review coverage', f'python3 -B scripts/review_coverage.py record --file {evidence} '
+                            f"--base {shlex.quote(policy.get('pr_base') or '<pr_base>')} --head {head} "
+                            f"--from {result['base']} --kind review {reviewers} --reference <report> --accepted"),
+    ]
+    return [{'step': step, 'command': command} for step, command in rows]
+
+
+REACHES_SHOWN = 5
+
+
+def classify(tasks: object, repo: Path) -> list[dict]:
+    """The RISKY floor of a tasks file (queue.md 7.2), before the plan: a task is risky when an entry of its write set
+    matches a risky.paths glob or its title, done_when or text names a risky.keywords word, as the publication check
+    matches them later. reaches: the tracked risky files under a folder or glob entry, for the session to judge.
+    Not risky here is no verdict: the other risks, BLOCKED and EXTERNAL stay the session's judgment."""
+    if not isinstance(tasks, list):
+        raise ValueError('tasks must be a list of objects')
+    risky = review_coverage.risk_patterns(repo)
+    tracked = [name for name in _git(repo, 'ls-files', '-z').stdout.split('\0') if name]
+    risky_files = review_coverage.risk_matches(risky, tracked, '')[0]
+    rows = []
+    for index, task in enumerate(tasks, 1):
+        if not isinstance(task, dict) or not isinstance(task.get('id'), str) or not task['id'].strip():
+            raise ValueError(f'task {index} must be an object with a non-empty id')
+        writes, texts = task.get('writes', []), [task.get(key, '') for key in ('title', 'done_when', 'text')]
+        if not isinstance(writes, list) or not all(isinstance(entry, str) and entry.strip() for entry in writes):
+            raise ValueError(f"task {task['id']}: writes must be a list of non-empty strings")
+        if not all(isinstance(text, str) for text in texts):
+            raise ValueError(f"task {task['id']}: title, done_when and text must be strings")
+        entries = [entry.strip().strip('/') for entry in writes]
+        # An entry that is the risky folder itself (db/migrations for **/migrations/**) matches with its slash.
+        paths = [entry for entry in entries if review_coverage.risk_matches(risky, [entry, entry + '/'], '')[0]]
+        words = review_coverage.risk_matches(risky, [], ' '.join(texts))[1]
+        rest = [entry for entry in entries if entry not in paths]
+        reaches = [name for name in risky_files if _in_write_set(name, rest)]
+        rows.append({'id': task['id'], 'risky': bool(paths or words), 'paths': paths, 'keywords': words,
+                     'reaches': reaches[:REACHES_SHOWN],
+                     **({'reaches_total': len(reaches)} if len(reaches) > REACHES_SHOWN else {})})
+    return rows
 
 
 def record_verification(path: Path, task_id: str, data: dict, expected: dict, replace: str | None = None) -> None:
