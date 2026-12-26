@@ -608,8 +608,9 @@ def record_review(path: Path, task_id: str, blocking: int = 0, fix_before_deploy
     for field, count in (('blocking', blocking), ('fix_before_deploy', fix_before_deploy), ('low', low)):
         if type(count) is not int or count < 0:
             raise ValueError(f'{field} must be a non-negative integer')
-    if single_fallback and (reviewers != ['ap-reviewer'] or not note.strip()):
-        raise ValueError('single fallback needs one ap-reviewer and a reason')
+    # Fewer reviewers than the tier asks for: ap-reviewer stood in and a later review ended as `no review:`.
+    if single_fallback and ('ap-reviewer' not in (reviewers or []) or not note.strip()):
+        raise ValueError('single fallback needs ap-reviewer among the reviewers and a reason')
     with locked_queue(path):
         data = read_queue(path)
         task = _find(data, task_id)
@@ -998,7 +999,7 @@ def main(argv: list[str] | None = None) -> int:
     p_rev.add_argument('--low', type=int, default=0)
     p_rev.add_argument('--note', default='')
     p_rev.add_argument('--reviewer', action='append', dest='reviewers', help='each reviewer whose findings were routed')
-    p_rev.add_argument('--single-fallback', action='store_true', help='both high-tier reviews could only use ap-reviewer; explain in --note')
+    p_rev.add_argument('--single-fallback', action='store_true', help='fewer reviewers than the tier asks for, ap-reviewer among them (a `no review:` result); explain in --note')
 
     p_wait = sub.add_parser('resolve-wait', help='record the independently verified outcome of a waiting event')
     p_wait.add_argument('--file', type=Path, required=True)

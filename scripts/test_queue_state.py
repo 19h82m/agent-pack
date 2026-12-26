@@ -81,6 +81,28 @@ class QueueStateTests(unittest.TestCase):
                     queue_state.record_review(path, 'T1', reviewers=few)
                 self.assertEqual(queue_state.record_review(path, 'T1', reviewers=enough)['status'], 'done')
 
+    def test_fewer_reviewers_than_the_tier_asks_for_need_ap_reviewer_among_them_and_a_reason(self):
+        # `review --tier` ends a review as `no review:` once ap-reviewer stands in for an earlier one, so a tier of
+        # N steps can end with fewer than N reviewers: ap-reviewer alone, or an external agent and ap-reviewer.
+        for need, reviewers in ((2, ['ap-reviewer']), (3, ['codex', 'ap-reviewer']), (3, ['ap-reviewer'])):
+            with self.subTest(need=need, reviewers=reviewers), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / 'queue.json'
+                queue_state.init_queue(path, [{'id': 'T1', 'line': 'A', 'tier': 'high'}],
+                                       policy={'review_each_task': True, 'review_counts': {'high': need}})
+                queue_state.claim_task(path, 'T1')
+                with self.assertRaisesRegex(ValueError, 'required task review evidence'):
+                    queue_state.record_review(path, 'T1', reviewers=reviewers)
+                with self.assertRaisesRegex(ValueError, 'ap-reviewer among the reviewers and a reason'):
+                    queue_state.record_review(path, 'T1', reviewers=reviewers, single_fallback=True, note=' ')
+                with self.assertRaisesRegex(ValueError, 'ap-reviewer among the reviewers and a reason'):
+                    queue_state.record_review(path, 'T1', reviewers=['codex'], single_fallback=True, note='no answer')
+                self.assertEqual(queue_state.read_queue(path)['tasks'][0]['status'], 'running')
+                task = queue_state.record_review(path, 'T1', reviewers=reviewers, single_fallback=True,
+                                                 note='opencode gave no answer')
+                self.assertEqual(task['status'], 'done')
+                self.assertEqual(task['reviews'][-1]['reviewers'], reviewers)
+                self.assertTrue(task['reviews'][-1]['single_fallback'])
+
     def test_queue_lifecycle_init_next_claim_review_release_summary(self):
         with tempfile.TemporaryDirectory() as tmp:
             q = Path(tmp) / 'queue.json'

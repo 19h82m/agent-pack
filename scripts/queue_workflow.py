@@ -298,7 +298,7 @@ def publication(data: dict, repo: Path, line: str, branch: str, base: str, workt
             reviewers = set(last.get('reviewers', []))
             tier = task.get('tier')
             need = reviews_needed(config, tier)
-            fallback = last.get('single_fallback') and reviewers == {'ap-reviewer'} and last.get('note')
+            fallback = last.get('single_fallback') and 'ap-reviewer' in reviewers and last.get('note')
             if (last.get('superseded_by') or tier is None or (len(reviewers) < need and not fallback)
                     or last.get('blocking') or last.get('fix_before_deploy')):
                 reasons.append(f"{task['id']}: required task review evidence is incomplete")
