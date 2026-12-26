@@ -943,6 +943,8 @@ def brief_facts(data: dict, task_id: str, repo: Path) -> dict:
 def main(argv: list[str] | None = None) -> int:
     import review_coverage
     from queue_workflow import (
+        classify,
+        done_commands,
         publication,
         publication_policy,
         queue_report,
@@ -963,6 +965,10 @@ def main(argv: list[str] | None = None) -> int:
     p_init.add_argument('--max-fixup-rounds', type=int, default=MAX_FIXUP_ROUNDS, help='0: no limit')
     p_init.add_argument('--policy-root', type=Path, help='snapshot approved project publication and check policy')
     p_init.add_argument('--pr-base', help='override the approved queue target base when snapshotting policy')
+
+    p_class = sub.add_parser('classify', help='read-only: which tasks of a tasks JSON file match the risky policy')
+    p_class.add_argument('--tasks', type=Path, required=True)
+    p_class.add_argument('--policy-root', type=Path, default=Path('.'), help='the project (default: the current folder)')
 
     p_next = sub.add_parser('next-runnable', help='list runnable queued task IDs')
     p_next.add_argument('--file', type=Path, required=True)
@@ -1085,6 +1091,8 @@ def main(argv: list[str] | None = None) -> int:
             init_queue(args.file, raw, args.max_lines, args.max_task_starts, args.max_fixup_rounds,
                        publication_policy(args.policy_root, args.pr_base) if args.policy_root else None)
             print(f'initialized {len(raw)} task(s) in {args.file}')
+        elif args.command == 'classify':
+            print(json.dumps(classify(json.loads(args.tasks.read_text(encoding='utf-8')), args.policy_root), indent=2))
         elif args.command == 'next-runnable':
             for task in next_runnable(read_queue(args.file), args.max_lines):
                 print(task['id'])
@@ -1158,6 +1166,7 @@ def main(argv: list[str] | None = None) -> int:
                         result['ok'] = False
                 if args.record and result['ok'] and task is not None:
                     record_verification(args.file, args.task, result, task, args.replace)
+                    result = {**result, 'next': done_commands(args.file, task, result, policy)}
                 print(json.dumps(result, indent=2))
                 return 0 if result['ok'] else 1
             problems, ok_line = verify_branch(args.repo, args.base, args.branch, writes, args.one_commit,

@@ -154,7 +154,7 @@ Each key is described in `config/commands/ap-parallel/queue.md`, section 7.1.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `risky` (`paths`, `keywords`) | migrations, SQL, CI, Docker, deploy; security words | a matching task is RISKY: built on a held branch, never pushed until your cross-check |
+| `risky` (`paths`, `keywords`) | migrations, SQL, CI, Docker, deploy; security words | a matching task is RISKY: built on a held branch, never pushed until your cross-check; `queue_state.py classify --tasks FILE` prints the match per task before the plan |
 | `max_lines` | 6 | lines (worktrees) that run at once |
 | `max_task_starts`, `max_fixup_rounds` | 3, 2 | after that a task becomes `needs_decision` instead of looping |
 | `budget` (`task_tokens`, `run_tokens`) | null, null (off) | new tokens (fresh input, cache writes, output) of the recorded agent runs of a task or of the whole run; reached: claim is refused and the task is `needs_decision`, and `release --status running` out of `needs_decision` is refused until the budget is raised; no recorded usage: not enforced. A task that fails the same way twice in a row (`release --error` / `--failing-test`) stops the same way |

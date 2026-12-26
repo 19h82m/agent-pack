@@ -40,6 +40,7 @@ class QueueWorkflowTests(GitRepoCase):
         self.assertEqual(result['head'], self.head)
         self.assertEqual(result['files'], ['a.py'])
         self.assertEqual(result['prechecks'][0]['index'], 0)
+        self.verified = result
         qs.record_review(self.queue, 'T1', reviewers=['codex'])
 
     def test_the_policy_counts_the_reviews_of_each_tier_and_publication_asks_for_them(self):
@@ -81,6 +82,74 @@ class QueueWorkflowTests(GitRepoCase):
                     reasons = qw.publication(data, self.repo, 'L', 'work', 'main', self.repo,
                                              rc.read_evidence(self.evidence))['reasons']
                     self.assertIn('T1: required task review evidence is incomplete', reasons, change)
+
+    def test_a_recorded_verification_lists_the_remaining_commands_of_the_task(self):
+        # The rest of DONE with this task's values filled in (#308); <...> is what the session supplies.
+        queue, run, head, base = self.queue, self.queue.parent, self.head, self.base
+        state = 'python3 -B scripts/queue_state.py'
+        self.assertEqual(self.verified['next'], [
+            {'step': 'worker checks',
+             'command': f'{state} record-check --file {queue} --task T1 --head {head} --reference <test report>'},
+            {'step': 'precheck 0',
+             'command': f'{state} record-check --file {queue} --task T1 --head {head} --precheck 0 '
+                        '--result <GO|BLOCKED> --reference <its output or report>'},
+            {'step': 'review',
+             'command': f'python3 -B scripts/cross_check.py review --tier normal --mode queue --since {base} --ref {head} '
+                        f'--author <client> --task T1 --output {run}/reviews/T1.md'},
+            {'step': 'next task', 'command': f'{state} release --file {queue} T1 --status reviewing'},
+            {'step': 'record review',
+             'command': f'{state} record-review --file {queue} T1 --blocking <N> --fix-before-deploy <N> --low <N> '
+                        '--reviewer <reviewer>'},
+            {'step': 'review coverage',
+             'command': f'python3 -B scripts/review_coverage.py record --file {run}/review-evidence.json --base main '
+                        f'--head {head} --from {base} --kind review --reviewer <reviewer> --reference <report> --accepted'},
+        ])
+        # The list is advice of this call: the recorded evidence does not carry it.
+        self.assertNotIn('next', qs.read_queue(self.queue)['tasks'][0]['verifications'][0])
+
+    def test_the_remaining_commands_follow_the_task_and_the_policy(self):
+        result = {'base': 'b' * 40, 'head': 'h' * 40, 'prechecks': []}
+        task = {'id': "T 2", 'tier': 'high'}
+
+        def steps(task, policy):
+            return {row['step']: row['command'] for row in qw.done_commands(Path('/run 1/queue.json'), task, result, policy)}
+        high = steps(task, {'review_counts': {'high': 3}, 'pr_base': 'staging'})
+        self.assertEqual(list(high), ['review', 'next task', 'record review', 'review coverage'])   # no checks, no prechecks
+        self.assertIn("--tier high --mode queue", high['review'])
+        self.assertIn("--task 'T 2' --output '/run 1/reviews/T 2.md'", high['review'])              # quoted for a shell
+        self.assertTrue(high['record review'].endswith('--reviewer <reviewer 1> --reviewer <reviewer 2> --reviewer <reviewer 3>'))
+        self.assertIn('--base staging ', high['review coverage'])
+        self.assertIn('--reviewer <reviewer 1> --reviewer <reviewer 2> --reviewer <reviewer 3>', high['review coverage'])
+        # A fixup task: the review of a fixup, of its own commit.
+        fixup = steps({'id': 'T1b', 'tier': 'normal', 'fixes': ['T1']}, {'pr_base': 'main'})
+        self.assertIn(f"cross_check.py review --fixup --since {'b' * 40} --ref {'h' * 40} --author <client> --task T1b", fixup['review'])
+        self.assertNotIn('--tier', fixup['review'])
+        # Without reviews the task ends with record-review alone.
+        result['checks'] = {'worker_checks': ['make test']}
+        off = steps(task, {'review_each_task': False, 'pr_base': 'main'})
+        self.assertEqual(list(off), ['worker checks', 'record review'])
+        self.assertTrue(off['record review'].endswith("record-review --file '/run 1/queue.json' 'T 2'"))
+
+    def test_a_task_id_with_a_slash_leaves_the_report_path_to_the_session(self):
+        # Joined as a file name it would take the review's output out of the run folder (/tmp/T1.md, reviews/../x.md).
+        result = {'base': 'b' * 40, 'head': 'h' * 40, 'prechecks': []}
+        for task_id in ('/tmp/T1', '../x', 'a/b'):
+            with self.subTest(task_id=task_id):
+                review = next(row['command'] for row in qw.done_commands(
+                    Path('/run/queue.json'), {'id': task_id, 'tier': 'normal'}, result, {}) if row['step'] == 'review')
+                self.assertTrue(review.endswith(f'--task {task_id} --output <report file>'), review)
+
+    def test_a_failed_verification_lists_no_commands(self):
+        (self.repo / 'docs/x.md').write_text('outside the write set')
+        self.commit('second task')
+        data = qs.read_queue(self.queue)
+        data['tasks'].append({**data['tasks'][0], 'id': 'T2', 'status': 'running', 'reviews': [], 'verifications': []})
+        qs.write_queue(self.queue, data)
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            code = qs.main(['verify', '--repo', str(self.repo), '--base', self.head, '--branch', 'HEAD', '--file', str(self.queue),
+                            '--task', 'T2', '--one-commit', '--worktree', str(self.repo), '--record'])
+        self.assertEqual(code, 1)
+        self.assertNotIn('next', json.loads(output.getvalue()))
 
     def gate(self):
         return qw.publication(qs.read_queue(self.queue), self.repo, 'L', 'work', 'main', self.repo,
