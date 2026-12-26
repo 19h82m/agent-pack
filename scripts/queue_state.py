@@ -597,6 +597,12 @@ def add_fixup(path: Path, task_id: str, fixes: list[str], title: str = '', write
         return task
 
 
+def reviews_needed(policy: dict, tier: str | None) -> int:
+    """How many different reviewers a task of tier needs recorded: the queue steps of its tier in review_tiers, as the
+    queue's policy snapshot counted them (review_counts); a queue started before that key: two for high, else one."""
+    return int((policy.get('review_counts') or {}).get(tier, 2 if tier == 'high' else 1))
+
+
 def record_review(path: Path, task_id: str, blocking: int = 0, fix_before_deploy: int = 0, low: int = 0, note: str = '',
                   reviewers: list[str] | None = None, single_fallback: bool = False) -> dict:
     for field, count in (('blocking', blocking), ('fix_before_deploy', fix_before_deploy), ('low', low)):
@@ -613,8 +619,7 @@ def record_review(path: Path, task_id: str, blocking: int = 0, fix_before_deploy
         policy = data.get('policy')
         if policy is not None and policy.get('review_each_task', True):
             tier = task.get('tier')
-            need = 2 if tier == 'high' else 1
-            if tier is None or (len(set(reviewers or [])) < need and not single_fallback):
+            if tier is None or (len(set(reviewers or [])) < reviews_needed(policy, tier) and not single_fallback):
                 raise ValueError(f'task {task_id}: required task review evidence is incomplete')
         task.setdefault('reviews', []).append({
             'at': now_iso(), 'blocking': blocking, 'fix_before_deploy': fix_before_deploy, 'low': low, 'note': note,

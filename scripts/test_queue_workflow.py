@@ -42,6 +42,26 @@ class QueueWorkflowTests(GitRepoCase):
         self.assertEqual(result['prechecks'][0]['index'], 0)
         qs.record_review(self.queue, 'T1', reviewers=['codex'])
 
+    def test_the_policy_counts_the_reviews_of_each_tier_and_publication_asks_for_them(self):
+        self.assertEqual(qs.read_queue(self.queue)['policy']['review_counts'], {'low': 1, 'normal': 1, 'high': 2})
+        qw.update_check_evidence(self.queue, 'T1', self.head, 'worker log')
+        qw.update_check_evidence(self.queue, 'T1', self.head, 'precheck log', 0, 'GO')
+        rc.record(self.repo, self.evidence, rc.scope(self.repo, 'main', 'work'), 'review', 'review.md', 'codex', True)
+        self.assertTrue(self.gate()['eligible'], self.gate())
+        # The project asks for two reviews of a normal task: the one recorded is not enough.
+        config = json.loads((self.repo / 'config/parallel.json').read_text())
+        config['review_tiers'] = {'normal': {'queue': ['queue.task-review', 'parallel.review-2']}, 'high': {'queue': ['a', 'b', 'c']}}
+        (self.repo / 'config/parallel.json').write_text(json.dumps(config))
+        policy = qw.publication_policy(self.repo, 'main')
+        self.assertEqual(policy['review_counts'], {'low': 1, 'normal': 2, 'high': 3})
+        data = qs.read_queue(self.queue)
+        data['policy'] = policy
+        qs.write_queue(self.queue, data)
+        self.assertIn('T1: required task review evidence is incomplete', self.gate()['reasons'])
+        (self.repo / 'config/parallel.json').write_text(json.dumps({'review_tiers': {'normal': {'queue': []}}}))
+        with self.assertRaisesRegex(ValueError, "'review_tiers.normal.queue' must be a list of step names"):
+            qw.publication_policy(self.repo, 'main')
+
     def gate(self):
         return qw.publication(qs.read_queue(self.queue), self.repo, 'L', 'work', 'main', self.repo,
                               rc.read_evidence(self.evidence))

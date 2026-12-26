@@ -3304,6 +3304,42 @@ class ReviewTests(CrossCheckTestCase):
             self.assertEqual(self.main('--tier', 'low', '--mode', 'queue', brief='  ')[0], 1)
         self.assertIn('the brief is empty', err.getvalue())
 
+    def test_wrong_settings_stop_a_tier_instead_of_becoming_the_subagent_s_review(self):
+        template = json.loads((cc.ROOT / 'templates/agents.json').read_text())
+        two_sides = {**template, 'steps': {**template['steps'], 'parallel.review-2': template['steps']['cross-check.second']}}
+        for agents, tiers, tier, said in (
+                ('{broken', {}, 'normal', 'config/agents.json: '),
+                (json.dumps(template), {'normal': {'queue': ['cross-check.second']}}, 'normal', 'step cross-check.second has two sides'),
+                (json.dumps(template), {'normal': {'queue': ['no.such-step']}}, 'normal', 'no step no.such-step'),
+                # The second review's step: nothing runs, the first review neither.
+                (json.dumps(two_sides), {}, 'high', 'steps.parallel.review-2: review runs it')):
+            with self.subTest(said=said):
+                (self.repo / cc.AGENTS_CONFIG).write_text(agents)
+                (self.repo / 'config/parallel.json').write_text(json.dumps({'review_tiers': tiers}))
+                for run in (self.main, self.check_tier):
+                    out = io.StringIO()
+                    with contextlib.redirect_stderr(io.StringIO()) as err, contextlib.redirect_stdout(out):
+                        code = run('--tier', tier, '--mode', 'queue')[0]
+                    self.assertEqual(code, 1, err.getvalue())
+                    self.assertIn(said, err.getvalue())
+        self.assertEqual(self.calls(), [])
+        self.assertFalse(self.output.exists())
+        (self.repo / 'config/parallel.json').write_text('[]')
+        self.assertIn('config/parallel.json must be an object', self.refused('--tier', 'normal', '--mode', 'queue'))
+
+    def test_check_review_names_no_level_when_the_review_would_run_without_it(self):
+        self.agents()
+        self.levels(levels={'3': {'needs_reason': True}})
+        code, out = self.check_tier('--tier', 'high', '--mode', 'queue')
+        self.assertEqual(code, 0, out)
+        self.assertIn('note: level 3 does not apply here (level 3 needs --reason', out)
+        self.assertIn('tier high (queue): no level; steps queue.task-review, parallel.review-2\n', out)
+        # With its reason the review keeps the level.
+        code, out = self.main('--tier', 'high', '--mode', 'queue', '--since', 'HEAD', '--reason', 'a permission check')
+        self.assertEqual(code, 0, out)
+        self.assertIn('tier high (queue): level 3; steps ', out)
+        self.assertEqual([row['level'] for row in self.run_records()[-2:]], ['3', '3'])
+
     def check_tier(self, *args):
         out = io.StringIO()
         with patch.object(cc, 'ROOT', self.repo), contextlib.redirect_stdout(out):

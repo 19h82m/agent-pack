@@ -1031,7 +1031,8 @@ def tier_plan(repo: Path, args: argparse.Namespace) -> tuple[dict[str, Any], lis
     every review of the tier, as level_plan gives it, with the tier's subagent model and 'level' (None when the project
     refuses the tier's level: the reviews then run without one), and the steps in order, each with whether it is a step
     of its own. A first step the project lacks is the first of the mode's normal tier; a further one it lacks is the
-    first step again (False), whose other agents are then asked. Prints the notes and the tier's line."""
+    first step again (False), whose other agents are then asked. Raises for a step config/agents.json gets wrong.
+    Prints the notes and the tier's line."""
     if not (args.tier and args.mode):
         raise RunError('--tier and --mode go together: the review tier of /ap-parallel and its mode, group or queue')
     given = [f'--{name}' for name, value in (('level', args.level), ('step', args.step), ('second', args.second),
@@ -1051,7 +1052,11 @@ def tier_plan(repo: Path, args: argparse.Namespace) -> tuple[dict[str, Any], lis
         if source := lacks_step(repo, name):
             print(f'note: {source} has no step {name}; the other agents of {first} are asked', flush=True)
         steps.append((first, False) if source else (name, True))
-    leveled = argparse.Namespace(**{**vars(args), 'level': row['level'], 'step': first})
+    for step in dict.fromkeys(step for step, _ in steps):   # wrong settings stop the tier here: tier_review turns a
+        load_config(repo, None, None, step, review=True)    # review's later error into the subagent's review
+    # As review: check --review --tier then names the level the review will have (a level that needs a reason).
+    leveled = argparse.Namespace(**{**vars(args), 'level': row['level'], 'step': first, 'command': 'review',
+                                    'reason': getattr(args, 'reason', None)})
     try:
         plan = level_plan(repo, leveled)
     except LevelRefused as refused:

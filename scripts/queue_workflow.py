@@ -6,6 +6,7 @@ import json
 import re
 from pathlib import Path
 
+import check_levels
 import preflight
 import review_coverage
 from check_memory import glob_regex
@@ -18,6 +19,7 @@ from queue_state import (
     next_actions,
     read_queue,
     resolved_commit,
+    reviews_needed,
     set_status,
     verify_branch,
     write_queue,
@@ -39,7 +41,9 @@ def publication_policy(repo: Path, base: str | None = None) -> dict:
         raise ValueError('explicit run base required (detached HEAD)')
     return {key: config.get(key, default) for key, default in (
         ('push', 'hold'), ('review_each_task', True), ('autostart', 'clear-and-held'), ('fill_slots', True),
-        ('checks', []), ('prechecks', []))} | {'pr_base': base, 'risky': review_coverage.risk_patterns(repo)}
+        ('checks', []), ('prechecks', []))} | {
+            'pr_base': base, 'risky': review_coverage.risk_patterns(repo),
+            'review_counts': {tier: len(row['queue']) for tier, row in check_levels.load_tiers(repo).items()}}
 
 
 def matching_prechecks(config: dict, changed: list[str], text: str) -> list[dict]:
@@ -293,7 +297,7 @@ def publication(data: dict, repo: Path, line: str, branch: str, base: str, workt
             last = (task.get('reviews') or [{}])[-1]
             reviewers = set(last.get('reviewers', []))
             tier = task.get('tier')
-            need = 2 if tier == 'high' else 1
+            need = reviews_needed(config, tier)
             fallback = last.get('single_fallback') and reviewers == {'ap-reviewer'} and last.get('note')
             if (last.get('superseded_by') or tier is None or (len(reviewers) < need and not fallback)
                     or last.get('blocking') or last.get('fix_before_deploy')):

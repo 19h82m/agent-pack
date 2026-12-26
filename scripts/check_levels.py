@@ -151,7 +151,9 @@ def load_tiers(root: Path = ROOT) -> dict[str, dict[str, Any]]:
             data = json.loads((root / PARALLEL_CONFIG).read_text(encoding='utf-8'))
         except (OSError, ValueError) as error:
             raise ValueError(f'{PARALLEL_CONFIG}: {error}') from None
-        own = data.get('review_tiers', {}) if isinstance(data, dict) else {}
+        if not isinstance(data, dict):
+            raise ValueError(f'{PARALLEL_CONFIG} must be an object')
+        own = data.get('review_tiers', {})
         if errors := tier_errors(own):
             raise ValueError(f"{PARALLEL_CONFIG}: {'; '.join(errors)}")
         found = {tier: {**row, **own.get(tier, {})} for tier, row in found.items()}

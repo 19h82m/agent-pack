@@ -122,6 +122,9 @@ class CheckLevelsTests(unittest.TestCase):
         self.assertEqual(cl.load_tiers(self.root)['normal']['queue'], ['queue.task-review'])
 
     def test_invalid_review_tiers_are_refused(self):
+        (self.root / cl.PARALLEL_CONFIG).write_text('[]')
+        with self.assertRaisesRegex(ValueError, 'config/parallel.json must be an object'):
+            cl.load_tiers(self.root)
         for values, said in (({'huge': {}}, "unknown key 'review_tiers.huge' in config/parallel.json"),
                              ({'low': 'sonnet'}, "'review_tiers.low' must be an object"),
                              ({'low': {'model': 'sonnet'}}, "unknown key 'review_tiers.low.model' in config/parallel.json"),

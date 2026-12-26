@@ -65,6 +65,22 @@ class QueueStateTests(unittest.TestCase):
             self.assertEqual(queue_state.read_queue(path)['tasks'][0]['status'], 'running')
             self.assertEqual(queue_state.record_review(path, 'T1', reviewers=['codex', 'opencode'])['status'], 'done')
 
+    def test_a_task_needs_as_many_reviewers_as_its_tier_has_queue_steps(self):
+        # review_counts: the queue steps per tier of review_tiers, snapshotted with the queue's policy (#306).
+        for counts, tier, few, enough in (({'high': 1}, 'high', [], ['codex']),
+                                          ({'high': 3}, 'high', ['codex', 'antigravity'], ['codex', 'antigravity', 'opencode']),
+                                          ({'normal': 2}, 'normal', ['codex', 'codex'], ['codex', 'ap-reviewer']),
+                                          ({'normal': 2}, 'high', ['codex'], ['codex', 'antigravity']),   # a tier left out
+                                          (None, 'normal', [], ['codex'])):                               # an older queue
+            with self.subTest(counts=counts, tier=tier), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / 'queue.json'
+                policy = {'review_each_task': True, **({'review_counts': counts} if counts else {})}
+                queue_state.init_queue(path, [{'id': 'T1', 'line': 'A', 'tier': tier}], policy=policy)
+                queue_state.claim_task(path, 'T1')
+                with self.assertRaisesRegex(ValueError, 'required task review evidence'):
+                    queue_state.record_review(path, 'T1', reviewers=few)
+                self.assertEqual(queue_state.record_review(path, 'T1', reviewers=enough)['status'], 'done')
+
     def test_queue_lifecycle_init_next_claim_review_release_summary(self):
         with tempfile.TemporaryDirectory() as tmp:
             q = Path(tmp) / 'queue.json'
