@@ -175,6 +175,40 @@ class ClearHandoffTests(unittest.TestCase):
             clear.arm(self.root, self.name)
         self.assertFalse(self.marker.exists())
 
+    def test_a_handoff_over_the_length_limit_is_not_armed(self):
+        # The limit of check_memory (#311): about 100 lines, about 120 with the data sections.
+        short = self.path.read_text()
+        self.path.write_text(short + 'x\n' * 100)
+        with patch.object(clear, 'state_directory', return_value=self.marker.parent), \
+                patch.object(clear, 'repository', return_value=(self.root,)):
+            for arm in (lambda: clear.arm(self.root, self.name),
+                        lambda: clear.arm_continuation(self.root, self.name, 'codex', 'old')):
+                with self.assertRaisesRegex(ValueError, r'handoff has 109 lines; shorten it to about 100'):
+                    arm()
+            self.assertFalse(self.marker.exists())
+            self.assertEqual(list(self.marker.parent.glob('continue-*.json')), [])
+            self.path.write_text(short + '\n## Data state\n\nNone.\n' + 'x\n' * 100)   # 113 lines, limit 120
+            self.assertIn(self.name, clear.arm(self.root, self.name))
+
+    def test_open_items_without_an_issue_are_named_and_do_not_refuse_arming(self):
+        # With `create: ask` the session cannot give an item a number without the user's yes (user decision 2026-12-27).
+        self.path.write_text(self.path.read_text() + '\n## Open\n\n- Finish the parser -> #12\n- Ask about the limit\n'
+                             '- Try the other client\n')
+        self.assertNotIn('Open item', clear.arm(self.root, self.name))          # no tracker here: nothing to name
+        (self.root / 'config').mkdir()
+        (self.root / 'config/tracker.json').write_text('{"kind": "github"}')
+        with patch.object(clear, 'state_directory', return_value=self.marker.parent), \
+                patch.object(clear, 'repository', return_value=(self.root,)):
+            for reply in (clear.arm(self.root, self.name), clear.arm_continuation(self.root, self.name, 'codex', 'old')):
+                first, _, note = reply.partition('\n')
+                self.assertTrue(first.startswith('Handoff armed for'), reply)
+                self.assertEqual(note, 'Note: 2 Open items name no issue (lines 14, 15); they live only in this handoff.')
+                # The phrase the user sends stays at the end of the first line, and it is the one that loads the handoff.
+                phrase = first.partition('then send ')[2].removesuffix('.')
+            self.assertRegex(phrase, r'^Continue AP-[0-9a-f]{12}$')
+            self.assertIn('Continue task A.', clear.claim_continuation(str(self.root), 'codex', 'new', phrase))
+        self.assertTrue(self.marker.exists())
+
     def test_work_started_after_arming_prevents_loading(self):
         clear.arm(self.root, self.name)
         with patch.object(clear, 'in_flight_work', return_value=(['background shell'], None)):

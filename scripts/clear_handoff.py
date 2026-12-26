@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 sys.dont_write_bytecode = True
+from check_memory import handoff_length, open_without_issue, tracker_enabled  # noqa: E402
 from context_watch import auto_clear, missing_clear_hooks, transition  # noqa: E402
 from new_session import in_flight  # noqa: E402
 from redact import redact  # noqa: E402
@@ -89,6 +90,21 @@ def active_work(pid: int, session: str, *, own_pid: int | None = None) -> str | 
     return '; '.join(running) or (None if uncertain == 'processes cannot be listed here (no /proc)' else uncertain)
 
 
+def form_note(root: Path, path: Path) -> str:
+    """Refuse a handoff over check_memory's length limit: the next conversation loads it whole. The returned note, a
+    line for the arm message, names the Open items without an issue; they do not refuse it, since with `create: ask`
+    the session cannot give one a number without the user's yes."""
+    text = path.read_text(encoding='utf-8')
+    lines, limit = handoff_length(text)
+    if lines > limit:
+        raise ValueError(f'handoff has {lines} lines; shorten it to about {limit} (ap-handoff step 6), then arm again')
+    found = open_without_issue(text) if tracker_enabled(root) else []
+    if not found:
+        return ''
+    return (f"\nNote: {len(found)} Open item{'s' if len(found) > 1 else ''} name{'' if len(found) > 1 else 's'} no issue "
+            f"(line{'s' if len(found) > 1 else ''} {', '.join(map(str, found))}); they live only in this handoff.")
+
+
 def arm(cwd: Path, name: str) -> str:
     root, marker, pid = location(cwd)
     if transition(root) != 'clear':
@@ -106,6 +122,7 @@ def arm(cwd: Path, name: str) -> str:
     text, detail = resume_text(root, str(path))
     if text is None:
         raise ValueError(detail)
+    note = form_note(root, path)
     if reason := active_work(pid, session):
         raise ValueError('confirm work has stopped before /clear: ' + reason)
     data = {'session': session, 'path': str(path.relative_to(root)), 'digest': fingerprint(path),
@@ -113,8 +130,9 @@ def arm(cwd: Path, name: str) -> str:
     atomic_bytes(marker, json.dumps(data).encode(), 0o600)
     if auto_clear(root) and stop_hook_installed(root):
         return (f'Handoff armed for /clear: {data["path"]}. context.transition is auto_clear: end this turn and the '
-                'Stop hook clears and continues in tmux; when it reports a refusal, run /clear, then send Continue.')
-    return f'Handoff armed for /clear: {data["path"]}. Run /clear, then send Continue.'
+                'Stop hook clears and continues in tmux; when it reports a refusal, run /clear, then send Continue.'
+                + note)
+    return f'Handoff armed for /clear: {data["path"]}. Run /clear, then send Continue.' + note
 
 
 def continuation_context(text: str, relative: Path) -> str:
@@ -138,6 +156,7 @@ def arm_continuation(cwd: Path, name: str, client: str, session: str) -> str:
     text, detail = resume_text(root, str(path))
     if text is None:
         raise ValueError(detail)
+    note = form_note(root, path)
     if fingerprint(path) != digest:
         raise ValueError('the handoff changed while arming; retry')
     relative = path.relative_to(root)
@@ -153,7 +172,7 @@ def arm_continuation(cwd: Path, name: str, client: str, session: str) -> str:
     data = {'root': str(root), 'session': session, 'client': client, 'path': str(relative),
             'digest': digest, 'armed_at': now, 'context': continuation_context(text, relative)}
     atomic_bytes(directory / f'continue-{code}.json', json.dumps(data).encode(), 0o600)
-    return f'Handoff armed for {relative}. Run {NEW_CONVERSATION[client]}, then send Continue AP-{code}.'
+    return f'Handoff armed for {relative}. Run {NEW_CONVERSATION[client]}, then send Continue AP-{code}.' + note
 
 
 def claim_continuation(cwd: Any, client: str, session: Any, prompt: Any) -> str | None:

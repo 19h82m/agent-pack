@@ -2,15 +2,13 @@
 
 Status: approved
 Created: 2026-10-26
-Updated: 2026-12-23
+Updated: 2026-12-27
 Source: User decision 2026-10-26 in the Claude Code session that added scripts/sessions.py (commits 1415dfd, 2dce9e4); see sessions/2026-10-26-session-sync-phase-1-handoff.md
 Paths: `scripts/sessions.py`, `scripts/search_index.py`
 
 ## Validation
 
-- 2026-12-23: Checked 3e3c6b7 (#286) in scripts/search_index.py: `status` also prints the configured boards and reads config/tracker.json of the worktree; native histories are not touched. The decisions still hold.
-- 2026-12-23: Checked the commits df563a5 and f8f2348 (#279), the only ones since 01b2cb9 that changed scripts/search_index.py: they change only which Status `whats-left` compares and saves in the local index cache (schema 5); no native history is read differently or written. The decisions still hold.
-- 2026-12-23: Checked the commits 8675db3..a98ca0d that changed scripts/sessions.py and scripts/search_index.py: native histories are still only read (the OpenCode database with `mode=ro`); the new writes go to the tracker (`decide`, outbox), to handoffs (`archive` moves them) and to the search index cache, which stays outside Git, mode 600 and masked. The decisions still hold.
+- 2026-12-27: Checked 1b07d90 and 1535009 (#311), the only commits since e290fb7 that changed scripts/sessions.py: `handoff-facts --write FILE` creates a handoff from what `handoff_facts` reads (Git state, the tracker's PR columns, the names of today's handoffs), masked line by line unless `--raw`; no native history is read, copied or written. The decisions still hold. The Working agreement says "`scripts/sessions.py` output" without excepting `handoff-facts`, whose sections have gone into handoffs since a1e8d73 (#129); its wording is left for the user.
 - 2026-12-22: User decision (#254, confirmed 2026-12-22): sessions also go into a local search index (scripts/search_index.py), a derived cache outside Git (`~/.cache/agent-pack/`, mode 600), masked by redact.py, user and assistant text only, rebuildable; the first version indexes all four clients' sessions. sessions.py gained per-file readers (claude_session, codex_session) without a change in output.
 - 2026-12-08: Checked 7741f45 (#83), the only commit since 968517d that changed scripts/sessions.py: `sessions.py stats` only reads this project's Claude Code transcripts (`*.jsonl`, subagent `*.meta.json` for `agentType`) and prints a Markdown table of token usage; nothing is written or copied, and other clients are refused. The boundary still holds (user allowed this entry 2026-12-08).
 - 2026-11-25: Checked the change to scripts/sessions.py: the OpenCode 1.x tables are no longer read (user decision, see opencode-2-compatibility); the database is still opened with `mode=ro`, and the listed OpenCode sessions of myapp, agent-pack and ai-router are the same as before.
