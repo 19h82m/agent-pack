@@ -203,6 +203,10 @@ class ClearHandoffTests(unittest.TestCase):
                 first, _, note = reply.partition('\n')
                 self.assertTrue(first.startswith('Handoff armed for'), reply)
                 self.assertEqual(note, 'Note: 2 Open items name no issue (lines 14, 15); they live only in this handoff.')
+                # The phrase the user sends stays at the end of the first line, and it is the one that loads the handoff.
+                phrase = first.partition('then send ')[2].removesuffix('.')
+            self.assertRegex(phrase, r'^Continue AP-[0-9a-f]{12}$')
+            self.assertIn('Continue task A.', clear.claim_continuation(str(self.root), 'codex', 'new', phrase))
         self.assertTrue(self.marker.exists())
 
     def test_work_started_after_arming_prevents_loading(self):

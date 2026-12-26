@@ -1690,7 +1690,9 @@ def main() -> int:
         if text is None:
             print(f"sessions: {detail}", file=sys.stderr)
             return 1
-        text = text if args.raw else redact(text)
+        # Line by line: redact masks from a key marker to the end of its text, and every fact is one line. Masked as one
+        # text, a commit subject that quotes such a marker took the generated sections after it.
+        text = text if args.raw else "\n".join(map(redact, text.split("\n")))
         if args.write:
             try:
                 template = handoff_template((args.root.absolute() / HANDOFF_COMMAND).read_text(encoding="utf-8"))

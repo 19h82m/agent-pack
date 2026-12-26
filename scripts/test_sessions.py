@@ -1169,6 +1169,30 @@ class HandoffSkeletonTests(unittest.TestCase):
         clean = sessions.handoff_skeleton(template, self.FACTS.replace("| /wt | 2 changed or untracked files |\n", ""))
         self.assertEqual(self.headings(clean), [h for h in self.headings(template) if h != "## Working tree"])
 
+    def test_a_key_marker_in_a_commit_subject_masks_its_line_and_keeps_the_sections(self):
+        # redact masks from such a marker to the end of its text, and Recent commits stands before the generated
+        # sections: masked as one text, the facts lost them and --write wrote them empty (review of #311).
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, wt = self.make_repo(tmp)
+            (repo / "config/commands").mkdir()
+            shutil.copy(self.COMMAND, repo / "config/commands/ap-handoff.md")
+            self.git(repo, "commit", "-q", "--allow-empty", "-m", "mask -----BEGIN " + "PRIVATE KEY----- lines")
+            only_git = Path(tmp) / "only-git"
+            only_git.mkdir()
+            (only_git / "git").symlink_to(shutil.which("git"))
+            target = repo / "docs/agent-memory/sessions/2026-12-27-topic.md"
+            done = self.run_facts(repo, str(only_git), "--write", str(target))
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertRegex(done.stdout, r"(?m)^- [0-9a-f]+ mask \[REDACTED PRIVATE KEY\]$")
+            self.assertNotIn("BEGIN", done.stdout)
+            self.assertIn("\n## Checks\n", done.stdout)
+            text = target.read_text(encoding="utf-8")
+            template = sessions.handoff_template(self.COMMAND.read_text(encoding="utf-8"))
+            self.assertEqual(self.headings(text), self.headings(template))
+            self.assertRegex(text, r"\| feat/ahead @ [0-9a-f]+ \|.* \| ahead 2 \| - \| - \|")
+            self.assertIn(f"| {wt} | 1 changed or untracked files |", text)
+            self.assertIn("## Checks\n\n- `<command>`", text)
+
     def test_write_creates_the_file_once_and_names_it(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo, wt = self.make_repo(tmp)
