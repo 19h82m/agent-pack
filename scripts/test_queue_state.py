@@ -763,6 +763,13 @@ class StaleTests(unittest.TestCase):
                          ["unknown key 'tier_models.huge' in config/parallel.json",
                           "'tier_models.low' must be a model name"])
 
+    def test_review_tiers_are_checked(self):
+        self.assertEqual(queue_state.parallel_errors({'review_tiers': {'high': {'subagent_model': 'sonnet', 'level': 3}}}), [])
+        self.assertEqual(queue_state.parallel_errors({'review_tiers': {'huge': {}, 'low': {'queue': []}}}),
+                         ["unknown key 'review_tiers.huge' in config/parallel.json",
+                          "'review_tiers.low.queue' must be a list of step names of config/agents.json, the review's first, "
+                          'then one per further review'])
+
     def test_an_age_under_an_hour_shows_in_minutes(self):
         changed = (datetime.now(UTC) - timedelta(minutes=25)).isoformat()
         data = {'tasks': [{'id': 'T-1', 'status': 'running', 'changed_at': changed, 'needs': []}]}

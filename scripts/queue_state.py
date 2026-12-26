@@ -18,6 +18,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import check_levels
 import preflight
 from check_memory import glob_regex, matches
 from run_progress import parallel_setting
@@ -142,6 +143,8 @@ def parallel_errors(config: dict, template: dict | None = None) -> list[str]:
                 errors.append(f"'{key}' must be a string")
         elif key == 'red_green':
             errors.extend(red_green_errors(value))
+        elif key == 'review_tiers':
+            errors.extend(check_levels.tier_errors(value))
         elif isinstance(expected, list):
             if not isinstance(value, list):
                 errors.append(f"'{key}' must be a list")

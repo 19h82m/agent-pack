@@ -4,6 +4,7 @@ import re
 import unittest
 from pathlib import Path
 
+import check_levels
 import cross_check
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -79,28 +80,44 @@ class CommandTests(unittest.TestCase):
         self.assertIn('pre-existing means older than the branch, not than the fixup', step7a)
         self.assertIn("unless the PR's base branch changed or the branch was rewritten", step7a)
 
-    def test_both_modes_review_with_the_tier_s_level_and_the_range_s_start(self):
+    def test_both_modes_review_through_the_tier_command_and_act_on_its_last_lines(self):
         queue = (ROOT / 'config/commands/ap-parallel/queue.md').read_text(encoding='utf-8')
         group = (ROOT / 'config/commands/ap-parallel/review.md').read_text(encoding='utf-8')
-        self.assertIn('review --step queue.task-review --level 2 --since <prev> --ref <commit> ', queue)
-        self.assertIn('`--step parallel.review-low` in place of `queue.task-review` below and `--level 1`', queue)
-        self.assertIn('review --step parallel.review --level 2 --since <base> --ref <branch> ', group)
-        self.assertIn('on `--step parallel.review-low` (cheaper models) with `--level 1`', group)
-        self.assertIn('start that command with `--level 3`', group)
+        self.assertIn('review --tier <tier> --mode queue --since <prev> --ref <commit> --author claude --task <ID> ', queue)
+        self.assertIn('review --tier <low|normal|high> --mode group --since <base> --ref <branch> --author claude ', group)
         for text in (queue, group):
             self.assertIn('1 low, 2 normal, 3 high', text)
-            # A refused level (no review, or one that needs --reason) must not end in the subagent's review.
-            self.assertIn('`cross-check: level N ...` line on stderr', text)
-            self.assertIn('without `--level`, as before levels', text)
-            self.assertIn('any other exit 1 (no external agent answered; note why)', text)
-            # Every review command the texts spell out names a level and a start, whatever the order of its options;
+            self.assertIn('`review_tiers` of `config/parallel.json`', text)
+            # The tree the command runs is not spelled out again: no step, level or rerun for the coordinator to choose.
+            for gone in ('without `--level`', 'any other exit 1', '`--step parallel.review-2`', 'rerun the second'):
+                self.assertNotIn(gone, text)
+            for phrase in ('Act on the last lines of its stdout only.', 'Each `result N:` line names who gives review N',
+                           '`not independent` or `weak fallback`', '`note: level N does not apply`', '`no review:` result',
+                           'Exit 0: `next: nothing to run`. Exit 3: ', '`run the subagent NAME`: the Agent tool with the '
+                           'model the line names as `model` (none for `on its own model`) and its effort as `effort`',
+                           'Exit 1: the call or a settings file is wrong, stderr names it'):
+                self.assertIn(phrase, text)
+            # Every review command the texts spell out names the tier and a start, whatever the order of its options;
             # `--task <ID>` alone is the shorthand that refers to that command ("as above", section 7.5).
-            commands = re.findall(r'cross_check\.py review ([^`]*)`', text)
-            for command in commands:
-                if command != '--task <ID>':
-                    self.assertRegex(command, r'(^| )--level \d( |$)')
-                    self.assertRegex(command, r'(^| )--since <\w+>( |$)')
-            self.assertEqual(len([c for c in commands if c != '--task <ID>']), 1, commands)
+            commands = [c for c in re.findall(r'cross_check\.py review ([^`]*)`', text) if c != '--task <ID>']
+            self.assertEqual(len(commands), 1, commands)
+            self.assertRegex(commands[0], r'(^| )--tier <[\w|]+> --mode (group|queue)( |$)')
+            self.assertRegex(commands[0], r'(^| )--since <\w+>( |$)')
+        # The lines the texts act on are the ones the command prints.
+        source = (ROOT / 'scripts/cross_check.py').read_text(encoding='utf-8')
+        for printed in ("'next: nothing to run'", '"next: run the subagent ', '"next: run the skill ', 'f"result {number}: ',
+                        "f'result {number}: no review: ", 'f"note: level {row[\'level\']} does not apply here '):
+            self.assertIn(printed, source)
+
+    def test_the_readiness_check_of_both_modes_asks_by_tier(self):
+        queue = (ROOT / 'config/commands/ap-parallel/queue.md').read_text(encoding='utf-8')
+        command = (ROOT / 'config/commands/ap-parallel.md').read_text(encoding='utf-8')
+        self.assertIn('cross_check.py check --review --tier <tier> --mode queue` once per tier the tasks have', queue)
+        self.assertIn('cross_check.py check --review --tier <tier> --mode group` once per tier chosen', command)
+        for text in (queue, command):
+            self.assertNotIn('check --review --step', text)
+            self.assertIn('Exit 1: a review of the tier has no ready external agent, so the `ap-reviewer` subagent would give '
+                          'it (not independent), or the call failed', text)
 
     def test_the_texts_that_check_findings_record_them_one_by_one(self):
         for name in ('.agents/skills/ap-docs-sync-before-push/SKILL.md', 'config/commands/ap-parallel/queue.md',
@@ -123,7 +140,7 @@ class CommandTests(unittest.TestCase):
     def test_the_texts_that_act_on_exit_3_say_how_to_run_a_named_skill(self):
         gate = (ROOT / '.agents/skills/ap-docs-sync-before-push/SKILL.md').read_text(encoding='utf-8')
         self.assertIn('a skill: `/NAME <effort> <range>`, never `--fix` or `--comment`, report to `--output`.', gate)
-        for name, report in (('ap-parallel/queue.md', '`reviews/<ID>.md`'), ('ap-parallel/review.md', 'the `--output` file')):
+        for name, report in (('ap-parallel/queue.md', '`reviews/<ID>.md`'), ('ap-parallel/review.md', 'the file the line names')):
             with self.subTest(name=name):
                 text = (ROOT / 'config/commands' / name).read_text(encoding='utf-8').split('`run the skill NAME`', 1)[1]
                 for phrase in ('`/code-review [<effort>] ', 'never `--fix` or `--comment`',
@@ -164,26 +181,23 @@ class CommandTests(unittest.TestCase):
 
     def test_queue_mode_reviews_low_tasks_on_the_cheap_step(self):
         queue = (ROOT / 'config/commands/ap-parallel/queue.md').read_text(encoding='utf-8')
-        self.assertIn('one review on `parallel.review-low` (cheaper models; `parallel.review` when the project\'s `config/agents.json` exists but lacks that step;', queue)
+        self.assertIn('one review on `parallel.review-low` (cheaper models; the normal tier\'s step when the project\'s `config/agents.json` lacks that one;', queue)
         self.assertIn('Unless `review_each_task` is false, review the range', queue)
-        self.assertIn('`--step parallel.review-low` in place of `queue.task-review` below', queue)
-        self.assertIn('check --review --step parallel.review-low` when a task is low', queue)
-        # A project without config/agents.json: the plan skips the check, and other clients review the diff at once.
-        self.assertIn('a project without that file has no external chain for a low task: the `ap-reviewer` subagent reviews it, so skip the check', queue)
-        self.assertIn('a low task in a project without `config/agents.json`: no `cross_check.py review`, read the diff yourself at once', queue)
+        # Other clients have no subagent: they read the diff where the command hands a review to one.
+        self.assertIn('give each review a `next:` line hands to a subagent or a skill (exit 3) by reading the diff yourself', queue)
         self.assertNotIn('no review, only the prechecks', queue)
         self.assertNotIn('Unless the task is low', queue)
         # The review column shows a dash only for a task that gets no review.
         self.assertIn('Review: `—` for a task that gets none (`review_each_task` false)', queue)
         self.assertNotIn('`—` for a low task', queue)
-        # The subagent fallback keeps the cheap model for low tasks.
-        self.assertIn('(with `model: "sonnet"` for a low or normal task, its default for high)', queue)
+        # The subagent fallback keeps the cheap model for low and normal tasks: the tier table says so, not the text.
+        tiers = check_levels.load_tiers(ROOT)
+        self.assertEqual([tiers[tier]['subagent_model'] for tier in ('low', 'normal', 'high')], ['sonnet', 'sonnet', None])
         # No review switch: no cost and no readiness check in the plan.
         self.assertIn('(none with `review_each_task` false; ', queue)
         self.assertIn('With `review_each_task` false run no `check --review` and show no review cost.', queue)
-        # A project without config/agents.json: only the subagent for a low task.
+        # A project without config/agents.json: only the subagent for a low task (cross_check's tests run that case).
         self.assertIn('without the file only the `ap-reviewer` subagent, `model: "sonnet"`', queue)
-        self.assertIn('skip the external review and go straight to the `ap-reviewer` subagent, never a derived chain', queue)
         # A batched fixup takes the highest tier of its source tasks.
         self.assertIn('takes the highest tier among its source tasks', queue)
         self.assertIn('at the highest tier among the tasks it batches', queue)

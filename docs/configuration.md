@@ -59,7 +59,7 @@ generates it for every client, and upgrades keep it.
 |---|---|---|
 | `cross-check.second` (the name is historical) | `/ap-cross-check`, the two sides | Antigravity, then OpenCode, then Claude Code, against Codex, then OpenCode, then Claude Code |
 | `parallel.review` | `/ap-parallel`, review of normal and high tier groups | Codex, then Antigravity, then OpenCode |
-| `parallel.review-low` | `/ap-parallel` and `/ap-parallel --queue`, review of low tier groups and tasks, on cheaper models (`gpt-6.1-terra`, `gemini-4-hydrogen`); `parallel.review` takes over when the file lacks the step, and a project without the file gets the `ap-reviewer` subagent in queue mode | Codex, then Antigravity, then OpenCode |
+| `parallel.review-low` | `/ap-parallel` and `/ap-parallel --queue`, review of low tier groups and tasks, on cheaper models (`gpt-6.1-terra`, `gemini-4-hydrogen`); the normal tier's step (`parallel.review`, in queue mode `queue.task-review`) takes over when the file lacks the step, and a project without the file gets the `ap-reviewer` subagent in queue mode | Codex, then Antigravity, then OpenCode |
 | `parallel.review-2` | `/ap-parallel`, second review of the high tier | Antigravity, then OpenCode |
 | `queue.task-review` | `/ap-parallel --queue`, review of each normal or high task | Codex, Antigravity, then the `ap-reviewer` subagent |
 | `queue.held-review` | the cross-check the end page offers for a held branch | as `cross-check.second` |
@@ -160,7 +160,7 @@ Each key is described in `config/commands/ap-parallel/queue.md`, section 7.1.
 | `budget` (`task_tokens`, `run_tokens`) | null, null (off) | new tokens (fresh input, cache writes, output) of the recorded agent runs of a task or of the whole run; reached: claim is refused and the task is `needs_decision`, and `release --status running` out of `needs_decision` is refused until the budget is raised; no recorded usage: not enforced. A task that fails the same way twice in a row (`release --error` / `--failing-test`) stops the same way |
 | `autostart` | `clear-and-held` | what starts without asking after the approval (`clear`, `off`) |
 | `fill_slots` | true | open a new line for a waiting independent task when a slot is free |
-| `review_each_task` | true | review every task commit by its risk tier (low: one review on `parallel.review-low`; false: no task is reviewed) |
+| `review_each_task` | true | review every task commit by its risk tier, as `review_tiers` says (low: one review on `parallel.review-low`; false: no task is reviewed) |
 | `review_routing` | true | the reviewer's findings route themselves (fixup, note, question) |
 | `push` | `hold` | `hold` pushes nothing; `backup` pushes the clear branch; `pr` opens a PR when a line is done |
 | `pr_base` | null: the starting branch | base of PRs and compare links |
@@ -175,6 +175,7 @@ Each key is described in `config/commands/ap-parallel/queue.md`, section 7.1.
 | `wait_poll_minutes` | 3 | how often a waiting task's event is checked |
 | `max_groups_per_wave` | 3 | groups at once in the default mode (without `--queue`) |
 | `tier_models` (`low`, `normal`, `high`, `fixup`) | `sonnet`, `sonnet`, `opus`, `sonnet` | the model of the agent that implements a task or group of that tier, and of a fixup with concrete findings; a tier left out takes its default |
+| `review_tiers` (`low`, `normal`, `high`; each `level`, `group`, `queue`, `subagent_model`) | `low`: 1, `parallel.review-low` in both modes, `sonnet`; `normal`: 2, `parallel.review` (group) and `queue.task-review` (queue), `sonnet`; `high`: 3, the normal tier's step and then `parallel.review-2`, null | what `cross_check.py review --tier T --mode group\|queue` and `check --review --tier` run for a task or group of that tier: the check level of `config/check-levels.json`, the steps of `config/agents.json` in each mode (the first is the review, each further one a review by another agent) and the model of the subagent that reviews when no external agent does (null: its own); a tier or a key left out takes its default; see [cross-check](cross-check.md#a-review-tier-of-ap-parallel) |
 | `stale_hours` | 2 | `queue_state.py summary` marks a running or reviewing task unchanged this long as `[stale]`; 0: off |
 | `keep_days_done`, `keep_days_stale` | 7, 30 | retention of this project’s old run folders; explicit cleanup options override it |
 

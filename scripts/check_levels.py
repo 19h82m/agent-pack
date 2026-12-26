@@ -19,6 +19,13 @@ EFFORTS = ('low', 'medium', 'high', 'xhigh')
 OPTIONAL: dict[str, Any] = {'steps': [], 'subagent_model': None, 'effort': None, 'rounds': 0, 'needs_reason': False}
 LEVEL_KEYS = ('check', 'for', 'decides', 'merge', 'guard_mutation', *OPTIONAL)
 FIXUP_KEYS = ('step', 'subagent_model', 'effort', 'max_rounds', 'same_reviewer')
+# The review tiers of /ap-parallel (review_tiers of config/parallel.json): low, normal or high, in the default mode
+# (group) or with --queue.
+PARALLEL_CONFIG = 'config/parallel.json'
+PARALLEL_TEMPLATE = ROOT / 'templates/parallel.json'
+TIERS = ('low', 'normal', 'high')
+MODES = ('group', 'queue')
+TIER_KEYS = ('level', *MODES, 'subagent_model')
 EFFORT_ERROR = f"effort must be one of {', '.join(EFFORTS)}, or null for each client's configured one"
 
 
@@ -107,6 +114,48 @@ def load_levels(root: Path = ROOT) -> dict[str, Any]:
     if errors:
         raise ValueError(f"{CONFIG}: {'; '.join(errors)}")
     return found
+
+
+def tier_errors(tiers: object) -> list[str]:
+    """What is wrong with review_tiers of config/parallel.json as a project writes it; a tier or a key it leaves out
+    takes the template's."""
+    if not isinstance(tiers, dict):
+        return ["'review_tiers' must be an object"]
+    errors = []
+    for tier, row in tiers.items():
+        if tier not in TIERS or not isinstance(row, dict):
+            errors.append(f"unknown key 'review_tiers.{tier}' in {PARALLEL_CONFIG}" if tier not in TIERS else
+                          f"'review_tiers.{tier}' must be an object")
+            continue
+        for key, value in row.items():
+            name = f'review_tiers.{tier}.{key}'
+            if key not in TIER_KEYS:
+                errors.append(f"unknown key '{name}' in {PARALLEL_CONFIG}")
+            elif key == 'level' and (isinstance(value, bool) or str(value) not in LEVELS):
+                errors.append(f"'{name}' must be a check level of {CONFIG}, {LEVELS[0]} to {LEVELS[-1]}")
+            elif key in MODES and not (isinstance(value, list) and value and all(text(step) for step in value)):
+                errors.append(f"'{name}' must be a list of step names of config/agents.json, the review's first, then "
+                              "one per further review")
+            elif key == 'subagent_model' and value is not None and not text(value):
+                errors.append(f"'{name}' must be a model name, or null for the subagent's own")
+    return errors
+
+
+def load_tiers(root: Path = ROOT) -> dict[str, dict[str, Any]]:
+    """review_tiers of config/parallel.json over the pack's template, tier by tier and key by key: the check level of
+    /ap-parallel's review of a low, normal or high task or group, its steps in each mode and the model of the subagent
+    that reviews when no external agent does. Raises ValueError when the project's is invalid."""
+    found: dict[str, dict[str, Any]] = json.loads(PARALLEL_TEMPLATE.read_text(encoding='utf-8'))['review_tiers']
+    if (root / PARALLEL_CONFIG).is_file():
+        try:
+            data = json.loads((root / PARALLEL_CONFIG).read_text(encoding='utf-8'))
+        except (OSError, ValueError) as error:
+            raise ValueError(f'{PARALLEL_CONFIG}: {error}') from None
+        own = data.get('review_tiers', {}) if isinstance(data, dict) else {}
+        if errors := tier_errors(own):
+            raise ValueError(f"{PARALLEL_CONFIG}: {'; '.join(errors)}")
+        found = {tier: {**row, **own.get(tier, {})} for tier, row in found.items()}
+    return {tier: {**row, 'level': str(row['level'])} for tier, row in found.items()}
 
 
 def on_model(model: str | None) -> str:

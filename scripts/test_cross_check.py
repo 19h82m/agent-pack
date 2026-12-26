@@ -3131,6 +3131,261 @@ class ReviewTests(CrossCheckTestCase):
             self.assertEqual(self.main(brief='  ')[0], 1)
         self.assertIn('the brief is empty', err.getvalue())
 
+    # review --tier: the whole review of an /ap-parallel task or group by its tier (#306).
+
+    def second_output(self):
+        return self.output.with_name('T-1-2.md')
+
+    def reviewer(self, path):
+        return path.read_text().splitlines()[0].split('review by ')[1].split(',')[0]
+
+    def test_a_tier_names_its_step_and_its_level(self):
+        self.agents()
+        for tier, mode, step, level in (('low', 'queue', 'parallel.review-low', '1'),
+                                        ('low', 'group', 'parallel.review-low', '1'),
+                                        ('normal', 'queue', 'queue.task-review', '2'),
+                                        ('normal', 'group', 'parallel.review', '2')):
+            with self.subTest(tier=tier, mode=mode):
+                code, out = self.main('--tier', tier, '--mode', mode, '--since', 'HEAD', '--task', 'T-1')
+                self.assertEqual(code, 0, out)
+                row = self.run_records()[-1]
+                self.assertEqual((row['step'], row['level'], row['task']), (step, level, 'T-1'))
+                self.assertIn(f'tier {tier} ({mode}): level {level}; steps {step}\n', out)
+                self.assertIn(f'result 1: codex reviewed in {self.output}\n', out)
+                self.assertTrue(out.endswith('next: nothing to run\n'), out)
+                self.assertFalse(self.second_output().exists())
+
+    def test_a_high_tier_gets_a_second_review_by_an_agent_that_has_not_reviewed_it(self):
+        self.agents()
+        for mode, first in (('queue', 'queue.task-review'), ('group', 'parallel.review')):
+            with self.subTest(mode=mode):
+                code, out = self.main('--tier', 'high', '--mode', mode, '--since', 'HEAD', '--author', 'claude')
+                self.assertEqual(code, 0, out)
+                self.assertIn(f'tier high ({mode}): level 3; steps {first}, parallel.review-2\n', out)
+                self.assertEqual((self.reviewer(self.output), self.reviewer(self.second_output())), ('codex', 'antigravity'))
+                self.assertEqual([(row['step'], row['level']) for row in self.run_records()[-2:]],
+                                 [(first, '3'), ('parallel.review-2', '3')])
+                self.assertIn(f'result 1: codex reviewed in {self.output}\n', out)
+                self.assertIn(f'result 2: antigravity reviewed in {self.second_output()}\n', out)
+                self.assertTrue(out.endswith('next: nothing to run\n'), out)
+        # The first chain fell back to the second step's agent: the second review goes to the next one.
+        self.behave(codex=['limit'])
+        code, out = self.main('--tier', 'high', '--mode', 'queue', '--since', 'HEAD', '--author', 'claude')
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.reviewer(self.output), self.reviewer(self.second_output())), ('antigravity', 'opencode'))
+        self.assertIn(f'result 2: opencode reviewed in {self.second_output()}, weak fallback\n', out)
+
+    def test_a_second_review_no_other_agent_gives_goes_to_the_reviewer_subagent(self):
+        self.agents()
+        self.behave(codex=['limit'], opencode=['auth'])
+        code, out = self.main('--tier', 'high', '--mode', 'queue', '--since', 'HEAD', '--author', 'claude')
+        self.assertEqual(code, cc.USE_SUBAGENT, out)
+        self.assertEqual(self.reviewer(self.output), 'antigravity')
+        self.assertFalse(self.second_output().exists())
+        self.assertIn(f'result 1: antigravity reviewed in {self.output}\n', out)
+        self.assertIn('result 2: the subagent ap-reviewer reviews (', out)
+        self.assertIn('), not independent\n', out.split('result 2: ')[1])
+        self.assertTrue(out.endswith(f'next: run the subagent ap-reviewer on its own model on {self.sha}..{self.sha}, with the '
+                                     f'same brief; its report goes to {self.second_output()}; it includes the guard check: '
+                                     f'{cc.GUARD_MUTATION}\n'), out)
+        self.assertNotIn('nothing to run', out)
+
+    def test_the_same_subagent_never_gives_both_reviews_of_a_tier(self):
+        self.agents()
+        self.behave(codex=['auth'], agy=['auth'], opencode=['auth'])
+        code, out = self.main('--tier', 'high', '--mode', 'queue', '--since', 'HEAD', '--author', 'claude')
+        self.assertEqual(code, cc.USE_SUBAGENT, out)
+        self.assertIn('result 1: the subagent ap-reviewer reviews (', out)
+        self.assertIn('result 2: no review: the subagent ap-reviewer already gives review 1 and no other agent '
+                      'answered (', out)
+        self.assertEqual(out.count('next: '), 1, out)
+        self.assertIn(f'next: run the subagent ap-reviewer on its own model on {self.sha}..{self.sha}, with the same brief; '
+                      f'its report goes to {self.output}; it includes the guard check above\n', out)
+        self.assertEqual(out.count(cc.GUARD_MUTATION), 1, out)
+
+    def test_a_chain_without_an_answer_is_the_reviewer_subagent_s_review_in_a_tier(self):
+        # parallel.review ends in no subagent: review alone exits 1 there, and the texts sent the coordinator to the subagent.
+        self.agents()
+        self.behave(codex=['auth'], agy=['auth'], opencode=['auth'])
+        code, out = self.main('--tier', 'normal', '--mode', 'group', '--since', 'HEAD', '--author', 'claude')
+        self.assertEqual(code, cc.USE_SUBAGENT, out)
+        self.assertIn('result 1: the subagent ap-reviewer reviews (no agent of step parallel.review answered', out)
+        self.assertIn('next: run the subagent ap-reviewer with model sonnet on ', out)
+
+    def test_a_tier_s_subagent_runs_on_the_tier_s_model_and_the_level_s_effort(self):
+        # No config/agents.json: the queue's step is the subagent, and a low task has no step of its own.
+        self.levels(levels={'2': {'effort': 'high'}})
+        for tier, said in (('low', 'with model sonnet on'), ('normal', 'with model sonnet at effort high on'),
+                           ('high', 'on its own model on')):
+            with self.subTest(tier=tier):
+                code, out = self.main('--tier', tier, '--mode', 'queue', '--since', 'HEAD')
+                self.assertEqual((code, self.calls()), (cc.USE_SUBAGENT, []), out)
+                self.assertIn(f'next: run the subagent ap-reviewer {said} {self.sha}..{self.sha}, with the same brief', out)
+                self.assertEqual('has no step parallel.review-low; queue.task-review is used' in out, tier == 'low')
+        # A project names another model for a tier.
+        (self.repo / 'config/parallel.json').write_text(json.dumps({'review_tiers': {'high': {'subagent_model': 'haiku'}}}))
+        self.assertIn('next: run the subagent ap-reviewer with model haiku on ',
+                      self.main('--tier', 'high', '--mode', 'queue', '--since', 'HEAD')[1])
+
+    def test_a_level_the_project_refuses_is_reviewed_without_it_and_the_tier_says_so(self):
+        self.agents()
+        self.levels(levels={'3': {'needs_reason': True}})
+        code, out = self.main('--tier', 'high', '--mode', 'queue', '--since', 'HEAD', '--task', 'T-1')
+        self.assertEqual(code, 0, out)
+        self.assertIn('note: level 3 does not apply here (level 3 needs --reason', out)
+        self.assertIn('tier high (queue): no level; steps queue.task-review, parallel.review-2\n', out)
+        self.assertEqual([(row['step'], row.get('level')) for row in self.run_records()[-2:]],
+                         [('queue.task-review', None), ('parallel.review-2', None)])
+
+    def test_a_tier_whose_chain_ends_in_a_skill_names_the_command_and_the_report(self):
+        agents = json.loads((cc.ROOT / 'templates/agents.json').read_text())
+        agents['steps'][cc.REVIEW_STEP]['fallbacks'] = ['skill:code-review']
+        (self.repo / cc.AGENTS_CONFIG).write_text(json.dumps(agents))
+        self.levels(levels={'2': {'effort': 'xhigh'}})
+        self.behave(codex=['limit'])
+        code, out = self.main('--tier', 'normal', '--mode', 'queue', '--since', 'HEAD', '--author', 'claude')
+        self.assertEqual(code, cc.USE_SUBAGENT, out)
+        self.assertIn('result 1: the skill code-review reviews (', out)
+        self.assertIn(f'next: run the skill code-review in this session, never through a subagent: /code-review xhigh '
+                      f'{self.sha}..{self.sha} (never --fix or --comment); check the brief\'s acceptance criteria beside it and '
+                      f'write the findings to {self.output} under a line with the skill, its effort, the range and not '
+                      'independent\n', out)
+
+    def test_the_guard_check_of_a_tier_s_level_reaches_what_the_session_runs(self):
+        self.agents()
+        self.behave(codex=['auth'], agy=['auth'], opencode=['auth'])
+        code, out = self.main('--tier', 'high', '--mode', 'group', '--since', 'HEAD')
+        self.assertEqual(code, cc.USE_SUBAGENT, out)
+        self.assertIn('; it includes the guard check: ' + cc.GUARD_MUTATION, out.split('next: ')[1])
+        self.assertNotIn('guard check', self.main('--tier', 'normal', '--mode', 'group', '--since', 'HEAD')[1])
+
+    def test_a_step_the_project_lacks_takes_another_of_the_tier(self):
+        agents = json.loads((cc.ROOT / 'templates/agents.json').read_text())
+        del agents['steps']['parallel.review-low'], agents['steps']['parallel.review-2']
+        (self.repo / cc.AGENTS_CONFIG).write_text(json.dumps(agents))
+        code, out = self.main('--tier', 'low', '--mode', 'group', '--since', 'HEAD')
+        self.assertEqual(code, 0, out)
+        self.assertIn('config/agents.json has no step parallel.review-low; parallel.review is used', out)
+        self.assertEqual(self.run_records()[-1]['step'], 'parallel.review')
+        # A missing second step: the rest of the first step's chain, never the agent that reviewed already.
+        code, out = self.main('--tier', 'high', '--mode', 'group', '--since', 'HEAD')
+        self.assertEqual(code, 0, out)
+        self.assertIn('config/agents.json has no step parallel.review-2; the other agents of parallel.review are asked', out)
+        self.assertEqual((self.reviewer(self.output), self.reviewer(self.second_output())), ('codex', 'antigravity'))
+        # Only the agents after the one that answered: those before it failed a moment ago.
+        self.behave(codex=['limit'])
+        code, out = self.main('--tier', 'high', '--mode', 'group', '--since', 'HEAD')
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.reviewer(self.output), self.reviewer(self.second_output())), ('antigravity', 'opencode'))
+        self.assertEqual(len(self.calls('codex')), 3)   # the low review, then once per high tier, never for a second review
+
+    def test_a_project_s_own_tier_table_is_read_and_a_wrong_one_refused(self):
+        self.agents()
+        (self.repo / 'config/parallel.json').write_text(json.dumps({'review_tiers': {'normal': {'queue': ['parallel.review']}}}))
+        code, out = self.main('--tier', 'normal', '--mode', 'queue', '--since', 'HEAD')
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.run_records()[-1]['step'], self.run_records()[-1]['level']), ('parallel.review', '2'))
+        (self.repo / 'config/parallel.json').write_text(json.dumps({'review_tiers': {'normal': {'queue': []}}}))
+        self.assertIn("config/parallel.json: 'review_tiers.normal.queue' must be a list of step names",
+                      self.refused('--tier', 'normal', '--mode', 'queue'))
+
+    def test_a_tier_refuses_the_options_it_sets_itself(self):
+        self.agents()
+        for args, said in ((('--tier', 'low'), '--tier and --mode go together'),
+                           (('--mode', 'queue'), '--tier and --mode go together'),
+                           (('--tier', 'low', '--mode', 'queue', '--level', '1'), '--tier sets the step, the level and the agents'),
+                           (('--tier', 'low', '--mode', 'queue', '--step', 'parallel.review'), 'leave out --step'),
+                           (('--tier', 'low', '--mode', 'queue', '--fixup', '--since', 'HEAD'), 'leave out --fixup'),
+                           (('--tier', 'low', '--mode', 'queue', '--second', 'codex'), 'leave out --second')):
+            with self.subTest(args=args):
+                self.assertIn(said, self.refused(*args))
+        self.assertEqual(self.calls(), [])
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(self.main('--tier', 'low', '--mode', 'queue', brief='  ')[0], 1)
+        self.assertIn('the brief is empty', err.getvalue())
+
+    def check_tier(self, *args):
+        out = io.StringIO()
+        with patch.object(cc, 'ROOT', self.repo), contextlib.redirect_stdout(out):
+            code = cc.main(['check', '--review', *args])
+        return code, out.getvalue()
+
+    def test_check_review_names_who_reviews_each_step_of_a_tier(self):
+        self.agents()
+        code, out = self.check_tier('--tier', 'high', '--mode', 'queue')
+        self.assertEqual(code, 0, out)
+        self.assertIn('tier high (queue): level 3; steps queue.task-review, parallel.review-2\n', out)
+        self.assertIn('step queue.task-review: codex, then antigravity, then subagent:ap-reviewer\n'
+                      'review uses codex (Codex), model gpt-6.2-sol\n', out)
+        self.assertIn('step parallel.review-2: antigravity, then opencode\nreview uses antigravity (Antigravity)', out)
+        self.assertEqual(self.calls(), [])
+        # Without config/agents.json a low task is the subagent's.
+        (self.repo / cc.AGENTS_CONFIG).unlink()
+        code, out = self.check_tier('--tier', 'low', '--mode', 'queue')
+        self.assertEqual(code, 0, out)
+        self.assertIn('has no step parallel.review-low; queue.task-review is used', out)
+        self.assertIn('review uses the subagent ap-reviewer', out)
+
+    def test_check_review_fails_when_a_review_of_the_tier_would_fall_to_the_reviewer_subagent(self):
+        self.agents()
+        (self.bin / 'codex').unlink()
+        # The second review never asks the agent that would give the first.
+        code, out = self.check_tier('--tier', 'high', '--mode', 'queue')
+        self.assertEqual(code, 0, out)
+        self.assertIn('review uses antigravity (Antigravity)', out.split('step parallel.review-2: ')[0])
+        self.assertIn('step parallel.review-2: opencode\nreview uses opencode (OpenCode)', out)
+        (self.bin / 'agy').unlink()
+        (self.bin / 'opencode').unlink()
+        # queue.task-review ends in a subagent of its own; parallel.review-2 and parallel.review end in none.
+        code, out = self.check_tier('--tier', 'normal', '--mode', 'queue')
+        self.assertEqual(code, 0, out)
+        self.assertNotIn('reviews instead', out)
+        code, out = self.check_tier('--tier', 'high', '--mode', 'queue')
+        self.assertEqual(code, 1, out)
+        self.assertIn('review uses the subagent ap-reviewer', out.split('step parallel.review-2: ')[0])
+        self.assertIn('review: no agent of step parallel.review-2 can answer\n'
+                      'review 2: the subagent ap-reviewer reviews instead, on its own model, unless it gives an earlier '
+                      'review of the tier\n', out)
+        code, out = self.check_tier('--tier', 'normal', '--mode', 'group')
+        self.assertEqual(code, 1, out)
+        self.assertIn('review 1: the subagent ap-reviewer reviews instead, with model sonnet', out)
+        self.assertEqual(self.calls(), [])
+        # Without config/agents.json a high task has one review, the subagent's: the second has no agent to ask.
+        (self.repo / cc.AGENTS_CONFIG).unlink()
+        code, out = self.check_tier('--tier', 'high', '--mode', 'queue')
+        self.assertEqual(code, 1, out)
+        self.assertIn('step queue.task-review: no agent is left\n', out)
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(cc.main(['check', '--tier', 'high', '--mode', 'queue']), 1)
+        self.assertIn('--tier and --mode are for check --review', err.getvalue())
+
+    def test_a_tier_of_three_steps_asks_a_third_agent(self):
+        self.agents()
+        steps = ['queue.task-review', 'parallel.review-2', 'parallel.review']
+        (self.repo / 'config/parallel.json').write_text(json.dumps({'review_tiers': {'high': {'queue': steps}}}))
+        third = self.output.with_name('T-1-3.md')
+        code, out = self.main('--tier', 'high', '--mode', 'queue', '--since', 'HEAD', '--author', 'claude')
+        self.assertEqual(code, 0, out)
+        self.assertIn(f'review 3 of 3: step parallel.review, output {third}\n', out)
+        self.assertEqual([self.reviewer(path) for path in (self.output, self.second_output(), third)],
+                         ['codex', 'antigravity', 'opencode'])
+        self.assertTrue(out.endswith(f'result 1: codex reviewed in {self.output}\n'
+                                     f'result 2: antigravity reviewed in {self.second_output()}\n'
+                                     f'result 3: opencode reviewed in {third}, weak fallback\n'
+                                     'next: nothing to run\n'), out)
+        code, out = self.check_tier('--tier', 'high', '--mode', 'queue')
+        self.assertEqual(code, 0, out)
+        self.assertIn('step parallel.review-2: antigravity, then opencode\n', out)
+        self.assertIn('step parallel.review: opencode\nreview uses opencode (OpenCode)', out)
+        # No third agent is left: the reviewer subagent gives the third review.
+        self.behave(opencode=['auth'])
+        third.unlink()
+        code, out = self.main('--tier', 'high', '--mode', 'queue', '--since', 'HEAD', '--author', 'claude')
+        self.assertEqual(code, cc.USE_SUBAGENT, out)
+        self.assertIn('result 3: the subagent ap-reviewer reviews (', out)
+        self.assertIn(f'its report goes to {third}; it includes the guard check: ', out.split('next: ')[1])
+        self.assertFalse(third.exists())
+
 
 class SidesTests(CrossCheckTestCase):
     """Any two agents argue, each side with its own ordered fallbacks (user decision 2026-12-08)."""
