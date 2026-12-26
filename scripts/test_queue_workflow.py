@@ -130,6 +130,15 @@ class QueueWorkflowTests(GitRepoCase):
         self.assertEqual(list(off), ['worker checks', 'record review'])
         self.assertTrue(off['record review'].endswith("record-review --file '/run 1/queue.json' 'T 2'"))
 
+    def test_a_task_id_with_a_slash_leaves_the_report_path_to_the_session(self):
+        # Joined as a file name it would take the review's output out of the run folder (/tmp/T1.md, reviews/../x.md).
+        result = {'base': 'b' * 40, 'head': 'h' * 40, 'prechecks': []}
+        for task_id in ('/tmp/T1', '../x', 'a/b'):
+            with self.subTest(task_id=task_id):
+                review = next(row['command'] for row in qw.done_commands(
+                    Path('/run/queue.json'), {'id': task_id, 'tier': 'normal'}, result, {}) if row['step'] == 'review')
+                self.assertTrue(review.endswith(f'--task {task_id} --output <report file>'), review)
+
     def test_a_failed_verification_lists_no_commands(self):
         (self.repo / 'docs/x.md').write_text('outside the write set')
         self.commit('second task')

@@ -117,7 +117,8 @@ def done_commands(queue: Path, task: dict, result: dict, policy: dict | None) ->
     reviewers = ' '.join(f"--reviewer <reviewer{f' {number}' if count > 1 else ''}>" for number in range(1, count + 1))
     # A fixup task's review is the review of a fixup, of its own commit; --tier refuses --fixup.
     kind = '--fixup' if task.get('fixes') else f"--tier {task.get('tier') or '<tier>'} --mode queue"
-    report = shlex.quote(str(queue.parent / 'reviews' / f"{task['id']}.md"))
+    # An ID with a slash is no file name: joined, it would take the report out of the run folder (/tmp/T1, ../x).
+    report = '<report file>' if '/' in task['id'] else shlex.quote(str(queue.parent / 'reviews' / f"{task['id']}.md"))
     evidence = shlex.quote(str(queue.parent / 'review-evidence.json'))
     rows += [
         ('review', f"python3 -B scripts/cross_check.py review {kind} --since {result['base']} --ref {head} "
