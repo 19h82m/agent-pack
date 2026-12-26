@@ -32,6 +32,7 @@ from sync_agents import (
     legacy_codex_hook,
     lock_state,
     refuse_legacy_layout,
+    removed_auto_commands,
     sync_pack,
     unknown_excluded,
     upgrade_first,
@@ -840,6 +841,12 @@ def bootstrap(target: str | Path | None = None, preview: bool = False, upgrade: 
         print(f"warning: skills.exclude names {name}, which neither the pack nor the project has", file=sys.stderr)
     fresh = not upgrade and (not root.exists() or not any(root.iterdir()))
     plan, base = upgrade_plan(ROOT, root) if upgrade else (inventory(ROOT, root), {})
+    for name in removed_auto_commands(root, ROOT):
+        # A command file that stays (the project's own, or an edited copy) is still a command the name starts.
+        rel = f'config/commands/{name}.md'
+        if ('delete', rel) in plan or not pack_destination(root, rel).is_file():
+            print(f"note: invocation.auto_commands names {name}, which the pack removed; delete the name from "
+                  "config/agent-pack.json", file=sys.stderr)
     # An edited shipped prompt that the upgrade keeps is the project's copy; check that one too.
     if upgrade and pack_destination(root, 'config/agent-pack.json').is_file() and pack_destination(root, 'AGENTS.md').is_file():
         desired(root, pack=ROOT, kept={rel for status, rel in plan if status == 'kept'})

@@ -433,21 +433,38 @@ def in_excluded_skill(rel: str | Path, names: Iterable[str]) -> bool:
         or (parts[:2] == ("config", "commands") and parts[2] in (name, name + ".md")) for name in names)
 
 
+# Commands the pack removed. config/agent-pack.json is the project's, so its invocation.auto_commands may still name one
+# after the upgrade that deleted the command: sync passes over the name instead of failing on it.
+REMOVED_COMMANDS = ("ap-preflight",)
+
+
+def removed_auto_commands(root: Path, pack: Path) -> list[str]:
+    """invocation.auto_commands names of the project at root that are commands the pack removed and no longer has."""
+    try:
+        auto = json.loads((Path(root) / "config/agent-pack.json").read_text()).get("invocation", {}).get("auto_commands", [])
+        return sorted(name for name in REMOVED_COMMANDS
+                      if name in auto and not (Path(pack) / "config/commands" / f"{name}.md").exists())
+    except (OSError, ValueError, AttributeError, TypeError):
+        return []
+
+
 def auto_commands(config: dict[str, Any], names: Iterable[str]) -> set[str]:
     """The shared commands an agent may start on its own (invocation.auto_commands; default none: every command is
-    explicit-only), after checking the invocation object; names are the commands in config/commands."""
+    explicit-only), after checking the invocation object; names are the commands in config/commands. A name of
+    REMOVED_COMMANDS that is no command here is left out, not refused."""
+    names = set(names)
     invocation = config.get("invocation", {})
     if set(invocation) - {"auto_commands", "new_session"}:
         raise ValueError("invocation supports auto_commands and new_session only")
     auto = invocation.get("auto_commands", [])
     if not isinstance(auto, list) or not all(isinstance(name, str) for name in auto):
         raise ValueError("invocation.auto_commands must be a list of command names")
-    unknown = sorted(set(auto) - set(names))
+    unknown = sorted(set(auto) - names - set(REMOVED_COMMANDS))
     if unknown:
         raise ValueError("invocation.auto_commands names no command in config/commands: " + ", ".join(unknown))
     if invocation.get("new_session", "manual") not in NEW_SESSION_MODES:
         raise ValueError("invocation.new_session is one of " + ", ".join(NEW_SESSION_MODES))
-    return set(auto)
+    return set(auto) & names
 
 
 def desired(root: Path, pack: Path | None = None, kept: Iterable[str] = ()) -> dict[str, str]:

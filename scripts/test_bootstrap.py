@@ -342,6 +342,55 @@ class ExistingProjectTests(unittest.TestCase):
         lock = json.loads((self.project / bootstrap.LOCK).read_text())['files']
         self.assertFalse([rel for rel in lock if 'ap-ui-mockup' in rel])
 
+    def test_an_upgrade_that_removes_a_command_passes_while_auto_commands_still_names_it(self):
+        # #313: the pack removed /ap-preflight, and config/agent-pack.json is the project's: its auto_commands may still
+        # name the command. The sync of the upgrade failed on the unknown name and the upgrade was rolled back.
+        retired = self.source / 'config/commands/ap-preflight.md'
+        shutil.rmtree(self.source / '.agents/skills/ap-preflight', ignore_errors=True)   # generated; gone with the command
+        retired.write_text('---\ndescription: Retired\n---\n\nRetired.\n')
+        self.assertEqual(self.run_bootstrap()[0], 0)
+        path = self.project / 'config/agent-pack.json'
+        config = json.loads(path.read_text())
+        config.setdefault('invocation', {})['auto_commands'] = ['ap-handoff', 'ap-preflight']
+        path.write_text(json.dumps(config, indent=2) + '\n')
+        sa.sync_pack(self.project)
+        self.assertTrue((self.project / '.agents/skills/ap-preflight/SKILL.md').exists())
+        retired.unlink()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code, _ = self.run_upgrade()
+        self.assertEqual(code, 0)
+        self.assertFalse((self.project / 'config/commands/ap-preflight.md').exists())
+        self.assertFalse((self.project / '.agents/skills/ap-preflight').exists())
+        self.assertIn('invocation.auto_commands names ap-preflight, which the pack removed; delete the name from '
+                      'config/agent-pack.json', err.getvalue())
+        self.assertEqual(sa.sync_pack(self.project, check=True), [])
+        # The project's file stays as it wrote it, and a name that never was a command is still refused.
+        self.assertEqual(json.loads(path.read_text())['invocation']['auto_commands'], ['ap-handoff', 'ap-preflight'])
+        config['invocation']['auto_commands'] = ['ap-handoff', 'ap-nope']
+        path.write_text(json.dumps(config, indent=2) + '\n')
+        with self.assertRaisesRegex(ValueError, 'names no command in config/commands: ap-nope'):
+            sa.sync_pack(self.project, check=True)
+
+    def test_a_command_of_the_project_with_a_removed_name_gets_no_note_to_delete_it(self):
+        # #313 review: the note looked only at the pack, so a project with its own config/commands/ap-preflight.md was
+        # told to delete a valid auto_commands name, which would leave its command explicit-only.
+        self.assertFalse((self.source / 'config/commands/ap-preflight.md').exists())
+        self.assertEqual(self.run_bootstrap()[0], 0)
+        (self.project / 'config/commands/ap-preflight.md').write_text('---\ndescription: Ours\n---\n\nOurs.\n')
+        path = self.project / 'config/agent-pack.json'
+        config = json.loads(path.read_text())
+        config.setdefault('invocation', {})['auto_commands'] = ['ap-preflight']
+        path.write_text(json.dumps(config, indent=2) + '\n')
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code, _ = self.run_upgrade()
+        self.assertEqual(code, 0)
+        self.assertNotIn('which the pack removed', err.getvalue())
+        skill = (self.project / '.agents/skills/ap-preflight/SKILL.md').read_text()
+        self.assertIn('Ours.', skill)
+        self.assertNotIn('disable-model-invocation', skill)
+
     def test_an_edited_command_of_an_excluded_skill_keeps_its_folder(self):
         self.assertEqual(self.run_bootstrap()[0], 0)
         command = self.project / 'config/commands/ap-parallel.md'

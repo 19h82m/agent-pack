@@ -23,7 +23,7 @@ At session start read docs/agent-memory/README.md, then only notes relevant to t
 | Parallel work on a plan | — | ap-parallel (shared command: waves of independent groups, one background subagent and worktree per group in Claude Code, one board of status and questions; `--queue`: a long list unattended on line branches, risky tasks held for cross-check, questions at the end, settings config/parallel.json; docs/shared-agent-context.md) |
 | All sessions and what waits for the user | — | fleet-board Claude Code plugin of agent-pack (installed per user from the pack's plugins/, not copied into projects; docs/fleet-board.md) |
 | Checking another agent's answer | — | ap-cross-check (shared command: Claude Code and Codex, Antigravity or OpenCode in rounds via scripts/cross_check.py, the second agent and its ordered fallbacks per step in config/agents.json, else one read-only check; docs/cross-check.md) |
-| Pre-push CI checks | docs-and-skills-sync (always on) | ap-preflight (shared command: runs declared CI checks from config/ci-checks.json via scripts/preflight.py) |
+| Pre-push CI checks | docs-and-skills-sync (always on) | ap-docs-sync-before-push (its gate runs the declared CI checks of config/ci-checks.json with scripts/preflight.py) |
 | UI proposals | — | ap-ui-mockup (text mockup of a new or changed screen, window, dialog, tab, table, form, footer buttons or loading / empty / error state, also for analysis only and before building) |
 | Wiki | llm-wiki (scoped) | ap-karpathy-llm-wiki |
 
