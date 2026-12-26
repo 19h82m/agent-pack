@@ -14,6 +14,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import sessions
 from sessions import agy_id, claude_text, redact, section_items, typed
 
 SCRIPT = Path(__file__).with_name("sessions.py")
@@ -392,6 +393,17 @@ class SessionTests(unittest.TestCase):
         self.assertIn("python3 -B scripts/sessions.py resume", step)
         self.assertIn("nothing after it", step)
         self.assertIn("scripts/tidy.py", step)
+
+    def test_the_handoff_command_starts_from_the_written_file_and_arming_checks_its_length(self):
+        command = (SCRIPT.parent.parent / "config/commands/ap-handoff.md").read_text(encoding="utf-8")
+        first = re.search(r"^1\. (.*?)^2\.", command, re.M | re.S).group(1)
+        for phrase in ("handoff-facts --write docs/agent-memory/sessions/YYYY-MM-DD-<topic>.md", "it refuses a file that exists",
+                       "replace each `<...>` line", "Never retype a SHA or a table row"):
+            self.assertIn(phrase, first)
+        self.assertNotIn("Paste those three sections", command)
+        prepared = re.search(r"^9\. (.*?)^10\.", command, re.M | re.S).group(1).split("For a manual handoff", 1)[0]
+        self.assertIn("refuses a handoff over the length of step 6", prepared)
+        self.assertIn("`Note:` line names the Open items without an issue", prepared)
 
     def test_handoffs_lists_items_and_matches_topic_by_name_title_or_goal(self):
         folder = self.project / "docs/agent-memory/sessions"
@@ -1117,6 +1129,80 @@ class HandoffSectionsTests(unittest.TestCase):
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertRegex(done.stdout, r"\| feat/ahead @ [0-9a-f]+ \|.* \| ahead 1 \| - \| - \|")
             self.assertIn("Note: PR columns are '-': gh is not installed.", done.stdout)
+
+class HandoffSkeletonTests(unittest.TestCase):
+    """handoff-facts --write creates the handoff from the template of the command text with the facts filled in (#311)."""
+
+    git, make_repo, run_facts = HandoffSectionsTests.git, HandoffSectionsTests.make_repo, HandoffSectionsTests.run_facts
+
+    COMMAND = Path(__file__).resolve().parents[1] / "config/commands/ap-handoff.md"
+    FACTS = "\n".join([
+        "Date: 2026-12-27", "Branch: feat/x @ " + "a" * 40, "Working tree: clean", "",
+        "## Recent commits (last 1)", "- abc1234 subject", "",
+        "## Branches and PRs", "", "| Branch @ commit | Worktree | Pushed | PR (base, state) | CI |", "|---|---|---|---|---|",
+        "| feat/x @ aaaaaaa | /repo | ahead 1 | - | - |", "", "Note: PR columns are '-': gh is not installed.", "",
+        "## Working tree", "", "| Worktree | State |", "|---|---|", "| /repo | clean |", "| /wt | 2 changed or untracked files |", "",
+        "## Checks", "", "- `<command>` — <passed | failed (exit code)>: replace this line"])
+
+    def headings(self, text):
+        return [line for line in text.splitlines() if line.startswith("## ")]
+
+    def test_the_skeleton_is_the_template_with_the_facts_in_place(self):
+        template = sessions.handoff_template(self.COMMAND.read_text(encoding="utf-8"))
+        text = sessions.handoff_skeleton(template, self.FACTS)
+        self.assertEqual(self.headings(text), self.headings(template))
+        lines = text.splitlines()
+        self.assertEqual(lines[:6], ["# <Topic>", "", "Date: 2026-12-27",
+                                     "Client: <Claude Code | Codex | OpenCode | Antigravity>, <model if known>",
+                                     "Branch: feat/x @ " + "a" * 40, "Working tree: clean"])
+
+        def body(name):
+            return text.split(f"## {name}\n\n", 1)[1].split("\n\n## ", 1)[0]
+        self.assertEqual(body("Branches and PRs"), self.FACTS.split("## Branches and PRs\n\n")[1].split("\n\n## Working")[0])
+        # Only the worktrees that are not clean: the header line says the state of this one.
+        self.assertEqual(body("Working tree"), "| Worktree | State |\n|---|---|\n| /wt | 2 changed or untracked files |")
+        self.assertEqual(body("Checks"), "- `<command>` — <passed | failed (exit code)>: replace this line")
+        self.assertEqual(body("Goal"), "<what the user wanted, 1-3 lines>")          # the narrative stays the session's
+        self.assertNotIn("Recent commits", text)
+        self.assertTrue(text.endswith("\n") and not text.endswith("\n\n"))
+        # Every worktree clean: no section.
+        clean = sessions.handoff_skeleton(template, self.FACTS.replace("| /wt | 2 changed or untracked files |\n", ""))
+        self.assertEqual(self.headings(clean), [h for h in self.headings(template) if h != "## Working tree"])
+
+    def test_write_creates_the_file_once_and_names_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, wt = self.make_repo(tmp)
+            (repo / "config/commands").mkdir()
+            shutil.copy(self.COMMAND, repo / "config/commands/ap-handoff.md")
+            only_git = Path(tmp) / "only-git"
+            only_git.mkdir()
+            (only_git / "git").symlink_to(shutil.which("git"))
+            target = repo / "docs/agent-memory/sessions/2026-12-27-topic.md"
+            done = self.run_facts(repo, str(only_git), "--write", str(target))
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertIn("## Branches and PRs", done.stdout)                         # the facts are printed as before
+            self.assertEqual(done.stdout.splitlines()[-1], f"wrote {target}: replace its <...> lines")
+            text = target.read_text(encoding="utf-8")
+            head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+            self.assertIn(f"\nBranch: feat/ahead @ {head}\n", text)
+            self.assertIn("\nWorking tree: dirty: 1 changed or untracked files\n", text)
+            self.assertRegex(text, r"\| feat/ahead @ [0-9a-f]+ \|.* \| ahead 1 \| - \| - \|")
+            self.assertIn(f"| {wt} | 1 changed or untracked files |", text)
+            self.assertNotIn("| clean |", text)
+            # Never over a file that exists: it may be another session's.
+            target.write_text("mine\n")
+            again = self.run_facts(repo, str(only_git), "--write", str(target))
+            self.assertEqual((again.returncode, again.stdout), (1, ""))
+            self.assertIn("exists", again.stderr)
+            self.assertEqual(target.read_text(), "mine\n")
+            plain = self.run_facts(repo, str(only_git), "--format", "plain", "--write", str(target.with_name("other.md")))
+            self.assertEqual(plain.returncode, 2)
+            (repo / "config/commands/ap-handoff.md").unlink()
+            missing = self.run_facts(repo, str(only_git), "--write", str(target.with_name("other.md")))
+            self.assertEqual(missing.returncode, 1)
+            self.assertIn("config/commands/ap-handoff.md", missing.stderr)
+            self.assertFalse(target.with_name("other.md").exists())
+
 
 class HandoffFactsTests(unittest.TestCase):
     """sessions.py handoff-facts prints exact branch, HEAD SHA, status, diff stats, commits and today's handoffs."""

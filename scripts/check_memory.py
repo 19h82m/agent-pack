@@ -240,13 +240,8 @@ def tracker_enabled(root: Path | str | None) -> bool:
     return 'github' in url or 'gitlab' in url
 
 
-def handoff_warnings(path: Path, tracker: bool) -> list[tuple[int, str]]:
-    """(line, message) for a handoff: an Open item without an issue number, no Resume, or over the length limit."""
-    try:
-        text = path.read_text(encoding='utf-8')
-    except (OSError, UnicodeError):
-        return []
-    found: list[tuple[int, str]] = []
+def open_without_issue(text: str) -> list[int]:
+    """The lines of a handoff's top-level Open bullets that name no issue."""
     section = ''
     items: list[tuple[int, str]] = []  # line and text of each top-level Open bullet with its continuation lines
     for number, line in prose_lines(text):
@@ -260,16 +255,31 @@ def handoff_warnings(path: Path, tracker: bool) -> list[tuple[int, str]]:
             items.append((number, bullet[1]))
         elif items:
             items[-1] = (items[-1][0], items[-1][1] + ' ' + line.strip())
+    return [number for number, item in items if item.strip() != 'None.' and not HANDOFF_ISSUE.search(item)]
+
+
+def handoff_length(text: str) -> tuple[int, int]:
+    """(lines, limit) of a handoff; clear_handoff.py --arm refuses one over its limit."""
+    limit = HANDOFF_DATA_LINES if re.search(r'^## Data (?:changes|state)\b', text, re.M) else HANDOFF_LINES
+    return len(text.splitlines()), limit
+
+
+def handoff_warnings(path: Path, tracker: bool) -> list[tuple[int, str]]:
+    """(line, message) for a handoff: an Open item without an issue number, no Resume, or over the length limit."""
+    try:
+        text = path.read_text(encoding='utf-8')
+    except (OSError, UnicodeError):
+        return []
+    found: list[tuple[int, str]] = []
     if tracker:
-        for number, item in items:
-            if item.strip() != 'None.' and not HANDOFF_ISSUE.search(item):
-                found.append((number, 'Open item without an issue: add `-> #N` (or the issue number in its text)'))
+        found += [(number, 'Open item without an issue: add `-> #N` (or the issue number in its text)')
+                  for number in open_without_issue(text)]
     body = re.search(r'^## Resume[ \t]*\n(.*?)(?=^## |\Z)', text, re.M | re.S)
     if not body or body[1].strip() in ('', 'None.'):
         found.append((1, 'missing or empty ## Resume section'))
-    limit = HANDOFF_DATA_LINES if re.search(r'^## Data (?:changes|state)\b', text, re.M) else HANDOFF_LINES
-    if len(text.splitlines()) > limit:
-        found.append((1, f'{len(text.splitlines())} lines; keep a handoff under about {limit} (ap-handoff step 6)'))
+    lines, limit = handoff_length(text)
+    if lines > limit:
+        found.append((1, f'{lines} lines; keep a handoff under about {limit} (ap-handoff step 6)'))
     return found
 
 

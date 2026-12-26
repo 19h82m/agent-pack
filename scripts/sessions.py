@@ -765,6 +765,47 @@ def handoff_facts(root: Path, commits: int = 10, days: int = 2, markdown: bool =
     return "\n".join(out), ""
 
 
+HANDOFF_COMMAND = "config/commands/ap-handoff.md"
+GENERATED_SECTIONS = ("Branches and PRs", "Working tree", "Checks")
+FACT_LINES = ("Date", "Branch", "Working tree")
+
+
+def handoff_template(command: str) -> str | None:
+    """The handoff structure of the /ap-handoff command text (its first ```markdown block): the one copy of it."""
+    match = re.search(r"^```markdown\n(.*?)^```", command, re.M | re.S)
+    return match.group(1) if match else None
+
+
+def _sections(text: str) -> list[tuple[str, str]]:
+    """(name, body) per `## ` section; the first pair is ("", the text before the first heading)."""
+    parts = re.split(r"^## (.+)\n", text, flags=re.M)
+    return [("", parts[0]), *((parts[index].strip(), parts[index + 1]) for index in range(1, len(parts), 2))]
+
+
+def handoff_skeleton(template: str, facts: str) -> str:
+    """The handoff file /ap-handoff starts from: the template with the Date, Branch and Working tree lines and the
+    generated sections of handoff_facts in place, so no SHA or table row is retyped. Working tree keeps the worktrees
+    that are not clean and is left out when there is none (the header line says the state of this one). Every other
+    line stays as its <...> text for the session to replace."""
+    known = dict(_sections(facts))
+    lines = {line.partition(":")[0]: line for line in known[""].splitlines()}
+    out = []
+    for name, body in _sections(template):
+        if not name:
+            body = "\n".join(lines.get(key, line) if (key := line.partition(":")[0]) in FACT_LINES else line
+                             for line in body.splitlines())
+        elif name in GENERATED_SECTIONS:
+            body = known.get(name, "").strip()
+            if name == "Working tree":
+                table = body.splitlines()
+                rows = [row for row in table[2:] if not row.endswith("| clean |")]
+                if not rows:
+                    continue
+                body = "\n".join(table[:2] + rows)
+        out.append((f"## {name}\n\n" if name else "") + body.strip())
+    return "\n\n".join(out) + "\n"
+
+
 FACT_CI_FAILED = {"FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"}
 
 
@@ -1593,6 +1634,9 @@ def main() -> int:
                               help="number of recent commits to list (default 10; 0 omits commits)")
     facts_parser.add_argument("--days", type=int, default=2, metavar="N",
                               help="list local branches ahead of their upstream or without one if changed in the last N days (default 2)")
+    facts_parser.add_argument("--write", type=Path, metavar="FILE",
+                              help=f"also create the handoff FILE: the template of {HANDOFF_COMMAND} with the facts filled in; "
+                                   "refuses a file that exists")
     facts_parser.add_argument("--format", choices=("markdown", "plain"), default="markdown",
                               help="markdown (default): the facts plus the ready-to-paste Branches and PRs, Working tree and "
                               "Checks sections; plain: the facts only")
@@ -1640,11 +1684,31 @@ def main() -> int:
             parser.error("--commits must be 0 or more")
         if args.days < 0:
             parser.error("--days must be 0 or more")
+        if args.write and args.format != "markdown":
+            parser.error("--write needs --format markdown")
         text, detail = handoff_facts(args.root.absolute(), args.commits, args.days, args.format == "markdown")
         if text is None:
             print(f"sessions: {detail}", file=sys.stderr)
             return 1
-        print(text if args.raw else redact(text))
+        text = text if args.raw else redact(text)
+        if args.write:
+            try:
+                template = handoff_template((args.root.absolute() / HANDOFF_COMMAND).read_text(encoding="utf-8"))
+                if template is None:
+                    raise ValueError("no ```markdown block")
+                args.write.parent.mkdir(parents=True, exist_ok=True)
+                with args.write.open("x", encoding="utf-8") as stream:   # never over a file: it may be another session's
+                    stream.write(handoff_skeleton(template, text))
+            except FileExistsError:
+                print(f"sessions: {args.write} exists: edit it when this session wrote it, else pick another name (-2)",
+                      file=sys.stderr)
+                return 1
+            except (OSError, ValueError) as error:
+                print(f"sessions: no handoff written from {HANDOFF_COMMAND}: {error}", file=sys.stderr)
+                return 1
+        print(text)
+        if args.write:
+            print(f"wrote {args.write}: replace its <...> lines")
         return 0
     if args.command == "issues":
         if args.closed_since and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", args.closed_since):
