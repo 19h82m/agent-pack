@@ -760,7 +760,7 @@ code the tests hardly cover). At the approval the session explains every item in
 tier per group: low (one review on the cheaper models of the step `parallel.review-low` of `config/agents.json`),
 normal (the step `parallel.review`: Codex, Antigravity or OpenCode, with its ordered fallbacks) or high (also
 `parallel.review-2`, by another agent); the user picks them, and the whole wave after the merge can be picked too.
-A review runs `scripts/cross_check.py review --step <step> --ref <branch> --output <file>` before the merge question
+A review runs `scripts/cross_check.py review --tier <tier> --mode group --ref <branch> --output <file>`, which picks the steps and the check level from `review_tiers` of config/parallel.json, before the merge question
 (config/commands/ap-parallel/review.md). Every question to the user, from
 a worker or before a merge, stands on its own: context, what blocks, the options with their consequences and a
 recommendation. It never pushes. Codex, OpenCode and Antigravity run the groups one after another with the same brief
@@ -775,7 +775,7 @@ probably interrupted.
 It classifies each task as CLEAR, RISKY, BLOCKED (needs a user decision not recorded) or EXTERNAL (needs another person,
 data or production access). CLEAR tasks run unattended in lines: one worktree and branch per line, created by the
 session with `git worktree add`, one background subagent (and at most two continuations when its context fills up, `STATUS: PARTIAL`) and one commit per task, a review of each commit by its review tier
-(low: one review on the cheaper models of the step `parallel.review-low`, or only the ap-reviewer subagent (another client: its own reading) in a project without config/agents.json; normal: the first ready external agent of the step `queue.task-review`, `scripts/cross_check.py review`;
+(low: one review on the cheaper models of the step `parallel.review-low`, or only the ap-reviewer subagent (another client: its own reading) in a project without config/agents.json; normal: the first ready external agent of the step `queue.task-review`, `scripts/cross_check.py review --tier <tier> --mode queue`;
 Codex, then Antigravity, then the ap-reviewer subagent in the template; high: also a second review on
 `parallel.review-2` by another agent), blocking findings fixed as the next commit of the line (on Sonnet at every tier when each finding names the place and the expected result and none needs a design choice, else on the tier's model). RISKY
 tasks run the same way on held branches that are never pushed; the end page gives the cross-check line for each. Task
@@ -824,7 +824,7 @@ acquire timeout on a path every worktree shares, such as `flock -w 600 -E 75 "$(
 --git-common-dir)/<project>-tests.lock"`, so an agent whose lock stays busy for 10 minutes reports BLOCKED, "lock busy
 for 10 min", instead of waiting forever), `line_setup`, `line_teardown`, `line_env`, `checks`, `prechecks`,
 `constraints` (free-text rules every brief carries), `cross_check_command`, `wait_poll_minutes`, `stale_hours`, `keep_days_done` and
-`keep_days_stale`, `tier_models` for both modes and `max_groups_per_wave` for the default mode; the command documents each key.
+`keep_days_stale`, `tier_models` and `review_tiers` for both modes and `max_groups_per_wave` for the default mode; the command documents each key.
 
 A PostgreSQL project gives each line its own test database like this (the commands are the project's, run by the session
 in the line's worktree): `"line_setup": "createdb -T app_test_template app_test_{line_id}"`, `"line_teardown": "dropdb

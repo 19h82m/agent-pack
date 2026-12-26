@@ -39,6 +39,11 @@
   "wait_poll_minutes": 3,
   "max_groups_per_wave": 3,
   "tier_models": {"low": "sonnet", "normal": "sonnet", "high": "opus", "fixup": "sonnet"},
+  "review_tiers": {
+    "low": {"level": 1, "group": ["parallel.review-low"], "queue": ["parallel.review-low"], "subagent_model": "sonnet"},
+    "normal": {"level": 2, "group": ["parallel.review"], "queue": ["queue.task-review"], "subagent_model": "sonnet"},
+    "high": {"level": 3, "group": ["parallel.review", "parallel.review-2"], "queue": ["queue.task-review", "parallel.review-2"], "subagent_model": null}
+  },
   "stale_hours": 2,
   "keep_days_done": 7,
   "keep_days_stale": 30

@@ -29,6 +29,9 @@ has no fallback left, a usage limit waits for the reset and any other error fail
 review runs the brief on stdin as one read-only answer of the first ready agent of a step (queue.task-review by default),
 falling back along its chain; a `subagent:NAME` or `skill:NAME` entry ends the chain with exit 3, for the session to run that
 subagent or skill.
+review --tier T --mode group|queue runs every review of an /ap-parallel review tier (review_tiers of
+config/parallel.json: the level, the steps and the subagent's model), one after the other, and ends with a `result N:`
+line per review and `next:` lines for what the session still runs (exit 3), or `next: nothing to run` (exit 0).
 
 resume RUN continues from the last finished round, status [RUN] shows where a run is, pending lists this project's runs
 that ended without final-result.md, clean removes leftover worktrees and check says whether the full mode can run here
@@ -57,7 +60,7 @@ from typing import Any, cast
 from urllib.parse import quote
 
 import agent_runners as ar
-from check_levels import LEVELS, at_effort, load_levels, on_model
+from check_levels import LEVELS, MODES, TIERS, at_effort, load_levels, load_tiers, on_model
 from cross_check_common import (  # noqa: F401 - re-exported for `import cross_check as cc`
     AGENTS,
     AGENTS_CONFIG,
@@ -563,6 +566,10 @@ def check_fields(args: argparse.Namespace) -> dict[str, Any]:
             if value is not None}
 
 
+class LevelRefused(RunError):
+    """The project's config/check-levels.json makes the level another check than the one asked for, or wants a reason."""
+
+
 def lacks_step(repo: Path, step: str) -> str | None:
     """The file whose steps lack step, or None when it has it."""
     if not (repo / CONFIG).is_file():
@@ -608,11 +615,11 @@ def level_plan(repo: Path, args: argparse.Namespace) -> dict[str, Any]:
     level = levels['levels'][args.level]
     wanted = 'review' if args.command == 'review' or getattr(args, 'review', False) else 'cross-check'
     if level['check'] != wanted:
-        raise RunError(f'level {args.level} is ' + {
+        raise LevelRefused(f'level {args.level} is ' + {
             'none': 'no check: tests and the diff', 'review': f'a review: use review --level {args.level}',
             'cross-check': f'a cross-check: use start --level {args.level}'}[level['check']])
     if level['needs_reason'] and args.command != 'check' and not (args.reason or '').strip():
-        raise RunError(f'level {args.level} needs --reason: why a lighter level is not enough')
+        raise LevelRefused(f'level {args.level} needs --reason: why a lighter level is not enough')
     default = DEFAULT_STEP if wanted == 'cross-check' else REVIEW_STEP
     step = args.step or step_or(repo, level['steps'][0], default)
     # A further step the project lacks would go along the first one's chain again, so another agent is named instead.
@@ -934,6 +941,230 @@ def print_next(args: argparse.Namespace, plan: dict[str, Any]) -> None:
         print(f"fixup reviews: at most {plan['left']} per change, then the user decides")
 
 
+def review_command(repo: Path, args: argparse.Namespace, plan: dict[str, Any] | None = None, brief: str | None = None,
+                   chain: list[str] | None = None) -> tuple[int, dict[str, Any]]:
+    """review for one step: the exit code and what review() found. plan, brief and chain are the tier's (tier_review):
+    its plan in place of the level's, the brief read once for every review of the tier, and the entries of the step's
+    chain that may give this review (tier_chain)."""
+    plan = level_plan(repo, args) if plan is None else plan
+    config = load_config(repo, args.second, args.fallback, plan.get('step', args.step), review=True)
+    config['chain'] = config['chain'] if chain is None else chain
+    config = with_effort(config, [a for a in config['chain'] if a in AGENTS], plan.get('effort'))
+    if brief is None:
+        brief = Path(args.task_file).read_text() if args.task_file else sys.stdin.read()
+    head = git(repo, 'rev-parse', '--verify', f'{args.ref or "HEAD"}^{{commit}}')   # one head for both
+    review_from = review_start(repo, head, args.base, args.since)
+    earlier = saved_review(args.continues) if args.continues and plan['keep'] else None
+    if args.continues and not earlier:
+        print('note: no session to continue: ' + (f'{args.continues} saved none' if plan['keep'] else
+                                                  'fixup.same_reviewer is false') + '; a new one starts')
+    if earlier and earlier['sha'] != review_from:
+        print(f"note: the session of {args.continues} reviewed {earlier['sha']}, not {review_from} of --since; "
+              'a new one starts')
+        earlier = None
+    try:
+        found = review(repo, config, brief, args.output, head if args.ref else None, args.with_changes,
+                       author=args.author, start=(review_from or '').rpartition(' ')[2], check=check_fields(args),
+                       keep=plan.get('keep', False), earlier=earlier, guards=plan.get('guards', False))
+    except RunError as error:
+        if not plan or plan.get('tier'):   # a tier names the subagent in its own lines
+            raise
+        raise RunError(f"{error}; a subagent that reviews instead runs {on_model(plan['model'])}"
+                       f"{at_effort(plan['effort'])}") from error
+    print('\n'.join(f'skipped {line}' for line in found['tried']))
+    if not found['answered']:
+        effort, own = plan.get('effort'), f"the {found['kind']} {found['agent']}"
+        since = (review_from or '').rpartition(' ')[2]   # a Git range: without the base's name
+        span = reviewed_range(head, since, args.with_changes)
+        print(f"review: no external agent of step {config['step']} answered; run {own}"
+              + (f" {on_model(plan['model'])}" if plan and found['kind'] == 'subagent' else '')
+              + at_effort(effort) + f' on {span}')
+        if found['kind'] == 'skill':
+            print(f"review: in Claude Code: /{found['agent']} {effort + ' ' if effort else ''}"
+                  + (span if since and not args.with_changes else '<the range of the brief>')
+                  + '; a client without that skill reviews the range itself')
+        if plan.get('guards'):
+            print('review: the level asks for the guard check, so the ' + found['kind'] + ' review must include it: '
+                  + GUARD_MUTATION)
+        if args.author == 'claude':   # every subagent and skill of the session runs in Claude Code
+            print(f"review: not independent: {own} runs in Claude Code, which wrote "
+                  'the work; say so with its findings')
+        elif args.author:             # another client has neither: the session reads the diff itself
+            print(f'review: not independent: without an external agent this session reviews the work of '
+                  f'{NAMES[args.author]} itself; say so with its findings')
+        print_next(args, plan)
+        return USE_SUBAGENT, found
+    print(f"review: {found['agent']} ({NAMES[found['agent']]}) answered in {Path(args.output).resolve()}; "
+          f"{describe(found['usage'])}")
+    if found['continued']:
+        print('review: it continued its earlier session')
+    if found['kept']:
+        print(f"session kept: review a fixup in it with --fixup --since {found['sha']} --continue "
+              f'{Path(args.output).resolve()}')
+    if found.get('warning'):
+        print(f"warning: {found['agent']} {found['warning']}")
+    if found['agent'] == args.author:
+        print(f"review: not independent: {NAMES[args.author]} reviewed work written by {NAMES[args.author]}; "
+              'say so with its findings')
+    if found['weak']:
+        print(f"review: weak fallback: {NAMES[found['agent']]} is listed in weak of {AGENTS_CONFIG}; "
+              'say so with its findings')
+    if found.get('record'):
+        file, checked = found['findings_file'], 'once its findings are checked'
+        then = f"outcome {found['record']} --confirmed N --rejected N"
+        if file:
+            checked += ', with verdict and status filled in the file'
+            then = f"findings {found['record']} --file {shlex.quote(str(file))}"
+        print(f"usage record: {found['record']}; {checked}: python3 -B scripts/run_usage.py {then}")
+        print(f"usage record id: {found['record']}")
+    print('pr-comment: ' + comment_line(found, review_from, args.author, args.with_changes))
+    print_next(args, plan)
+    return 0, found
+
+
+# The subagent that reviews when no external agent of a tier's step does and the step names none itself.
+TIER_SUBAGENT = 'ap-reviewer'
+
+
+def tier_plan(repo: Path, args: argparse.Namespace) -> tuple[dict[str, Any], list[tuple[str, bool]]]:
+    """What --tier and --mode of review and check --review choose (review_tiers of config/parallel.json): the plan of
+    every review of the tier, as level_plan gives it, with the tier's subagent model and 'level' (None when the project
+    refuses the tier's level: the reviews then run without one), and the steps in order, each with whether it is a step
+    of its own. A first step the project lacks is the first of the mode's normal tier; a further one it lacks is the
+    first step again (False), whose other agents are then asked. Raises for a step config/agents.json gets wrong.
+    Prints the notes and the tier's line."""
+    if not (args.tier and args.mode):
+        raise RunError('--tier and --mode go together: the review tier of /ap-parallel and its mode, group or queue')
+    given = [f'--{name}' for name, value in (('level', args.level), ('step', args.step), ('second', args.second),
+                                               ('fallback', args.fallback), ('fixup', getattr(args, 'fixup', False)),
+                                               ('continue', getattr(args, 'continues', None))) if value]
+    if given:
+        raise RunError(f"--tier sets the step, the level and the agents: leave out {', '.join(given)}")
+    try:
+        tiers = load_tiers(repo)
+    except ValueError as error:
+        raise RunError(str(error)) from None
+    row, names = tiers[args.tier], list(tiers[args.tier][args.mode])
+    usual = tiers['normal'][args.mode][0]
+    first = step_or(repo, names[0], usual) if names[0] != usual else names[0]
+    steps = [(first, True)]
+    for name in names[1:]:
+        if source := lacks_step(repo, name):
+            print(f'note: {source} has no step {name}; the other agents of {first} are asked', flush=True)
+        steps.append((first, False) if source else (name, True))
+    for step in dict.fromkeys(step for step, _ in steps):   # wrong settings stop the tier here: tier_review turns a
+        load_config(repo, None, None, step, review=True)    # review's later error into the subagent's review
+    # As review: check --review --tier then names the level the review will have (a level that needs a reason).
+    leveled = argparse.Namespace(**{**vars(args), 'level': row['level'], 'step': first, 'command': 'review',
+                                    'reason': getattr(args, 'reason', None)})
+    try:
+        plan = level_plan(repo, leveled)
+    except LevelRefused as refused:
+        print(f"note: level {row['level']} does not apply here ({refused}): the tier is reviewed without a level; say so "
+              'with its findings', flush=True)
+        plan = {'effort': None, 'keep': False, 'guards': False}
+        leveled.level = None
+    print(f"tier {args.tier} ({args.mode}): {'level ' + leveled.level if leveled.level else 'no level'}; steps "
+          + ', '.join(names), flush=True)
+    return {**plan, 'model': row['subagent_model'], 'next': [], 'tier': True, 'level': leveled.level}, steps
+
+
+def tier_chain(repo: Path, step: str, own: bool, used: list[str], number: int) -> list[str]:
+    """The entries of step's chain that review number of a tier may ask. The first review: all of them. A further one:
+    no agent that reviewed the range already (used) and no subagent or skill of the session, which TIER_SUBAGENT stands
+    in for; on the first review's step again (own False) also none of those asked before the one that answered."""
+    chain: list[str] = load_config(repo, None, None, step, review=True)['chain']
+    if number == 1:
+        return chain
+    if not own:
+        chain = chain[chain.index(used[0]) + 1:] if used and used[0] in chain else []
+    return [entry for entry in chain if entry not in used and not SESSION_RUN.fullmatch(entry)]
+
+
+def tier_review(repo: Path, args: argparse.Namespace) -> int:
+    """review --tier: every review the tier asks for, one after the other, so that a further one never goes to an agent
+    that reviewed the range already; then a `result N:` line per review and what the session still runs as `next:`
+    lines. A review no external agent gives is the step's subagent or skill, else the TIER_SUBAGENT subagent; that
+    subagent never gives two reviews of one range. Exit 3 when the session has something to run, else 0."""
+    plan, steps = tier_plan(repo, args)
+    brief = Path(args.task_file).read_text() if args.task_file else sys.stdin.read()
+    if not brief.strip():
+        raise RunError('the brief is empty')
+    if args.with_changes and args.ref:
+        raise RunError('--with-changes applies to HEAD only, not to --ref')
+    head = git(repo, 'rev-parse', '--verify', f'{args.ref or "HEAD"}^{{commit}}')
+    since = (review_start(repo, head, args.base, args.since) or '').rpartition(' ')[2]
+    span = reviewed_range(head, since, args.with_changes)
+    first_output = Path(args.output).resolve()
+    used: list[str] = []            # the external agents that reviewed this range
+    stands_in: int | None = None    # the review TIER_SUBAGENT gives
+    results: list[str] = []
+    todo: list[str] = []
+    mark = ', not independent' if args.author else ''    # a subagent or a skill is this session's
+    effort = plan.get('effort')
+    for number, (step, own) in enumerate(steps, 1):
+        output = first_output if number == 1 else first_output.with_name(f'{first_output.stem}-{number}{first_output.suffix}')
+        print(f'review {number} of {len(steps)}: step {step}, output {output}', flush=True)
+        this = argparse.Namespace(**{**vars(args), 'level': plan['level'], 'step': step, 'output': str(output)})
+        try:
+            chain = tier_chain(repo, step, own, used, number)
+            if not chain:
+                raise RunError(f'no agent of step {step} is left that has not reviewed it or failed')
+            found = review_command(repo, this, {**plan, 'step': step}, brief, chain)[1]
+        except RunError as error:
+            found = {'answered': False, 'kind': 'subagent', 'agent': TIER_SUBAGENT, 'why': str(error)}
+        if found['answered']:
+            used.append(found['agent'])
+            results.append(f"result {number}: {found['agent']} reviewed in {output}"
+                           + (', not independent' if found['agent'] == args.author else '')
+                           + (', weak fallback' if found['weak'] else ''))
+            continue
+        why = found.get('why') or f'no external agent of step {step} answered'
+        if (found['kind'], found['agent']) == ('subagent', TIER_SUBAGENT):
+            if stands_in:
+                results.append(f'result {number}: no review: the subagent {TIER_SUBAGENT} already gives review {stands_in} '
+                               f'and no other agent answered ({why}); say so with its findings')
+                continue
+            stands_in = number
+        results.append(f"result {number}: the {found['kind']} {found['agent']} reviews ({why}){mark}")
+        # review_command named the guard check already when it found the step's own subagent or skill.
+        guard = ('' if not plan.get('guards') else '; it includes the guard check above' if 'why' not in found else
+                 f'; it includes the guard check: {GUARD_MUTATION}')
+        if found['kind'] == 'skill':
+            todo.append(f"next: run the skill {found['agent']} in this session, never through a subagent: "
+                        f"/{found['agent']} {effort + ' ' if effort else ''}"
+                        + (span if since and not args.with_changes else '<the range of the brief>')
+                        + " (never --fix or --comment); check the brief's acceptance criteria beside it and write the "
+                          f'findings to {output} under a line with the skill, its effort, the range'
+                        + (' and not independent' if mark else '') + guard)
+        else:
+            todo.append(f"next: run the subagent {found['agent']} {on_model(plan['model'])}{at_effort(effort)} on {span}, "
+                        f'with the same brief; its report goes to {output}{guard}')
+    print('\n'.join([*results, *(todo or ['next: nothing to run'])]))
+    return USE_SUBAGENT if todo else 0
+
+
+def tier_check(repo: Path, args: argparse.Namespace) -> int:
+    """check --review --tier: who would give each review of the tier, without running an agent. Exit 1 when a review has
+    neither a ready external agent nor a subagent or skill of its step: TIER_SUBAGENT would give it."""
+    plan, steps = tier_plan(repo, args)
+    used: list[str] = []
+    ready_all = True
+    for number, (step, own) in enumerate(steps, 1):
+        config = load_config(repo, None, None, step, review=True)
+        config['chain'] = tier_chain(repo, step, own, used, number)
+        config = with_effort(config, [a for a in config['chain'] if a in AGENTS], plan.get('effort'))
+        lines, usable = review_check(repo, config)
+        print(f"step {step}: {', then '.join(config['chain']) or 'no agent is left'}", *lines, sep='\n')
+        ready = [entry for entry in config['chain'] if lines[-1].startswith(f'review uses {entry} ')]
+        used += ready
+        if not usable:
+            ready_all = False
+            print(f"review {number}: the subagent {TIER_SUBAGENT} reviews instead, {on_model(plan['model'])}, unless it "
+                  'gives an earlier review of the tier')
+    return 0 if ready_all else 1
+
+
 def login_warning(repo: Path, config: dict[str, Any], now: datetime | None = None) -> str | None:
     """A warning when Claude Code's stored sign-in ends before a run could end (every round at its timeout), or
     None. Claude Code 2.1.318 and later report the end as loginExpiresAt in `claude auth status`."""
@@ -1004,6 +1235,12 @@ def main(argv: list[str] | None = None) -> int:
     for command in (begin, one):  # noqa: F402 - shadows command() only here
         command.add_argument('--task', help='the task this checks, for the usage record (scripts/run_usage.py)')
         command.add_argument('--reason', help='why that level, for the usage record')
+    for command in (ready, one):  # noqa: F402 - shadows command() only here
+        command.add_argument('--tier', choices=TIERS,
+                             help="the review tier of an /ap-parallel task or group (review_tiers of config/parallel.json), "
+                                  'with --mode: every review of the tier, its step, level and subagent model; for check '
+                                  'with --review')
+        command.add_argument('--mode', choices=MODES, help="with --tier: /ap-parallel's default mode (group) or --queue")
     for command in (begin, ready, one):  # noqa: F402 - shadows command() only here
         command.add_argument('--level', choices=LEVELS,
                              help='the check level chosen for it (config/check-levels.json): sets the step, the effort and '
@@ -1026,78 +1263,11 @@ def main(argv: list[str] | None = None) -> int:
             print(fixup_brief(repo, args))
             return 0
         if args.command == 'review':
-            plan = level_plan(repo, args)
-            config = load_config(repo, args.second, args.fallback, plan.get('step', args.step), review=True)
-            config = with_effort(config, [a for a in config['chain'] if a in AGENTS], plan.get('effort'))
-            brief = Path(args.task_file).read_text() if args.task_file else sys.stdin.read()
-            head = git(repo, 'rev-parse', '--verify', f'{args.ref or "HEAD"}^{{commit}}')   # one head for both
-            review_from = review_start(repo, head, args.base, args.since)
-            earlier = saved_review(args.continues) if args.continues and plan['keep'] else None
-            if args.continues and not earlier:
-                print('note: no session to continue: ' + (f'{args.continues} saved none' if plan['keep'] else
-                                                          'fixup.same_reviewer is false') + '; a new one starts')
-            if earlier and earlier['sha'] != review_from:
-                print(f"note: the session of {args.continues} reviewed {earlier['sha']}, not {review_from} of --since; "
-                      'a new one starts')
-                earlier = None
-            try:
-                found = review(repo, config, brief, args.output, head if args.ref else None, args.with_changes,
-                               author=args.author, start=(review_from or '').rpartition(' ')[2], check=check_fields(args),
-                               keep=plan.get('keep', False), earlier=earlier, guards=plan.get('guards', False))
-            except RunError as error:
-                if not plan:
-                    raise
-                raise RunError(f"{error}; a subagent that reviews instead runs {on_model(plan['model'])}"
-                               f"{at_effort(plan['effort'])}") from error
-            print('\n'.join(f'skipped {line}' for line in found['tried']))
-            if not found['answered']:
-                effort, own = plan.get('effort'), f"the {found['kind']} {found['agent']}"
-                since = (review_from or '').rpartition(' ')[2]   # a Git range: without the base's name
-                span = reviewed_range(head, since, args.with_changes)
-                print(f"review: no external agent of step {config['step']} answered; run {own}"
-                      + (f" {on_model(plan['model'])}" if plan and found['kind'] == 'subagent' else '')
-                      + at_effort(effort) + f' on {span}')
-                if found['kind'] == 'skill':
-                    print(f"review: in Claude Code: /{found['agent']} {effort + ' ' if effort else ''}"
-                          + (span if since and not args.with_changes else '<the range of the brief>')
-                          + '; a client without that skill reviews the range itself')
-                if plan.get('guards'):
-                    print('review: the level asks for the guard check, so the ' + found['kind'] + ' review must include it: '
-                          + GUARD_MUTATION)
-                if args.author == 'claude':   # every subagent and skill of the session runs in Claude Code
-                    print(f"review: not independent: {own} runs in Claude Code, which wrote "
-                          'the work; say so with its findings')
-                elif args.author:             # another client has neither: the session reads the diff itself
-                    print(f'review: not independent: without an external agent this session reviews the work of '
-                          f'{NAMES[args.author]} itself; say so with its findings')
-                print_next(args, plan)
-                return USE_SUBAGENT
-            print(f"review: {found['agent']} ({NAMES[found['agent']]}) answered in {Path(args.output).resolve()}; "
-                  f"{describe(found['usage'])}")
-            if found['continued']:
-                print('review: it continued its earlier session')
-            if found['kept']:
-                print(f"session kept: review a fixup in it with --fixup --since {found['sha']} --continue "
-                      f'{Path(args.output).resolve()}')
-            if found.get('warning'):
-                print(f"warning: {found['agent']} {found['warning']}")
-            if found['agent'] == args.author:
-                print(f"review: not independent: {NAMES[args.author]} reviewed work written by {NAMES[args.author]}; "
-                      'say so with its findings')
-            if found['weak']:
-                print(f"review: weak fallback: {NAMES[found['agent']]} is listed in weak of {AGENTS_CONFIG}; "
-                      'say so with its findings')
-            if found.get('record'):
-                file, checked = found['findings_file'], 'once its findings are checked'
-                then = f"outcome {found['record']} --confirmed N --rejected N"
-                if file:
-                    checked += ', with verdict and status filled in the file'
-                    then = f"findings {found['record']} --file {shlex.quote(str(file))}"
-                print(f"usage record: {found['record']}; {checked}: python3 -B scripts/run_usage.py {then}")
-                print(f"usage record id: {found['record']}")
-            print('pr-comment: ' + comment_line(found, review_from, args.author, args.with_changes))
-            print_next(args, plan)
-            return 0
+            return tier_review(repo, args) if args.tier or args.mode else review_command(repo, args)[0]
+        if args.command == 'check' and (args.tier or args.mode):
+            if not args.review:
+                raise RunError('--tier and --mode are for check --review')
+            return tier_check(repo, args)
         if args.command == 'check':
             plan = level_plan(repo, args)
             args.step = plan.get('step', args.step)

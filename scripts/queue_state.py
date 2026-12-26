@@ -18,6 +18,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import check_levels
 import preflight
 from check_memory import glob_regex, matches
 from run_progress import parallel_setting
@@ -142,6 +143,8 @@ def parallel_errors(config: dict, template: dict | None = None) -> list[str]:
                 errors.append(f"'{key}' must be a string")
         elif key == 'red_green':
             errors.extend(red_green_errors(value))
+        elif key == 'review_tiers':
+            errors.extend(check_levels.tier_errors(value))
         elif isinstance(expected, list):
             if not isinstance(value, list):
                 errors.append(f"'{key}' must be a list")
@@ -594,13 +597,20 @@ def add_fixup(path: Path, task_id: str, fixes: list[str], title: str = '', write
         return task
 
 
+def reviews_needed(policy: dict, tier: str | None) -> int:
+    """How many different reviewers a task of tier needs recorded: the queue steps of its tier in review_tiers, as the
+    queue's policy snapshot counted them (review_counts); a queue started before that key: two for high, else one."""
+    return int((policy.get('review_counts') or {}).get(tier, 2 if tier == 'high' else 1))
+
+
 def record_review(path: Path, task_id: str, blocking: int = 0, fix_before_deploy: int = 0, low: int = 0, note: str = '',
                   reviewers: list[str] | None = None, single_fallback: bool = False) -> dict:
     for field, count in (('blocking', blocking), ('fix_before_deploy', fix_before_deploy), ('low', low)):
         if type(count) is not int or count < 0:
             raise ValueError(f'{field} must be a non-negative integer')
-    if single_fallback and (reviewers != ['ap-reviewer'] or not note.strip()):
-        raise ValueError('single fallback needs one ap-reviewer and a reason')
+    # Fewer reviewers than the tier asks for: ap-reviewer stood in and a later review ended as `no review:`.
+    if single_fallback and ('ap-reviewer' not in (reviewers or []) or not note.strip()):
+        raise ValueError('single fallback needs ap-reviewer among the reviewers and a reason')
     with locked_queue(path):
         data = read_queue(path)
         task = _find(data, task_id)
@@ -610,8 +620,7 @@ def record_review(path: Path, task_id: str, blocking: int = 0, fix_before_deploy
         policy = data.get('policy')
         if policy is not None and policy.get('review_each_task', True):
             tier = task.get('tier')
-            need = 2 if tier == 'high' else 1
-            if tier is None or (len(set(reviewers or [])) < need and not single_fallback):
+            if tier is None or (len(set(reviewers or [])) < reviews_needed(policy, tier) and not single_fallback):
                 raise ValueError(f'task {task_id}: required task review evidence is incomplete')
         task.setdefault('reviews', []).append({
             'at': now_iso(), 'blocking': blocking, 'fix_before_deploy': fix_before_deploy, 'low': low, 'note': note,
@@ -990,7 +999,7 @@ def main(argv: list[str] | None = None) -> int:
     p_rev.add_argument('--low', type=int, default=0)
     p_rev.add_argument('--note', default='')
     p_rev.add_argument('--reviewer', action='append', dest='reviewers', help='each reviewer whose findings were routed')
-    p_rev.add_argument('--single-fallback', action='store_true', help='both high-tier reviews could only use ap-reviewer; explain in --note')
+    p_rev.add_argument('--single-fallback', action='store_true', help='fewer reviewers than the tier asks for, ap-reviewer among them (a `no review:` result); explain in --note')
 
     p_wait = sub.add_parser('resolve-wait', help='record the independently verified outcome of a waiting event')
     p_wait.add_argument('--file', type=Path, required=True)

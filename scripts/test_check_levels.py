@@ -92,6 +92,57 @@ class CheckLevelsTests(unittest.TestCase):
         self.assertEqual((found['levels']['3']['effort'], found['levels']['2']['effort'], found['fixup']['effort']),
                          ('xhigh', None, 'low'))
 
+    def tiers(self, **values):
+        (self.root / cl.PARALLEL_CONFIG).write_text(json.dumps({'review_tiers': values}))
+        return cl.load_tiers(self.root)
+
+    def test_the_default_review_tiers_are_the_ones_the_parallel_texts_named(self):
+        self.assertEqual(json.loads((cl.ROOT / cl.PARALLEL_CONFIG).read_text())['review_tiers'],
+                         json.loads(cl.PARALLEL_TEMPLATE.read_text())['review_tiers'])
+        tiers = cl.load_tiers(self.root)   # a project without config/parallel.json
+        self.assertEqual({tier: (row['level'], row['group'], row['queue'], row['subagent_model']) for tier, row in tiers.items()},
+                         {'low': ('1', ['parallel.review-low'], ['parallel.review-low'], 'sonnet'),
+                          'normal': ('2', ['parallel.review'], ['queue.task-review'], 'sonnet'),
+                          'high': ('3', ['parallel.review', 'parallel.review-2'], ['queue.task-review', 'parallel.review-2'],
+                                   None)})
+        # Every default step is one of the template's config/agents.json, and every level a review.
+        steps = json.loads((cl.ROOT / 'templates/agents.json').read_text())['steps']
+        levels = cl.load_levels(self.root)['levels']
+        for row in tiers.values():
+            self.assertLessEqual({*row['group'], *row['queue']}, set(steps))
+            self.assertEqual(levels[row['level']]['check'], 'review')
+
+    def test_a_project_changes_single_keys_of_a_review_tier(self):
+        tiers = self.tiers(normal={'level': 3, 'queue': ['parallel.review']}, high={'subagent_model': 'sonnet'})
+        self.assertEqual((tiers['normal']['level'], tiers['normal']['queue'], tiers['normal']['group']),
+                         ('3', ['parallel.review'], ['parallel.review']))
+        self.assertEqual((tiers['high']['subagent_model'], tiers['high']['level']), ('sonnet', '3'))
+        self.assertEqual(tiers['low'], cl.load_tiers(Path(self.tmp.name) / 'none')['low'])
+        (self.root / cl.PARALLEL_CONFIG).write_text(json.dumps({'max_lines': 2}))   # a file without the key
+        self.assertEqual(cl.load_tiers(self.root)['normal']['queue'], ['queue.task-review'])
+
+    def test_invalid_review_tiers_are_refused(self):
+        (self.root / cl.PARALLEL_CONFIG).write_text('[]')
+        with self.assertRaisesRegex(ValueError, 'config/parallel.json must be an object'):
+            cl.load_tiers(self.root)
+        for values, said in (({'huge': {}}, "unknown key 'review_tiers.huge' in config/parallel.json"),
+                             ({'low': 'sonnet'}, "'review_tiers.low' must be an object"),
+                             ({'low': {'model': 'sonnet'}}, "unknown key 'review_tiers.low.model' in config/parallel.json"),
+                             ({'low': {'level': 7}}, "'review_tiers.low.level' must be a check level"),
+                             ({'low': {'level': True}}, "'review_tiers.low.level' must be a check level"),
+                             ({'high': {'group': []}}, "'review_tiers.high.group' must be a list of step names"),
+                             ({'high': {'queue': 'parallel.review'}}, "'review_tiers.high.queue' must be a list of step names"),
+                             ({'high': {'subagent_model': ''}}, "'review_tiers.high.subagent_model' must be a model name")):
+            with self.subTest(values=values):
+                with self.assertRaises(ValueError) as caught:
+                    self.tiers(**values)
+                self.assertIn(said, str(caught.exception))
+                self.assertTrue(str(caught.exception).startswith('config/parallel.json: '))
+        self.assertEqual(cl.tier_errors([]), ["'review_tiers' must be an object"])
+        (self.root / cl.PARALLEL_CONFIG).write_text('{')
+        with self.assertRaises(ValueError):
+            cl.load_tiers(self.root)
+
     def test_the_table_shows_the_effort(self):
         rows = [line.split(' | ') for line in cl.table(self.load(levels={'3': {'effort': 'xhigh'}})).splitlines()]
         self.assertEqual(rows[0][2], 'Effort')

@@ -42,6 +42,46 @@ class QueueWorkflowTests(GitRepoCase):
         self.assertEqual(result['prechecks'][0]['index'], 0)
         qs.record_review(self.queue, 'T1', reviewers=['codex'])
 
+    def test_the_policy_counts_the_reviews_of_each_tier_and_publication_asks_for_them(self):
+        self.assertEqual(qs.read_queue(self.queue)['policy']['review_counts'], {'low': 1, 'normal': 1, 'high': 2})
+        qw.update_check_evidence(self.queue, 'T1', self.head, 'worker log')
+        qw.update_check_evidence(self.queue, 'T1', self.head, 'precheck log', 0, 'GO')
+        rc.record(self.repo, self.evidence, rc.scope(self.repo, 'main', 'work'), 'review', 'review.md', 'codex', True)
+        self.assertTrue(self.gate()['eligible'], self.gate())
+        # The project asks for two reviews of a normal task: the one recorded is not enough.
+        config = json.loads((self.repo / 'config/parallel.json').read_text())
+        config['review_tiers'] = {'normal': {'queue': ['queue.task-review', 'parallel.review-2']}, 'high': {'queue': ['a', 'b', 'c']}}
+        (self.repo / 'config/parallel.json').write_text(json.dumps(config))
+        policy = qw.publication_policy(self.repo, 'main')
+        self.assertEqual(policy['review_counts'], {'low': 1, 'normal': 2, 'high': 3})
+        data = qs.read_queue(self.queue)
+        data['policy'] = policy
+        qs.write_queue(self.queue, data)
+        self.assertIn('T1: required task review evidence is incomplete', self.gate()['reasons'])
+        (self.repo / 'config/parallel.json').write_text(json.dumps({'review_tiers': {'normal': {'queue': []}}}))
+        with self.assertRaisesRegex(ValueError, "'review_tiers.normal.queue' must be a list of step names"):
+            qw.publication_policy(self.repo, 'main')
+
+    def test_publication_accepts_fewer_reviewers_when_ap_reviewer_is_one_of_them_with_a_reason(self):
+        qw.update_check_evidence(self.queue, 'T1', self.head, 'worker log')
+        qw.update_check_evidence(self.queue, 'T1', self.head, 'precheck log', 0, 'GO')
+        rc.record(self.repo, self.evidence, rc.scope(self.repo, 'main', 'work'), 'review', 'review.md', 'codex', True)
+        for need, reviewers in ((2, ['ap-reviewer']), (3, ['codex', 'ap-reviewer'])):
+            with self.subTest(need=need, reviewers=reviewers):
+                data = qs.read_queue(self.queue)
+                data['policy']['review_counts'] = {'low': 1, 'normal': need, 'high': need}
+                data['tasks'][0]['status'] = qs.REVIEWING
+                qs.write_queue(self.queue, data)
+                qs.record_review(self.queue, 'T1', reviewers=reviewers, single_fallback=True, note='opencode gave no answer')
+                self.assertTrue(self.gate()['eligible'], self.gate())
+                # The exception is the recorded flag, ap-reviewer among the reviewers and the reason, all three.
+                for change in ({'note': ''}, {'reviewers': ['codex']}, {'single_fallback': False}):
+                    data = qs.read_queue(self.queue)
+                    data['tasks'][0]['reviews'][-1].update(change)
+                    reasons = qw.publication(data, self.repo, 'L', 'work', 'main', self.repo,
+                                             rc.read_evidence(self.evidence))['reasons']
+                    self.assertIn('T1: required task review evidence is incomplete', reasons, change)
+
     def gate(self):
         return qw.publication(qs.read_queue(self.queue), self.repo, 'L', 'work', 'main', self.repo,
                               rc.read_evidence(self.evidence))

@@ -2,12 +2,13 @@
 
 Status: approved
 Created: 2026-12-10
-Updated: 2026-12-25
+Updated: 2026-12-26
 Source: User decisions 2026-12-10 (review on commit as variant B; review only the fixup; mixed coverage) and 2026-12-11 (review before the push); #138, #139, #141, #145, #146 (`preflight.py --review-needed`, step 7a of the ap-docs-sync-before-push skill)
 Paths: `scripts/preflight.py`, `.agents/skills/ap-docs-sync-before-push/SKILL.md`, `docs/cross-check.md`
 
 ## Validation
 
+- 2026-12-26: Checked the branch for #306 on these paths: docs/cross-check.md gained the section on `review --tier` for /ap-parallel's tiers. `scripts/preflight.py`, step 7a and the one-shot `review --level` it uses are unchanged; the decisions below still hold. Checked again after the review fixup 5b21991, which changed two sentences of that section (exit 1 for wrong settings, the level `check --review --tier` names): the same holds.
 - 2026-12-25: Checked the branch for #292 on these paths: step 7a and docs/cross-check.md ask the coordinator to record each checked finding with its verdict (`run_usage.py findings`) instead of only counting. When a review is needed, how findings are judged and what blocks a merge are unchanged; the decisions below still hold.
 - 2026-12-25: Checked the branch for #291 and its review fixup on these paths: step 7a and docs/cross-check.md say how the session runs a skill that ends the review chain (`skill:NAME`; no default step names one) and at which effort; such a review of Claude Code's work counts, marked not independent, as the `ap-reviewer` subagent's does. When a review is needed and what blocks a merge are unchanged; the decisions below still hold.
 - 2026-12-25: Checked the branch for #289 (user decision 2026-12-25 to build it, after a review benchmark): the default `queue.task-review` chain, which step 7a uses, is Codex, Antigravity, then the `ap-reviewer` subagent, without OpenCode; a review answered by an agent in `weak` of `config/agents.json` (default `opencode:auto-free`) is marked `weak fallback` in its header, on stdout and in the PR comment line and still counts, as a not independent one does. Step 7a and docs/cross-check.md say so; after the review fixup docs/cross-check.md also says that a fixup's review continuing a saved session keeps the mark of its first review. When a review is needed and what blocks a merge are unchanged; the decisions below still hold.
