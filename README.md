@@ -35,7 +35,7 @@ When you work across multiple AI coding agents — **Claude Code**, **Codex**, *
 | A development plan has multiple independent tasks | `/ap-parallel` | Separate worktrees, parallel implementation, task-level reviews and a consolidated status report. |
 | A long backlog needs autonomous progress | `/ap-parallel --queue <source>` | Dependency-aware execution, bounded retries, decisions and held branches for risky changes. |
 | An architecture proposal or difficult diagnosis needs a second opinion | `/ap-cross-check` | Evidence-backed agreement and disagreement from two independently configured agent sides. |
-| A change is ready for publication | `/ap-preflight`, review and GitHub CI | Fresh test evidence, conflict checks, review coverage and a verified PR base. |
+| A change is ready for publication | `scripts/preflight.py`, review and GitHub CI | Fresh test evidence, conflict checks, review coverage and a verified PR base. |
 | A long chat is approaching an expensive context size | Context watcher and `/ap-handoff` | Continue from a compact, saved summary after resetting the conversation. |
 | Several sessions are editing simultaneously | Git worktrees and session guard | Checkout ownership, overlapping-file warnings and issue claims. |
 | Several tasks are waiting for approval | Fleet Board | See the sessions, their status, active runs and pending decisions in one Claude Code panel. |
@@ -263,7 +263,6 @@ Defined in `config/commands/*.md` and invoked as `/NAME` in Claude Code, OpenCod
 |---------|-----------|
 | `/ap-cross-check` | Run two independent agents in adversarial rounds on a task or plan, then verify every point into `final-result.md` |
 | `/ap-parallel` | Execute a plan in parallel Git worktrees (wave mode) or an unattended task queue (`--queue <source>`) with per-commit reviews |
-| `/ap-preflight` | Run declared CI checks (`config/ci-checks.json`), verify test freshness (`--status`), check conflicts (`--conflicts`), external review gates (`--review-needed`) and PR checks (`--check-pr --wait`) |
 | `/ap-handoff` | Write a structured session handoff to `docs/agent-memory/sessions/` before `/clear` or switching clients/models |
 | `/ap-whats-left` | Reconcile open items from handoffs and GitHub/GitLab issues against recent commits and closed issues |
 | `/ap-day` | Start or end the day with one status line per configured step (`scripts/day.py start|end`, `day` in `config/tracker.json`): sync, whats-left, duplicate and stale scans, worktrees, outbox, archive, handoff check; steps that remove things ask first. `/ap-whats-left` stays the read-only report |
@@ -313,7 +312,8 @@ Ask the coordinator to implement an approved plan. Independent changes can run t
 
 Use `config/parallel.json` to configure the number of workers, risk matching, test commands, read-only prechecks, resource isolation, worktree setup and teardown, and model tiers. Shared databases and ports can be serialized with `test_lock` or isolated per line through setup and environment settings. The end report identifies the branches, review state and decisions still required. See the [queue reference](config/commands/ap-parallel/queue.md).
 
-### `/ap-preflight` — Local CI Checks, Test Freshness & PR Guards
+### `scripts/preflight.py` — Local CI Checks, Test Freshness & PR Guards
+A script, not a command: the `ap-docs-sync-before-push` skill calls it before a push and a merge.
 - **Use it to:** Run the project's declared CI checks (`config/ci-checks.json`) from the current worktree and verify merge readiness before pushing or merging.
 - **Key flags (`scripts/preflight.py`):**
   - *(no flags)* or `--path FILE` — Run matching checks (`PASS` / `FAIL` / `SKIP`) and stamp the worktree's Git tree SHA into `.git/agent-pack-preflight.json` (via a standalone temp index and temp object dir, leaving `.git/index` and `.git/objects` untouched).

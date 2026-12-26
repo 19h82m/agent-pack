@@ -216,10 +216,24 @@ class CommandTests(unittest.TestCase):
         self.assertNotIn('sync_agents.py --check before finishing', agents)
         rule = (ROOT / '.agents/rules/agent-pack-sync.md').read_text(encoding='utf-8')
         self.assertIn('step 4 of the ap-docs-sync-before-push skill', rule)
-        preflight = (ROOT / 'config/commands/ap-preflight.md').read_text(encoding='utf-8')
-        step4 = next(line for line in preflight.splitlines() if line.startswith('4. '))
-        self.assertIn('steps 7, 7a and 8 of the ap-docs-sync-before-push skill', step4)
-        self.assertNotIn('merge-tree', step4)
+
+    def test_the_preflight_command_is_gone_and_its_settings_and_trust_text_is_in_the_configuration_docs(self):
+        # #313: the command only wrapped scripts/preflight.py and pointed back to the gate skill.
+        import json
+        self.assertFalse((ROOT / 'config/commands/ap-preflight.md').exists())
+        self.assertFalse((ROOT / '.agents/skills/ap-preflight').exists())
+        config = json.loads((ROOT / 'config/agent-pack.json').read_text(encoding='utf-8'))
+        self.assertNotIn('ap-preflight', config['invocation']['auto_commands'])
+        shipped = [ROOT / 'README.md', ROOT / 'AGENTS.md', *(ROOT / 'config/commands').rglob('*.md'),
+                   *(ROOT / '.agents').rglob('*.md'), *(ROOT / 'templates').rglob('*.md'),
+                   *(path for path in (ROOT / 'docs').glob('*.md') if path.name != 'agent-pack-changelog.md')]
+        self.assertEqual([str(path.relative_to(ROOT)) for path in shipped
+                          if '/ap-preflight' in path.read_text(encoding='utf-8')], [])
+        section = (ROOT / 'docs/configuration.md').read_text(encoding='utf-8').split('## config/ci-checks.json', 1)[1]
+        section = section.split('\n## ', 1)[0]
+        for phrase in ('run through the shell in the worktree', 'with its whole process group killed',
+                       'Trust: these commands run with your rights', 'read `config/ci-checks.json` (and a diff that changes it)'):
+            self.assertIn(phrase, section)
 
 if __name__ == '__main__':
     unittest.main()
