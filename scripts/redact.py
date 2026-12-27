@@ -13,7 +13,7 @@ KEY = (r"(?<![A-Za-z0-9])(?:[A-Za-z0-9]+[_-])*"
 # one of two: a line with 20 base64 characters in a row anywhere in it, whatever stands around them (an indent, the
 # sign of a diff, a quote, a JSON string, a `+` that joins strings, a line number, a file name, a time), or a shorter
 # line that holds one such run and no other letter or digit (the last line of a key, a fixture). An escaped line end
-# or slash (`\n`, `\/`) counts as a character of the run.
+# or slash (`\n`, `\/`) counts as a character of the run, and may follow it among the characters after it.
 # shortcut: a line right after such a key is masked with it when it is one word (`Done.`, `- fixed`) or holds a run
 # of 20 (a hash, a long path), and a last key line under 20 characters stays when a number or word stands beside it;
 # raise or lower KEY_RUN when a text loses a line, or a key keeps one, that way.
@@ -24,7 +24,7 @@ PRIVATE_KEY = re.compile(
     r"(?:(?:(?!-----BEGIN )[\s\S])*?-----END [A-Z ]*PRIVATE KEY-----"
     r"|[^\n]*(?:(?:\n[^\n]*?(?:Proc-Type|DEK-Info):[^\n]*)+(?:\n[^\nA-Za-z]*(?=\n))?)?"
     rf"(?:\n(?:[^\n]*?{_KEY_CHAR}{{{KEY_RUN}}}[^\n]*"
-    rf"|[^\nA-Za-z0-9]*[A-Za-z0-9]{_KEY_CHAR}*[^\nA-Za-z0-9+/=]*(?=\n|\Z)))*)")
+    rf"|[^\nA-Za-z0-9]*[A-Za-z0-9]{_KEY_CHAR}*(?:\\{{1,4}}[nrt/]|[^\nA-Za-z0-9+/=])*(?=\n|\Z)))*)")
 KNOWN_TOKEN = re.compile(r"\b(?:sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_\w{20,}|AKIA[0-9A-Z]{16}"
                          r"|xox[abprs]-[A-Za-z0-9-]{10,}|eyJ[\w-]{8,}\.eyJ[\w-]{8,}\.[\w-]{8,}"
                          r"|gl(?:pat|dt|rt)-[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{30,}|npm_[A-Za-z0-9]{36}|AIza[0-9A-Za-z_-]{35})")

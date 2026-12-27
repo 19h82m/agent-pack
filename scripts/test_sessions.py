@@ -282,6 +282,7 @@ class SessionTests(unittest.TestCase):
                 # Several escaped key lines in one string, escaped once or twice; an escaped slash.
                 (f'  "{begin}",\n  "b3Bl\\nAAAA\\\\nBBBB\\n",\n  and the rest\n', f'  "{mark}\n  and the rest\n'),
                 (f'  "{begin}",\n  "MIIE\\/abc",\n  and the rest\n', f'  "{mark}\n  and the rest\n'),
+                (f'  "{begin}",\n  "AAAA \\n",\n  "BBBB" \\n ,\n  and the rest\n', f'  "{mark}\n  and the rest\n'),
                 # A long key line is one whatever stands around it: joined strings, line numbers, file names, times.
                 (f'key = "{begin}\\n" +\n      "{long}\\n" +\n      "{long}\\n" +\n      more_code(here)\n',
                  f'key = "{mark}\n      more_code(here)\n'),
