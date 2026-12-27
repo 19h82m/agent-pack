@@ -52,7 +52,7 @@ Give each CLEAR and RISKY task a review tier, as in section 2's tiers, from its 
 - **normal** (the default, also for RISKY tasks, whose held branch gets the user's cross-check later): one review on `queue.task-review`;
 - **high** (a CLEAR task with a risk of section 2 that `risky` did not catch: a large diff, code the tests hardly cover, a public API or contract): two reviews, by two different agents.
 
-A fixup task takes the tier of the task whose findings it fixes; the batched low-findings fixup (`add <ID>b --for <IDs>`) takes the highest tier among its source tasks. With `review_each_task` false no task is reviewed, only prechecked.
+A BLOCKED or EXTERNAL task gets the tier it would run at, by the same three lines: it can be queued after its answer, and unless `review_each_task` is false `queue_state.py init` refuses a task without a tier, whatever its status (`task <ID>: a review tier is needed when every task is reviewed`), since no review could complete it later. A fixup task takes the tier of the task whose findings it fixes; the batched low-findings fixup (`add <ID>b --for <IDs>`) takes the highest tier among its source tasks. With `review_each_task` false no task is reviewed, only prechecked.
 
 A task that needs a BLOCKED or EXTERNAL task's result is BLOCKED too. A task that needs another branch or pull request merged first (one outside this run) keeps its class and gets `waits_for: {"branch": "<branch>", "event": "merged"}` (with `"pr": <number>` when known) in the queue file; it starts when the event fires (section 7.5, *Waiting tasks*).
 

@@ -4,6 +4,8 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+- `queue_state.py init` refuses a task without a `tier` when the queue's policy reviews every task (#310): `task <ID>: a review tier is needed when every task is reviewed`, exit 1, no queue file written. Such a task could never finish: `record-review` refuses it whatever the reviewers ("required task review evidence is incomplete") and the publication check asks for the same evidence, so the session learned it only after the task's commit was verified and reviewed. A policy without the `review_each_task` key counts as true, as `record-review` reads it. Without a policy (no `--policy-root`) or with `review_each_task` false nothing changes, and a queue file initialized earlier is not touched: its task without a tier is still refused at `record-review`. The status does not matter: a BLOCKED or EXTERNAL task needs a tier too, since it can be queued after its answer and no command sets a tier later; `config/commands/ap-parallel/queue.md`, section 7.2, which gave a tier only to CLEAR and RISKY tasks, now gives those two the tier they would run at. 1 new test.
+
 ## [2.16.0] - 2026-12-27
 
 - `/ap-cross-check` checks the form of `final-result.md` before the plan is approved (#315). Nothing checked that the file the session writes has the form of `templates/cross-check/final.md`: `cross_check.py` only knew whether it exists, so a task without acceptance criteria or with a cited line that is not in the checked commit could reach the approval and an implementer.

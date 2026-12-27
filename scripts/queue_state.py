@@ -255,6 +255,9 @@ def init_queue(path: Path, tasks: list[dict], max_lines: int = 6, max_task_start
         tier = raw.get('tier')
         if tier is not None and tier not in ('low', 'normal', 'high'):
             raise ValueError(f'task {task_id}: unknown review tier {tier!r}')
+        # record_review refuses a task without a tier whatever the reviewers, so it could never finish.
+        if tier is None and policy is not None and policy.get('review_each_task', True):
+            raise ValueError(f'task {task_id}: a review tier is needed when every task is reviewed')
         held = raw.get('held', False)
         if not isinstance(held, bool):
             raise ValueError(f'task {task_id}: held must be a boolean')
