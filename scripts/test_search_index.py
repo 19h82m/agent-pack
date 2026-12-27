@@ -267,6 +267,16 @@ class SearchIndexTests(unittest.TestCase):
         self.assertIn("#8 pr merged", closed)
         self.assertNotIn("#7 issue", closed)
 
+    def test_an_archived_handoff_stays_in_the_index(self):
+        self.run_tool("index")
+        archive = self.handoff.parent / "archive"
+        archive.mkdir()
+        self.handoff.rename(archive / self.handoff.name)
+        found = self.run_tool("find", "rotation", "--kind", "handoff")
+        self.assertEqual(found.count("handoff:2026-12-03-rotation"), 1, found)  # the document moved, not copied
+        self.assertIn("docs/agent-memory/sessions/archive/2026-12-03-rotation.md", found)
+        self.assertNotIn("docs/agent-memory/sessions/2026-12-03-rotation.md", found)
+
     def test_title_hits_rank_above_body_hits_and_any_word_is_the_fallback(self):
         self.run_tool("index")
         found = self.lines(self.run_tool("find", "rotation", "--kind", "issue,pr", "--no-sync"))
