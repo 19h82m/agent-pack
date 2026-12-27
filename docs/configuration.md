@@ -440,7 +440,11 @@ passwords in URLs, `PASSWORD=`, `api_key:` and similar assignments) and the exac
 files (not `.env.example`, `.sample`, `.template`, `.dist`, `.defaults`): a value of a secret-looking name of six
 characters or more, and any value of 16 or more that mixes letters and digits without spaces, `/`, `:`, `.` or a
 leading `-` (so URLs, paths, host names and flags stay). A quoted value ends at its closing quote, so a trailing
-`# comment` is not part of it. Credential shapes are masked first, then the exact values in one pass that leaves the
+`# comment` is not part of it. A private key is masked to its end marker; without one (a quoted begin marker, a key
+cut short) the mask ends with the rest of the marker's line and the lines after it that can be the key's: a line with
+20 base64 characters in a row, whatever stands around them (a diff sign, a quote, a line number), or a shorter line
+that holds one such run and nothing else. So a line of one word (`Done.`) or with a hash right after it goes too, and
+the text after that stays. Credential shapes are masked first, then the exact values in one pass that leaves the
 placeholders as they are. The command's stdout and stderr come back as `updatedToolOutput` in the Bash tool's own
 shape (`stdout`, `stderr`, `interrupted`, `isImage` and any other field unchanged), with a note in `additionalContext`
 that says how many values became `[REDACTED]`. With nothing to mask, or an image result, the hook returns nothing and
