@@ -30,10 +30,11 @@ class QueueStateTests(unittest.TestCase):
     def test_next_actions_is_read_only_and_marks_retry_budget_and_reviews(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'queue.json'
-            data = queue_state.init_queue(path, [{'id': 'exhausted', 'line': 'A'}, {'id': 'ready', 'line': 'A'},
-                                                 {'id': 'review', 'line': 'B', 'status': 'reviewing'},
-                                                 {'id': 'fix', 'line': 'C', 'status': 'fixup'},
-                                                 {'id': 'held', 'line': 'D', 'status': 'held', 'held': True}],
+            tasks = [{'id': 'exhausted', 'line': 'A'}, {'id': 'ready', 'line': 'A'},
+                     {'id': 'review', 'line': 'B', 'status': 'reviewing'},
+                     {'id': 'fix', 'line': 'C', 'status': 'fixup'},
+                     {'id': 'held', 'line': 'D', 'status': 'held', 'held': True}]
+            data = queue_state.init_queue(path, [{**task, 'tier': 'normal'} for task in tasks],
                                           max_lines=2, max_task_starts=1,
                                           policy={'autostart': 'clear-and-held', 'fill_slots': True})
             data['tasks'][0]['starts'] = 1
@@ -64,6 +65,25 @@ class QueueStateTests(unittest.TestCase):
                 queue_state.record_review(path, 'T1', reviewers=['codex'])
             self.assertEqual(queue_state.read_queue(path)['tasks'][0]['status'], 'running')
             self.assertEqual(queue_state.record_review(path, 'T1', reviewers=['codex', 'opencode'])['status'], 'done')
+
+    def test_init_refuses_a_task_without_a_tier_when_every_task_is_reviewed(self):
+        # Such a task could never finish: record_review refuses it whatever the reviewers (#310).
+        message = 'task T2: a review tier is needed when every task is reviewed'
+        tasks = [{'id': 'T1', 'tier': 'low'}, {'id': 'T2'}]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'queue.json'
+            for policy in ({'review_each_task': True}, {}):  # a policy without the key reviews every task
+                with self.subTest(policy=policy), self.assertRaisesRegex(ValueError, message):
+                    queue_state.init_queue(path, tasks, policy=policy)
+                self.assertFalse(path.exists())
+            # Also one that does not start now: a blocked task can be queued later, and nothing sets its tier then.
+            with self.assertRaisesRegex(ValueError, 'task T3: a review tier is needed'):
+                queue_state.init_queue(path, [{'id': 'T3', 'status': 'blocked'}], policy={'review_each_task': True})
+            self.assertFalse(path.exists())
+            for policy in ({'review_each_task': False}, None):
+                with self.subTest(policy=policy):
+                    data = queue_state.init_queue(path, tasks, policy=policy)
+                    self.assertIsNone(data['tasks'][1]['tier'])
 
     def test_a_task_needs_as_many_reviewers_as_its_tier_has_queue_steps(self):
         # review_counts: the queue steps per tier of review_tiers, snapshotted with the queue's policy (#306).
