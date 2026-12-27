@@ -20,7 +20,7 @@ import tempfile
 import unicodedata
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, TextIO, TypedDict, cast
 
@@ -408,10 +408,13 @@ def antigravity_sessions(root: Path) -> Iterator[Session]:
 
 
 def memory_documents(root: Path) -> Iterator[Session]:
-    """Memory notes (note:NAME, role = their Status) and handoffs (handoff:NAME) as sessions of one line per message."""
+    """Memory notes (note:NAME, role = their Status) and handoffs (handoff:NAME, those of sessions/archive/ too) as
+    sessions of one line per message."""
     folder = root / MEMORY
     paths = [("note", p) for p in sorted(folder.glob("*.md")) if p.name not in ("README.md", "CONTRACT.md")]
-    paths += [("handoff", p) for p in sorted((folder / "sessions").glob("*.md"))]
+    live = sorted((folder / "sessions").glob("*.md"))
+    names = {p.name for p in live}  # a name in both folders (a move that found its target taken) is read in sessions/ only
+    paths += [("handoff", p) for p in live + sorted(p for p in (folder / "sessions/archive").glob("*.md") if p.name not in names)]
     for kind, path in paths:
         try:
             text = path.read_text(encoding="utf-8")
@@ -550,10 +553,17 @@ def carried(old: Handoff, new: Handoff) -> str:
 
 def archivable(root: Path, today: str) -> tuple[list[tuple[Handoff, str]], list[tuple[Handoff, str]]]:
     """The handoffs of sessions/ that can move to sessions/archive/, each with the reason, and those kept with the reason.
-    Never one dated today or later (by file name). A later handoff (by date, then listing order) names it in Continues:
-    and carries over each of its Open and Unverified items (an issue number, or the item's text), or every item names an
-    issue and all those issues are closed (at least one item; unknown or open issue, or no tracker answer: kept)."""
+    Never one dated today or later (by file name), and never one of the newest archive_keep_newest of config/tracker.json
+    (by date, then listing order; 0: none is kept for that). A later handoff (by date, then listing order) names it in
+    Continues: and carries over each of its Open and Unverified items (an issue number, or the item's text), or its date
+    is more than archive_after_days days before today (0: no age rule; the reason counts its items that name no issue,
+    which leave /ap-whats-left with it), or every item names an issue and all those issues are closed (at least one item;
+    unknown or open issue, or no tracker answer: kept). Raises ValueError for an invalid config/tracker.json."""
+    config = tracker_config(root)
+    after_days, keep = config["archive_after_days"], config["archive_keep_newest"]
+    before = (date.fromisoformat(today) - timedelta(days=after_days)).isoformat() if after_days else ""
     everything = list(handoffs(root))
+    newest = {h["file"] for h in everything[-keep:]} if keep else set()
     order = {h["file"]: n for n, h in enumerate(everything)}
     key = lambda h: (h["file"][:10], order[h["file"]])
     continuers: dict[str, list[Handoff]] = {}
@@ -564,12 +574,17 @@ def archivable(root: Path, today: str) -> tuple[list[tuple[Handoff, str]], list[
     found: list[tuple[Handoff, str]] = []
     kept: dict[str, str] = {}
     pending: list[Handoff] = []
-    for h in (h for h in everything if h["file"][:10] < today):
+    for h in (h for h in everything if h["file"][:10] < today and h["file"] not in newest):
         later = continuers.get(h["file"], [])
         missing = [(c, carried(h, c)) for c in later]
         ok = next((c for c, gap in missing if not gap), None)
         if ok:
             found.append((h, f"continued by {ok['file']}"))
+            continue
+        if h["file"][:10] < before:
+            bare = sum(not mentions(item) for item in h["sections"].get("Open", []) + h["sections"].get("Unverified", []))
+            found.append((h, f"older than {after_days} days"
+                             + (f"; {bare} of its Open and Unverified items name no issue" if bare else "")))
             continue
         if missing:
             kept[h["file"]] = f"{missing[0][0]['file']} continues it but does not carry over: {missing[0][1][:60]}"
@@ -593,7 +608,11 @@ def print_archive(root: Path, apply: bool, today: str, expect: str | None = None
     """Dry run, or with apply move (git mv when tracked) each archivable handoff into sessions/archive/. With expect (the
     ID scripts/day.py computes over the dry run's `would move` lines) nothing moves unless the list is exactly that one."""
     folder = root / MEMORY / "sessions"
-    moves, kept = archivable(root, today)
+    try:
+        moves, kept = archivable(root, today)
+    except ValueError as error:
+        print(f"archive: {error}; nothing moved.", file=sys.stderr)
+        return 2
     if apply and expect is not None:
         lines = [f"would move {h['file']}: {why}" for h, why in moves if not (folder / "archive" / h["file"]).exists()]
         now = hashlib.sha256("\n".join(sorted(lines)).encode()).hexdigest()[:8]
@@ -932,10 +951,11 @@ TRACKER_CREATE = ("ask", "never")
 
 
 def tracker_config(root: Path) -> dict[str, Any]:
-    """config/tracker.json with its defaults: kind (auto, github, gitlab, none) and create (ask: an agent may propose an
-    issue and creates it only on the user's yes; never: it does not propose one). Raises ValueError when invalid."""
+    """config/tracker.json with its defaults: kind (auto, github, gitlab, none), create (ask: an agent may propose an
+    issue and creates it only on the user's yes; never: it does not propose one) and the limits of `archive`:
+    archive_after_days (7) and archive_keep_newest (15), whole numbers from 0. Raises ValueError when invalid."""
     path = root / TRACKER
-    config: dict[str, Any] = {"kind": "auto", "create": "ask"}
+    config: dict[str, Any] = {"kind": "auto", "create": "ask", "archive_after_days": 7, "archive_keep_newest": 15}
     if not path.is_file():
         return config
     try:
@@ -948,6 +968,9 @@ def tracker_config(root: Path) -> dict[str, Any]:
     for key, allowed in (("kind", TRACKER_KINDS), ("create", TRACKER_CREATE)):
         if config[key] not in allowed:
             raise ValueError(f"{TRACKER}: {key} must be one of {', '.join(allowed)}, not {config[key]!r}")
+    for key in ("archive_after_days", "archive_keep_newest"):
+        if type(config[key]) is not int or config[key] < 0:
+            raise ValueError(f"{TRACKER}: {key} must be a whole number from 0, not {config[key]!r}")
     if "queue_label" in config and not isinstance(config["queue_label"], str):
         raise ValueError(f"{TRACKER}: queue_label must be a string")
     return config
@@ -1640,8 +1663,9 @@ def main() -> int:
     facts_parser.add_argument("--format", choices=("markdown", "plain"), default="markdown",
                               help="markdown (default): the facts plus the ready-to-paste Branches and PRs, Working tree and "
                               "Checks sections; plain: the facts only")
-    archive_parser = commands.add_parser("archive", help="move handoffs that a later one continues, or whose issues are all "
-                                         "closed, into sessions/archive/ (dry run unless --apply)")
+    archive_parser = commands.add_parser("archive", help="move handoffs that a later one continues, that are older than "
+                                         "archive_after_days of config/tracker.json, or whose issues are all closed, into "
+                                         "sessions/archive/, never the newest archive_keep_newest (dry run unless --apply)")
     archive_parser.add_argument("--apply", action="store_true", help="move the files (git mv when tracked)")
     archive_parser.add_argument("--expect", metavar="ID", help="with --apply: the ID of the dry run's list the user said yes to; "
                                 "nothing moves when the list is not exactly that one")

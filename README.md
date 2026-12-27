@@ -433,7 +433,7 @@ python3 -B scripts/sessions.py resume [FILE]                 # Resume text of th
 python3 -B scripts/sessions.py issues [--closed-since YYYY-MM-DD]
 python3 -B scripts/sessions.py decide N --action comment|label|close [--text T | --text-file FILE|-] [--yes] [--dry-run] [--force-public]   # write a /ap-one-by-one decision onto an issue and refresh its index row; exit 3: tracker unreachable, queued in the outbox
 python3 -B scripts/sessions.py outbox [send [--held ID --yes] | drop ID --yes]   # the queued tracker writes; only `search_index.py index` and `outbox send` send them (never a query), a write whose issue changed or was unknown is held for the user and shown again by every `outbox send`
-python3 -B scripts/sessions.py archive [--apply [--expect ID]] [--today YYYY-MM-DD]   # move continued or all-closed handoffs to sessions/archive/ (dry run by default; with `--expect ID`, `--apply` moves nothing and exits 2 unless the list is the one with that ID)
+python3 -B scripts/sessions.py archive [--apply [--expect ID]] [--today YYYY-MM-DD]   # move continued or all-closed handoffs and those older than `archive_after_days` (7) to sessions/archive/, never the newest `archive_keep_newest` (15), both in config/tracker.json (dry run by default; with `--expect ID`, `--apply` moves nothing and exits 2 unless the list is the one with that ID)
 python3 -B scripts/session_guard.py claim N      # take issue N for this branch; unclaim N, status
 python3 -B scripts/sessions.py stats [--since YYYY-MM-DD] [--until YYYY-MM-DD]   # quick Claude Code token summary
 ```

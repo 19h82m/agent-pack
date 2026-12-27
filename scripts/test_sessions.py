@@ -365,6 +365,15 @@ class SessionTests(unittest.TestCase):
         shown = self.run_tool("show", "note:deploy")
         self.assertIn("# Deploy\n\nStatus: candidate\nUpdated: 2026-10-20\n\n## Open", shown)
         self.assertIn("Следваща стъпка", self.run_tool("show", "handoff:2026-11"))
+        # an archived handoff is still found and shown; a name that is also in sessions/ is read there only
+        (memory / "sessions/archive").mkdir()
+        (memory / "sessions/archive/2026-10-01-old.md").write_text("# Old handoff\n\nDate: 2026-10-01\n\n## Decisions\n\n- Архивно решение.\n")
+        (memory / "sessions/archive/2026-11-01-deploy.md").write_text("# Stale copy\n\nDate: 2026-11-01\n\n- Архивно копие.\n")
+        output = self.run_tool("--memory", "search", "архивно")
+        self.assertEqual(len(results(output)), 1)
+        self.assertIn("handoff:2026-10-01-old", output)
+        self.assertIn("memory 3 notes and handoffs", output)
+        self.assertIn("Архивно решение", self.run_tool("show", "handoff:2026-10-01"))
 
     def test_resume_prints_the_resume_text_of_the_newest_or_named_handoff(self):
         folder = self.project / "docs/agent-memory/sessions"
@@ -1353,9 +1362,16 @@ class ArchiveTests(unittest.TestCase):
         self.out = base / "out.json"
         self.folder = self.project / "docs/agent-memory/sessions"
         self.folder.mkdir(parents=True)
+        self.limits(0, 0)  # the tests of the two older rules run without the age rule and the newest-N guard
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def limits(self, after_days=None, keep_newest=None):
+        config = {key: value for key, value in (("archive_after_days", after_days), ("archive_keep_newest", keep_newest))
+                  if value is not None}
+        (self.project / "config").mkdir(exist_ok=True)
+        (self.project / "config/tracker.json").write_text(json.dumps(config))
 
     def handoff(self, name, open_items="None.", unverified="None.", continues=""):
         extra = f"Continues: {continues}\n" if continues else ""
@@ -1402,6 +1418,51 @@ class ArchiveTests(unittest.TestCase):
         # the handoffs listing no longer reads the archived ones
         self.assertNotIn("2026-12-18-first.md", subprocess.run(
             [sys.executable, "-B", str(SCRIPT), "--root", str(self.project), "handoffs"], capture_output=True, text=True).stdout)
+
+    def test_a_handoff_older_than_the_limit_moves_and_one_at_the_limit_stays(self):
+        self.limits(7, 0)
+        self.handoff("2026-12-14-old.md", "- A -> #5\n- no issue here", "- nobody checked")  # 8 days before 2026-12-22
+        self.handoff("2026-12-14-clean.md", "- A -> #5")
+        self.handoff("2026-12-15-limit.md", "- no issue here")  # 7 days: not older than 7
+        dry = self.run_archive()
+        self.assertEqual(re.findall(r"^would move (.+)$", dry, re.M),
+                         ["2026-12-14-clean.md: older than 7 days",
+                          "2026-12-14-old.md: older than 7 days; 2 of its Open and Unverified items name no issue"])
+        self.assertFalse(Path(f"{self.out}.args").exists())  # the age rule asks the tracker nothing
+        self.assertIn("# 2 handoff(s) moved.", self.run_archive("--apply"))
+        self.assertEqual([p.name for p in self.folder.glob("*.md")], ["2026-12-15-limit.md"])
+
+    def test_the_newest_handoffs_stay_under_every_rule(self):
+        self.limits(7, 2)
+        self.handoff("2026-12-01-a.md")
+        self.handoff("2026-12-02-b.md", continues="2026-12-01-a.md")
+        self.handoff("2026-12-03-c.md", "- A -> #5")  # old, all its issues closed, continued: one of the newest two
+        self.handoff("2026-12-04-d.md", "- A -> #5", continues="2026-12-03-c.md")
+        dry = self.run_archive(closed=(5,))
+        self.assertEqual(re.findall(r"^would move (.+)$", dry, re.M),
+                         ["2026-12-01-a.md: continued by 2026-12-02-b.md", "2026-12-02-b.md: older than 7 days"])
+
+    def test_the_defaults_are_seven_days_and_the_newest_fifteen_and_zero_turns_the_age_rule_off(self):
+        (self.project / "config/tracker.json").unlink()
+        for day in range(1, 17):
+            self.handoff(f"2026-11-{day:02d}-x.md")
+        self.assertEqual(re.findall(r"^would move (.+)$", self.run_archive(), re.M), ["2026-11-01-x.md: older than 7 days"])
+        self.limits(0)
+        self.assertIn("# 0 handoff(s) to move", self.run_archive())
+        self.limits(None, 0)
+        self.assertIn("# 16 handoff(s) to move", self.run_archive())
+
+    def test_an_invalid_limit_is_refused_with_the_name_of_its_key(self):
+        self.handoff("2026-11-01-x.md")
+        for key, value in (("archive_after_days", -1), ("archive_after_days", "7"), ("archive_keep_newest", True),
+                           ("archive_keep_newest", 1.5)):
+            (self.project / "config/tracker.json").write_text(json.dumps({key: value}))
+            result = subprocess.run([sys.executable, "-B", str(SCRIPT), "--root", str(self.project), "archive", "--today",
+                                     "2026-12-22", "--apply"], capture_output=True, text=True)
+            with self.subTest(key=key, value=value):
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn(f"config/tracker.json: {key} must be a whole number from 0, not {value!r}", result.stderr)
+                self.assertTrue((self.folder / "2026-11-01-x.md").exists())
 
     def test_apply_with_expect_moves_nothing_when_the_list_changed(self):
         self.handoff("2026-12-18-first.md", "- Task -> #1")

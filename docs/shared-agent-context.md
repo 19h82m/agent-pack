@@ -561,7 +561,8 @@ all) in time order, with snippets of up to 120 characters, and ends with # lines
 found and how many are shown, every source searched with its session count or "no history folder" / "no database", and,
 when something could not be read, "Incomplete:" with the unreadable files or databases and the malformed records
 skipped, so a missing source is not mistaken for no match. --memory adds docs/agent-memory: notes as note:NAME (role:
-their Status, time: Updated) and handoffs in sessions/ as handoff:NAME (Date line or file name); show note:NAME or
+their Status, time: Updated) and handoffs in sessions/ and sessions/archive/ as handoff:NAME (Date line or file name;
+a name in both folders is read in sessions/); show note:NAME or
 handoff:NAME prints the file as it is, without --memory. README.md and CONTRACT.md are not searched. stats
 [--since YYYY-MM-DD] [--until YYYY-MM-DD] (days in local time, both inclusive) reads Claude Code only (another --client
 is refused) and prints a Markdown table of tokens per who and model: who is main for the session itself, else the

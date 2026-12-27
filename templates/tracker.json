@@ -1,6 +1,8 @@
 {
   "kind": "auto",
   "create": "ask",
+  "archive_after_days": 7,
+  "archive_keep_newest": 15,
   "day": {
     "start": ["sync", "whats-left", "dupes", "stale-claims", "worktrees", "models"],
     "end": ["outbox", "worktrees --clean", "archive-handoffs", "handoff"]
