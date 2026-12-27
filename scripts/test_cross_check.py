@@ -2954,6 +2954,16 @@ class ReviewTests(CrossCheckTestCase):
         self.assertIn('Found GITHUB_TOKEN=', text)
         self.assertNotIn('ghp_' + 'a' * 36, text)
 
+    def test_an_answer_that_quotes_a_key_s_begin_marker_keeps_the_lines_after_it(self):
+        self.agents()
+        marker = '-----BEGIN OPENSSH ' + 'PRIVATE KEY-----'
+        self.behave(codex=[f'answer:1. The fixture writes `{marker}` as it is.\n2. The second finding.'])
+        code, out = self.main()
+        self.assertEqual(code, 0, out)
+        text = self.output.read_text()
+        self.assertNotIn(marker, text)
+        self.assertIn('\n2. The second finding.\n', text)
+
     def test_an_answer_without_the_end_line_is_cut_off_and_the_next_agent_answers(self):
         self.agents()
         self.behave(codex=['unfinished'])

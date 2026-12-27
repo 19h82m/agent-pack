@@ -7,7 +7,16 @@ KEY = (r"(?<![A-Za-z0-9])(?:[A-Za-z0-9]+[_-])*"
        r"(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credentials?)"
        r"(?:[_-][A-Za-z0-9]+)*")
 # The two shapes that are almost never anything but a credential; check_memory.py --staged refuses only these in code.
-PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)", re.S)
+# A key runs to its end marker, which is the first one before any other begin marker. Without it (a quoted marker, a
+# key cut short) the key is the rest of the marker's line, the Proc-Type and DEK-Info lines of an encrypted key with
+# the blank line after them, and the lines of base64 characters that follow; the text after that stays (#321).
+# shortcut: a line that is one word of letters and digits right after such a key is masked with it; give the key
+# lines a least length when a text loses a line that way.
+PRIVATE_KEY = re.compile(
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----"
+    r"(?:(?:(?!-----BEGIN )[\s\S])*?-----END [A-Z ]*PRIVATE KEY-----"
+    r"|[^\n]*(?:(?:\n(?:Proc-Type|DEK-Info):[^\n]*)+(?:\n[ \t\r]*(?=\n))?)?"
+    r"(?:\n[ \t]*[A-Za-z0-9+/=]+[ \t\r]*(?=\n|\Z))*)")
 KNOWN_TOKEN = re.compile(r"\b(?:sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_\w{20,}|AKIA[0-9A-Z]{16}"
                          r"|xox[abprs]-[A-Za-z0-9-]{10,}|eyJ[\w-]{8,}\.eyJ[\w-]{8,}\.[\w-]{8,}"
                          r"|gl(?:pat|dt|rt)-[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{30,}|npm_[A-Za-z0-9]{36}|AIza[0-9A-Za-z_-]{35})")

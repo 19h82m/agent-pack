@@ -259,6 +259,32 @@ class SessionTests(unittest.TestCase):
         plain = "Fix the token flow in task-runner; tokens: none; Bearer authentication; basic setup"
         self.assertEqual(redact(plain), plain)
 
+    def test_a_key_without_its_end_marker_is_masked_only_as_far_as_its_lines_reach(self):
+        begin, end = "-----BEGIN OPENSSH " + "PRIVATE KEY-----", "-----END OPENSSH " + "PRIVATE KEY-----"
+        legacy = "-----BEGIN RSA " + "PRIVATE KEY-----"
+        mark = "[REDACTED PRIVATE KEY]"
+        for text, masked in (
+                # A quoted marker: the rest of its line goes with it, the lines after it stay.
+                (f"1. The fixture writes `{begin}` as it is.\n2. The second finding.\n",
+                 f"1. The fixture writes `{mark}\n2. The second finding.\n"),
+                # A key cut short, as `head -3` of a key file prints it; CRLF line ends too.
+                (f"$ head -3 id\n{begin}\nb3BlbnNzaC1rZXk\n  AAAA+/8=\n\nThe next paragraph.\n",
+                 f"$ head -3 id\n{mark}\n\nThe next paragraph.\n"),
+                (f"{begin}\r\nb3BlbnNzaC1rZXk\r\nAAAA\r\nThe next line.\r\n", f"{mark}\nThe next line.\r\n"),
+                (f"{begin}\nb3BlbnNzaC1rZXk\nAAAA", mark),
+                # An encrypted key cut short: its header lines and the blank line after them belong to it.
+                (f"{legacy}\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0A1B\n\nMIIEabc\nxyz9\nThe end.\n",
+                 f"{mark}\nThe end.\n"),
+                # A blank line is part of the key only after those header lines.
+                (f"{begin}\n\nSummary\n", f"{mark}\n\nSummary\n"),
+                # A key on one line with escaped line ends, cut short.
+                ('{"key": "' + begin + '\\nMIIEabc\\nxyz9"}\nthe next line\n', '{"key": "' + mark + '\nthe next line\n'),
+                # A quoted marker does not reach the end marker of a later, whole key.
+                (f"`{begin}` is quoted.\nKept.\n{begin}\nAAAA\n{end}\nafter",
+                 f"`{mark}\nKept.\n{mark}\nafter")):
+            with self.subTest(text=text):
+                self.assertEqual(redact(text), masked)
+
     def test_redact_prefixed_names_headers_and_urls(self):
         for text, masked in (("DB_PASSWORD=hunter2", "DB_PASSWORD=[REDACTED]"),
                              ("export MY_API_KEY=abc123", "export MY_API_KEY=[REDACTED]"),
