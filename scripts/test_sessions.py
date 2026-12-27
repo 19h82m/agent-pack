@@ -263,6 +263,7 @@ class SessionTests(unittest.TestCase):
         begin, end = "-----BEGIN OPENSSH " + "PRIVATE KEY-----", "-----END OPENSSH " + "PRIVATE KEY-----"
         legacy = "-----BEGIN RSA " + "PRIVATE KEY-----"
         mark = "[REDACTED PRIVATE KEY]"
+        long = "b3BlbnNz" * 8
         for text, masked in (
                 # A quoted marker: the rest of its line goes with it, the lines after it stay.
                 (f"1. The fixture writes `{begin}` as it is.\n2. The second finding.\n",
@@ -278,6 +279,18 @@ class SessionTests(unittest.TestCase):
                 (f"+  {begin}\n+  b3BlbnNzaC1rZXk\n+  /AAA+/8=\n+  name: value\n", f"+  {mark}\n+  name: value\n"),
                 (f"> {begin}\n> b3BlbnNzaC1rZXk\n> AAAA\n\nThe next paragraph.\n", f"> {mark}\n\nThe next paragraph.\n"),
                 (f'  "{begin}",\n  "b3BlbnNzaC1rZXk",\n  "AAAA\\n",\n  and the rest\n', f'  "{mark}\n  and the rest\n'),
+                # Several escaped key lines in one string, escaped once or twice; an escaped slash.
+                (f'  "{begin}",\n  "b3Bl\\nAAAA\\\\nBBBB\\n",\n  and the rest\n', f'  "{mark}\n  and the rest\n'),
+                (f'  "{begin}",\n  "MIIE\\/abc",\n  and the rest\n', f'  "{mark}\n  and the rest\n'),
+                # A long key line is one whatever stands around it: joined strings, line numbers, file names, times.
+                (f'key = "{begin}\\n" +\n      "{long}\\n" +\n      "{long}\\n" +\n      more_code(here)\n',
+                 f'key = "{mark}\n      more_code(here)\n'),
+                (f"     1\t{begin}\n     2\t{long}\n     3\t{long}\n     4\tnot a key line\n",
+                 f"     1\t{mark}\n     4\tnot a key line\n"),
+                (f"id_rsa:1:{begin}\nid_rsa-2-{long}\n12:00:03 INFO {long} sent\nDone, at last.\n",
+                 f"id_rsa:1:{mark}\nDone, at last.\n"),
+                # 20 base64 characters in a row make a line with other words a key line, 19 do not.
+                (f"{begin}\n1 {'A' * 20}\n2 {'A' * 19}\n", f"{mark}\n2 {'A' * 19}\n"),
                 # An encrypted key cut short: its header lines and the blank line after them belong to it.
                 (f"{legacy}\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0A1B\n\nMIIEabc\nxyz9\nThe end.\n",
                  f"{mark}\nThe end.\n"),
@@ -285,6 +298,11 @@ class SessionTests(unittest.TestCase):
                  "next: value\n", f"key: |\n  {mark}\nnext: value\n"),
                 (f"{legacy}\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0A1B\n  AAAA\nNext sentence.",
                  f"{mark}\nNext sentence."),
+                # The header lines and the line without letters after them inside a diff and behind line numbers.
+                (f"-{legacy}\n-Proc-Type: 4,ENCRYPTED\n-DEK-Info: AES-128-CBC,0A1B\n-\n-MIIEabc\n-xyz9\n and after\n",
+                 f"-{mark}\n and after\n"),
+                (f"1\t{legacy}\n2\tProc-Type: 4,ENCRYPTED\n3\tDEK-Info: AES-128-CBC,0A1B\n4\t\n5\t{long}\n6\tthe end of it\n",
+                 f"1\t{mark}\n6\tthe end of it\n"),
                 # A blank line is part of the key only after those header lines.
                 (f"{begin}\n\nSummary\n", f"{mark}\n\nSummary\n"),
                 # A key on one line with escaped line ends, cut short.

@@ -9,16 +9,22 @@ KEY = (r"(?<![A-Za-z0-9])(?:[A-Za-z0-9]+[_-])*"
 # The two shapes that are almost never anything but a credential; check_memory.py --staged refuses only these in code.
 # A key runs to its end marker, which is the first one before any other begin marker. Without it (a quoted marker, a
 # key cut short) the key is the rest of the marker's line, the Proc-Type and DEK-Info lines of an encrypted key with
-# the blank line after them, and the key lines that follow; the text after that stays (#321). A key line holds one
-# run of base64 characters, with any characters but letters and digits around it (an indent, the `-` or `+` of a diff,
-# `> ` of a quote, the quotes, comma and escaped line end of a JSON string); the header lines take the same prefix.
-# shortcut: a line of one word right after such a key (`Done.`, `- fixed`) is masked with it; give the key lines a
-# least length when a text loses a line that way.
+# the line without letters after them, and the key lines that follow; the text after that stays (#321). A key line is
+# one of two: a line with 20 base64 characters in a row anywhere in it, whatever stands around them (an indent, the
+# sign of a diff, a quote, a JSON string, a `+` that joins strings, a line number, a file name, a time), or a shorter
+# line that holds one such run and no other letter or digit (the last line of a key, a fixture). An escaped line end
+# or slash (`\n`, `\/`) counts as a character of the run.
+# shortcut: a line right after such a key is masked with it when it is one word (`Done.`, `- fixed`) or holds a run
+# of 20 (a hash, a long path), and a last key line under 20 characters stays when a number or word stands beside it;
+# raise or lower KEY_RUN when a text loses a line, or a key keeps one, that way.
+KEY_RUN = 20
+_KEY_CHAR = r"(?:[A-Za-z0-9+/=]|\\{1,4}[nrt/])"
 PRIVATE_KEY = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----"
     r"(?:(?:(?!-----BEGIN )[\s\S])*?-----END [A-Z ]*PRIVATE KEY-----"
-    r"|[^\n]*(?:(?:\n[^\nA-Za-z0-9]*(?:Proc-Type|DEK-Info):[^\n]*)+(?:\n[^\nA-Za-z0-9]*(?=\n))?)?"
-    r"(?:\n[^\nA-Za-z0-9]*[A-Za-z0-9][A-Za-z0-9+/=]*(?:\\[nrt]|[^\nA-Za-z0-9+/=])*(?=\n|\Z))*)")
+    r"|[^\n]*(?:(?:\n[^\n]*?(?:Proc-Type|DEK-Info):[^\n]*)+(?:\n[^\nA-Za-z]*(?=\n))?)?"
+    rf"(?:\n(?:[^\n]*?{_KEY_CHAR}{{{KEY_RUN}}}[^\n]*"
+    rf"|[^\nA-Za-z0-9]*[A-Za-z0-9]{_KEY_CHAR}*[^\nA-Za-z0-9+/=]*(?=\n|\Z)))*)")
 KNOWN_TOKEN = re.compile(r"\b(?:sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_\w{20,}|AKIA[0-9A-Z]{16}"
                          r"|xox[abprs]-[A-Za-z0-9-]{10,}|eyJ[\w-]{8,}\.eyJ[\w-]{8,}\.[\w-]{8,}"
                          r"|gl(?:pat|dt|rt)-[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{30,}|npm_[A-Za-z0-9]{36}|AIza[0-9A-Za-z_-]{35})")
