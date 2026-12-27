@@ -1458,11 +1458,13 @@ class ArchiveTests(unittest.TestCase):
     def test_an_age_limit_no_date_can_reach_leaves_the_other_rules_at_work(self):
         self.handoff("2026-12-18-first.md")
         self.handoff("2026-12-19-second.md", continues="2026-12-18-first.md")
+        self.handoff("2026-12-20-closed.md", "- A -> #5")
         for days in (10 ** 9, 10 ** 6, 739_000):  # past timedelta's range, and before year 1 from 2026-12-22
             self.limits(days, 0)
             with self.subTest(days=days):
-                self.assertEqual(re.findall(r"^would move (.+)$", self.run_archive(), re.M),
-                                 ["2026-12-18-first.md: continued by 2026-12-19-second.md"])
+                self.assertEqual(re.findall(r"^would move (.+)$", self.run_archive(closed=(5,)), re.M),
+                                 ["2026-12-18-first.md: continued by 2026-12-19-second.md",
+                                  "2026-12-20-closed.md: all its Open and Unverified issues are closed"])
 
     def test_an_invalid_limit_is_refused_with_the_name_of_its_key(self):
         self.handoff("2026-11-01-x.md")
