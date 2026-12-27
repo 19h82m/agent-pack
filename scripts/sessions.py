@@ -20,7 +20,7 @@ import tempfile
 import unicodedata
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, TextIO, TypedDict, cast
 
@@ -561,7 +561,9 @@ def archivable(root: Path, today: str) -> tuple[list[tuple[Handoff, str]], list[
     unknown or open issue, or no tracker answer: kept). Raises ValueError for an invalid config/tracker.json."""
     config = tracker_config(root)
     after_days, keep = config["archive_after_days"], config["archive_keep_newest"]
-    before = (date.fromisoformat(today) - timedelta(days=after_days)).isoformat() if after_days else ""
+    day = date.fromisoformat(today).toordinal()
+    # A limit that reaches before year 1 is older than every handoff: no age rule, as with 0.
+    before = date.fromordinal(day - after_days).isoformat() if 0 < after_days < day else ""
     everything = list(handoffs(root))
     newest = {h["file"] for h in everything[-keep:]} if keep else set()
     order = {h["file"]: n for n, h in enumerate(everything)}

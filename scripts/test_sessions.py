@@ -1451,6 +1451,18 @@ class ArchiveTests(unittest.TestCase):
         self.assertIn("# 0 handoff(s) to move", self.run_archive())
         self.limits(None, 0)
         self.assertIn("# 16 handoff(s) to move", self.run_archive())
+        for day in (14, 15, 16):  # 8, 7 and 6 days before 2026-12-22, with the default age
+            self.handoff(f"2026-12-{day}-y.md")
+        self.assertEqual(re.findall(r"^would move (2026-12\S+)", self.run_archive(), re.M), ["2026-12-14-y.md:"])
+
+    def test_an_age_limit_no_date_can_reach_leaves_the_other_rules_at_work(self):
+        self.handoff("2026-12-18-first.md")
+        self.handoff("2026-12-19-second.md", continues="2026-12-18-first.md")
+        for days in (10 ** 9, 10 ** 6, 739_000):  # past timedelta's range, and before year 1 from 2026-12-22
+            self.limits(days, 0)
+            with self.subTest(days=days):
+                self.assertEqual(re.findall(r"^would move (.+)$", self.run_archive(), re.M),
+                                 ["2026-12-18-first.md: continued by 2026-12-19-second.md"])
 
     def test_an_invalid_limit_is_refused_with_the_name_of_its_key(self):
         self.handoff("2026-11-01-x.md")
