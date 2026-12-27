@@ -271,17 +271,27 @@ class SessionTests(unittest.TestCase):
                 (f"$ head -3 id\n{begin}\nb3BlbnNzaC1rZXk\n  AAAA+/8=\n\nThe next paragraph.\n",
                  f"$ head -3 id\n{mark}\n\nThe next paragraph.\n"),
                 (f"{begin}\r\nb3BlbnNzaC1rZXk\r\nAAAA\r\nThe next line.\r\n", f"{mark}\nThe next line.\r\n"),
-                (f"{begin}\nb3BlbnNzaC1rZXk\nAAAA", mark),
+                (f"`{begin}` is quoted.\nKept, twice.\n{begin}\nb3BlbnNzaC1rZXk\nAAAA", f"`{mark}\nKept, twice.\n{mark}"),
+                (f"{begin}\nAAAA \t\nBBBB\t\nNext sentence.", f"{mark}\nNext sentence."),
+                # Key lines inside a diff, a quote, a JSON list or an indented block.
+                (f"-{begin}\n-b3BlbnNzaC1rZXk\n-AAAA+/8=\n a context line\n", f"-{mark}\n a context line\n"),
+                (f"+  {begin}\n+  b3BlbnNzaC1rZXk\n+  /AAA+/8=\n+  name: value\n", f"+  {mark}\n+  name: value\n"),
+                (f"> {begin}\n> b3BlbnNzaC1rZXk\n> AAAA\n\nThe next paragraph.\n", f"> {mark}\n\nThe next paragraph.\n"),
+                (f'  "{begin}",\n  "b3BlbnNzaC1rZXk",\n  "AAAA\\n",\n  and the rest\n', f'  "{mark}\n  and the rest\n'),
                 # An encrypted key cut short: its header lines and the blank line after them belong to it.
                 (f"{legacy}\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0A1B\n\nMIIEabc\nxyz9\nThe end.\n",
                  f"{mark}\nThe end.\n"),
+                (f"key: |\n  {legacy}\n  Proc-Type: 4,ENCRYPTED\n  DEK-Info: AES-128-CBC,0A1B\n\n  MIIEabc\n  xyz9\n"
+                 "next: value\n", f"key: |\n  {mark}\nnext: value\n"),
+                (f"{legacy}\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0A1B\n  AAAA\nNext sentence.",
+                 f"{mark}\nNext sentence."),
                 # A blank line is part of the key only after those header lines.
                 (f"{begin}\n\nSummary\n", f"{mark}\n\nSummary\n"),
                 # A key on one line with escaped line ends, cut short.
                 ('{"key": "' + begin + '\\nMIIEabc\\nxyz9"}\nthe next line\n', '{"key": "' + mark + '\nthe next line\n'),
                 # A quoted marker does not reach the end marker of a later, whole key.
-                (f"`{begin}` is quoted.\nKept.\n{begin}\nAAAA\n{end}\nafter",
-                 f"`{mark}\nKept.\n{mark}\nafter")):
+                (f"`{begin}` is quoted.\nThis stays.\n{begin}\nAAAA\n{end}\nafter",
+                 f"`{mark}\nThis stays.\n{mark}\nafter")):
             with self.subTest(text=text):
                 self.assertEqual(redact(text), masked)
 
