@@ -4,6 +4,8 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+## [2.16.0] - 2026-12-27
+
 - `/ap-cross-check` checks the form of `final-result.md` before the plan is approved (#315). Nothing checked that the file the session writes has the form of `templates/cross-check/final.md`: `cross_check.py` only knew whether it exists, so a task without acceptance criteria or with a cited line that is not in the checked commit could reach the approval and an implementer.
   - `python3 -B scripts/cross_check.py final-check [RUN]` prints one line per problem and exits 1: a task of `## Tasks` without an `Evidence:` item that cites a `path:line`, without `Acceptance criteria:` or without `Found by:`, and every cited `path:line` whose file is not in the run's checked commit or whose line is past the end of the file there (read at the commit, not in the working tree). `final-result: form ok (...)` and exit 0 otherwise. A run with `--with-changes` gets the form checked and its cited places not read. Citations are read in the whole task, heading included, and a backtick span that is one citation is one path (a path with spaces); a deeper line and the lines of a code fence are text of the item above them, never a label.
   - `templates/cross-check/final.md` names the form: the `## Tasks` heading, a `### ` heading per task and the three labels, in English in every `language`; a citation is written with its path from the repository root. The Final step of `config/commands/ap-cross-check.md` runs the check after writing the file and corrects it until it passes.
