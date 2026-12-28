@@ -51,7 +51,10 @@ repository.
    The subagent's definition is the one of the reviewed commit, so it must exist there. With `--current LABEL` it is
    the one this checkout holds now, uncommitted edits included (`.claude/agents/NAME.md` or `.codex/agents/NAME.toml`;
    in the copy `git status` and `git diff` do not show it), and the review goes to `<kind>-<effort>-LABEL.md`, beside the
-   one without it. `code-review` is Claude Code's own command and takes no `--current`. See
+   one without it. `LABEL` has letters, digits, `.` and `_` and is not the name of an effort, so the file name cannot
+   be another review's. `code-review` is Claude Code's own command and takes no `--current`; a subagent's definition
+   that is a link in the reviewed commit (the file or a folder above it), or that the commit's `.gitignore` keeps
+   visible in `git status`, is refused, since it would be written elsewhere or shown to the reviewer as a change. See
    [Instructions that grow from misses](#instructions-that-grow-from-misses).
 3. `python3 -B scripts/review_bench.py blind /absolute/OUT /absolute/JUDGE`. `JUDGE` must not exist; the key is written
    next to it as `JUDGE-key.json`, outside the folder the judges read, and a key of an earlier run is never replaced. `--seed N` repeats a shuffle. It removes a
@@ -92,8 +95,9 @@ its place. It is not a way to a general checklist: every line costs attention on
    `python3 -B scripts/review_bench.py run KIND BASE COMMIT EFFORT /absolute/OUT2 --current LABEL`, for every change,
    not only the one with the miss: the price of a line is what it does to the other reviews. Review them once more
    the same way before the line is written (another `OUT` and label): that is the control, with the same definition
-   and model. A reviewed commit's own definition may name another model than the current one; the line `run` prints
-   names the model.
+   and model. A reviewed commit's own subagent definition may name another model than the current one: the line
+   `run` prints names the model of a Claude Code review. A Codex review takes `codex_model` or the model of
+   `config/agents.json`, never the definition's.
 3. `blind`, the judges and `merge` as in a run. The judges get the defects known so far, and `show` lists
    `<kind>-<effort>-LABEL@<run>` beside `<kind>-<effort>@<earlier run>`.
 4. Keep the line when the review with it names the missed defect and has no more wrong findings and no fewer real ones

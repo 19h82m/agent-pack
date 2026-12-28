@@ -195,6 +195,9 @@ def outside_repository(repo: Path, out: Path) -> bool:
 def use_current(copy: Path, source: Path, rel: str) -> None:
     """Put the repository's definition at rel of the copy, where git status and git diff do not show it."""
     target = copy / rel
+    for part in (target, *target.parents[:len(Path(rel).parts) - 1]):
+        if part.is_symlink():  # the write would follow it, out of the copy or onto another file of it
+            raise ValueError(f'--current: {part.relative_to(copy)} is a link in the reviewed commit')
     tracked = target.is_file()
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(source.read_bytes())
@@ -205,6 +208,8 @@ def use_current(copy: Path, source: Path, rel: str) -> None:
         exclude.parent.mkdir(parents=True, exist_ok=True)
         with exclude.open('a', encoding='utf-8') as lines:
             lines.write(f'/{rel}\n')
+    if git(copy, 'status', '--porcelain').strip():  # a "!" rule of the commit's .gitignore outranks info/exclude
+        raise ValueError(f'--current: {rel} shows in git status of the copy; the reviewed commit does not let it be hidden')
 
 
 def run_review(root: Path, kind: str, base: str, commit: str, effort: str, out: Path,
@@ -220,8 +225,10 @@ def run_review(root: Path, kind: str, base: str, commit: str, effort: str, out: 
     if current is not None:
         if not definition:
             raise ValueError('--current: code-review is a command of Claude Code, with no definition in the repository')
-        if not re.fullmatch(r'[\w.-]+', current):  # it becomes part of the review's file name
-            raise ValueError(f'--current takes a label of letters, digits, ".", "-" and "_": {current}')
+        # It ends the review's file name, after the effort: with a "-" or as an effort's name it could name the file
+        # of another review (subagent:x at high with the label high, subagent:x-high at high).
+        if not re.fullmatch(r'[\w.]+', current) or any(current in efforts for efforts in ar.EFFORTS.values()):
+            raise ValueError(f'--current takes a label of letters, digits, "." and "_" that is no effort: {current}')
         if not (root / definition).is_file():
             raise ValueError(f'the repository has no {definition}')
     if not out.is_absolute() or not outside_repository(root, out):

@@ -225,11 +225,40 @@ class CopyTests(Base):
                             ('subagent:ap-reviewer', 'line1'),
                             ('codex:none', 'line1'),
                             ('codex:ap-reviewer', 'a/b'),
-                            ('codex:ap-reviewer', '')):
+                            ('codex:ap-reviewer', ''),
+                            # subagent:x at high with the label high and subagent:x-high at high: one file name
+                            ('codex:ap-reviewer', 'high'),
+                            ('codex:ap-reviewer', 'a-high')):
             with self.subTest(kind=kind, label=label):
                 code, said, folder = self.review(kind, extra=('--current', label))
                 self.assertEqual(code, 2, said)
         self.assertEqual(self.calls, [])
+
+    def test_current_writes_only_the_definition_of_the_copy_and_hides_it(self):
+        outside = self.tmp / 'outside'
+        outside.mkdir()
+        (outside / 'ap-reviewer.md').write_text('mine\n')
+        source = self.tmp / 'source.md'
+        source.write_text('review harder\n')
+        for name, link, target in (('a linked file', '.claude/agents/ap-reviewer.md', outside / 'ap-reviewer.md'),
+                                   ('a linked folder', '.claude/agents', outside)):
+            copy = self.tmp / name
+            git(self.tmp, 'init', '-q', str(copy))
+            (copy / link).parent.mkdir(parents=True, exist_ok=True)
+            (copy / link).symlink_to(target)
+            git(copy, 'add', '.claude')
+            git(copy, 'commit', '-qm', 'linked')
+            with self.subTest(name), self.assertRaisesRegex(ValueError, 'is a link'):
+                rb.use_current(copy, source, '.claude/agents/ap-reviewer.md')
+            self.assertEqual((outside / 'ap-reviewer.md').read_text(), 'mine\n')
+        # A "!" rule of the commit's own .gitignore outranks .git/info/exclude, so a new definition would show.
+        copy = self.tmp / 'not ignored'
+        git(self.tmp, 'init', '-q', str(copy))
+        (copy / '.gitignore').write_text('*.md\n!/.claude/agents/*.md\n')
+        git(copy, 'add', '.gitignore')
+        git(copy, 'commit', '-qm', 'rules')
+        with self.assertRaisesRegex(ValueError, 'shows in git status'):
+            rb.use_current(copy, source, '.claude/agents/new.md')
 
     def test_a_failed_review_leaves_no_review_file(self):
         for kind, fake in (('code-review', {'error': 'limit'}), ('code-review', {'is_error': True}),
