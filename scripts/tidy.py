@@ -19,7 +19,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from worktrees import default_base, git, inspect_worktrees, parse_worktrees
+from worktrees import default_base, git, inspect_worktrees, live_holders, parse_worktrees
 
 
 def out(cwd: Path, *args: str) -> str:
@@ -156,11 +156,9 @@ def make_plan(start: Path, fetch: bool = True) -> dict:
     if warning:
         plan['warnings'].append(warning)
     for w in inspect_worktrees(root):
-        if not w['removable'] and not w.get('locked'):  # a locked one is reported as kept
-            if w.get('held') and w['clean'] and w['merged'] and w['pushed'] and not w['root_owned']:
-                # Nothing but the session guard's record keeps it: say so, or the plan shows no worktree and no reason.
-                plan['kept'].append((w['path'], 'the session records cannot be read' if w['held'] == 'unknown'
-                                     else f"held by a live session ({w['holder']})"))
+        # Nothing but the session guard's record keeps it: reported as kept, or the plan shows no worktree and no reason.
+        only_held = bool(w.get('held')) and w['clean'] and w['merged'] and w['pushed'] and not w['root_owned']
+        if not w['removable'] and not w.get('locked') and not only_held:  # a locked one is reported as kept
             continue
         entry = by_path.get(w['path'], {})
         head = str(entry.get('HEAD', ''))
@@ -170,7 +168,10 @@ def make_plan(start: Path, fetch: bool = True) -> dict:
                   f'in use by {user}' if user else
                   'no commits of its own' if w['kind'] != 'prunable' and head in line else
                   'folder missing, commits not merged' if w['kind'] == 'prunable' and not entry.get('branch')
-                  and not is_merged(root, head, base_sha) else '')
+                  and not is_merged(root, head, base_sha) else
+                  # last: its `free after N min` would promise a worktree that a reason above keeps anyway
+                  'the session records cannot be read' if only_held and w['held'] == 'unknown' else
+                  f"held by a live session ({w['holder']})" if only_held else '')
         if reason:
             plan['kept'].append((w['path'], reason))
         else:
@@ -224,6 +225,18 @@ def choose(ask: Callable[[str], str], prompt: str, count: int) -> list[int]:
     return []
 
 
+def held_now(root: Path, w: dict) -> str:
+    """Why the session guard's records keep the worktree now, or '': the plan is as old as the user's answer, and a holder
+    that was idle then may have come back (its record is written before its edit)."""
+    holders = live_holders(root)
+    if holders is None:
+        return 'the session records cannot be read'
+    holder = holders.get(Path(w['path']))
+    if holder and (w['kind'] == 'prunable' or not holder['idle']):   # as inspect_worktrees decides for a clean one
+        return f"held by a live session ({holder['text']})"
+    return ''
+
+
 def remove_worktree(plan: dict, w: dict) -> str:
     """Re-check one worktree and remove it; returns '' or why it was kept or failed."""
     root = plan['root']
@@ -235,6 +248,8 @@ def remove_worktree(plan: dict, w: dict) -> str:
             return 'no admin folder found'
         if (admin / 'locked').exists():
             return 'locked'
+        if held := held_now(root, w):
+            return held
         shutil.rmtree(admin)
         return ''
     path = Path(w['path'])
@@ -248,6 +263,8 @@ def remove_worktree(plan: dict, w: dict) -> str:
     user = user_of(w['path'], processes_in()[0])
     if user:
         return f'in use by {user}'
+    if held := held_now(root, w):
+        return held
     done = git(root, 'worktree', 'remove', w['path'])
     return f'FAILED: {done.stderr.strip()}' if done.returncode else ''
 

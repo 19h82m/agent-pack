@@ -225,6 +225,51 @@ class TidyTests(unittest.TestCase):
         self.assertEqual(plan['worktrees'], [])
         self.assertEqual(plan['kept'], [(str(self.worktree.resolve()), 'the session records cannot be read')])
 
+    def test_a_holder_that_came_back_after_the_plan_keeps_its_worktree(self):
+        """The user answers a plan that is minutes old; the guard writes the holder's record before its edit, so the
+        folder can still be clean when tidy looks."""
+        records = self.repo / '.git' / session_guard.STATE
+        mine = {'pid': os.getpid(), 'start': session_guard.started(os.getpid()), 'session': 's1', 'branch': 'wt-done'}
+
+        def record(at):
+            records.write_text(json.dumps({'folders': {str(self.worktree.resolve()): {**mine, 'at': at}}, 'files': {}}))
+
+        record(time.time() - 31 * 60)
+        plan = tidy.make_plan(self.repo)
+        w = plan['worktrees'][0]
+        record(time.time())
+        self.assertEqual(tidy.remove_worktree(plan, w), f'held by a live session (pid {os.getpid()}, last change 0 min ago; '
+                                                         'free after 30 min without a change)')
+        records.write_text('{not json')
+        self.assertEqual(tidy.remove_worktree(plan, w), 'the session records cannot be read')
+        self.assertTrue(self.worktree.exists())
+        record(time.time() - 31 * 60)
+        self.assertEqual(tidy.remove_worktree(plan, w), '')
+        self.assertFalse(self.worktree.exists())
+
+    def test_a_missing_worktree_whose_holder_appeared_after_the_plan_is_not_pruned(self):
+        shutil.rmtree(self.worktree)
+        plan = tidy.make_plan(self.repo)
+        w = plan['worktrees'][0]
+        self.assertEqual(w['kind'], 'prunable')
+        (self.repo / '.git' / session_guard.STATE).write_text(json.dumps({'folders': {str(self.worktree.resolve()): {
+            'pid': os.getpid(), 'start': session_guard.started(os.getpid()), 'at': 0}}, 'files': {}}))
+        self.assertIn('held by a live session', tidy.remove_worktree(plan, w))
+        self.assertIn(str(self.worktree.resolve()), _git(self.repo, 'worktree', 'list', '--porcelain'))
+
+    def test_a_reason_that_outlasts_the_holder_is_named_instead_of_it(self):
+        """`free after 30 min` would promise a worktree that stays anyway: new work, the folder tidy runs in."""
+        fresh = Path(self.tmp.name) / 'demo-fresh'
+        _git(self.repo, 'worktree', 'add', '-q', '-b', 'fresh-wt', str(fresh), 'main')
+        mine = {'pid': os.getpid(), 'start': session_guard.started(os.getpid()), 'at': time.time()}
+        (self.repo / '.git' / session_guard.STATE).write_text(json.dumps(
+            {'folders': {str(fresh.resolve()): mine, str(self.worktree.resolve()): mine}, 'files': {}}))
+        plan = tidy.make_plan(self.repo)
+        self.assertEqual(sorted((Path(p).name, why.split(' (')[0]) for p, why in plan['kept']),
+                         [('demo-fresh', 'no commits of its own'), ('demo-wt', 'held by a live session')])
+        plan = tidy.make_plan(self.worktree)
+        self.assertIn((str(self.worktree.resolve()), 'you are in it'), plan['kept'])
+
     def test_a_held_worktree_with_work_of_its_own_gets_no_kept_line(self):
         records = self.repo / '.git' / session_guard.STATE
         records.write_text(json.dumps({'folders': {str(self.worktree.resolve()): {
