@@ -211,6 +211,9 @@ class ExistingProjectTests(unittest.TestCase):
                     *[f'.claude/settings.json: add a synchronous {event} hook with matcher clear and command '
                       'python3 "${CLAUDE_PROJECT_DIR}/scripts/clear_handoff.py" --hook'
                       for event in ('SessionEnd', 'SessionStart')],
+                    # The project has no config of its own, so it gets the pack's, whose transition is auto_clear.
+                    '.claude/settings.json: add a synchronous Stop hook with command '
+                    'python3 "${CLAUDE_PROJECT_DIR}/scripts/auto_clear.py" --hook (context.transition is auto_clear)',
                     '.claude/settings.json: add a PostToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/sync_agents.py" --hook claude',
                     '.claude/settings.json: add a SessionStart hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/bootstrap_claude_memory.py" --hook',
                     '.claude/settings.json: add a PreToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/note_context.py" --hook',
@@ -230,9 +233,9 @@ class ExistingProjectTests(unittest.TestCase):
                     '.pre-commit-config.yaml (optional): add the sync-agent-pack and check-agent-memory hooks']
         self.assertEqual(bootstrap.integration_gaps(self.source, self.project), expected)
         _, preview = self.run_bootstrap(preview=True)
-        self.assertIn('MANUAL MERGE (23):', preview)
+        self.assertIn('MANUAL MERGE (24):', preview)
         _, applied = self.run_bootstrap()
-        self.assertIn('MANUAL MERGE (23):', applied)
+        self.assertIn('MANUAL MERGE (24):', applied)
         self.assertFalse((self.project / '.cursor').exists())
 
     def test_git_patterns_count_and_new_projects_have_no_gaps(self):
