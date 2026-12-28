@@ -476,7 +476,7 @@ The planning reference controls reminders. Actual context capacity is set by the
     "window_tokens": 400000,
     "handoff_at_percent": [40, 45],
     "subagent_handoff_at_tokens": 200000,
-    "transition": "clear"
+    "transition": "auto_clear"
   }
 }
 ```
@@ -485,7 +485,7 @@ Merge these fields into the project's existing `config/agent-pack.json`.
 
 | Client | Reset command | First message after reset | Resume loading |
 |---|---|---|---|
-| Claude Code | `/clear` | `Continue` | Synchronous SessionEnd and SessionStart hooks scope the handoff to the same process and worktree. |
+| Claude Code | `/clear` (typed by the pack with `auto_clear` in tmux) | `Continue` (the same) | Synchronous SessionEnd and SessionStart hooks scope the handoff to the same process and worktree. |
 | Codex CLI | `/clear` | The printed `Continue AP-…` phrase | Trusted project prompt hook loads the selected handoff. |
 | Antigravity CLI | `/clear` | The printed `Continue AP-…` phrase | Invocation hook loads the handoff in the fresh conversation. |
 | OpenCode 2.4.4+ | `/new` | The printed `Continue AP-…` phrase | Prompt hook expands the phrase into the new conversation's persisted input. |
@@ -503,7 +503,7 @@ External review and cross-check attempts launched by the pack retain their own r
 ### Tune context and costs with data
 
 - Override the reference using `AGENT_PACK_CONTEXT_WINDOW`, checkpoint percentages with `AGENT_PACK_HANDOFF_AT`, and worker threshold with `AGENT_PACK_SUBAGENT_HANDOFF_AT`. Set `AGENT_PACK_CONTEXT_WATCH=0` to disable the watcher.
-- `context.transition` can select `clear`, `new_session` (the existing launcher behavior), or `manual`. Automatic main threshold support for Codex, OpenCode and Antigravity applies to clear mode.
+- `context.transition` can select `auto_clear` (the pack's own setting and the one a new install gets: as `clear`, and in tmux Claude Code's Stop hook types `/clear` and `Continue` itself once the handoff is armed and nothing is in flight; outside tmux, or when a guard refuses, one line says so and the reset below stays yours), `clear`, `new_session` (the existing launcher behavior), or `manual`. Automatic main threshold support for Codex, OpenCode and Antigravity applies to clear mode.
 - The watcher uses the latest recorded request's context. Claude Code includes fresh input, cache reads, cache writes and output. Codex uses the latest rollout usage, OpenCode reads the last assistant message's token fields, and Antigravity reads the available transcript counts. Unknown measurements stay unknown.
 - Compare active context, cumulative usage and provider quota separately. The ledger reports Claude Code list-price-equivalent dollars and records token counts for the other supported sources. These estimates are useful for comparison across periods and workloads, while actual subscription or provider billing can differ.
 - Measure full completed tasks, including handoff overhead, cache rebuilding, rework, review outcomes and elapsed time. Use context-band reports and matched review ranges before adjusting thresholds or model tiers. Review findings and their confirmed IDs help evaluate quality alongside cost.
