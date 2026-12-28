@@ -388,7 +388,9 @@ has no option to skip the questions; without a terminal it only shows the plan. 
 `origin/HEAD` (else `origin/main`) through a merge; without an origin default branch it plans nothing. Kept: a
 branch or worktree with no commits of its own (new work), a locked worktree (Claude Code locks the worktrees it
 creates), a worktree that a process has as its current folder (any agent, shell or editor; `/proc` on Linux, else
-`lsof`, else a warning), the worktree tidy runs in, and a missing detached worktree with unmerged commits.
+`lsof`, else a warning), a worktree that a live session holds (scripts/session_guard.py; listed with the holder and
+its last change when nothing else keeps it, and free once the holder changed nothing there for
+`sessions.idle_minutes`), the worktree tidy runs in, and a missing detached worktree with unmerged commits.
 Squash- or rebase-merged branches are not detected. Each action checks its item again just before it runs (a branch
 is deleted with `git update-ref -d` and its planned commit, so it stays if it moved). Remote branches merged into
 the default branch are only listed.
@@ -864,7 +866,9 @@ The folder of the file counts, not the one the session started in. Another live 
 stashed. A session is its process, so /clear keeps its folders and its subagents share them, while one session resumed in
 two live processes counts as two. A git preview (`--dry-run`, `clean -n`, `apply --check`) holds nothing. The folder is free once the
 process ended (changes it left uncommitted are named to the next session) or once it changed nothing for
-`sessions.idle_minutes` and left nothing uncommitted. Files that Git ignores hold nothing.
+`sessions.idle_minutes` and left nothing uncommitted. Files that Git ignores hold nothing. `worktrees.py --gc` and
+`tidy.py` remove a merged worktree by the same rule: one long-running Claude Code process would otherwise hold every
+worktree it ever edited.
 
 The hook also names, once per session, a file that another worktree changed since its merge base, before the edit, or at
 `git commit` for files changed through the shell. Git is the source, so the changes of Codex, OpenCode and Antigravity

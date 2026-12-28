@@ -7,6 +7,7 @@ import hashlib
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -45,9 +46,10 @@ def has_root_owned(path: Path) -> bool:
     return False
 
 
-def live_holders(root: Path) -> set[Path] | None:
-    """The folders that scripts/session_guard.py's records say a live session holds; None when the records cannot be
-    read (then nothing is removed). No records file: no holder."""
+def live_holders(root: Path) -> dict[Path, dict] | None:
+    """The folders that scripts/session_guard.py's records give to a live session, each with `idle` (it changed nothing
+    there for sessions.idle_minutes of root's config) and `text` for a report; None when the records cannot be read
+    (then nothing is removed). No records file: no holder."""
     try:
         import session_guard
         common = git(root, 'rev-parse', '--path-format=absolute', '--git-common-dir')
@@ -55,11 +57,19 @@ def live_holders(root: Path) -> set[Path] | None:
             return None
         folder = Path(common.stdout.strip())
         if not (folder / session_guard.STATE).exists():
-            return set()
+            return {}
         text, data = session_guard.read_state(folder)
         if not text:
             return None
-        return {Path(path).resolve() for path, holder in data['folders'].items() if session_guard.alive(holder)}
+        limit, now, found = session_guard.settings(root)['idle_minutes'], time.time(), {}
+        for path, holder in data['folders'].items():
+            if session_guard.alive(holder):
+                at = float(holder.get('at') or 0)
+                found[Path(path).resolve()] = {
+                    'idle': now - at > limit * 60,
+                    'text': f'{session_guard.named(holder)}, last change {session_guard.ago(at)}; '
+                            f'free after {limit} min without a change'}
+        return found
     except Exception:  # fail safe: unknown holders
         return None
 
@@ -119,14 +129,20 @@ def inspect_worktrees(root: Path = ROOT) -> list[dict]:
             else:
                 pushed = merged
         owner = 'root' if root_owned else 'user'
-        held: bool | str = 'unknown' if holders is None else wt in holders
+        holder = None if holders is None else holders.get(wt)
+        # As session_guard.hold() gives a folder to the next session: a live holder that changed nothing for
+        # idle_minutes loses one without uncommitted changes. One Claude Code process is one holder across /clear, so
+        # without this every worktree it ever edited stays held until it exits. A missing folder cannot show that it is
+        # clean, so its holder keeps it.
+        held: bool | str = ('unknown' if holders is None else
+                            holder is not None and not (holder['idle'] and clean and not prunable))
         locked = 'locked' in entry  # `git worktree remove` refuses it; `git worktree lock` says keep it
         removable = (prunable or (clean and merged and pushed)) and not root_owned and not held and not locked
         results.append({
             'path': str(wt), 'kind': 'prunable' if prunable else 'worktree', 'branch': branch,
             'clean': clean, 'merged': merged, 'pushed': pushed, 'owner': owner,
             'root_owned': root_owned, 'removable': removable, 'gone': gone,
-            'held': held, 'locked': locked,
+            'held': held, 'holder': holder['text'] if holder and held else '', 'locked': locked,
         })
     prefix = f'{main_path.name}-'
     if main_path.parent.is_dir():
@@ -147,7 +163,8 @@ def inspect_worktrees(root: Path = ROOT) -> list[dict]:
 
 def describe(item: dict) -> str:
     """One report line: path, branch and the status fields in parentheses; `upstream-gone`, `locked` and `held` (a live session
-    works there; `holders-unknown` when the records cannot be read) only when they apply."""
+    holds it and changed it within sessions.idle_minutes, or left changes; `holders-unknown` when the records cannot
+    be read) only when they apply."""
     flags = [
         item['kind'],
         'clean' if item['clean'] else 'dirty',
