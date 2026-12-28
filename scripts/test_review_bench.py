@@ -257,6 +257,7 @@ class CopyTests(Base):
         (copy / '.gitignore').write_text('*.md\n!/.claude/agents/*.md\n')
         git(copy, 'add', '.gitignore')
         git(copy, 'commit', '-qm', 'rules')
+        git(copy, 'config', 'status.showUntrackedFiles', 'no')   # the check must not depend on it
         with self.assertRaisesRegex(ValueError, 'shows in git status'):
             rb.use_current(copy, source, '.claude/agents/new.md')
 

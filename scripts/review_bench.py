@@ -208,8 +208,10 @@ def use_current(copy: Path, source: Path, rel: str) -> None:
         exclude.parent.mkdir(parents=True, exist_ok=True)
         with exclude.open('a', encoding='utf-8') as lines:
             lines.write(f'/{rel}\n')
-    if git(copy, 'status', '--porcelain').strip():  # a "!" rule of the commit's .gitignore outranks info/exclude
-        raise ValueError(f'--current: {rel} shows in git status of the copy; the reviewed commit does not let it be hidden')
+    # A "!" rule of the commit's .gitignore outranks info/exclude; the user's status.showUntrackedFiles must not decide.
+    if git(copy, 'status', '--porcelain', '--untracked-files=all').strip():
+        raise ValueError(f'--current: {rel} shows in git status of the copy; the reviewed commit does not let it be '
+                         'hidden')
 
 
 def run_review(root: Path, kind: str, base: str, commit: str, effort: str, out: Path,
