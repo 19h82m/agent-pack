@@ -5,7 +5,8 @@ be fast-forwarded, then do only what the user picks in a terminal. Remote branch
 Nothing is removed without an answer typed in a terminal; without one the plan is only shown. Merged means reachable
 from the remote default branch (origin/HEAD, else origin/main) through a merge. Kept: a branch or worktree whose tip
 is on that branch's first-parent line (no commits of its own: new work), a locked worktree, a worktree that a process
-has as its current folder (any agent, shell or editor; Linux /proc, else lsof), and the worktree tidy runs in.
+has as its current folder (any agent, shell or editor; Linux /proc, else lsof), a worktree that a live session holds
+(scripts/session_guard.py; free once it changed nothing there for sessions.idle_minutes), and the worktree tidy runs in.
 A squash- or rebase-merged branch is not detected and stays. Each action re-checks its item just before it runs."""
 from __future__ import annotations
 
@@ -156,6 +157,10 @@ def make_plan(start: Path, fetch: bool = True) -> dict:
         plan['warnings'].append(warning)
     for w in inspect_worktrees(root):
         if not w['removable'] and not w.get('locked'):  # a locked one is reported as kept
+            if w.get('held') and w['clean'] and w['merged'] and w['pushed'] and not w['root_owned']:
+                # Nothing but the session guard's record keeps it: say so, or the plan shows no worktree and no reason.
+                plan['kept'].append((w['path'], 'the session records cannot be read' if w['held'] == 'unknown'
+                                     else f"held by a live session ({w['holder']})"))
             continue
         entry = by_path.get(w['path'], {})
         head = str(entry.get('HEAD', ''))

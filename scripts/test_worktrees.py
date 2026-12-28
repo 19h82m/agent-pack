@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -98,8 +99,8 @@ class WorktreesTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             repo, paths = self.repo_with_worktrees(Path(tmp), 'busy', 'free')
             state = {'folders': {str(paths['busy']): {'pid': os.getpid(), 'start': session_guard.started(os.getpid()),
-                                                      'at': 0, 'session': 's1', 'branch': 'busy'},
-                                 str(paths['free']): {'pid': 2 ** 22 + 12345, 'start': 'long gone', 'at': 0}},
+                                                      'at': time.time(), 'session': 's1', 'branch': 'busy'},
+                                 str(paths['free']): {'pid': 2 ** 22 + 12345, 'start': 'long gone', 'at': time.time()}},
                      'files': {}}
             (repo / '.git' / session_guard.STATE).write_text(json.dumps(state))
             items = {Path(i['path']).name: i for i in worktrees.inspect_worktrees(repo)}
@@ -107,6 +108,35 @@ class WorktreesTests(unittest.TestCase):
             self.assertTrue(items['demo-free']['removable'])  # its holder ended
             self.assertIn('held)', worktrees.describe(items['demo-busy']))
             self.assertNotIn('held', worktrees.describe(items['demo-free']))
+            self.assertEqual(items['demo-busy']['holder'],
+                             f'pid {os.getpid()}, last change 0 min ago; free after 30 min without a change')
+            self.assertEqual(items['demo-free']['holder'], '')
+
+    def test_a_live_holder_that_changed_nothing_for_idle_minutes_loses_a_clean_worktree(self):
+        """The session guard's own rule (hold): one Claude Code process is one holder across /clear, so without it
+        every worktree the process ever edited stays held until it exits (#323)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, paths = self.repo_with_worktrees(Path(tmp), 'idle', 'recent', 'dirty')
+            (paths['dirty'] / 'left.txt').write_text('not committed\n')
+            mine = {'pid': os.getpid(), 'start': session_guard.started(os.getpid()), 'session': 's1'}
+            ages = {'idle': 31, 'recent': 29, 'dirty': 31}   # minutes since the holder's last change; idle_minutes is 30
+
+            def inspect():
+                state = {'folders': {str(paths[name]): {**mine, 'at': time.time() - minutes * 60, 'branch': name}
+                                     for name, minutes in ages.items()}, 'files': {}}
+                (repo / '.git' / session_guard.STATE).write_text(json.dumps(state))
+                return {Path(i['path']).name: i for i in worktrees.inspect_worktrees(repo)}
+
+            items = inspect()
+            self.assertEqual({name: (i['held'], i['removable']) for name, i in items.items()},
+                             {'demo-idle': (False, True), 'demo-recent': (True, False), 'demo-dirty': (True, False)})
+            self.assertNotIn('held', worktrees.describe(items['demo-idle']))
+            self.assertIn('held)', worktrees.describe(items['demo-dirty']))
+            (repo / 'config').mkdir()   # the project's own limit counts
+            (repo / 'config/agent-pack.json').write_text(json.dumps({'sessions': {'idle_minutes': 45}}))
+            item = inspect()['demo-idle']
+            self.assertEqual((item['held'], item['removable']), (True, False))
+            self.assertIn('free after 45 min without a change', item['holder'])
 
     def test_unreadable_session_records_remove_nothing(self):
         with tempfile.TemporaryDirectory() as tmp:

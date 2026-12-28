@@ -1,14 +1,18 @@
 """Tests for scripts/tidy.py: the plan it shows, the user's choices, and that nothing changes without a choice."""
 import contextlib
 import io
+import json
+import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import session_guard
 import tidy
 
 
@@ -196,6 +200,38 @@ class TidyTests(unittest.TestCase):
             agent.wait()
         self.assertEqual(plan['worktrees'], [])
         self.assertIn(f'(pid {agent.pid})', plan['kept'][0][1])
+
+    def test_a_worktree_only_its_live_holder_keeps_is_listed_as_kept_with_the_holder(self):
+        """Clean, merged and pushed, so nothing but the session guard's record keeps it: the plan says so instead of
+        `Worktrees to remove: none` alone (#323)."""
+        records = self.repo / '.git' / session_guard.STATE
+        mine = {'pid': os.getpid(), 'start': session_guard.started(os.getpid()), 'session': 's1', 'branch': 'wt-done'}
+
+        def plan_with(at):
+            records.write_text(json.dumps({'folders': {str(self.worktree.resolve()): {**mine, 'at': at}}, 'files': {}}))
+            return tidy.make_plan(self.repo)
+
+        plan = plan_with(time.time())
+        self.assertEqual(plan['worktrees'], [])
+        self.assertEqual(plan['kept'], [(str(self.worktree.resolve()), f'held by a live session (pid {os.getpid()}, '
+                                         'last change 0 min ago; free after 30 min without a change)')])
+        _, out = self.run_tidy()
+        self.assertIn(f'kept: {self.worktree.resolve()} (held by a live session (pid {os.getpid()}, ', out)
+        plan = plan_with(time.time() - 31 * 60)   # idle past sessions.idle_minutes: free, as for the session guard
+        self.assertEqual([Path(w['path']).name for w in plan['worktrees']], ['demo-wt'])
+        self.assertEqual(plan['kept'], [])
+        records.write_text('{not json')
+        plan = tidy.make_plan(self.repo)
+        self.assertEqual(plan['worktrees'], [])
+        self.assertEqual(plan['kept'], [(str(self.worktree.resolve()), 'the session records cannot be read')])
+
+    def test_a_held_worktree_with_work_of_its_own_gets_no_kept_line(self):
+        records = self.repo / '.git' / session_guard.STATE
+        records.write_text(json.dumps({'folders': {str(self.worktree.resolve()): {
+            'pid': os.getpid(), 'start': session_guard.started(os.getpid()), 'at': time.time()}}, 'files': {}}))
+        (self.worktree / 'left.txt').write_text('not committed\n')
+        plan = tidy.make_plan(self.repo)
+        self.assertEqual((plan['worktrees'], plan['kept']), ([], []))
 
     def test_ignored_files_are_shown_before_removal(self):
         (Path(self.tmp.name) / 'ignore').write_text('.env\n')
