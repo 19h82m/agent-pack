@@ -4,6 +4,7 @@
 
   review_bench.py init                                  the benchmark's files into its folder, when missing
   review_bench.py run KIND BASE COMMIT EFFORT OUT       one review of BASE..COMMIT in a copy without later history
+                      [--current LABEL]                 with the reviewer's definition as it is here now, not the commit's
   review_bench.py blind OUT JUDGE [--seed N]            letters for the reviews, the known defects, the judges' rules
   review_bench.py merge ANSWERS KEY RUN [--write]       the judges' lines into verdicts.txt; RUN (a date) marks who
   review_bench.py show [COMMIT ...]                     a line per review, over all or the named changes
@@ -191,13 +192,47 @@ def outside_repository(repo: Path, out: Path) -> bool:
     return not out.is_relative_to(repo.resolve()) and theirs != common
 
 
-def run_review(root: Path, kind: str, base: str, commit: str, effort: str, out: Path) -> int:
-    """One review; writes OUT/<commit>/<kind>-<effort>.md (only for an answered run) and its log, prints one line."""
+def use_current(copy: Path, source: Path, rel: str) -> None:
+    """Put the repository's definition at rel of the copy, where git status and git diff do not show it."""
+    target = copy / rel
+    for part in (target, *target.parents[:len(Path(rel).parts) - 1]):
+        if part.is_symlink():  # the write would follow it, out of the copy or onto another file of it
+            raise ValueError(f'--current: {part.relative_to(copy)} is a link in the reviewed commit')
+    tracked = target.is_file()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(source.read_bytes())
+    if tracked:
+        git(copy, 'update-index', '--skip-worktree', '--', rel)
+    else:
+        exclude = copy / '.git/info/exclude'
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        with exclude.open('a', encoding='utf-8') as lines:
+            lines.write(f'/{rel}\n')
+    # A "!" rule of the commit's .gitignore outranks info/exclude; the user's status.showUntrackedFiles must not decide.
+    if git(copy, 'status', '--porcelain', '--untracked-files=all').strip():
+        raise ValueError(f'--current: {rel} shows in git status of the copy; the reviewed commit does not let it be '
+                         'hidden')
+
+
+def run_review(root: Path, kind: str, base: str, commit: str, effort: str, out: Path,
+               current: str | None = None) -> int:
+    """One review; writes OUT/<commit>/<kind>-<effort>.md (only for an answered run) and its log, prints one line.
+    With current (a label), the reviewer's definition is the one root holds now and the file ends in -<label>.md."""
     config = load_config(root)
     client_kind, name = parse_kind(kind)
     client = 'codex' if client_kind == 'codex' else 'claude'
     if effort not in ar.EFFORTS[client]:
         raise ValueError(f"effort {effort}: {client} takes {', '.join(ar.EFFORTS[client])}")
+    definition = {'subagent': f'.claude/agents/{name}.md', 'codex': f'.codex/agents/{name}.toml'}.get(client_kind, '')
+    if current is not None:
+        if not definition:
+            raise ValueError('--current: code-review is a command of Claude Code, with no definition in the repository')
+        # It ends the review's file name, after the effort: with a "-" or as an effort's name it could name the file
+        # of another review (subagent:x at high with the label high, subagent:x-high at high).
+        if not re.fullmatch(r'[\w.]+', current) or any(current in efforts for efforts in ar.EFFORTS.values()):
+            raise ValueError(f'--current takes a label of letters, digits, "." and "_" that is no effort: {current}')
+        if not (root / definition).is_file():
+            raise ValueError(f'the repository has no {definition}')
     if not out.is_absolute() or not outside_repository(root, out):
         raise ValueError(f'OUT must be an absolute path outside the repository: {out}')
     base, commit = commit_of(root, base), commit_of(root, commit)
@@ -216,22 +251,24 @@ def run_review(root: Path, kind: str, base: str, commit: str, effort: str, out: 
     work = Path(tempfile.mkdtemp(prefix='review-bench-'))
     copy = make_copy(root, base, commit, work, config['integration_branch'])
     folder.mkdir(parents=True, exist_ok=True)
-    stem = f"{kind.replace(':', '-')}-{effort}"
+    stem = f"{kind.replace(':', '-')}-{effort}" + (f'-{current}' if current else '')
     review = folder / f'{stem}.md'
     stdin = None if client_kind == 'code-review' else brief_text(copy, base, commit, config['project'])
     if client_kind == 'codex':
-        agent = copy / f'.codex/agents/{name}.toml'
+        agent = (root if current else copy) / definition
         if not agent.is_file():
-            raise ValueError(f'the change has no .codex/agents/{name}.toml')
+            raise ValueError(f'the change has no {definition}')
         instructions = tomllib.loads(agent.read_text(encoding='utf-8')).get('developer_instructions')
         if not instructions:
-            raise ValueError(f'.codex/agents/{name}.toml has no developer_instructions')
+            raise ValueError(f'{definition} has no developer_instructions')
         clients = ar.dict_of(read_json(root, 'config/agents.json', 'templates/agents.json').get('clients'))
         model = config['codex_model'] or ar.dict_of(clients.get('codex')).get('model')
         argv = codex_argv(copy, review, model, effort, instructions)
     else:
-        if client_kind == 'subagent' and not (copy / f'.claude/agents/{name}.md').is_file():
-            raise ValueError(f'the change has no .claude/agents/{name}.md')
+        if client_kind == 'subagent' and current:
+            use_current(copy, root / definition, definition)
+        elif client_kind == 'subagent' and not (copy / definition).is_file():
+            raise ValueError(f'the change has no {definition}')
         argv = claude_argv(client_kind, name, effort, base)
     review.unlink(missing_ok=True)  # the folder shows this run, not an earlier one
     started = time.monotonic()
@@ -254,8 +291,8 @@ def run_review(root: Path, kind: str, base: str, commit: str, effort: str, out: 
             review.unlink()
         else:
             text = review.read_text(encoding='utf-8', errors='replace').strip()
-    print(f'{kind} {commit[:SHORT]} {effort}: exit {result.code}, {seconds} s, {price}, {len(text)} characters, '
-          f'copy {copy}')
+    print(f"{kind} {commit[:SHORT]} {effort}{f' current {current}' if current else ''}: exit {result.code}, "
+          f'{seconds} s, {price}, {len(text)} characters, copy {copy}')
     if not text:
         print(f"review_bench: no review: {result.summary() if result.error else 'empty or failed answer'}; "
               f'see {folder / stem}.log', file=sys.stderr)
@@ -426,6 +463,7 @@ def parser() -> argparse.ArgumentParser:
     for name in ('kind', 'base', 'commit', 'effort'):
         command.add_argument(name)
     command.add_argument('out', type=Path)
+    command.add_argument('--current', metavar='LABEL')
     command = commands.add_parser('blind')
     command.add_argument('out', type=Path)
     command.add_argument('judge', type=Path)
@@ -449,7 +487,7 @@ def main(argv: list[str] | None = None, root: Path = ROOT) -> int:
         if args.command == 'init':
             init(root)
         elif args.command == 'run':
-            return run_review(root, args.kind, args.base, args.commit, args.effort, args.out)
+            return run_review(root, args.kind, args.base, args.commit, args.effort, args.out, args.current)
         elif args.command == 'blind':
             if args.judge.exists():
                 raise ValueError(f'{args.judge} exists already')

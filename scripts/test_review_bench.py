@@ -127,11 +127,11 @@ class CopyTests(Base):
             return ar.Result(argv, 1 if error else 0, error, stdout, '')
         return run
 
-    def review(self, kind, effort='high', **fake):
+    def review(self, kind, effort='high', extra=(), **fake):
         out = self.tmp / 'out'
         with mock.patch.object(ar, 'run', self.fake_run(**fake)), \
                 mock.patch.object(tempfile, 'tempdir', str(self.tmp)):
-            code, said = self.main('run', kind, self.commits[0], self.commits[1], effort, out)
+            code, said = self.main('run', kind, self.commits[0], self.commits[1], effort, out, *extra)
         return code, said, out / self.commits[1][:9]
 
     def test_each_kind_gets_its_argument_list_and_review_file(self):
@@ -178,6 +178,88 @@ class CopyTests(Base):
         self.assertIn('Review the range', kwargs['stdin_text'])
         self.assertIn('subscription', said)
         self.assertTrue((folder / 'codex-ap-reviewer-high.md').is_file())
+
+    def test_current_reviews_with_the_definition_of_the_repository_not_of_the_commit(self):
+        # Uncommitted in the repository, as a line under test is; the commits hold 'review' and "Look hard."
+        (self.root / '.claude/agents/ap-reviewer.md').write_text('review harder\n')
+        (self.root / '.claude/agents/new.md').write_text('a new reviewer\n')
+        (self.root / '.codex/agents/ap-reviewer.toml').write_text('developer_instructions = "Look harder."\n')
+
+        code, said, folder = self.review('subagent:ap-reviewer', extra=('--current', 'line1'))
+        self.assertEqual(code, 0, said)
+        argv, kwargs = self.calls[-1]
+        self.assertEqual(argv[:6], ['claude', '-p', '--agent', 'ap-reviewer', '--effort', 'high'])
+        copy = Path(kwargs['cwd'])
+        self.assertEqual((copy / '.claude/agents/ap-reviewer.md').read_text(), 'review harder\n')
+        # The reviewer must not meet its own instructions as an uncommitted change of the reviewed commit.
+        self.assertEqual(git(copy, 'status', '--porcelain'), '')
+        self.assertEqual(git(copy, 'diff', '--stat'), '')
+        self.assertEqual((folder / 'subagent-ap-reviewer-high-line1.md').read_text(), 'Found a bug.\n')
+        self.assertFalse((folder / 'subagent-ap-reviewer-high.md').exists())
+        self.assertIn('current line1', said)
+
+        code, said, folder = self.review('subagent:new', extra=('--current', 'line1'))   # no commit holds it
+        self.assertEqual(code, 0, said)
+        copy = Path(self.calls[-1][1]['cwd'])
+        self.assertEqual((copy / '.claude/agents/new.md').read_text(), 'a new reviewer\n')
+        self.assertEqual(git(copy, 'status', '--porcelain'), '')
+
+        code, said, folder = self.review('codex:ap-reviewer', extra=('--current', 'line1'))
+        self.assertEqual(code, 0, said)
+        argv, kwargs = self.calls[-1]
+        self.assertIn('developer_instructions="Look harder."', argv)
+        self.assertEqual(git(kwargs['cwd'], 'status', '--porcelain'), '')
+        self.assertTrue((folder / 'codex-ap-reviewer-high-line1.md').is_file())
+
+        # Without --current the reviewed commit's definitions are used, whatever the repository holds now.
+        code, said, folder = self.review('subagent:ap-reviewer')
+        self.assertEqual(code, 0, said)
+        self.assertEqual((Path(self.calls[-1][1]['cwd']) / '.claude/agents/ap-reviewer.md').read_text(), 'review\n')
+        code, said, folder = self.review('codex:ap-reviewer')
+        self.assertEqual(code, 0, said)
+        self.assertIn('developer_instructions="Look hard."', self.calls[-1][0])
+
+    def test_current_is_refused_without_a_definition_or_with_a_bad_label(self):
+        (self.root / '.claude/agents/ap-reviewer.md').unlink()   # the commits hold it, the repository no longer
+        for kind, label in (('code-review', 'line1'),             # Claude Code's own command has no definition here
+                            ('subagent:ap-reviewer', 'line1'),
+                            ('codex:none', 'line1'),
+                            ('codex:ap-reviewer', 'a/b'),
+                            ('codex:ap-reviewer', ''),
+                            # subagent:x at high with the label high and subagent:x-high at high: one file name
+                            ('codex:ap-reviewer', 'high'),
+                            ('codex:ap-reviewer', 'a-high')):
+            with self.subTest(kind=kind, label=label):
+                code, said, folder = self.review(kind, extra=('--current', label))
+                self.assertEqual(code, 2, said)
+        self.assertEqual(self.calls, [])
+
+    def test_current_writes_only_the_definition_of_the_copy_and_hides_it(self):
+        outside = self.tmp / 'outside'
+        outside.mkdir()
+        (outside / 'ap-reviewer.md').write_text('mine\n')
+        source = self.tmp / 'source.md'
+        source.write_text('review harder\n')
+        for name, link, target in (('a linked file', '.claude/agents/ap-reviewer.md', outside / 'ap-reviewer.md'),
+                                   ('a linked folder', '.claude/agents', outside)):
+            copy = self.tmp / name
+            git(self.tmp, 'init', '-q', str(copy))
+            (copy / link).parent.mkdir(parents=True, exist_ok=True)
+            (copy / link).symlink_to(target)
+            git(copy, 'add', '.claude')
+            git(copy, 'commit', '-qm', 'linked')
+            with self.subTest(name), self.assertRaisesRegex(ValueError, 'is a link'):
+                rb.use_current(copy, source, '.claude/agents/ap-reviewer.md')
+            self.assertEqual((outside / 'ap-reviewer.md').read_text(), 'mine\n')
+        # A "!" rule of the commit's own .gitignore outranks .git/info/exclude, so a new definition would show.
+        copy = self.tmp / 'not ignored'
+        git(self.tmp, 'init', '-q', str(copy))
+        (copy / '.gitignore').write_text('*.md\n!/.claude/agents/*.md\n')
+        git(copy, 'add', '.gitignore')
+        git(copy, 'commit', '-qm', 'rules')
+        git(copy, 'config', 'status.showUntrackedFiles', 'no')   # the check must not depend on it
+        with self.assertRaisesRegex(ValueError, 'shows in git status'):
+            rb.use_current(copy, source, '.claude/agents/new.md')
 
     def test_a_failed_review_leaves_no_review_file(self):
         for kind, fake in (('code-review', {'error': 'limit'}), ('code-review', {'is_error': True}),
