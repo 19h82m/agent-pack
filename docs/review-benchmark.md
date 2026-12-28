@@ -48,7 +48,11 @@ repository.
    | `subagent:NAME` | the subagent `.claude/agents/NAME.md` in Claude Code | Claude Code's |
    | `codex:NAME` | the instructions of `.codex/agents/NAME.toml` in Codex | Codex's |
 
-   The subagent's definition is the one of the reviewed commit, so it must exist there.
+   The subagent's definition is the one of the reviewed commit, so it must exist there. With `--current LABEL` it is
+   the one this checkout holds now, uncommitted edits included (`.claude/agents/NAME.md` or `.codex/agents/NAME.toml`;
+   in the copy `git status` and `git diff` do not show it), and the review goes to `<kind>-<effort>-LABEL.md`, beside the
+   one without it. `code-review` is Claude Code's own command and takes no `--current`. See
+   [Instructions that grow from misses](#instructions-that-grow-from-misses).
 3. `python3 -B scripts/review_bench.py blind /absolute/OUT /absolute/JUDGE`. `JUDGE` must not exist; the key is written
    next to it as `JUDGE-key.json`, outside the folder the judges read, and a key of an earlier run is never replaced. `--seed N` repeats a shuffle. It removes a
    header comment and replaces client, vendor and model names (with a version after them, and those of `hide_names`)
@@ -73,6 +77,28 @@ repository.
    same review twice (A+A) against two different ones (A+B). Run the kind once more into another `OUT`, copy its
    file next to the first as `<kind>-<effort>-2.md` before `blind`, and count in `verdicts.txt` the defects that
    either review of a pair found. `show` counts single reviews only, so a pair is counted by hand.
+
+## Instructions that grow from misses
+
+A miss is a real high or medium defect of `verdicts.txt` that a candidate did not name. A kind of defect that at least
+two candidates missed may become one line of a reviewer's instructions; the benchmark then shows whether the line earns
+its place. It is not a way to a general checklist: every line costs attention on every later review.
+
+1. Write one line that would have led a reviewer to the defect, in words that fit other code: it names neither the file
+   nor the defect. In the pack the instructions are `config/subagents/NAME.md`; `python3 scripts/sync_agents.py` writes
+   the definitions the clients read. Do not commit yet.
+2. Review the fixed changes again with it, into a new `OUT`:
+   `python3 -B scripts/review_bench.py run KIND BASE COMMIT EFFORT /absolute/OUT2 --current LABEL`, for every change,
+   not only the one with the miss: the price of a line is what it does to the other reviews.
+3. `blind`, the judges and `merge` as in a run. The judges get the defects known so far, and `show` lists
+   `<kind>-<effort>-LABEL@<run>` beside `<kind>-<effort>@<earlier run>`.
+4. Keep the line when the review with it names the missed defect and has no more wrong findings and no fewer real ones
+   over all changes; take it out otherwise. Say in the commit message which miss the line comes from and what the second
+   run showed.
+
+Limits: the line is checked on the changes it came from, so the next run's new changes are its real test; and one review
+per cell differs from run to run, so when the numbers are close, review once more without the line as the control
+(step 8 above) before the line gets the credit.
 
 ## The daily reviews beside it
 

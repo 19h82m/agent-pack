@@ -25,7 +25,9 @@ The fixed changes are `changes` in `config/review-benchmark.json`. Keep the raw 
    Add the rows to `results.csv` by hand.
 5. Reproduce a high or medium defect with a test before it counts as proven:
    `python3 -B scripts/review_bench.py reproduced COMMIT N REFERENCE`.
-6. A kind of defect that several reviews miss becomes a line in the review instructions.
+6. A kind of defect that several reviews miss becomes a line in the review instructions, checked on the same changes
+   before it stays: `run ... --current LABEL` reviews with the instructions as they are now
+   (`docs/review-benchmark.md`, "Instructions that grow from misses").
 
 ## Names in `verdicts.txt`
 
