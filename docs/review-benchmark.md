@@ -86,19 +86,25 @@ its place. It is not a way to a general checklist: every line costs attention on
 
 1. Write one line that would have led a reviewer to the defect, in words that fit other code: it names neither the file
    nor the defect. In the pack the instructions are `config/subagents/NAME.md`; `python3 scripts/sync_agents.py` writes
-   the definitions the clients read. Do not commit yet.
+   the definitions the clients read. Do not commit yet. Try one line per run: lines tried together share one row, so
+   wrong findings they add cannot be laid on one of them.
 2. Review the fixed changes again with it, into a new `OUT`:
    `python3 -B scripts/review_bench.py run KIND BASE COMMIT EFFORT /absolute/OUT2 --current LABEL`, for every change,
-   not only the one with the miss: the price of a line is what it does to the other reviews.
+   not only the one with the miss: the price of a line is what it does to the other reviews. Review them once more
+   the same way before the line is written (another `OUT` and label): that is the control, with the same definition
+   and model. A reviewed commit's own definition may name another model than the current one; the line `run` prints
+   names the model.
 3. `blind`, the judges and `merge` as in a run. The judges get the defects known so far, and `show` lists
    `<kind>-<effort>-LABEL@<run>` beside `<kind>-<effort>@<earlier run>`.
 4. Keep the line when the review with it names the missed defect and has no more wrong findings and no fewer real ones
-   over all changes; take it out otherwise. Say in the commit message which miss the line comes from and what the second
-   run showed.
+   over all changes than the reviews without it; take it out otherwise. Say in the commit message which miss the line
+   comes from and what the second run showed.
 
 Limits: the line is checked on the changes it came from, so the next run's new changes are its real test; and one review
-per cell differs from run to run, so when the numbers are close, review once more without the line as the control
-(step 8 above) before the line gets the credit.
+per cell differs from run to run, so one row without the line is not a baseline. On the pack's first loop (2026-12-28,
+six changes, `medium`) two runs of the same reviewer without a new line differed by 3 real findings and 1 wrong one for
+the Claude Code subagent and by 7 and 4 for Codex, which is more than three lines tried together changed; none was
+kept.
 
 ## The daily reviews beside it
 
