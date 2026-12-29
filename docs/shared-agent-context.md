@@ -868,7 +868,13 @@ two live processes counts as two. A git preview (`--dry-run`, `clean -n`, `apply
 process ended (changes it left uncommitted are named to the next session) or once it changed nothing for
 `sessions.idle_minutes` and left nothing uncommitted. Files that Git ignores hold nothing. `worktrees.py --gc` and
 `tidy.py` remove a merged worktree by the same rule: one long-running Claude Code process would otherwise hold every
-worktree it ever edited.
+worktree it ever edited. Right before each removal they read the holders a last time and, under the same lock of the state
+file, write themselves as the folder's holder, marked `removing`; the lock is free again while Git removes the folder. A
+holder that comes back is in the records before that read and keeps the worktree (`kept: PATH (REASON)`), or its edit is
+refused, also with `same_folder` `warn`, by a message that names the folder and gives a `git worktree add` command. The lock is
+waited for at most 2 seconds: `tidy.py` and `--gc` then keep the worktree and say that the records are locked, and the hook
+lets the call through without a record, as for any problem of its own. The mark of a removal that was killed counts for
+nothing. With `same_folder` `off` no holder is recorded and nothing is refused.
 
 The hook also names, once per session, a file that another worktree changed since its merge base, before the edit, or at
 `git commit` for files changed through the shell. Git is the source, so the changes of Codex, OpenCode and Antigravity

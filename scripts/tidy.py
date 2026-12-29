@@ -19,7 +19,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from worktrees import default_base, git, inspect_worktrees, live_holders, parse_worktrees
+from worktrees import Kept, default_base, git, inspect_worktrees, parse_worktrees, removing
 
 
 def out(cwd: Path, *args: str) -> str:
@@ -225,18 +225,6 @@ def choose(ask: Callable[[str], str], prompt: str, count: int) -> list[int]:
     return []
 
 
-def held_now(root: Path, w: dict) -> str:
-    """Why the session guard's records keep the worktree now, or '': the plan is as old as the user's answer, and a holder
-    that was idle then may have come back (its record is written before its edit)."""
-    holders = live_holders(root)
-    if holders is None:
-        return 'the session records cannot be read'
-    holder = holders.get(Path(w['path']))
-    if holder and (w['kind'] == 'prunable' or not holder['idle']):   # as inspect_worktrees decides for a clean one
-        return f"held by a live session ({holder['text']})"
-    return ''
-
-
 def remove_worktree(plan: dict, w: dict) -> str:
     """Re-check one worktree and remove it; returns '' or why it was kept or failed."""
     root = plan['root']
@@ -248,9 +236,11 @@ def remove_worktree(plan: dict, w: dict) -> str:
             return 'no admin folder found'
         if (admin / 'locked').exists():
             return 'locked'
-        if held := held_now(root, w):
-            return held
-        shutil.rmtree(admin)
+        try:
+            with removing(root, w):
+                shutil.rmtree(admin)
+        except Kept as why:
+            return str(why)
         return ''
     path = Path(w['path'])
     if out(path, 'rev-parse', 'HEAD') != w['head']:
@@ -263,9 +253,11 @@ def remove_worktree(plan: dict, w: dict) -> str:
     user = user_of(w['path'], processes_in()[0])
     if user:
         return f'in use by {user}'
-    if held := held_now(root, w):
-        return held
-    done = git(root, 'worktree', 'remove', w['path'])
+    try:
+        with removing(root, w):
+            done = git(root, 'worktree', 'remove', w['path'])
+    except Kept as why:
+        return str(why)
     return f'FAILED: {done.stderr.strip()}' if done.returncode else ''
 
 

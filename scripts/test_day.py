@@ -287,6 +287,15 @@ class DayTests(unittest.TestCase):
         self.assertEqual([c[0] for c in fake.calls], ['worktrees.py --gc', 'worktrees.py --gc --yes --expect ' + shown])
         self.assertEqual(fake.argvs[-1][-2:], ['--expect', shown])  # the applying command validates the list itself
 
+    def test_a_worktree_that_gc_keeps_is_named_with_its_reason(self):
+        dry = self.gc_fake('/a', '/b').answers['worktrees.py --gc']
+        shown = status_lines(run_day(['end', '--only', 'worktrees --clean'], self.gc_fake('/a', '/b'))[1])[0]
+        shown = shown.split('--expect ')[1].rstrip(')')
+        fake = Fake({'worktrees.py --gc --yes': (0, 'removed: /a\nkept: /b (held)\n', ''), 'worktrees.py --gc': dry})
+        code, out, _ = run_day(['end', '--only', 'worktrees --clean', '--yes', '--expect', shown], fake)
+        self.assertEqual((code, status_lines(out)), (0, ['OK  worktrees --clean: removed 1, kept 1']))
+        self.assertIn('  kept: /b (held)', out)
+
     def test_a_failed_dry_run_or_apply_of_a_destructive_step_is_a_warn(self):
         shown = status_lines(run_day(['end', '--only', 'worktrees --clean'], self.gc_fake('/a'))[1])[0].split('--expect ')[1].rstrip(')')
         fake = Fake({'worktrees.py --gc --yes': (1, '', 'boom\n'), 'worktrees.py --gc': (0, self.gc_fake('/a').answers['worktrees.py --gc'][1], '')})

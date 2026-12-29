@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import os
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,16 +48,21 @@ def has_root_owned(path: Path) -> bool:
     return False
 
 
-def live_holders(root: Path) -> dict[Path, dict] | None:
+def common_folder(root: Path) -> Path | None:
+    done = git(root, 'rev-parse', '--path-format=absolute', '--git-common-dir')
+    return Path(done.stdout.strip()) if done.returncode == 0 else None
+
+
+def live_holders(root: Path, common: Path | None = None) -> dict[Path, dict] | None:
     """The folders that scripts/session_guard.py's records give to a live session, each with `idle` (it changed nothing
     there for sessions.idle_minutes of root's config) and `text` for a report; None when the records cannot be read
-    (then nothing is removed). No records file: no holder."""
+    (then nothing is removed). No records file: no holder. common: the common Git folder when the caller knows it, so
+    that no Git runs under the records' lock."""
     try:
         import session_guard
-        common = git(root, 'rev-parse', '--path-format=absolute', '--git-common-dir')
-        if common.returncode != 0:
+        folder = common or common_folder(root)
+        if folder is None:
             return None
-        folder = Path(common.stdout.strip())
         if not (folder / session_guard.STATE).exists():
             return {}
         text, data = session_guard.read_state(folder)
@@ -72,6 +79,58 @@ def live_holders(root: Path) -> dict[Path, dict] | None:
         return found
     except Exception:  # fail safe: unknown holders
         return None
+
+
+class Kept(Exception):
+    """Why a worktree is not removed now."""
+
+
+def held_now(root: Path, item: dict, common: Path) -> str:
+    """Why the session guard's records keep the worktree now, or '': the list is as old as the user's answer, and a
+    holder that was idle then may have come back (its record is written before its edit)."""
+    holders = live_holders(root, common)
+    if holders is None:
+        return 'the session records cannot be read'
+    holder = holders.get(Path(item['path']))
+    if holder and (item['kind'] == 'prunable' or not holder['idle']):   # as inspect_worktrees decides for a clean one
+        return f"held by a live session ({holder['text']})"
+    return ''
+
+
+@contextlib.contextmanager
+def removing(root: Path, item: dict) -> Iterator[None]:
+    """Around the removal of one worktree; raises Kept when it must stay. Under the lock of the session guard's records
+    the holders are read a last time and this process is written as the folder's holder, marked `removing`. A session
+    that comes back is then either in the records before the read, or refused by session_guard.hold(). The removal
+    itself runs without the lock: a large folder takes longer than a guard hook waits for it."""
+    path = item['path']
+    try:
+        import session_guard
+        common = common_folder(root)
+        if common is None:
+            raise Kept('the session records cannot be found')
+        start = session_guard.started(os.getpid())
+        if not start:   # the guard would take this holder for an ended one
+            raise Kept('the start of this process cannot be read, so the session guard would not see the removal')
+        mine = {'pid': os.getpid(), 'start': start, 'session': '', 'at': time.time(), 'branch': item['branch'],
+                'removing': True}
+        with session_guard.state(common) as data:
+            if held := held_now(root, item, common):
+                raise Kept(held)   # also leaves records that cannot be read as they are
+            previous = data['folders'].get(path)
+            data['folders'][path] = mine
+    except BlockingIOError:
+        raise Kept('the session records are locked by another process; try again') from None
+    except (OSError, subprocess.SubprocessError) as error:
+        raise Kept(f'the session records cannot be written ({error})') from error
+    try:
+        yield
+    finally:
+        with contextlib.suppress(OSError), session_guard.state(common) as data:   # else it ends with this process
+            if data['folders'].get(path) == mine:
+                del data['folders'][path]
+                if previous and Path(path).is_dir():   # Git refused the removal
+                    data['folders'][path] = previous
 
 
 def parse_worktrees(root: Path) -> list[dict]:
@@ -228,7 +287,12 @@ def main(argv: list[str] | None = None) -> int:
         for item in eligible:
             # One registration at a time: `git worktree prune` would also drop the other missing worktrees, held or
             # not approved; `git worktree remove` on a missing path removes only its own registration.
-            res = git(root, 'worktree', 'remove', item['path'])
+            try:
+                with removing(root, item):
+                    res = git(root, 'worktree', 'remove', item['path'])
+            except Kept as why:
+                print(f"kept: {item['path']} ({why})")
+                continue
             if res.returncode != 0:
                 print(f"failed to remove {item['path']}: {res.stderr.strip()}", file=sys.stderr)
                 return 1

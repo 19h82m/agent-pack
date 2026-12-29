@@ -1,5 +1,6 @@
 """Tests for scripts/worktrees.py: inspection, safe gc, dirty/unpushed protection and root-owned hint."""
 import contextlib
+import fcntl
 import io
 import json
 import os
@@ -161,6 +162,59 @@ class WorktreesTests(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(worktrees.main(['--root', str(repo), '--gc', '--yes', '--expect', worktrees.list_id(eligible)]), 0)
             self.assertFalse(any(p.exists() for p in paths.values()))
+
+    def test_gc_keeps_a_worktree_whose_holder_came_back_or_whose_records_are_busy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, paths = self.repo_with_worktrees(Path(tmp).resolve(), 'back', 'free')
+            records = repo / '.git' / session_guard.STATE
+            real = worktrees.inspect_worktrees
+
+            def gc():
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(worktrees.main(['--root', str(repo), '--gc', '--yes']), 0)
+                return out.getvalue()
+
+            with open(f'{records}.lock', 'a') as lock, patch.object(session_guard, 'LOCK_WAIT', 0.05):
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                out = gc()
+            for path in paths.values():
+                self.assertIn(f'kept: {path} (the session records are locked by another process; try again)', out)
+                self.assertTrue(path.exists())
+
+            def then_back(root):
+                items = real(root)
+                records.write_text(json.dumps({'folders': {str(paths['back']): {
+                    'pid': os.getpid(), 'start': session_guard.started(os.getpid()), 'at': time.time()}}, 'files': {}}))
+                return items
+
+            with patch.object(worktrees, 'inspect_worktrees', then_back):
+                out = gc()
+            self.assertIn(f"kept: {paths['back']} (held by a live session (pid {os.getpid()}, ", out)
+            self.assertIn(f"removed: {paths['free']}", out)
+            self.assertEqual([p.exists() for p in paths.values()], [True, False])
+
+    def test_gc_reserves_the_folder_while_git_removes_it(self):
+        """A holder that comes back between the last read of the records and the removal is refused (#326)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, paths = self.repo_with_worktrees(Path(tmp).resolve(), 'one')
+            holder = subprocess.Popen(['sleep', '60'])
+            self.addCleanup(lambda: (holder.kill(), holder.wait()))
+            real, answers = worktrees.git, []
+
+            def meanwhile(cwd, *args):
+                if args[:2] == ('worktree', 'remove'):
+                    with patch.object(session_guard, 'client_pid', lambda: holder.pid):
+                        answers.append(session_guard.hook({
+                            'hook_event_name': 'PreToolUse', 'session_id': 's1', 'cwd': str(repo), 'tool_name': 'Edit',
+                            'tool_input': {'file_path': str(paths['one'] / 'a.txt')}}).get('hookSpecificOutput', {}))
+                return real(cwd, *args)
+
+            with patch.object(worktrees, 'git', meanwhile), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(worktrees.main(['--root', str(repo), '--gc', '--yes']), 0)
+            self.assertFalse(paths['one'].exists())
+            self.assertEqual([answer.get('permissionDecision') for answer in answers], ['deny'])
+            self.assertIn(f"{paths['one']} is being removed", answers[0]['permissionDecisionReason'])
 
     def test_gc_prunes_only_the_approved_missing_worktree_not_a_held_one(self):
         with tempfile.TemporaryDirectory() as tmp:

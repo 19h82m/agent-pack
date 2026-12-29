@@ -1,5 +1,6 @@
 """Tests for scripts/tidy.py: the plan it shows, the user's choices, and that nothing changes without a choice."""
 import contextlib
+import fcntl
 import io
 import json
 import os
@@ -246,6 +247,62 @@ class TidyTests(unittest.TestCase):
         record(time.time() - 31 * 60)
         self.assertEqual(tidy.remove_worktree(plan, w), '')
         self.assertFalse(self.worktree.exists())
+
+    def test_a_holder_that_comes_back_during_the_removal_is_refused_and_told(self):
+        """Its record would be written between the last read of the records and `git worktree remove` (#326)."""
+        holder = subprocess.Popen(['sleep', '60'])
+        self.addCleanup(lambda: (holder.kill(), holder.wait()))
+        path, records = str(self.worktree.resolve()), self.repo / '.git' / session_guard.STATE
+        records.write_text(json.dumps({'folders': {path: {
+            'pid': holder.pid, 'start': session_guard.started(holder.pid), 'session': 's1', 'at': 0}}, 'files': {}}))
+        plan = tidy.make_plan(self.repo)
+        real, answers = tidy.git, []
+
+        def meanwhile(cwd, *args):
+            if args[:2] == ('worktree', 'remove'):
+                for mode in ('block', 'warn'):
+                    with patch.object(session_guard, 'client_pid', lambda: holder.pid), \
+                            patch.object(session_guard, 'settings',
+                                         lambda root=None, mode=mode: {**session_guard.DEFAULTS, 'same_folder': mode}):
+                        answers.append(session_guard.hook({
+                            'hook_event_name': 'PreToolUse', 'session_id': 's1', 'cwd': str(self.repo),
+                            'tool_name': 'Edit',
+                            'tool_input': {'file_path': f'{path}/a.txt'}}).get('hookSpecificOutput', {}))
+            return real(cwd, *args)
+
+        with patch.object(tidy, 'git', meanwhile):
+            self.assertEqual(tidy.remove_worktree(plan, plan['worktrees'][0]), '')
+        self.assertFalse(self.worktree.exists())
+        self.assertEqual([answer.get('permissionDecision') for answer in answers], ['deny', 'deny'])
+        for answer in answers:
+            self.assertIn(f'{path} is being removed', answer['permissionDecisionReason'])
+            self.assertIn('worktree add', answer['permissionDecisionReason'])
+        self.assertEqual(json.loads(records.read_text())['folders'], {})
+
+    def test_busy_session_records_keep_the_worktree(self):
+        gone = Path(self.tmp.name) / 'demo-gone'
+        _git(self.repo, 'worktree', 'add', '-q', '--detach', str(gone), _git(self.repo, 'rev-parse', 'origin/done'))
+        shutil.rmtree(gone)
+        plan = tidy.make_plan(self.repo)
+        self.assertEqual({w['kind'] for w in plan['worktrees']}, {'worktree', 'prunable'})
+        with open(self.repo / '.git' / f'{session_guard.STATE}.lock', 'a') as lock, \
+                patch.object(session_guard, 'LOCK_WAIT', 0.05):
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            for w in plan['worktrees']:
+                self.assertEqual(tidy.remove_worktree(plan, w),
+                                 'the session records are locked by another process; try again')
+        listed = _git(self.repo, 'worktree', 'list', '--porcelain')
+        self.assertTrue(self.worktree.exists())
+        self.assertIn(str(gone.resolve()), listed)
+
+    def test_a_removal_that_git_refuses_gives_the_folder_back_to_its_holder(self):
+        path, records = str(self.worktree.resolve()), self.repo / '.git' / session_guard.STATE
+        mine = {'pid': os.getpid(), 'start': session_guard.started(os.getpid()), 'session': 's1', 'at': 0}
+        records.write_text(json.dumps({'folders': {path: mine}, 'files': {}}))
+        plan = tidy.make_plan(self.repo)
+        _git(self.repo, 'worktree', 'lock', path)
+        self.assertIn('FAILED', tidy.remove_worktree(plan, plan['worktrees'][0]))
+        self.assertEqual(json.loads(records.read_text())['folders'], {path: mine})
 
     def test_a_missing_worktree_whose_holder_appeared_after_the_plan_is_not_pruned(self):
         shutil.rmtree(self.worktree)

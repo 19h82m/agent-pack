@@ -296,7 +296,8 @@ class Day:
         removed = [line for line in out.splitlines() if line.startswith(("removed:", "pruned:"))]
         if code != 0:
             return "WARN", f"worktrees --gc failed (exit {code}): {last_line(err, out)}", removed
-        return "OK", f"removed {len(removed)}", removed
+        kept = [line for line in out.splitlines() if line.startswith("kept:")]
+        return "OK", f"removed {len(removed)}" + (f", kept {len(kept)}" if kept else ""), removed + kept
 
     def archive(self) -> Result:
         code, out, err = self.run("sessions.py", "archive")  # the dry run, also before a --yes
