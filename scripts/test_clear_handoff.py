@@ -306,11 +306,27 @@ class LinkedWorktreeTests(unittest.TestCase):
         self.assertIn('Continue task B.', loaded)
         self.assertNotIn(str(self.main / 'docs'), loaded)
 
-    def test_a_marker_that_names_another_folder_loads_nothing(self):
+    def test_a_conversation_that_starts_in_another_checkout_loads_the_worktrees_handoff_once(self):
+        own = self.tree / self.name
+        own.parent.mkdir(parents=True)
+        own.write_text(self.path.read_text().replace('task A', 'task B'))
+        sibling = self.tree.with_name('sibling')
+        subprocess.run(['git', '-C', str(self.main), 'worktree', 'add', '-q', str(sibling), '-b', 'sibling'],
+                       check=True, capture_output=True)
+        for start_in in (self.main, sibling):
+            with self.subTest(start_in=start_in.name):
+                clear.arm(self.tree, self.name)
+                self.hook('SessionEnd', 'old')
+                loaded = self.hook('SessionStart', 'new', start_in)['hookSpecificOutput']['additionalContext']
+                self.assertIn('Continue task B.', loaded)
+                self.assertIn(str(own), loaded)
+                self.assertEqual(self.hook('SessionStart', 'new'), {})
+
+    def test_a_marker_that_names_a_folder_outside_the_repository_loads_nothing(self):
         other = self.main.parent / 'other'
         (other / self.path.parent.relative_to(self.main)).mkdir(parents=True)
         (other / self.name).write_text(self.path.read_text())
-        for holder in (str(other), str(self.main.parent), 7):
+        for holder in (str(other), str(self.main.parent), str(self.main / 'docs'), str(self.main / 'none'), 7):
             with self.subTest(holder=holder):
                 clear.arm(self.tree, self.name)
                 marker = clear.location(self.tree)[1]

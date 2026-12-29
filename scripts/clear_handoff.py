@@ -105,13 +105,15 @@ def held_handoff(root: Path, name: str) -> tuple[Path, Path]:
 
 
 def holder_of(root: Path, stored: Any) -> Path:
-    """The checkout a marker names as the handoff's: only this worktree (also when it names none) or the
-    repository's main checkout."""
+    """The checkout a marker names as the handoff's: this one (also when it names none) or another checkout of the
+    same repository. The marker is claimed before this is asked, and the next conversation of the process may start
+    in another checkout than the one that armed it, so a sibling's handoff is loaded, not dropped."""
     if stored is None or stored == str(root):
         return root
-    if isinstance(stored, str) and main_checkout(root) == Path(stored):
+    here, there = repository(root), repository(Path(stored)) if isinstance(stored, str) else None
+    if here and there and there[0].resolve() == Path(stored) and there[1].resolve() == here[1].resolve():
         return Path(stored)
-    raise ValueError('the marker names a folder that is neither this worktree nor the main checkout')
+    raise ValueError('the marker names a folder that is no checkout of this repository')
 
 
 def shown(holder: Path, root: Path, path: Path) -> Path:
