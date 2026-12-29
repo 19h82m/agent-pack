@@ -106,7 +106,7 @@
     "window_tokens": 400000,
     "handoff_at_percent": [40, 45],
     "subagent_handoff_at_tokens": 200000,
-    "transition": "auto_clear"
+    "transition": "new_session"
   },
   "invocation": {
     "auto_commands": [

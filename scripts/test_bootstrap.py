@@ -208,12 +208,8 @@ class ExistingProjectTests(unittest.TestCase):
         expected = ['.gitignore: add .env', '.gitignore: add .env.*', '.gitignore: add .claude/worktrees/',
                     '.gitignore: add reports/cross-check/*/* and !reports/cross-check/*/final-result.md (cross-check '
                     'keeps only final-result.md in Git)',
-                    *[f'.claude/settings.json: add a synchronous {event} hook with matcher clear and command '
-                      'python3 "${CLAUDE_PROJECT_DIR}/scripts/clear_handoff.py" --hook'
-                      for event in ('SessionEnd', 'SessionStart')],
-                    # The project has no config of its own, so it gets the pack's, whose transition is auto_clear.
-                    '.claude/settings.json: add a synchronous Stop hook with command '
-                    'python3 "${CLAUDE_PROJECT_DIR}/scripts/auto_clear.py" --hook (context.transition is auto_clear)',
+                    # The project has no config of its own, so it gets the pack's, whose transition is new_session:
+                    # neither the clear hooks nor the auto_clear Stop hook are asked for.
                     '.claude/settings.json: add a PostToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/sync_agents.py" --hook claude',
                     '.claude/settings.json: add a SessionStart hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/bootstrap_claude_memory.py" --hook',
                     '.claude/settings.json: add a PreToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/note_context.py" --hook',
