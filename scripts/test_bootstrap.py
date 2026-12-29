@@ -229,9 +229,9 @@ class ExistingProjectTests(unittest.TestCase):
                     '.pre-commit-config.yaml (optional): add the sync-agent-pack and check-agent-memory hooks']
         self.assertEqual(bootstrap.integration_gaps(self.source, self.project), expected)
         _, preview = self.run_bootstrap(preview=True)
-        self.assertIn('MANUAL MERGE (24):', preview)
+        self.assertIn('MANUAL MERGE (21):', preview)
         _, applied = self.run_bootstrap()
-        self.assertIn('MANUAL MERGE (24):', applied)
+        self.assertIn('MANUAL MERGE (21):', applied)
         self.assertFalse((self.project / '.cursor').exists())
 
     def test_git_patterns_count_and_new_projects_have_no_gaps(self):
