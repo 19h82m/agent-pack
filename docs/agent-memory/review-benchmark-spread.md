@@ -3,7 +3,7 @@
 Status: candidate
 Created: 2026-12-29
 Updated: 2026-12-29
-Source: User decision 2026-12-29 to record this as a candidate note; the numbers are from the runs 2026-12-28, 2026-12-28-control and 2026-12-29-spread of `scripts/review_bench.py` ([docs/review-benchmark.md](../review-benchmark.md)), kept in the local, git-ignored `reports/review-benchmark/README.md` (Runs) and `results.csv`
+Source: User decision 2026-12-29 to record this as a candidate note; the numbers are from the runs 2026-12-28, 2026-12-28-control and 2026-12-29-spread of `scripts/review_bench.py` ([docs/review-benchmark.md](../review-benchmark.md)), kept in `reports/review-benchmark/README.md` (Runs), `results.csv` and `verdicts.txt` of the maintainer's main checkout: `reports/` is git-ignored, so the counts below cannot be checked from a clone
 
 ## Validation
 
@@ -25,7 +25,7 @@ Two reviews together, mean real / mean wrong over every combination of those run
 
 ## Working agreement
 
-Before a change of reviewers, check levels or reviewer instructions is decided from the benchmark, compare at least two runs of each variant under the same conditions and give the range beside the mean. A result of one run is reported as one sample.
+Proposed, not in force while this note is a candidate: before a change of reviewers, check levels or reviewer instructions is decided from the benchmark, compare at least two runs of each variant under the same conditions and give the range beside the mean. A result of one run is reported as one sample.
 
 ## Open
 
