@@ -4,7 +4,7 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
-- The pack's own `config/agent-pack.json`, which a new install copies, sets `context.transition` to `new_session` instead of `auto_clear`. Since 2.17.0 made `auto_clear` that value it has not cleared a conversation in the pack's own repository: every transition ended with the user typing `/clear` and `Continue`. With `new_session` the agent starts the next session from the handoff itself (`scripts/new_session.py`) when `invocation.new_session` is `auto` and `AGENT_PACK_NEW_SESSION` names a launcher. `auto_clear` and `clear` stay available per project; an existing project keeps its own config.
+- The pack's own `config/agent-pack.json`, which a new install copies, sets `context.transition` to `new_session` instead of `auto_clear`. Since 2.17.0 made `auto_clear` that value it has not cleared a conversation in the pack's own repository: every transition ended with the user typing `/clear` and `Continue`. With `new_session` the agent starts the next session from the handoff itself (`scripts/new_session.py`) when `invocation.new_session` is `auto` and `AGENT_PACK_NEW_SESSION` names a launcher. `auto_clear` and `clear` stay available per project; an existing project keeps its own config. With `new_session` the main sessions of Codex, OpenCode and Antigravity get no context reminder at the two marks (`main_context()` in `scripts/context_watch.py` reminds them only in the clear workflow), as in every project that never set the field: ask for the handoff there with `/ap-handoff`.
 
 ## [2.17.0] - 2026-12-29
 
