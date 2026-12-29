@@ -32,7 +32,7 @@ AGY = {'command': {'name': 'usage', 'data': {'groups': [
 
 def rows(windows):
     """As (window, scope, used, reset in UTC): the zone of the machine does not matter."""
-    return [(row['window'], row['scope'], row['used_percent'],
+    return [(row['window'], row['scope'], round(row['used_percent'], 4),
              row['resets_at'] and datetime.fromisoformat(row['resets_at']).astimezone(UTC).strftime('%m-%d %H:%M'))
             for row in windows]
 
@@ -60,7 +60,7 @@ class ParseTests(unittest.TestCase):
 
     def test_antigravity_reports_what_remains(self):
         self.assertEqual(rows(uw.parse_antigravity(AGY)), [
-            ('7d', 'Gemini Models', 24.9, '01-03 01:21'), ('5h', 'Gemini Models', 99.5, '12-29 15:41'),
+            ('7d', 'Gemini Models', 24.88, '01-03 01:21'), ('5h', 'Gemini Models', 99.5, '12-29 15:41'),
             ('5h', 'Claude and GPT models', 0, None)])
 
 
@@ -81,10 +81,16 @@ class MainTests(unittest.TestCase):
         self.assertEqual(self.main('codex', '--max', '56')[0], 0)
         self.assertEqual(self.main('codex', '--max', '55')[0], 1)
 
+    def test_the_cap_is_compared_unrounded(self):
+        for used, cap, code in ((79.96, '80', 0), (80, '80', 1), (80.041, '80.04', 1), (80.03, '80.04', 0)):
+            with self.subTest(used=used, cap=cap):
+                self.assertEqual(self.main('codex', '--max', cap, codex=lambda _, used=used: [uw.window('5h', '', used, None)])[0], code)
+
     def test_unknown_is_never_free(self):
         def missing(_):
             raise FileNotFoundError('codex')
-        for reader in (missing, lambda _: [], lambda _: uw.parse_codex({}), lambda _: uw.parse_antigravity({'a': 1})):
+        partly = CLAUDE.replace('58% used', 'unknown')   # one window is read, the other may be full
+        for reader in (missing, lambda _: [], lambda _: uw.parse_claude(partly, NOW), lambda _: uw.parse_codex({}), lambda _: uw.parse_antigravity({'a': 1})):
             with self.subTest(reader=reader):
                 code, out, said = self.main('codex', 'claude', '--max', '90', codex=reader)
                 self.assertEqual(code, 2)

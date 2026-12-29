@@ -526,6 +526,18 @@ class CountTests(Base):
         (self.bench / 'verdicts.txt').write_text('')
         self.assertEqual(self.main('show', '--pairs')[0], 2)
 
+    def test_pairs_count_a_run_that_found_nothing(self):
+        self.verdicts(f'{A} | d1 | REAL | HIGH | one@r1', f'{A} | d2 | REAL | LOW | one@r2', f'{B} | d3 | UNSURE | - | one@r3')
+        lines = self.main('show', '--pairs', A)[1].split('\n\n')[1].splitlines()[2:]
+        self.assertEqual([line.split()[:3] for line in lines], [['3', '0.3', '0-1'], ['3', '0.7', '0-1']])
+
+    def test_the_gain_is_against_the_better_control_of_each_draw(self):
+        # one twice finds 2 on A, two twice 2 on B, a pair of them 1 on each: no draw of the changes shows a gain.
+        self.verdicts(f'{A} | a1 | REAL | HIGH | one@r1', f'{A} | a2 | REAL | HIGH | one@r2',
+                      f'{B} | b1 | REAL | HIGH | two@r1', f'{B} | b2 | REAL | HIGH | two@r2')
+        pair = self.main('show', '--pairs')[1].splitlines()[-1].split()
+        self.assertEqual(pair[5:7], ['+0.0', '-2.0..0.0'])
+
     def test_reproduced_refuses_a_wrong_number_or_reference(self):
         before = self.rows()
         for args in ((A, 0, 'x'), (A, 3, 'x'), ('c' * 9, 1, 'x'), (A, 1, 'a | b'), (A, 1, ''), (A, 1, 'a\nb')):

@@ -86,7 +86,7 @@ repository.
    over all combinations of their runs. `gain` is what a pair finds beyond the better of its two kinds run twice. The
    95% intervals resample the changes: a gain whose interval holds 0 is not shown by these changes. The kind is the
    review's name before the `@`, so reviews on two models need two names (`--current LABEL`), and a run counts as
-   having reviewed every change shown.
+   having reviewed every change shown. A run without one line in `verdicts.txt` is not counted.
 
 ## Instructions that grow from misses
 

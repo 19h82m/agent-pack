@@ -451,25 +451,30 @@ def show_pairs(rows: list[list[str]], commits: list[str]) -> None:
     """One review and two reviews together, per kind over its runs: mean and range of the real high or medium defects,
     mean wrong ones, and what a pair of two kinds finds beyond the better kind run twice (the A+A control). The 95%
     intervals resample the changes, the same draw for every line, so they say how far the counts hang on them."""
+    names = sorted({who for row in rows for who in row[4].split(', ') if '@' in who})   # a source without a run is no review
     rows = [row for row in rows if not commits or row[0].startswith(tuple(commit[:SHORT] for commit in commits))]
     changes = sorted({row[0] for row in rows})
     if not changes:
         raise ValueError('no judged defect to count')
     found: dict[str, dict[str, list[set[int]]]] = {}   # kind -> run -> per change the numbers of its real and wrong rows
+    for name in names:   # also a run that found nothing counted here: without it the means would favour the others
+        kind, _, run = name.partition('@')
+        found.setdefault(kind, {})[run] = [set() for _ in range(2 * len(changes))]
     for number, row in enumerate(rows):
         bad = row[2] == 'WRONG'
         if not bad and not (row[2] == 'REAL' and row[3] in ('HIGH', 'MEDIUM')):
             continue
         for who in row[4].split(', '):
             kind, at, run = who.partition('@')
-            if at:   # a source without a run (later-fix) is no review
-                sets = found.setdefault(kind, {}).setdefault(run, [set() for _ in range(2 * len(changes))])
-                sets[changes.index(row[0]) + bad * len(changes)].add(number)
+            if at:
+                found[kind][run][changes.index(row[0]) + bad * len(changes)].add(number)
     rng = random.Random(0)
     draws = [rng.choices(range(len(changes)), k=len(changes)) for _ in range(RESAMPLES)]
 
-    def interval(values: list[float]) -> str:
-        sums = sorted(sum(values[i] for i in draw) for draw in draws)
+    def interval(values: list[float], *controls: list[float]) -> str:
+        """Of the sum of values, less the best control of that draw: which control is better hangs on the draw too."""
+        sums = sorted(sum(values[i] for i in draw) - max((sum(one[i] for i in draw) for one in controls), default=0)
+                      for draw in draws)
         return f'{sums[RESAMPLES // 40]:.1f}..{sums[-RESAMPLES // 40 - 1]:.1f}'
 
     def together(one: str, two: str | None) -> list[list[int]]:
@@ -492,9 +497,8 @@ def show_pairs(rows: list[list[str]], commits: list[str]) -> None:
         controls = [mean[kind, kind][:n] for kind in key if kind and (kind, kind) in mean] if key[0] != key[1] else []
         gain, spread = '-', '-'
         if key[1] and len(controls) == 2:
-            best = max(controls, key=sum)
-            more = [a - b for a, b in zip(mean[key][:n], best, strict=True)]
-            gain, spread = f'{sum(more):+.1f}', interval(more)
+            gain = f'{sum(mean[key][:n]) - max(map(sum, controls)):+.1f}'
+            spread = interval(mean[key][:n], *controls)
         print(f"{len(made):4} {sum(mean[key][:n]):6.1f} {f'{min(totals)}-{max(totals)}':>7} {interval(mean[key][:n]):>12} "
               f"{sum(mean[key][n:]):6.1f} {gain:>6} {spread:>12}  {' + '.join(kind for kind in key if kind)}")
 

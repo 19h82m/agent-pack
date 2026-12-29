@@ -33,7 +33,7 @@ MINUTES = {300: '5h', 10080: '7d'}
 
 def window(name: str, scope: str, used: float, resets: datetime | None) -> dict[str, Any]:
     """scope: the models the window counts, '' for all of the client. resets_at is null when the client names none."""
-    return {'window': name, 'scope': scope, 'used_percent': round(used, 1),
+    return {'window': name, 'scope': scope, 'used_percent': used,
             'resets_at': resets.astimezone().isoformat(timespec='seconds') if resets else None}
 
 
@@ -53,6 +53,9 @@ def claude_reset(text: str, now: datetime) -> datetime | None:
 
 
 def parse_claude(text: str, now: datetime) -> list[dict[str, Any]]:
+    lines = [line for line in text.splitlines() if line.startswith('Current ')]
+    if unread := [line for line in lines if not CLAUDE_LINE.match(line)]:   # the window left out may be the full one
+        raise ValueError(f'a window that cannot be read: {unread[0][:100]}')
     return [window('5h' if kind == 'session' else '7d', '' if scope in ('', 'all models') else scope, float(used),
                    claude_reset(rest, now)) for kind, scope, used, rest in CLAUDE_LINE.findall(text)]
 
@@ -138,7 +141,7 @@ def refusal(found: dict[str, Any], cap: float) -> str | None:
         return f"{found['client']}: usage windows unknown ({found['error']})"
     for row in found['windows']:
         if row['used_percent'] >= cap:
-            return (f"{found['client']}: {label(row)} is {row['used_percent']:g}% used, the cap is {cap:g}%; "
+            return (f"{found['client']}: {label(row)} is {row['used_percent']:.4g}% used, the cap is {cap:g}%; "
                     f"resets {row['resets_at'] or 'at an unknown time'}")
     return None
 
@@ -170,7 +173,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{'client':12} {'window':28} {'used':>6}  resets")
         for one in found:
             for row in one['windows']:
-                print(f"{one['client']:12} {label(row):28} {row['used_percent']:5g}%  {row['resets_at'] or '-'}")
+                print(f"{one['client']:12} {label(row):28} {round(row['used_percent'], 1):5g}%  {row['resets_at'] or '-'}")
             if one['error']:
                 print(f"{one['client']:12} unknown: {one['error']}")
     if args.max is not None:
