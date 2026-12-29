@@ -65,6 +65,7 @@ py-modules = [
   "sync_agents",
   "sync_backups",
   "tidy",
+  "usage_windows",
   "worktrees",
 ]
 package-dir = { "" = "scripts" }

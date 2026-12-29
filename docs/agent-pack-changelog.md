@@ -4,6 +4,10 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+- `scripts/usage_windows.py [CLIENT ...] [--json] [--max PERCENT]` shows how full the usage windows of Claude Code, Codex and Antigravity are and when each resets (#335). Each client reports it in another form (used or remaining, UTC, local time or an epoch), so an agent that read them itself could mix them up. The script asks the clients without a model run (`claude -p /usage`, `account/rateLimits/read` of `codex app-server`, `agy usage --json`) and prints the used percent and the local reset time of every window. `--max` exits 1 when a window is at the percent or over it; windows that cannot be read exit 2 and are never taken as free.
+- `review_bench.py run` starts no review when a usage window of its client is used to `usage_cap_percent` (new key of `config/review-benchmark.json`, 80; null: never asks) or cannot be read; `--over-cap` starts it all the same (#335).
+- `review_bench.py show --pairs` counts one review, every kind run twice (the A+A control) and every pair of two kinds, with the pair's gain over that control and 95% intervals from resampling the changes (#335). Pairs were counted by hand before.
+
 - The pack's own `config/agent-pack.json`, which a new install copies, sets `context.transition` to `new_session` instead of `auto_clear`. Since 2.17.0 made `auto_clear` that value it has not cleared a conversation in the pack's own repository: every transition ended with the user typing `/clear` and `Continue`. With `new_session` the agent starts the next session from the handoff itself (`scripts/new_session.py`) when `invocation.new_session` is `auto` and `AGENT_PACK_NEW_SESSION` names a launcher. `auto_clear` and `clear` stay available per project; an existing project keeps its own config. With `new_session` the main sessions of Codex, OpenCode and Antigravity get no context reminder at the two marks (`main_context()` in `scripts/context_watch.py` reminds them only in the clear workflow), as in every project that never set the field: ask for the handoff there with `/ap-handoff`.
 
 ## [2.17.0] - 2026-12-29

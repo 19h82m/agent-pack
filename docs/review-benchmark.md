@@ -42,6 +42,10 @@ repository.
    `OUT/<commit>/<kind>-<effort>.md` (a `:` becomes `-`), the client's output, with likely secrets masked, to the `.log`
    next to it. A run that fails or answers nothing leaves no `.md`.
 
+   Before it starts, `run` asks the client how full its usage windows are and refuses (exit 2) at `usage_cap_percent`
+   (80) or when they cannot be read; `--over-cap` starts it all the same. `python3 -B scripts/usage_windows.py` shows
+   all clients' windows and when they reset, to plan a batch.
+
    | KIND | What runs | Effort |
    |---|---|---|
    | `code-review` | Claude Code's `/code-review` on the range | Claude Code's |
@@ -77,9 +81,12 @@ repository.
    `python3 -B scripts/review_bench.py reproduced COMMIT N REFERENCE`: `N` is the defect's number among the lines of that
    commit (the `K` number the judges saw), `REFERENCE` the test's path or an issue, `-` clears it.
 8. Before reading "two reviews of different vendors find more than one" from the numbers, measure its control: the
-   same review twice (A+A) against two different ones (A+B). Run the kind once more into another `OUT`, copy its
-   file next to the first as `<kind>-<effort>-2.md` before `blind`, and count in `verdicts.txt` the defects that
-   either review of a pair found. `show` counts single reviews only, so a pair is counted by hand.
+   same review twice (A+A) against two different ones (A+B). Run the kind once more into another `OUT` and judge it as
+   a run of its own; `show --pairs` then counts one review, every kind run twice and every pair of two kinds, as means
+   over all combinations of their runs. `gain` is what a pair finds beyond the better of its two kinds run twice. The
+   95% intervals resample the changes: a gain whose interval holds 0 is not shown by these changes. The kind is the
+   review's name before the `@`, so reviews on two models need two names (`--current LABEL`), and a run counts as
+   having reviewed every change shown.
 
 ## Instructions that grow from misses
 

@@ -350,6 +350,7 @@ about an invalid file.
 | `hide_names` | `[]` | further words `blind` replaces with "reviewer", besides the built-in client and model names |
 | `timeout_seconds` | 2400 | the time limit of one review |
 | `codex_model` | null | the model of a `codex:NAME` review; null: the `codex` model of `config/agents.json` |
+| `usage_cap_percent` | 80 | `run` starts no review when a usage window of its client (five hours or a week, as [`usage_windows.py`](shared-agent-context.md#usage-windows) reads it) is used to this percent or more, or cannot be read; `--over-cap` starts it all the same, null never asks |
 
 ## config/guard.json
 
