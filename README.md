@@ -618,6 +618,7 @@ Full documentation:
 - [docs/cross-check.md](docs/cross-check.md) — cross-check rounds, external reviews, OpenCode/Antigravity isolation
 - [docs/fleet-board.md](docs/fleet-board.md) — Fleet Board installation, panel approvals and UI
 - [docs/review-benchmark.md](docs/review-benchmark.md) — measure which code review finds the most real defects (`scripts/review_bench.py`, started by hand)
+- [docs/benchmark/audit.md](docs/benchmark/audit.md) — Benchmark Lab: audit of the review benchmark, with the public numbers, models and efforts checked
 - [docs/compatibility.md](docs/compatibility.md) — OS and client version matrix
 - [docs/agent-pack-changelog.md](docs/agent-pack-changelog.md) — release notes and upgrade instructions
 
