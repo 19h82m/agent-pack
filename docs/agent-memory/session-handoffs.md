@@ -2,12 +2,13 @@
 
 Status: approved
 Created: 2026-10-26
-Updated: 2026-12-27
+Updated: 2026-12-29
 Source: User decision 2026-10-26 in the Claude Code session that added the handoff command (commit e5ab26a); see sessions/2026-10-26-session-sync-phase-1-handoff.md
 Paths: `config/commands/ap-handoff.md`
 
 ## Validation
 
+- 2026-12-29: Checked 6434262 (#329), the only commit since 583e6e2 that changed config/commands/ap-handoff.md: step 9 now says to run `clear_handoff.py --arm` in the folder the session works in, and that in a linked worktree it takes the worktree's handoff, else the main checkout's by the same name or by its whole path (a repository that ignores its handoffs has them only there). Every claim and decision of this note holds as recorded.
 - 2026-12-27: User decided that handoffs move to the archive by age: the age is a setting with a default of 7 days and the newest 15 stay whatever their age (#319). The archiving sentence under Decisions names it. The move still needs the user's yes (`sessions.py archive --apply`, or the `archive-handoffs` step of `/ap-day end`); whether the age rule should move without it is open in #319.
 - 2026-12-27: Checked 1b07d90 (#311), the only commit since 602a901 that changed config/commands/ap-handoff.md: step 1 creates the file with `sessions.py handoff-facts --write` (the template of step 4 with the generated lines and sections in place), the template gains a `## Working tree` section, and step 9's `clear_handoff.py --arm` refuses a handoff over the length limit of `check_memory.py` and names Open items without an issue in a `Note:` line (user decision 2026-12-27: only the length refuses). The handoff is still written only by the explicit command, Done, Decisions, Open and Unverified keep their names, and the other decisions still hold.
 - 2026-12-23: Checked the 6 commits 22cf489..413719b that changed config/commands/ap-handoff.md. Three claims no longer matched the code and were changed (user approved this note change 2026-12-23): the marks are 40 % and 45 % (`context.handoff_at_percent`), not 50 % as in the 2026-12-11 entry; `context.transition` (user decision 2026-12-22, #246) adds the `clear` and `auto_clear` hand-overs; finished handoffs move to `sessions/archive/` (#261). The template also has a `Continues:` line and sections pasted from `sessions.py handoff-facts`. The other decisions still hold.
