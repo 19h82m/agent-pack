@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -233,16 +234,117 @@ class ClearHandoffTests(unittest.TestCase):
         with patch.object(clear.time, 'time', return_value=data['armed_at'] + clear.TTL + 1):
             self.assertEqual(self.start(), {})
 
-    def test_process_identity_and_worktree_use_separate_markers(self):
+    def test_a_marker_is_named_by_the_repository_and_the_process(self):
         # Exercise the real path derivation in a separate temporary directory.
         with patch.object(clear, 'location', wraps=REAL_LOCATION), \
                 patch.object(clear.tempfile, 'gettempdir', return_value=str(self.root)), \
                 patch.object(clear, 'claude_above', return_value=41), patch.object(clear, 'started', return_value='first'), \
-                patch.object(clear, 'repository', side_effect=lambda path: (path, self.root / '.git')):
+                patch.object(clear, 'repository', side_effect=lambda path: (path, path.parents[-2] / '.git')):
             marker = clear.location(self.root)[1]
-            self.assertNotEqual(marker, clear.location(self.root / 'worktree')[1])
+            self.assertEqual(marker, clear.location(self.root / 'worktree')[1])   # every worktree reads the same one
+            self.assertNotEqual(marker, clear.location(Path('/elsewhere/project'))[1])
             with patch.object(clear, 'started', return_value='reused'):
                 self.assertNotEqual(marker, clear.location(self.root)[1])
+
+
+class LinkedWorktreeTests(unittest.TestCase):
+    """A session in a linked worktree, in a repository whose handoffs exist only in the main checkout (#329)."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        base = Path(temporary.name).resolve()
+        self.main, self.tree, state = base / 'main', base / 'main' / '.claude' / 'worktrees' / 'task', base / 'state'
+        self.main.mkdir()
+        state.mkdir()
+
+        def git(*args):
+            subprocess.run(['git', '-C', str(self.main), '-c', 'user.name=t', '-c', 'user.email=t@example.invalid',
+                            *args], check=True, capture_output=True)
+        git('init', '-q')
+        (self.main / '.gitignore').write_text('docs/agent-memory/sessions/\n.claude/worktrees/\n')
+        git('add', '.gitignore')
+        git('commit', '-q', '-m', 'start')
+        git('worktree', 'add', '-q', str(self.tree), '-b', 'task')
+        self.name = 'docs/agent-memory/sessions/2026-12-20-task.md'
+        self.path = self.main / self.name
+        self.path.parent.mkdir(parents=True)
+        self.path.write_text('# Task\n\n## Work in flight\n\nNone.\n\n## Resume\n\nContinue task A.\n')
+        for mocked in (patch.dict(os.environ, {'CLAUDE_CODE_SESSION_ID': 'old'}),
+                       patch.object(clear.tempfile, 'gettempdir', return_value=str(state)),
+                       patch.object(clear, 'claude_above', return_value=41),
+                       patch.object(clear, 'started', return_value='first'),
+                       patch.object(clear, 'transition', return_value='clear'),
+                       patch.object(clear, 'missing_clear_hooks', return_value=[]),
+                       patch.object(clear, 'in_flight_work', return_value=([], None))):
+            mocked.start()
+            self.addCleanup(mocked.stop)
+
+    def hook(self, kind, session, cwd=None):
+        return clear.hook({'hook_event_name': kind, 'cwd': str(cwd or self.tree), 'session_id': session,
+                           'reason': 'clear', 'source': 'clear'})
+
+    def test_a_handoff_of_the_main_checkout_is_armed_in_the_worktree_and_loaded_there_once(self):
+        for armed_in, name in ((self.tree, self.name), (self.tree, str(self.path)), (self.main, self.name)):
+            with self.subTest(armed_in=armed_in.name, name=name):
+                reply = clear.arm(armed_in, name)
+                self.assertIn(str(self.path) if armed_in == self.tree else f': {self.name}.', reply)
+                self.assertTrue(clear.location(self.tree)[1].is_file())   # where the Stop hook of auto_clear looks
+                self.assertEqual(self.hook('SessionEnd', 'old'), {})
+                loaded = self.hook('SessionStart', 'new')['hookSpecificOutput']['additionalContext']
+                self.assertIn('Continue task A.', loaded)
+                self.assertIn(str(self.path), loaded)   # the worktree has no such file: the whole path opens it
+                self.assertEqual(self.hook('SessionStart', 'new'), {})
+
+    def test_the_worktrees_own_handoff_wins_and_is_shown_by_its_relative_path(self):
+        own = self.tree / self.name
+        own.parent.mkdir(parents=True)
+        own.write_text(self.path.read_text().replace('task A', 'task B'))
+        self.assertIn(f': {self.name}.', clear.arm(self.tree, self.name))
+        self.hook('SessionEnd', 'old')
+        loaded = self.hook('SessionStart', 'new')['hookSpecificOutput']['additionalContext']
+        self.assertIn('Continue task B.', loaded)
+        self.assertNotIn(str(self.main / 'docs'), loaded)
+
+    def test_a_marker_that_names_another_folder_loads_nothing(self):
+        other = self.main.parent / 'other'
+        (other / self.path.parent.relative_to(self.main)).mkdir(parents=True)
+        (other / self.name).write_text(self.path.read_text())
+        for holder in (str(other), str(self.main.parent), 7):
+            with self.subTest(holder=holder):
+                clear.arm(self.tree, self.name)
+                marker = clear.location(self.tree)[1]
+                marker.write_text(json.dumps({**json.loads(marker.read_text()), 'holder': holder}))
+                self.hook('SessionEnd', 'old')
+                with self.assertRaises(ValueError):   # main() prints {} for it
+                    self.hook('SessionStart', 'new')
+        self.assertEqual(clear.holder_of(self.tree, None), self.tree)   # a marker of before the field
+
+    def test_a_missing_handoff_is_refused_with_both_places_named(self):
+        with self.assertRaisesRegex(ValueError, 'of this worktree or of the main checkout'):
+            clear.arm(self.tree, 'docs/agent-memory/sessions/2026-12-20-none.md')
+        with self.assertRaisesRegex(ValueError, 'of this worktree or of the main checkout'):
+            clear.arm(self.tree, '.gitignore')
+
+    def test_the_continuation_phrase_loads_the_main_checkouts_handoff_in_the_worktree_only(self):
+        reply = clear.arm_continuation(self.tree, self.name, 'codex', 'old')
+        self.assertIn(str(self.path), reply)
+        prompt = reply.partition('then send ')[2].removesuffix('.')
+        self.assertIsNone(clear.claim_continuation(str(self.main), 'codex', 'new', prompt))   # armed for the worktree
+        loaded = clear.claim_continuation(str(self.tree), 'codex', 'new', prompt)
+        self.assertIn('Continue task A.', loaded)
+        self.assertIn(str(self.path), loaded)
+
+    def test_the_stop_hook_of_auto_clear_finds_a_marker_armed_from_the_main_checkout(self):
+        import auto_clear as ac
+        started = []
+        clear.arm(self.main, self.name)
+        with patch.object(ac, 'auto_clear', return_value=True), patch.object(ac, 'active_work', return_value=None), \
+                patch.object(ac, 'pane_refusal', return_value=None), patch.object(ac, 'acquire', return_value=Path('lock')):
+            output = ac.hook({'hook_event_name': 'Stop', 'session_id': 'old', 'cwd': str(self.tree)},
+                             {'TMUX': 'x', 'TMUX_PANE': '%1'}, None, lambda *args: started.append(args))
+        self.assertIn('clearing this conversation', output['systemMessage'])
+        self.assertEqual(started[0][2], clear.location(self.main)[1])
 
 
 REAL_LOCATION = clear.location
