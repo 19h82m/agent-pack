@@ -336,7 +336,8 @@ def run_review(root: Path, kind: str, base: str, commit: str, effort: str, out: 
         found = re.search(rb'\A---\n(?:(?!---).*\n)*?model:[ \t]*["\']?([\w.\[\]-]+)', used_definition)
         model = found[1].decode() if found else None
     review.unlink(missing_ok=True)  # the folder shows this run, not an earlier one
-    version = client_version(client, copy)
+    # Before the run: HEAD may move while the client works.
+    version, checkout = client_version(client, copy), commit_of(root, 'HEAD')
     began, started = datetime.now(UTC), time.monotonic()
     result = ar.run(argv, cwd=copy, env_allowlist=allowlist, timeout=config['timeout_seconds'],
                     log_path=folder / f'{stem}.log', stdin_text=stdin)
@@ -359,7 +360,7 @@ def run_review(root: Path, kind: str, base: str, commit: str, effort: str, out: 
             text = review.read_text(encoding='utf-8', errors='replace').strip()
     if result.error != 'missing_cli':
         asked = {'started': began.isoformat(timespec='seconds'), 'kind': kind, 'label': current, 'base': base,
-                 'commit': commit, 'checkout_commit': commit_of(root, 'HEAD'), 'effort_asked': effort,
+                 'commit': commit, 'checkout_commit': checkout, 'effort_asked': effort,
                  'model_asked': model, 'seconds': seconds, 'error': error, 'review_characters': len(text),
                  'definition_sha256': hashlib.sha256(used_definition).hexdigest() if used_definition else None}
         write_record(folder, stem, run_record(result, asked, windows_read, allowlist, version))

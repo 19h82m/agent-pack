@@ -331,6 +331,16 @@ class CopyTests(Base):
             self.assertNotIn(secret, text)
         self.assertEqual(json.loads(text)['billing'], 'api')
 
+    def test_a_record_names_the_checkout_the_run_began_on(self):
+        answer = self.fake_run()
+
+        def run(argv, **kwargs):
+            git(self.root, 'commit', '-q', '--allow-empty', '-m', 'made during the review')
+            return answer(argv, **kwargs)
+        with mock.patch.object(self, 'fake_run', return_value=run):
+            _, _, folder = self.review('code-review')
+        self.assertEqual(self.records(folder)['code-review-high.json']['checkout_commit'], self.commits[2])
+
     def test_a_client_that_is_not_there_leaves_no_record(self):
         _, _, folder = self.review('code-review', error='missing_cli')
         self.assertEqual(self.records(folder), {})
