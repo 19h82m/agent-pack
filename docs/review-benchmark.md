@@ -42,6 +42,14 @@ repository.
    `OUT/<commit>/<kind>-<effort>.md` (a `:` becomes `-`), the client's output, with likely secrets masked, to the `.log`
    next to it. A run that fails or answers nothing leaves no `.md`.
 
+   Every attempt that started a client, also a failed or timed-out one, leaves a record beside them:
+   `<kind>-<effort>.json`, then `<kind>-<effort>~2.json` and so on when the cell runs again, so the records also count
+   the failures. It holds the start time, kind, label, base, commit and the commit of the checkout that ran it; the
+   model and effort asked for, the model the client reported and the client's version; the SHA-256 of the reviewer's
+   definition as it was used; seconds, tokens, dollars and `billing` (`api` when an API key reaches the client,
+   `subscription` when its usage windows were read); exit code, error class and length of the review. A value nobody
+   reported is null, with the reason under `unknown`. No prompt, output, path or variable gets in.
+
    Before it starts, `run` asks the client how full its usage windows are and refuses (exit 2) at `usage_cap_percent`
    (80) or when they cannot be read; `--over-cap` starts it all the same. `python3 -B scripts/usage_windows.py` shows
    all clients' windows and when they reset, to plan a batch.

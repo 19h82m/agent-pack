@@ -17,6 +17,7 @@ instructions in Codex, read-only). Settings: config/review-benchmark.json. Stand
 from __future__ import annotations
 
 import argparse
+import hashlib
 import itertools
 import json
 import os
@@ -29,10 +30,12 @@ import sys
 import tempfile
 import time
 import tomllib
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import agent_runners as ar
+import check_clients
 import usage_windows
 from sync_backups import atomic_bytes
 
@@ -61,6 +64,9 @@ LINE = re.compile(
 # spaces around "|". It stops the write; prose without these passes.
 ANSWER = re.compile(r'^\W*[0-9a-f]{7,40}\W*\||\|\s*\W*(?:K\d+|NEW|REAL|WRONG|UNSURE)\b')
 SHORT = 9
+RECORD_VERSION = 1
+# Set and let through to the client, one of these makes it bill an API account instead of the subscription.
+API_KEYS = {'claude': ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'), 'codex': ('CODEX_API_KEY',)}
 RESAMPLES = 2000
 
 
@@ -223,9 +229,49 @@ def use_current(copy: Path, source: Path, rel: str) -> None:
                          'hidden')
 
 
+def client_version(client: str, cwd: Path) -> str | None:
+    executable = shutil.which(client)
+    return check_clients.client_version(executable, cwd, 20) if executable else None
+
+
+def run_record(result: ar.Result, asked: dict[str, Any], windows_read: bool, allowlist: list[str],
+               version: str | None) -> dict[str, Any]:
+    """What one attempt was asked and what came back. A value nobody reported is null, with why under "unknown". No
+    argument, output, path or variable of the client gets in, so a record can be published without its review."""
+    client = result.argv[0]
+    used = ar.usage(result) or {}
+    api = any(ar.environment(allowlist).get(name) for name in API_KEYS[client])
+    values: dict[str, tuple[Any, str]] = {
+        'model_asked': (asked.pop('model_asked'), "none named: the client's default"),
+        'definition_sha256': (asked.pop('definition_sha256'), 'the kind has no definition in the repository'),
+        'model_reported': (ar.reported_model(result), ar.unreported_why(result) or 'not in the output of the client'),
+        'client_version': (version, 'the client did not say'),
+        'tokens': (used.get('tokens'), 'not in the output of the client'),
+        'cost_usd': (used.get('cost_usd'), 'not in the output of the client'),
+        'billing': ('api' if api else 'subscription' if windows_read else None, 'its usage windows were not read'),
+    }
+    return {'schema_version': RECORD_VERSION, **asked, **{name: value for name, (value, _) in values.items()},
+            'exit_code': result.code,
+            'unknown': {name: why for name, (value, why) in values.items() if value is None}}
+
+
+def write_record(folder: Path, stem: str, record: dict[str, Any]) -> None:
+    """STEM.json, or STEM~2.json and so on when the cell ran before: an earlier attempt keeps its record. No kind,
+    effort or label has a "~", so the number cannot name another cell."""
+    text = json.dumps(record, indent=2, ensure_ascii=False) + '\n'
+    for number in itertools.count(1):
+        try:
+            with (folder / (f'{stem}.json' if number == 1 else f'{stem}~{number}.json')).open('x', encoding='utf-8') as file:
+                file.write(text)
+            return
+        except FileExistsError:
+            continue
+
+
 def run_review(root: Path, kind: str, base: str, commit: str, effort: str, out: Path,
                current: str | None = None, over_cap: bool = False) -> int:
     """One review; writes OUT/<commit>/<kind>-<effort>.md (only for an answered run) and its log, prints one line.
+    Every attempt that started a client, also a failed one, leaves a record beside them (run_record).
     With current (a label), the reviewer's definition is the one root holds now and the file ends in -<label>.md.
     A client over usage_cap_percent, or whose usage windows cannot be read, starts no review unless over_cap."""
     config = load_config(root)
@@ -258,7 +304,8 @@ def run_review(root: Path, kind: str, base: str, commit: str, effort: str, out: 
     for what, path in (('OUT', folder), ('the temporary folder', Path(tempfile.gettempdir()))):
         if not outside_repository(root, path):
             raise ValueError(f'{what} must be outside the repository: {path.resolve()}')
-    if config['usage_cap_percent'] is not None and not over_cap:
+    windows_read = config['usage_cap_percent'] is not None and not over_cap
+    if windows_read:
         if why := usage_windows.refusal(usage_windows.read(client), config['usage_cap_percent']):
             raise ValueError(f'{why}; no review started (--over-cap starts it all the same)')
     work = Path(tempfile.mkdtemp(prefix='review-bench-'))
@@ -266,6 +313,7 @@ def run_review(root: Path, kind: str, base: str, commit: str, effort: str, out: 
     folder.mkdir(parents=True, exist_ok=True)
     stem = f"{kind.replace(':', '-')}-{effort}" + (f'-{current}' if current else '')
     review = folder / f'{stem}.md'
+    used_definition = b''
     stdin = None if client_kind == 'code-review' else brief_text(copy, base, commit, config['project'])
     if client_kind == 'codex':
         agent = (root if current else copy) / definition
@@ -276,15 +324,20 @@ def run_review(root: Path, kind: str, base: str, commit: str, effort: str, out: 
             raise ValueError(f'{definition} has no developer_instructions')
         clients = ar.dict_of(read_json(root, 'config/agents.json', 'templates/agents.json').get('clients'))
         model = config['codex_model'] or ar.dict_of(clients.get('codex')).get('model')
-        argv = codex_argv(copy, review, model, effort, instructions)
+        argv, used_definition = codex_argv(copy, review, model, effort, instructions), agent.read_bytes()
     else:
         if client_kind == 'subagent' and current:
             use_current(copy, root / definition, definition)
         elif client_kind == 'subagent' and not (copy / definition).is_file():
             raise ValueError(f'the change has no {definition}')
         argv = claude_argv(client_kind, name, effort, base)
+        if definition:
+            used_definition = (copy / definition).read_bytes()
+        found = re.search(rb'\A---\n(?:(?!---).*\n)*?model:[ \t]*["\']?([\w.\[\]-]+)', used_definition)
+        model = found[1].decode() if found else None
     review.unlink(missing_ok=True)  # the folder shows this run, not an earlier one
-    started = time.monotonic()
+    version = client_version(client, copy)
+    began, started = datetime.now(UTC), time.monotonic()
     result = ar.run(argv, cwd=copy, env_allowlist=allowlist, timeout=config['timeout_seconds'],
                     log_path=folder / f'{stem}.log', stdin_text=stdin)
     seconds = round(time.monotonic() - started)
@@ -304,6 +357,12 @@ def run_review(root: Path, kind: str, base: str, commit: str, effort: str, out: 
             review.unlink()
         else:
             text = review.read_text(encoding='utf-8', errors='replace').strip()
+    if result.error != 'missing_cli':
+        asked = {'started': began.isoformat(timespec='seconds'), 'kind': kind, 'label': current, 'base': base,
+                 'commit': commit, 'checkout_commit': commit_of(root, 'HEAD'), 'effort_asked': effort,
+                 'model_asked': model, 'seconds': seconds, 'error': error, 'review_characters': len(text),
+                 'definition_sha256': hashlib.sha256(used_definition).hexdigest() if used_definition else None}
+        write_record(folder, stem, run_record(result, asked, windows_read, allowlist, version))
     print(f"{kind} {commit[:SHORT]} {effort}{f' current {current}' if current else ''}: exit {result.code}, "
           f'{seconds} s, {price}, {len(text)} characters, copy {copy}')
     if not text:
