@@ -481,7 +481,7 @@ The planning reference controls reminders. Actual context capacity is set by the
 }
 ```
 
-Merge these fields into the project's existing `config/agent-pack.json`.
+Merge these fields into the project's existing `config/agent-pack.json` to use the clear workflow. The pack's own config, which a new install copies, sets `"transition": "new_session"`.
 
 | Client | Reset command | First message after reset | Resume loading |
 |---|---|---|---|
@@ -503,7 +503,7 @@ External review and cross-check attempts launched by the pack retain their own r
 ### Tune context and costs with data
 
 - Override the reference using `AGENT_PACK_CONTEXT_WINDOW`, checkpoint percentages with `AGENT_PACK_HANDOFF_AT`, and worker threshold with `AGENT_PACK_SUBAGENT_HANDOFF_AT`. Set `AGENT_PACK_CONTEXT_WATCH=0` to disable the watcher.
-- `context.transition` can select `auto_clear` (the pack's own setting and the one a new install gets: as `clear`, and in tmux Claude Code's Stop hook types `/clear` and `Continue` itself once the handoff is armed and nothing is in flight; outside tmux, or when a guard refuses, one line says so and the reset below stays yours), `clear`, `new_session` (the existing launcher behavior), or `manual`. Automatic main threshold support for Codex, OpenCode and Antigravity applies to clear mode.
+- `context.transition` can select `auto_clear` (as `clear`, and in tmux Claude Code's Stop hook types `/clear` and `Continue` itself once the handoff is armed and nothing is in flight; outside tmux, or when a guard refuses, one line says so and the reset below stays yours), `clear`, `new_session` (the pack's own setting and the one a new install gets: the launcher behavior, where the agent starts the next session from the handoff when `invocation.new_session` allows it and `AGENT_PACK_NEW_SESSION` names a launcher, and the user starts it from the Resume text otherwise), or `manual`. Automatic main threshold support for Codex, OpenCode and Antigravity applies to clear mode: with `new_session`, the pack's own setting, their main sessions get no reminder, so ask for the handoff there with `/ap-handoff`.
 - The watcher uses the latest recorded request's context. Claude Code includes fresh input, cache reads, cache writes and output. Codex uses the latest rollout usage, OpenCode reads the last assistant message's token fields, and Antigravity reads the available transcript counts. Unknown measurements stay unknown.
 - Compare active context, cumulative usage and provider quota separately. The ledger reports Claude Code list-price-equivalent dollars and records token counts for the other supported sources. These estimates are useful for comparison across periods and workloads, while actual subscription or provider billing can differ.
 - Measure full completed tasks, including handoff overhead, cache rebuilding, rework, review outcomes and elapsed time. Use context-band reports and matched review ranges before adjusting thresholds or model tiers. Review findings and their confirmed IDs help evaluate quality alongside cost.
