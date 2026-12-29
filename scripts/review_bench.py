@@ -5,9 +5,11 @@
   review_bench.py init                                  the benchmark's files into its folder, when missing
   review_bench.py run KIND BASE COMMIT EFFORT OUT       one review of BASE..COMMIT in a copy without later history
                       [--current LABEL]                 with the reviewer's definition as it is here now, not the commit's
+                      [--over-cap]                      also when the client's usage window is over usage_cap_percent
   review_bench.py blind OUT JUDGE [--seed N]            letters for the reviews, the known defects, the judges' rules
   review_bench.py merge ANSWERS KEY RUN [--write]       the judges' lines into verdicts.txt; RUN (a date) marks who
   review_bench.py show [COMMIT ...]                     a line per review, over all or the named changes
+                      [--pairs]                         one review and every pair of two, as means with intervals
   review_bench.py reproduced COMMIT N REFERENCE         mark the N-th defect of a change as reproduced by a test
 
 KIND is code-review (Claude Code's /code-review), subagent:NAME (that subagent in Claude Code) or codex:NAME (its
@@ -15,6 +17,7 @@ instructions in Codex, read-only). Settings: config/review-benchmark.json. Stand
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import os
 import random
@@ -30,6 +33,7 @@ from pathlib import Path
 from typing import Any
 
 import agent_runners as ar
+import usage_windows
 from sync_backups import atomic_bytes
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,7 +42,8 @@ TEMPLATE = 'templates/review-benchmark.json'
 TEMPLATE_DIR = 'templates/review-benchmark'
 TEMPLATE_FILES = ('README.md', 'judge-rules.txt', 'results.csv')
 DEFAULTS: dict[str, Any] = {'dir': 'reports/review-benchmark', 'changes': [], 'project': '', 'decisions': [],
-                            'integration_branch': None, 'hide_names': [], 'timeout_seconds': 2400, 'codex_model': None}
+                            'integration_branch': None, 'hide_names': [], 'timeout_seconds': 2400, 'codex_model': None,
+                            'usage_cap_percent': 80}
 # Client, vendor and model names a review may sign itself with.
 NAMES = (r'codex', r'antigravity', r'opencode', r'openai', r'anthropic', r'chatgpt', r'gemini(?:[\w.-]*\w)?', r'gpt-[\w.-]*\w',
          r'gpt', r'big-pickle', r'claude(?: code)?', r'opus', r'sonnet', r'haiku', r'fable')
@@ -56,6 +61,7 @@ LINE = re.compile(
 # spaces around "|". It stops the write; prose without these passes.
 ANSWER = re.compile(r'^\W*[0-9a-f]{7,40}\W*\||\|\s*\W*(?:K\d+|NEW|REAL|WRONG|UNSURE)\b')
 SHORT = 9
+RESAMPLES = 2000
 
 
 def load_config(root: Path = ROOT) -> dict[str, Any]:
@@ -90,6 +96,9 @@ def load_config(root: Path = ROOT) -> dict[str, Any]:
     timeout = found['timeout_seconds']
     if not isinstance(timeout, int) or isinstance(timeout, bool) or timeout <= 0:
         raise ValueError(f'{CONFIG}: timeout_seconds must be a positive integer')
+    cap = found['usage_cap_percent']
+    if cap is not None and (not isinstance(cap, (int, float)) or isinstance(cap, bool) or not 0 < cap <= 100):
+        raise ValueError(f'{CONFIG}: usage_cap_percent must be a number above 0, up to 100, or null')
     changes = found['changes']
     if not isinstance(changes, list) or not all(
             isinstance(change, dict) and set(change) == {'base', 'commit'} and texts(list(change.values()))
@@ -215,9 +224,10 @@ def use_current(copy: Path, source: Path, rel: str) -> None:
 
 
 def run_review(root: Path, kind: str, base: str, commit: str, effort: str, out: Path,
-               current: str | None = None) -> int:
+               current: str | None = None, over_cap: bool = False) -> int:
     """One review; writes OUT/<commit>/<kind>-<effort>.md (only for an answered run) and its log, prints one line.
-    With current (a label), the reviewer's definition is the one root holds now and the file ends in -<label>.md."""
+    With current (a label), the reviewer's definition is the one root holds now and the file ends in -<label>.md.
+    A client over usage_cap_percent, or whose usage windows cannot be read, starts no review unless over_cap."""
     config = load_config(root)
     client_kind, name = parse_kind(kind)
     client = 'codex' if client_kind == 'codex' else 'claude'
@@ -248,6 +258,9 @@ def run_review(root: Path, kind: str, base: str, commit: str, effort: str, out: 
     for what, path in (('OUT', folder), ('the temporary folder', Path(tempfile.gettempdir()))):
         if not outside_repository(root, path):
             raise ValueError(f'{what} must be outside the repository: {path.resolve()}')
+    if config['usage_cap_percent'] is not None and not over_cap:
+        if why := usage_windows.refusal(usage_windows.read(client), config['usage_cap_percent']):
+            raise ValueError(f'{why}; no review started (--over-cap starts it all the same)')
     work = Path(tempfile.mkdtemp(prefix='review-bench-'))
     copy = make_copy(root, base, commit, work, config['integration_branch'])
     folder.mkdir(parents=True, exist_ok=True)
@@ -434,6 +447,62 @@ def show(rows: list[list[str]], commits: list[str]) -> None:
               f"{sum(row[2] == 'WRONG' for row in mine):6}{sum(row[2] == 'UNSURE' for row in mine):7}")
 
 
+def show_pairs(rows: list[list[str]], commits: list[str]) -> None:
+    """One review and two reviews together, per kind over its runs: mean and range of the real high or medium defects,
+    mean wrong ones, and what a pair of two kinds finds beyond the better kind run twice (the A+A control). The 95%
+    intervals resample the changes, the same draw for every line, so they say how far the counts hang on them."""
+    names = sorted({who for row in rows for who in row[4].split(', ') if '@' in who})   # a source without a run is no review
+    rows = [row for row in rows if not commits or row[0].startswith(tuple(commit[:SHORT] for commit in commits))]
+    changes = sorted({row[0] for row in rows})
+    if not changes:
+        raise ValueError('no judged defect to count')
+    found: dict[str, dict[str, list[set[int]]]] = {}   # kind -> run -> per change the numbers of its real and wrong rows
+    for name in names:   # also a run that found nothing counted here: without it the means would favour the others
+        kind, _, run = name.partition('@')
+        found.setdefault(kind, {})[run] = [set() for _ in range(2 * len(changes))]
+    for number, row in enumerate(rows):
+        bad = row[2] == 'WRONG'
+        if not bad and not (row[2] == 'REAL' and row[3] in ('HIGH', 'MEDIUM')):
+            continue
+        for who in row[4].split(', '):
+            kind, at, run = who.partition('@')
+            if at:
+                found[kind][run][changes.index(row[0]) + bad * len(changes)].add(number)
+    rng = random.Random(0)
+    draws = [rng.choices(range(len(changes)), k=len(changes)) for _ in range(RESAMPLES)]
+
+    def interval(values: list[float], *controls: list[float]) -> str:
+        """Of the sum of values, less the best control of that draw: which control is better hangs on the draw too."""
+        sums = sorted(sum(values[i] for i in draw) - max((sum(one[i] for i in draw) for one in controls), default=0)
+                      for draw in draws)
+        return f'{sums[RESAMPLES // 40]:.1f}..{sums[-RESAMPLES // 40 - 1]:.1f}'
+
+    def together(one: str, two: str | None) -> list[list[int]]:
+        """Per combination of runs the counts per change, real ones first."""
+        if two is None:
+            return [[len(part) for part in sets] for sets in found[one].values()]
+        pairs = (itertools.combinations(found[one].values(), 2) if one == two
+                 else itertools.product(found[one].values(), found[two].values()))
+        return [[len(a | b) for a, b in zip(first, second, strict=True)] for first, second in pairs]
+
+    kinds = sorted(found)
+    counts = {key: made for key in [*((kind, None) for kind in kinds), *((kind, kind) for kind in kinds),
+                                    *itertools.combinations(kinds, 2)] if (made := together(*key))}
+    n = len(changes)
+    mean = {key: [sum(column) / len(made) for column in zip(*made, strict=True)] for key, made in counts.items()}
+    print(f'{n} changes; found: real high or medium; gain: over the better of the two kinds run twice')
+    print(f"{'runs':>4} {'found':>6} {'range':>7} {'95%':>12} {'wrong':>6} {'gain':>6} {'95%':>12}  review")
+    for key, made in counts.items():
+        totals = [sum(one[:n]) for one in made]
+        controls = [mean[kind, kind][:n] for kind in key if kind and (kind, kind) in mean] if key[0] != key[1] else []
+        gain, spread = '-', '-'
+        if key[1] and len(controls) == 2:
+            gain = f'{sum(mean[key][:n]) - max(map(sum, controls)):+.1f}'
+            spread = interval(mean[key][:n], *controls)
+        print(f"{len(made):4} {sum(mean[key][:n]):6.1f} {f'{min(totals)}-{max(totals)}':>7} {interval(mean[key][:n]):>12} "
+              f"{sum(mean[key][n:]):6.1f} {gain:>6} {spread:>12}  {' + '.join(kind for kind in key if kind)}")
+
+
 def reproduced(rows: list[list[str]], commit: str, number: int, reference: str) -> list[str]:
     """Set the reference of the number-th defect of commit (the K number of blind) and return its row."""
     mine = [row for row in rows if row[0] == commit[:SHORT]]
@@ -464,6 +533,7 @@ def parser() -> argparse.ArgumentParser:
         command.add_argument(name)
     command.add_argument('out', type=Path)
     command.add_argument('--current', metavar='LABEL')
+    command.add_argument('--over-cap', action='store_true')
     command = commands.add_parser('blind')
     command.add_argument('out', type=Path)
     command.add_argument('judge', type=Path)
@@ -473,7 +543,9 @@ def parser() -> argparse.ArgumentParser:
     command.add_argument('key', type=Path)
     command.add_argument('run')
     command.add_argument('--write', action='store_true')
-    commands.add_parser('show').add_argument('commits', nargs='*')
+    command = commands.add_parser('show')
+    command.add_argument('commits', nargs='*')
+    command.add_argument('--pairs', action='store_true')
     command = commands.add_parser('reproduced')
     command.add_argument('commit')
     command.add_argument('number', type=int)
@@ -487,7 +559,8 @@ def main(argv: list[str] | None = None, root: Path = ROOT) -> int:
         if args.command == 'init':
             init(root)
         elif args.command == 'run':
-            return run_review(root, args.kind, args.base, args.commit, args.effort, args.out, args.current)
+            return run_review(root, args.kind, args.base, args.commit, args.effort, args.out, args.current,
+                              args.over_cap)
         elif args.command == 'blind':
             if args.judge.exists():
                 raise ValueError(f'{args.judge} exists already')
@@ -497,6 +570,9 @@ def main(argv: list[str] | None = None, root: Path = ROOT) -> int:
             rows = load_verdicts(path)
             if args.command == 'show':
                 show(rows, args.commits)
+                if args.pairs:
+                    print()
+                    show_pairs(rows, args.commits)
             elif args.command == 'reproduced':
                 print(' | '.join(reproduced(rows, args.commit, args.number, args.reference)))
                 save_verdicts(path, rows)

@@ -40,6 +40,10 @@ class Base(unittest.TestCase):
         shutil.copytree(ROOT / 'templates', self.root / 'templates')
         (self.root / 'config').mkdir()
         self.bench = self.root / 'reports/review-benchmark'
+        self.used = {'client': 'x', 'windows': [], 'error': None}
+        patch = mock.patch.object(rb.usage_windows, 'read', side_effect=lambda client: self.used)
+        self.windows = patch.start()
+        self.addCleanup(patch.stop)
 
     def settings(self, **values):
         (self.root / 'config/review-benchmark.json').write_text(json.dumps(values))
@@ -278,6 +282,26 @@ class CopyTests(Base):
         with mock.patch.dict(os.environ, {'GIT_DIR': str(self.tmp / 'nowhere'), 'GIT_WORK_TREE': str(self.tmp)}):
             self.assertEqual(rb.commit_of(self.root, 'HEAD'), self.commits[2])
 
+    def test_a_client_over_the_cap_starts_no_review(self):
+        def used(percent):
+            return {'client': 'codex', 'error': None, 'windows': [
+                {'window': '5h', 'scope': '', 'used_percent': percent, 'resets_at': None}]}
+        for found, said_why in ((used(80), '5h is 80% used, the cap is 80%'),
+                                ({'client': 'codex', 'windows': [], 'error': 'gone'}, 'usage windows unknown (gone)')):
+            with self.subTest(found=found):
+                self.used = found
+                code, said, _ = self.review('codex:ap-reviewer')
+                self.assertEqual((code, self.calls), (2, []))
+                self.assertIn(said_why, said)
+        self.windows.assert_called_with('codex')
+        self.assertEqual(self.review('codex:ap-reviewer', extra=('--over-cap',))[0], 0)
+        self.used = used(79)
+        self.assertEqual(self.review('codex:ap-reviewer')[0], 0)
+        self.windows.reset_mock()
+        self.settings(usage_cap_percent=None)
+        self.assertEqual(self.review('codex:ap-reviewer')[0], 0)
+        self.windows.assert_not_called()
+
     def test_bad_arguments_fail_before_a_client_starts(self):
         base, commit = self.commits[:2]
         inside = self.root / 'out'
@@ -480,6 +504,39 @@ class CountTests(Base):
         self.assertIn('no defect of ccccccccc in verdicts.txt', said)
         self.assertEqual(self.main('reproduced', A, 1, '-')[0], 0)
         self.assertIn('reproduced 0', self.main('show')[1])
+
+    def test_pairs(self):
+        # Change A: one finds 1 then 2 (and is wrong once), two finds 3; change B: only two finds 4.
+        self.verdicts(f'{A} | d1 | REAL | HIGH | one@r1, later-fix', f'{A} | d2 | REAL | MEDIUM | one@r2, two@r1',
+                      f'{A} | d3 | REAL | MEDIUM | two@r1, two@r2', f'{B} | d4 | REAL | HIGH | two@r1',
+                      f'{A} | d5 | WRONG | - | one@r1', f'{A} | d6 | REAL | LOW | one@r1')
+        code, said = self.main('show', '--pairs')
+        self.assertEqual(code, 0, said)
+        lines = {line.split('  ')[-1].strip(): line.split() for line in said.split('\n\n')[1].splitlines()[2:]}
+        self.assertEqual(set(lines), {'one', 'two', 'one + one', 'two + two', 'one + two'})
+        picked = {name: (line[0], line[1], line[2], line[4], line[5]) for name, line in lines.items()}
+        self.assertEqual(picked['one'], ('2', '1.0', '1-1', '0.5', '-'))
+        self.assertEqual(picked['two'], ('2', '2.0', '1-3', '0.0', '-'))
+        self.assertEqual(picked['one + one'], ('1', '2.0', '2-2', '1.0', '-'))
+        self.assertEqual(picked['two + two'], ('1', '3.0', '3-3', '0.0', '-'))
+        # r1+r1: 1,2,3,4; r1+r2: 1,3; r2+r1: 2,3,4; r2+r2: 2,3 -> 11/4, against 3 of two run twice.
+        self.assertEqual(picked['one + two'], ('4', '2.8', '2-4', '0.5', '-0.2'))
+        self.assertEqual(lines['one'][3], '0.0..2.0')   # A drawn never or twice
+        self.assertEqual(self.main('show', '--pairs')[1], said)
+        (self.bench / 'verdicts.txt').write_text('')
+        self.assertEqual(self.main('show', '--pairs')[0], 2)
+
+    def test_pairs_count_a_run_that_found_nothing(self):
+        self.verdicts(f'{A} | d1 | REAL | HIGH | one@r1', f'{A} | d2 | REAL | LOW | one@r2', f'{B} | d3 | UNSURE | - | one@r3')
+        lines = self.main('show', '--pairs', A)[1].split('\n\n')[1].splitlines()[2:]
+        self.assertEqual([line.split()[:3] for line in lines], [['3', '0.3', '0-1'], ['3', '0.7', '0-1']])
+
+    def test_the_gain_is_against_the_better_control_of_each_draw(self):
+        # one twice finds 2 on A, two twice 2 on B, a pair of them 1 on each: no draw of the changes shows a gain.
+        self.verdicts(f'{A} | a1 | REAL | HIGH | one@r1', f'{A} | a2 | REAL | HIGH | one@r2',
+                      f'{B} | b1 | REAL | HIGH | two@r1', f'{B} | b2 | REAL | HIGH | two@r2')
+        pair = self.main('show', '--pairs')[1].splitlines()[-1].split()
+        self.assertEqual(pair[5:7], ['+0.0', '-2.0..0.0'])
 
     def test_reproduced_refuses_a_wrong_number_or_reference(self):
         before = self.rows()

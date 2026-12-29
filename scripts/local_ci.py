@@ -46,7 +46,7 @@ TYPED = ('scripts/agent_model_guard.py', 'scripts/agent_runners.py', 'scripts/au
          'scripts/run_progress.py', 'scripts/run_usage.py', 'scripts/search_index.py', 'scripts/session_guard.py',
          'scripts/session_work.py', 'scripts/sessions.py', 'scripts/size_budget.py', 'scripts/skill_shell_guard.py',
          'scripts/statusline.py', 'scripts/sync_agents.py', 'scripts/sync_backups.py', 'scripts/tidy.py',
-         'scripts/usage_ledger.py', 'scripts/worktrees.py')
+         'scripts/usage_ledger.py', 'scripts/usage_windows.py', 'scripts/worktrees.py')
 # Scripts mypy does not check yet: a new script goes to TYPED or here, and test_local_ci fails until it does (#250).
 UNTYPED = ()
 # pytest with pytest-xdist runs the unittest suites in parallel (-n auto: about 55 s to 11 s for scripts/); uv adds

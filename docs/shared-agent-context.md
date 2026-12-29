@@ -748,6 +748,14 @@ them, so never add the two. Settings: config/usage.json ([configuration](configu
 The optional wiki skill creates llm-wiki/ on first ingest (raw/ sources, wiki/ articles). Never ingest agent
 configuration, product docs or secrets. Ordinary wiki queries do not write files.
 
+## Usage windows
+
+`python3 -B scripts/usage_windows.py [CLIENT ...] [--json] [--max PERCENT]` shows, for Claude Code, Codex and Antigravity,
+the used percent of the five-hour and the weekly window and the local time each resets. It asks the clients themselves,
+without a model run. With `--max` it exits 1 when a window is used to the percent or more. Windows that cannot be read
+exit 2 and never count as free. Use it before a large batch of agent runs instead of reading each client's own output;
+`review_bench.py run` asks it before every review ([review benchmark](review-benchmark.md)).
+
 ## Parallel work
 
 Queue mode records the approved project policy at initialization (`--policy-root`, `--pr-base`), then uses `next-actions` for read-only claim advice, `verify --record` for immutable task Git facts and applicable checks (its `next` list is the remaining commands of that task with their values filled in), `record-check` and `question` for evidence, `report` for the end-page facts, and `publication` for conservative local eligibility. The coordinator still dispatches native agents, checks shared resources, evaluates semantic findings and obtains required decisions. Review coverage is tracked by `review_coverage.py record/report`, which verifies base and commit ancestry; `suggest` proposes a minimum check level from changed paths and configured risky patterns. These scripts never publish or merge.
