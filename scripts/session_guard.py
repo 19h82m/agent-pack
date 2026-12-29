@@ -1207,6 +1207,9 @@ def main(argv: list[str] | None = None) -> int:
             print('not a Git checkout', file=sys.stderr)
             return 1
         with state(where[1]) as data:
+            if being_removed(data['folders'].get(str(where[0]))):   # the mark is all that refuses an edit there now
+                print(f'{where[0]} is being removed by tidy.py or worktrees.py --gc; not released', file=sys.stderr)
+                return 1
             holder = data['folders'].pop(str(where[0]), None)
         print(f'{where[0]}: ' + (f"released (it was held by {named(holder)})" if holder else 'nobody held it'))
         return 0

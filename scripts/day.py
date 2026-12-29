@@ -294,9 +294,9 @@ class Day:
             return gate
         code, out, err = self.run("worktrees.py", "--gc", "--yes", "--expect", self.expect or "")
         removed = [line for line in out.splitlines() if line.startswith(("removed:", "pruned:"))]
-        if code != 0:
-            return "WARN", f"worktrees --gc failed (exit {code}): {last_line(err, out)}", removed
         kept = [line for line in out.splitlines() if line.startswith("kept:")]
+        if code != 0:
+            return "WARN", f"worktrees --gc failed (exit {code}): {last_line(err, out)}", removed + kept
         return "OK", f"removed {len(removed)}" + (f", kept {len(kept)}" if kept else ""), removed + kept
 
     def archive(self) -> Result:

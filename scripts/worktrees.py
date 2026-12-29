@@ -73,7 +73,7 @@ def live_holders(root: Path, common: Path | None = None) -> dict[Path, dict] | N
             if session_guard.alive(holder):
                 at = float(holder.get('at') or 0)
                 found[Path(path).resolve()] = {
-                    'idle': now - at > limit * 60,
+                    'idle': now - at > limit * 60 and not holder.get('removing'),   # a removal has no idle time
                     'text': f'{session_guard.named(holder)}, last change {session_guard.ago(at)}; '
                             f'free after {limit} min without a change'}
         return found

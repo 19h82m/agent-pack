@@ -874,7 +874,8 @@ holder that comes back is in the records before that read and keeps the worktree
 refused, also with `same_folder` `warn`, by a message that names the folder and gives a `git worktree add` command. The lock is
 waited for at most 2 seconds: `tidy.py` and `--gc` then keep the worktree and say that the records are locked, and the hook
 lets the call through without a record, as for any problem of its own. The mark of a removal that was killed counts for
-nothing. With `same_folder` `off` no holder is recorded and nothing is refused.
+nothing; that of a running one stays however long Git takes, another `tidy.py` or `--gc` keeps the worktree meanwhile, and
+`session_guard.py release` refuses to drop it. With `same_folder` `off` no holder is recorded and nothing is refused.
 
 The hook also names, once per session, a file that another worktree changed since its merge base, before the edit, or at
 `git commit` for files changed through the shell. Git is the source, so the changes of Codex, OpenCode and Antigravity

@@ -216,6 +216,21 @@ class WorktreesTests(unittest.TestCase):
             self.assertEqual([answer.get('permissionDecision') for answer in answers], ['deny'])
             self.assertIn(f"{paths['one']} is being removed", answers[0]['permissionDecisionReason'])
 
+    def test_a_removal_that_runs_longer_than_the_idle_time_keeps_its_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, paths = self.repo_with_worktrees(Path(tmp).resolve(), 'one')
+            item = next(i for i in worktrees.inspect_worktrees(repo) if i['path'] == str(paths['one']))
+            record = {'pid': os.getpid(), 'start': session_guard.started(os.getpid()), 'at': 0, 'session': '', 'branch': 'one'}
+            records = repo / '.git' / session_guard.STATE
+            records.write_text(json.dumps({'folders': {str(paths['one']): {**record, 'removing': True}}, 'files': {}}))
+            with self.assertRaises(worktrees.Kept) as kept, worktrees.removing(repo, item):
+                self.fail('a second removal took the folder of a running one')
+            self.assertIn('held by a live session', str(kept.exception))
+            self.assertFalse(next(i for i in worktrees.inspect_worktrees(repo) if i['path'] == str(paths['one']))['removable'])
+            records.write_text(json.dumps({'folders': {str(paths['one']): record}, 'files': {}}))   # an idle session
+            with worktrees.removing(repo, item):
+                pass
+
     def test_gc_prunes_only_the_approved_missing_worktree_not_a_held_one(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo, paths = self.repo_with_worktrees(Path(tmp), 'free', 'busy')

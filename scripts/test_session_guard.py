@@ -345,6 +345,19 @@ class GuardTests(unittest.TestCase):
         self.end('b')
         self.assertEqual(self.edit('a', self.side / 'one.py'), ('allow', None))
 
+    def test_release_leaves_the_mark_of_a_running_removal(self):
+        pid = self.procs['b'].pid
+        record = {'pid': pid, 'start': sg.started(pid), 'at': time.time(), 'removing': True}
+        (self.repo / '.git' / sg.STATE).write_text(json.dumps({'folders': {str(self.side): record}, 'files': {}}))
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(sg.main(['release', str(self.side)]), 1)
+        self.assertIn(f'{self.side} is being removed', said.getvalue())
+        self.assertEqual(self.edit('a', self.side / 'one.py')[0], 'deny')
+        self.end('b')
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            self.assertEqual(sg.main(['release', str(self.side)]), 0)
+        self.assertIn('released', said.getvalue())   # the mark of a removal that ended holds nothing
+
     def test_a_slow_git_does_not_outlast_the_hook(self):
         self.edit('a', self.repo / 'one.py')
         with patch.object(sg, 'deadline', time.monotonic() - 1):

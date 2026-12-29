@@ -301,6 +301,10 @@ class DayTests(unittest.TestCase):
         fake = Fake({'worktrees.py --gc --yes': (1, '', 'boom\n'), 'worktrees.py --gc': (0, self.gc_fake('/a').answers['worktrees.py --gc'][1], '')})
         code, out, _ = run_day(['end', '--only', 'worktrees --clean', '--yes', '--expect', shown], fake)
         self.assertEqual((code, status_lines(out)[0][:5]), (1, 'WARN '))
+        fake = Fake({'worktrees.py --gc --yes': (1, 'kept: /b (held)\n', 'boom\n'), 'worktrees.py --gc': fake.answers['worktrees.py --gc']})
+        code, out, _ = run_day(['end', '--only', 'worktrees --clean', '--yes', '--expect', shown], fake)
+        self.assertEqual((code, status_lines(out)[0][:5]), (1, 'WARN '))
+        self.assertIn('  kept: /b (held)', out)   # a later failure does not hide what was kept and why
         fake = Fake({'worktrees.py --gc': (1, '', 'boom\n')})
         code, out, _ = run_day(['end', '--only', 'worktrees --clean', '--yes', '--expect', shown], fake)
         self.assertEqual((code, status_lines(out)[0][:5], [c[0] for c in fake.calls]), (1, 'WARN ', ['worktrees.py --gc']))
