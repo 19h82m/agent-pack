@@ -33,13 +33,16 @@ CONTINUATION = re.compile(r'(?i)continue ap-([a-f0-9]{12})')
 
 
 def location(cwd: Path) -> tuple[Path, Path, int]:
+    """(top folder of cwd's checkout, the marker of this Claude Code process, its pid). The marker is named by the
+    repository, not the worktree: a handoff armed from the main checkout is found by the hooks of a session that
+    works in a linked worktree, and the process with its start time already names one conversation."""
     found = repository(cwd)
     pid = claude_above()
     stamp = started(pid) if pid else None
     if not found or not pid or not stamp:
         raise ValueError('run in a Git worktree from the Claude Code process')
     root = found[0].resolve()
-    key = hashlib.sha256(f'{root}\0{pid}\0{stamp}'.encode()).hexdigest()
+    key = hashlib.sha256(f'{found[1].resolve()}\0{pid}\0{stamp}'.encode()).hexdigest()
     return root, state_directory() / f'{key}.json', pid
 
 
@@ -74,8 +77,48 @@ def handoff(root: Path, name: str) -> Path:
     folder = root / MEMORY / 'sessions'
     path = root / name
     if path.parent.resolve() != folder or folder.resolve() != folder or path.is_symlink() or not path.is_file():
-        raise ValueError('select a regular handoff file in this worktree’s docs/agent-memory/sessions')
+        raise ValueError('select a regular handoff file in docs/agent-memory/sessions of this worktree or of the '
+                         'main checkout')
     return path.resolve()
+
+
+def main_checkout(root: Path) -> Path | None:
+    """The main checkout of root's repository (root itself there), None for a bare repository or outside Git."""
+    found = repository(root)
+    if not found or found[1].name != '.git':
+        return None
+    main = found[1].resolve().parent
+    above = repository(main)
+    return main if above and above[0].resolve() == main and above[1].resolve() == found[1].resolve() else None
+
+
+def held_handoff(root: Path, name: str) -> tuple[Path, Path]:
+    """(the checkout that holds it, the handoff): this worktree's, else the main checkout's. A repository that
+    ignores its handoffs has them only there, for the sessions of every worktree."""
+    try:
+        return root, handoff(root, name)
+    except ValueError:
+        main = main_checkout(root)
+        if main is None or main == root:
+            raise
+        return main, handoff(main, name)
+
+
+def holder_of(root: Path, stored: Any) -> Path:
+    """The checkout a marker names as the handoff's: this one (also when it names none) or another checkout of the
+    same repository. The marker is claimed before this is asked, and the next conversation of the process may start
+    in another checkout than the one that armed it, so a sibling's handoff is loaded, not dropped."""
+    if stored is None or stored == str(root):
+        return root
+    here, there = repository(root), repository(Path(stored)) if isinstance(stored, str) else None
+    if here and there and there[0].resolve() == Path(stored) and there[1].resolve() == here[1].resolve():
+        return Path(stored)
+    raise ValueError('the marker names a folder that is no checkout of this repository')
+
+
+def shown(holder: Path, root: Path, path: Path) -> Path:
+    """The handoff as the next conversation can open it from root: relative there, the whole path elsewhere."""
+    return path.relative_to(holder) if holder == root else path
 
 
 def fingerprint(path: Path) -> str:
@@ -116,23 +159,23 @@ def arm(cwd: Path, name: str) -> str:
     loaded_path(marker).unlink(missing_ok=True)
     if missing := missing_clear_hooks(root):
         raise ValueError('install the synchronous Claude Code clear hooks: ' + ', '.join(missing))
-    path = handoff(root, name)
+    holder, path = held_handoff(root, name)
     if in_flight(path) is not None:
         raise ValueError('handoff has work in flight or an incomplete Work in flight section')
-    text, detail = resume_text(root, str(path))
+    text, detail = resume_text(holder, str(path))
     if text is None:
         raise ValueError(detail)
     note = form_note(root, path)
     if reason := active_work(pid, session):
         raise ValueError('confirm work has stopped before /clear: ' + reason)
-    data = {'session': session, 'path': str(path.relative_to(root)), 'digest': fingerprint(path),
-            'armed_at': time.time(), 'cleared': False}
+    data = {'session': session, 'holder': str(holder), 'path': str(path.relative_to(holder)),
+            'digest': fingerprint(path), 'armed_at': time.time(), 'cleared': False}
     atomic_bytes(marker, json.dumps(data).encode(), 0o600)
     if auto_clear(root) and stop_hook_installed(root):
-        return (f'Handoff armed for /clear: {data["path"]}. context.transition is auto_clear: end this turn and the '
-                'Stop hook clears and continues in tmux; when it reports a refusal, run /clear, then send Continue.'
-                + note)
-    return f'Handoff armed for /clear: {data["path"]}. Run /clear, then send Continue.' + note
+        return (f'Handoff armed for /clear: {shown(holder, root, path)}. context.transition is auto_clear: end this '
+                'turn and the Stop hook clears and continues in tmux; when it reports a refusal, run /clear, then send '
+                'Continue.' + note)
+    return f'Handoff armed for /clear: {shown(holder, root, path)}. Run /clear, then send Continue.' + note
 
 
 def continuation_context(text: str, relative: Path) -> str:
@@ -149,17 +192,17 @@ def arm_continuation(cwd: Path, name: str, client: str, session: str) -> str:
     root = found[0].resolve()
     if os.environ.get('AGENT_PACK_CONTEXT_WATCH') == '0' or transition(root) != 'clear':
         raise ValueError('the clear transition is disabled')
-    path = handoff(root, name)
+    holder, path = held_handoff(root, name)
     digest = fingerprint(path)
     if in_flight(path) is not None:
         raise ValueError('handoff has work in flight or an incomplete Work in flight section')
-    text, detail = resume_text(root, str(path))
+    text, detail = resume_text(holder, str(path))
     if text is None:
         raise ValueError(detail)
     note = form_note(root, path)
     if fingerprint(path) != digest:
         raise ValueError('the handoff changed while arming; retry')
-    relative = path.relative_to(root)
+    relative = shown(holder, root, path)
     directory = state_directory()
     now = time.time()
     for expired in directory.glob('continue-*.json'):
@@ -169,8 +212,9 @@ def arm_continuation(cwd: Path, name: str, client: str, session: str) -> str:
         except OSError:
             pass
     code = secrets.token_hex(6)
-    data = {'root': str(root), 'session': session, 'client': client, 'path': str(relative),
-            'digest': digest, 'armed_at': now, 'context': continuation_context(text, relative)}
+    data = {'root': str(root), 'holder': str(holder), 'session': session, 'client': client,
+            'path': str(path.relative_to(holder)), 'digest': digest, 'armed_at': now,
+            'context': continuation_context(text, relative)}
     atomic_bytes(directory / f'continue-{code}.json', json.dumps(data).encode(), 0o600)
     return f'Handoff armed for {relative}. Run {NEW_CONVERSATION[client]}, then send Continue AP-{code}.' + note
 
@@ -195,7 +239,7 @@ def claim_continuation(cwd: Any, client: str, session: Any, prompt: Any) -> str 
         if (data['root'] != str(root) or data['client'] != client or data['session'] == session
                 or not 0 <= time.time() - data['armed_at'] <= TTL):
             return None
-        path = handoff(root, data['path'])
+        path = handoff(holder_of(root, data.get('holder')), data['path'])
         if fingerprint(path) != data['digest']:
             return None
         marker.unlink()  # a concurrent claimant can read the marker but only one can remove it
@@ -241,13 +285,14 @@ def hook_with_ack(event: object) -> tuple[dict, Path | None]:
         data = json.loads(path.read_text())
     if not data['cleared'] or data['session'] == session or not 0 <= time.time() - data['armed_at'] <= TTL:
         return {}, None
-    path = handoff(root, data['path'])
+    holder = holder_of(root, data.get('holder'))
+    path = handoff(holder, data['path'])
     if fingerprint(path) != data['digest'] or in_flight(path) is not None:
         return {}, None
-    text, _ = resume_text(root, str(path))
+    text, _ = resume_text(holder, str(path))
     if text is None:
         return {}, None
-    relative = path.relative_to(root)
+    relative = shown(holder, root, path)
     context = f'Handoff saved by the preceding conversation in this worktree ({relative}). Resume only when the user asks to continue.\n\n'
     summary = redact(text)
     context += summary if len(context) + len(summary) <= MAX_CONTEXT_CHARS else f'Read the Resume section of {relative} on demand.'
