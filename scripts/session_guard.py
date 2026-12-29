@@ -371,6 +371,22 @@ def idle_and_clean(top: Path, holder: dict[str, Any], found: dict[str, Any]) -> 
     return time.time() - float(holder.get('at') or 0) > found['idle_minutes'] * 60 and uncommitted(top) == []
 
 
+def being_removed(holder: dict[str, Any] | None) -> bool:
+    """tidy.py or worktrees.py --gc has the folder now, to remove it (worktrees.removing())."""
+    return bool(holder and holder.get('removing')) and alive(holder or {})
+
+
+def removal_text(top: Path, common: Path, session: str) -> str:
+    """The refusal for a folder that is being removed or is gone since this call looked it up."""
+    listed = worktrees_of(common)
+    command = own_worktree(Path(str(listed[0]['worktree'])), session) if listed else None
+    return (f'{top} is being removed or was removed just now (tidy.py and worktrees.py --gc remove clean, merged '
+            'worktrees). Nothing was changed. Do not make the folder again by writing into it'
+            + (f': make a new worktree and go on there without asking, with absolute paths:\n{command}' if command else
+               '.')
+            + '\nIf the folder is still there in a moment, it was not removed and you can go on in it.')
+
+
 def refusal(top: Path, who: str, session: str) -> str:
     command = own_worktree(top, session)
     if command is None and gave_up:
@@ -386,15 +402,17 @@ def refusal(top: Path, who: str, session: str) -> str:
 
 def hold(wanted: dict[Path, Path], mine: dict[str, Any], found: dict[str, Any]) -> tuple[bool, list[str]]:
     """(refused, texts): take the folders {top: common Git folder} for this session, or none of them when another session
-    holds one. A folder is taken over from a session that ended, or that is idle and left nothing uncommitted. Git runs
-    outside the lock, so that a slow repository does not make another session's hook give up on it; a folder whose holder
-    changed meanwhile is looked at again."""
+    holds one or one is being removed. A folder is taken over from a session that ended, or that is idle and left
+    nothing uncommitted. Git runs outside the lock, so that a slow repository does not make another session's hook give
+    up on it; a folder whose holder changed meanwhile is looked at again."""
     branches = {top: (git(top, 'branch', '--show-current') or '').strip() for top in wanted}
     for _ in range(5):
         texts, seen = [], {}
         for top, common in wanted.items():
             with state(common) as data:
                 holder = seen[top] = data['folders'].get(str(top))
+            if being_removed(holder) or not top.is_dir():   # in every mode: a warning would not save the edit
+                return True, [removal_text(top, common, mine['session'])]
             if not holder or same(holder, mine):
                 continue
             if alive(holder):
@@ -430,14 +448,16 @@ def hold(wanted: dict[Path, Path], mine: dict[str, Any], found: dict[str, Any]) 
 
 def take(common: Path, branches: dict[Path, str], seen: dict[Path, Any], mine: dict[str, Any]
          ) -> dict[Path, dict[str, Any]] | None:
-    """Write this session as the holder and return the records, or None when another one took a folder since it was seen."""
+    """Write this session as the holder and return the records, or None when another one took or removed a folder since
+    it was seen."""
     with state(common) as data:
         folders = data['folders']
-        for gone in [path for path in folders if not Path(path).is_dir()]:
+        for gone in [path for path, holder in folders.items()
+                     if not Path(path).is_dir() and not being_removed(holder)]:
             del folders[gone]
         for top in branches:
             now = folders.get(str(top))
-            if now and now != seen[top] and not same(now, mine):
+            if not top.is_dir() or now and now != seen[top] and not same(now, mine):
                 return None
         written = {top: {**mine, 'at': time.time(), 'branch': branch} for top, branch in branches.items()}
         folders.update({str(top): record for top, record in written.items()})
@@ -1187,6 +1207,9 @@ def main(argv: list[str] | None = None) -> int:
             print('not a Git checkout', file=sys.stderr)
             return 1
         with state(where[1]) as data:
+            if being_removed(data['folders'].get(str(where[0]))):   # the mark is all that refuses an edit there now
+                print(f'{where[0]} is being removed by tidy.py or worktrees.py --gc; not released', file=sys.stderr)
+                return 1
             holder = data['folders'].pop(str(where[0]), None)
         print(f'{where[0]}: ' + (f"released (it was held by {named(holder)})" if holder else 'nobody held it'))
         return 0

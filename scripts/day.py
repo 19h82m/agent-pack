@@ -294,9 +294,10 @@ class Day:
             return gate
         code, out, err = self.run("worktrees.py", "--gc", "--yes", "--expect", self.expect or "")
         removed = [line for line in out.splitlines() if line.startswith(("removed:", "pruned:"))]
+        kept = [line for line in out.splitlines() if line.startswith("kept:")]
         if code != 0:
-            return "WARN", f"worktrees --gc failed (exit {code}): {last_line(err, out)}", removed
-        return "OK", f"removed {len(removed)}", removed
+            return "WARN", f"worktrees --gc failed (exit {code}): {last_line(err, out)}", removed + kept
+        return "OK", f"removed {len(removed)}" + (f", kept {len(kept)}" if kept else ""), removed + kept
 
     def archive(self) -> Result:
         code, out, err = self.run("sessions.py", "archive")  # the dry run, also before a --yes
