@@ -1,5 +1,6 @@
 """scripts/review_bench.py: no test calls a model or a client; `run` gets a fake runner."""
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -44,6 +45,9 @@ class Base(unittest.TestCase):
         patch = mock.patch.object(rb.usage_windows, 'read', side_effect=lambda client: self.used)
         self.windows = patch.start()
         self.addCleanup(patch.stop)
+        version = mock.patch.object(rb, 'client_version', return_value='client 1.2')  # no test starts a client
+        version.start()
+        self.addCleanup(version.stop)
 
     def settings(self, **values):
         (self.root / 'config/review-benchmark.json').write_text(json.dumps(values))
@@ -127,6 +131,7 @@ class CopyTests(Base):
                 stdout = ''
             else:
                 stdout = json.dumps({'type': 'result', 'result': answer, 'total_cost_usd': 1.5,
+                                     'usage': {'input_tokens': 10, 'output_tokens': 2},
                                      'modelUsage': {'model-x': {}}, 'is_error': is_error})
             return ar.Result(argv, 1 if error else 0, error, stdout, '')
         return run
@@ -277,6 +282,68 @@ class CopyTests(Base):
                 code, _, folder = self.review(kind, **fake)
                 self.assertEqual(code, 1)
                 self.assertEqual(list(folder.glob('*.md')), [])
+
+    def records(self, folder):
+        return {path.name: json.loads(path.read_text()) for path in folder.glob('*.json')}
+
+    def test_every_attempt_leaves_a_record(self):
+        (self.root / '.claude/agents/ap-reviewer.md').write_text('---\nname: x\nmodel: "opus"\n---\nmodel: no\n')
+        for fake in ({'error': 'timeout'}, {'error': 'limit'}, {'is_error': True}, {}):
+            _, _, folder = self.review('subagent:ap-reviewer', extra=('--current', 'now'), **fake)
+        found, stem = self.records(folder), 'subagent-ap-reviewer-high-now'
+        self.assertEqual({name: record['error'] for name, record in found.items()},
+                         {f'{stem}.json': 'timeout', f'{stem}~2.json': 'limit', f'{stem}~3.json': 'nonzero',
+                          f'{stem}~4.json': None})
+        last = found[f'{stem}~4.json']
+        definition = (self.root / '.claude/agents/ap-reviewer.md').read_bytes()
+        for name, value in {'schema_version': 1, 'kind': 'subagent:ap-reviewer', 'label': 'now', 'base': self.commits[0],
+                            'commit': self.commits[1], 'checkout_commit': self.commits[2], 'effort_asked': 'high',
+                            'model_asked': 'opus', 'model_reported': 'model-x', 'client_version': 'client 1.2',
+                            'definition_sha256': hashlib.sha256(definition).hexdigest(), 'cost_usd': 1.5,
+                            'tokens': 12, 'billing': 'subscription', 'exit_code': 0, 'review_characters': 12,
+                            'unknown': {}}.items():
+            self.assertEqual(last[name], value, name)
+        self.assertEqual(found[f'{stem}.json']['review_characters'], 0)
+
+    def test_a_record_says_why_a_value_is_unknown(self):
+        self.settings(usage_cap_percent=None)
+        _, _, folder = self.review('codex:ap-reviewer')
+        record = self.records(folder)['codex-ap-reviewer-high.json']
+        self.assertEqual(set(record['unknown']),
+                         {'model_reported', 'tokens', 'cost_usd', 'billing'})
+        self.assertTrue(all(record['unknown'].values()))
+        self.assertTrue(all(record[name] is None for name in record['unknown']))
+        # The definition of the commit has no frontmatter, and a "model:" in the text of one is no setting.
+        (self.root / '.claude/agents/ap-reviewer.md').write_text('---\nname: x\n---\nmodel: opus\n')
+        for extra, name in (((), 'high'), (('--current', 'now'), 'high-now')):
+            _, _, folder = self.review('subagent:ap-reviewer', extra=extra)
+            self.assertIsNone(self.records(folder)[f'subagent-ap-reviewer-{name}.json']['model_asked'])
+        _, _, folder = self.review('code-review')
+        self.assertEqual(set(self.records(folder)['code-review-high.json']['unknown']),
+                         {'model_asked', 'definition_sha256', 'billing'})
+
+    def test_a_record_holds_no_path_prompt_or_variable(self):
+        (self.root / 'config/cross-check.json').write_text('{"env_allowlist": ["PATH", "CODEX_API_KEY"]}')
+        with mock.patch.dict(os.environ, {'CODEX_API_KEY': 'variable-value'}):
+            _, _, folder = self.review('codex:ap-reviewer', answer='The answer.')
+        text = (folder / 'codex-ap-reviewer-high.json').read_text()
+        for secret in ('variable-value', str(self.tmp), str(Path.home()), 'Look hard', 'Review the range', 'The answer'):
+            self.assertNotIn(secret, text)
+        self.assertEqual(json.loads(text)['billing'], 'api')
+
+    def test_a_record_names_the_checkout_the_run_began_on(self):
+        answer = self.fake_run()
+
+        def run(argv, **kwargs):
+            git(self.root, 'commit', '-q', '--allow-empty', '-m', 'made during the review')
+            return answer(argv, **kwargs)
+        with mock.patch.object(self, 'fake_run', return_value=run):
+            _, _, folder = self.review('code-review')
+        self.assertEqual(self.records(folder)['code-review-high.json']['checkout_commit'], self.commits[2])
+
+    def test_a_client_that_is_not_there_leaves_no_record(self):
+        _, _, folder = self.review('code-review', error='missing_cli')
+        self.assertEqual(self.records(folder), {})
 
     def test_git_ignores_the_caller_s_git_variables(self):
         with mock.patch.dict(os.environ, {'GIT_DIR': str(self.tmp / 'nowhere'), 'GIT_WORK_TREE': str(self.tmp)}):
