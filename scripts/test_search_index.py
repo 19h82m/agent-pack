@@ -495,6 +495,10 @@ class SearchIndexTests(unittest.TestCase):
         self.assertNotIn("(branch", self.handoff_lines("refresh")[0])
         # A later text in a worktree wins over the committed one; an older one on disk loses.
         changed = self.handoff_in(tree, "2026-12-03-rotation", "Rotate the walrus.", date="2026-12-03")
+        # Also when it was written in the second of the commit, whose time has no fraction.
+        committed = int(subprocess.run(["git", "-C", str(self.project), "log", "-1", "--format=%ct"],
+                                       capture_output=True, text=True, check=True).stdout)
+        os.utime(changed, ns=(committed * 10**9 + 4 * 10**8,) * 2)
         self.assertIn("(branch feat/side)", self.handoff_lines("walrus")[0])
         self.assertEqual(self.handoff_lines("refresh"), [])
         self.assertEqual(self.sessions_tool("handoffs").count("## 2026-12-03-rotation.md"), 1)

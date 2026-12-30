@@ -3,6 +3,7 @@ import json
 import subprocess
 import tempfile
 import unittest
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
 
@@ -18,6 +19,15 @@ TYPED = ruled('ls')
 RULED = '─────\n❯\n─────\n  ? for shortcuts\n'  # tmux trimmed a plain trailing space
 BUSY = '✻ Working… (12s · esc to interrupt)\n' + ruled()
 IN_TMUX = {'TMUX': '/tmp/tmux-1/default,1,0', 'TMUX_PANE': '%3'}
+
+
+TOOL_RESULT = [{'type': 'tool_result', 'tool_use_id': 'a', 'content': 'armed'}]
+
+
+def entry(at, content='next', **fields):
+    """One transcript line of a user message at the given time."""
+    stamp = datetime.fromtimestamp(at, UTC).isoformat().replace('+00:00', 'Z')
+    return json.dumps({'type': 'user', 'timestamp': stamp, 'message': {'content': content}, **fields}) + '\n'
 
 
 class FakeTmux:
@@ -177,6 +187,8 @@ class HookTests(unittest.TestCase):
         self.dir = Path(folder.name).resolve()
         self.marker = self.dir / 'state.json'
         self.marker.write_text(json.dumps({'session': 'old', 'armed_at': 1000.0, 'cleared': False}))
+        self.transcript = self.dir / 'old.jsonl'
+        self.transcript.write_text(entry(900) + entry(1001, TOOL_RESULT))
         self.started = []
         self.mode = True
         self.busy = None
@@ -190,7 +202,8 @@ class HookTests(unittest.TestCase):
             self.addCleanup(mocked.stop)
 
     def run_hook(self, event=None, env=IN_TMUX, now=1500.0):
-        event = {'hook_event_name': 'Stop', 'session_id': 'old', 'cwd': str(self.dir)} if event is None else event
+        event = {'hook_event_name': 'Stop', 'session_id': 'old', 'cwd': str(self.dir),
+                 'transcript_path': str(self.transcript)} if event is None else event
         return ac.hook(event, env, now, lambda *args: self.started.append(args))
 
     def test_all_guards_pass_starts_one_sender(self):
@@ -230,12 +243,46 @@ class HookTests(unittest.TestCase):
         self.pane = 'the pane runs vim, not Claude Code, in the foreground'
         self.refused('the pane runs vim')
 
+    def test_a_prompt_after_the_arming_refuses_until_the_handoff_is_armed_again(self):
+        with self.transcript.open('a') as file:
+            file.write(entry(1400))
+        message = self.run_hook()['systemMessage']
+        self.assertIn('the conversation went on after the handoff was armed', message)
+        self.assertNotIn('run /clear', message)  # that would drop the message
+        self.assertEqual(self.started, [])
+        self.marker.write_text(json.dumps({'session': 'old', 'armed_at': 1450.0, 'cleared': False}))
+        self.assertIn('clearing this conversation', self.run_hook()['systemMessage'])
+
+    def test_the_notification_of_a_finished_task_and_client_texts_do_not_refuse(self):
+        with self.transcript.open('a') as file:
+            file.write(entry(1400, '<task-notification>', origin={'kind': 'task-notification'}))
+            file.write(entry(1401, 'a skill text', isMeta=True) + '{"type": "user", "times')
+        self.assertIn('clearing this conversation', self.run_hook()['systemMessage'])
+
+    def test_another_guard_does_not_hide_a_later_message(self):
+        with self.transcript.open('a') as file:
+            file.write(entry(1400))
+        for why, kwargs in (('older than 30 minutes', {'now': 1000.0 + ac.TTL + 1}), ('not inside tmux', {'env': {}})):
+            message = self.run_hook(**kwargs)['systemMessage']
+            self.assertIn(why, message)
+            self.assertIn('the conversation went on', message)
+            self.assertNotIn('run /clear', message)
+
+    def test_text_beside_a_tool_result_counts_as_a_message(self):
+        with self.transcript.open('a') as file:
+            file.write(entry(1400, [*TOOL_RESULT, {'type': 'text', 'text': 'one more thing'}]))
+        self.assertIn('the conversation went on', self.run_hook()['systemMessage'])
+
+    def test_an_unreadable_transcript_refuses(self):
+        self.transcript.unlink()
+        self.refused('the transcript cannot be read')
+
     def test_other_conversation_marker_is_refused(self):
         self.refused('another conversation', event={'hook_event_name': 'Stop', 'session_id': 'x', 'cwd': str(self.dir)})
 
     def test_spawn_detaches_the_sender(self):
         with patch.object(ac.subprocess, 'Popen') as popen:
-            ac.spawn('%3', 7, self.marker, 'old', self.dir / 'lock')
+            ac.spawn('%3', 7, self.marker, 'old', self.dir / 'lock', self.transcript)
         command, options = popen.call_args.args[0], popen.call_args.kwargs
         self.assertIn('--send', command)
         self.assertTrue(options['start_new_session'])
@@ -255,6 +302,8 @@ class SendTests(unittest.TestCase):
         self.dir = Path(folder.name)
         self.marker = self.dir / 'state.json'
         self.marker.write_text(json.dumps({'session': 'old', 'armed_at': 1000.0, 'cleared': False}))
+        self.transcript = self.dir / 'old.jsonl'
+        self.transcript.write_text(entry(900))
         self.clock = Clock()
         self.fake = FakeTmux()
         for mocked in (patch.object(ac, 'tmux', self.fake),
@@ -286,7 +335,52 @@ class SendTests(unittest.TestCase):
                     ac.loaded_path(self.marker).write_text('loaded')
 
     def run_send(self):
-        return ac.send('%3', 7, self.marker, 'old', self.sleep, self.clock, lambda: 1500.0)
+        return ac.send('%3', 7, self.marker, 'old', self.transcript, self.sleep, self.clock, lambda: 1500.0)
+
+    def follow_up(self):
+        with self.transcript.open('a') as file:
+            file.write(entry(1501))
+
+    def test_a_follow_up_prompt_while_the_sender_waits_is_not_wiped(self):
+        self.screen_refusal = 'the turn is still running'
+
+        def sleep(seconds):
+            self.sleep(seconds)
+            if self.clock.now > 5 and self.screen_refusal:
+                self.follow_up()
+                self.screen_refusal = None  # its turn has ended, the prompt is empty again
+        self.assertEqual(ac.send('%3', 7, self.marker, 'old', self.transcript, sleep, self.clock, lambda: 1500.0), 1)
+        self.assertEqual(self.fake.keys, [])
+        self.assertIn('the conversation went on', self.fake.messages[0])
+        self.assertNotIn('run /clear', self.fake.messages[0])
+
+    def test_a_follow_up_prompt_right_before_enter_stops_the_clear(self):
+        real = self.fake.__call__
+
+        def typed(*args):
+            if args[0] == 'send-keys' and '-l' in args:
+                self.follow_up()
+            return real(*args)
+        with patch.object(ac, 'tmux', typed):
+            self.assertEqual(self.run_send(), 1)
+        self.assertEqual(self.fake.keys, ['/clear'])
+        self.assertNotIn('run /clear', self.fake.messages[0])
+
+    def test_a_failure_after_the_clear_does_not_advise_another_clear(self):
+        real = self.fake.__call__
+
+        def broken(*args):
+            if args[0] == 'send-keys' and args[-1] == ac.CONTINUE:
+                raise ValueError('tmux send-keys failed: no server')
+            return real(*args)
+        with patch.object(ac, 'tmux', broken):
+            self.assertEqual(self.run_send(), 1)
+        self.assertIn('send Continue yourself', self.fake.messages[0])
+        self.assertNotIn('run /clear', self.fake.messages[0])
+
+    def test_a_message_is_shown_literally(self):
+        ac.tell('%3', 'the prompt shows #(touch x) #{pane_pid} at 50% %H')
+        self.assertEqual(self.fake.messages, ['the prompt shows ##(touch x) ##{pane_pid} at 50%% %%H'])
 
     def test_types_clear_waits_for_the_claim_and_types_continue(self):
         self.assertEqual(self.run_send(), 0)
@@ -347,7 +441,7 @@ class SendTests(unittest.TestCase):
             self.sleep(sleep_seconds)
             if self.fake.keys[-2:] == ['/clear', 'Enter']:
                 self.fake.mangle = '?'
-        self.assertEqual(ac.send('%3', 7, self.marker, 'old', mangle_continue, self.clock, lambda: 1500.0), 1)
+        self.assertEqual(ac.send('%3', 7, self.marker, 'old', self.transcript, mangle_continue, self.clock, lambda: 1500.0), 1)
         self.assertEqual(self.fake.keys, ['/clear', 'Enter', 'Continue'])
         self.assertNotIn('C-u', self.fake.keys)
 
@@ -401,7 +495,7 @@ class SendTests(unittest.TestCase):
 
     def test_a_marker_that_would_expire_before_enter_is_refused_with_nothing_typed(self):
         wall = lambda: 1000.0 + ac.TTL - ac.TTL_MARGIN / 2  # fresh now, older than TTL a minute later
-        self.assertEqual(ac.send('%3', 7, self.marker, 'old', self.sleep, self.clock, wall), 1)
+        self.assertEqual(ac.send('%3', 7, self.marker, 'old', self.transcript, self.sleep, self.clock, wall), 1)
         self.assertEqual(self.fake.keys, [])
         self.assertIn('older than 30 minutes', self.fake.messages[0])
         self.assertIn('run /clear, then send Continue yourself', self.fake.messages[0])

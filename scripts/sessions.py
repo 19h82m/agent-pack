@@ -627,7 +627,8 @@ def disk_times(base: Path, found: list[tuple[HandoffFile, bytes]]) -> list[int]:
             times.append(committed[relative])
             continue
         try:
-            times.append(int(handoff.path.stat().st_mtime))
+            # rounded up: a commit time has no fraction, and an edit in the same second came after the commit
+            times.append(-(-handoff.path.stat().st_mtime_ns // 10**9))
         except OSError:
             times.append(0)
     return times
