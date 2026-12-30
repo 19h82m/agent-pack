@@ -641,9 +641,11 @@ class ExistingProjectTests(unittest.TestCase):
     def kill_before_the_journal_goes(self):
         """Run an upgrade that is killed after write_lock and before the journal is removed."""
         real = Path.unlink
+        # bootstrap resolves the target, and the temporary folder of macOS lies behind a link (/var).
+        journal = bootstrap.journal_path(self.project.resolve())
 
         def unlink(path, *args, **kwargs):
-            if path == bootstrap.journal_path(self.project):
+            if path == journal:
                 raise KeyboardInterrupt('killed')
             return real(path, *args, **kwargs)
         with patch.object(Path, 'unlink', unlink), self.assertRaises(KeyboardInterrupt):
