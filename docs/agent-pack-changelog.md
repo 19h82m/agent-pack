@@ -4,6 +4,7 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+- `cross_check.py`: a wrong `--fallback` (an agent named twice, `claude`, or the second agent itself) is reported as `--fallback: …`. It was reported under `config/cross-check.json`, which did not hold it.
 - Twelve wrong messages and silently ignored options are fixed (fourth and last group of #346).
   - `bootstrap.py --recover` refuses `--upgrade` and `--accept-review` given with it, which it ignored. After an interrupted run the message names the whole command, `agent-pack upgrade --recover PATH` or its `bootstrap.py` form; after an `init` it named an option that `init` does not have.
   - `cross_check.py check --review --tier` refuses `--pair` like the other options a tier sets.

@@ -1978,6 +1978,25 @@ class AgentsConfigTests(CrossCheckTestCase):
             (self.repo / cc.CONFIG).write_text(json.dumps(self.config))
             cc.load_config(self.repo, step='nowhere')
 
+    def test_a_wrong_fallback_of_the_command_line_names_the_option(self):
+        rule = 'fallback is codex, antigravity, opencode other than the second agent, each once, or none'
+        def error(**options):
+            with self.assertRaises(cc.RunError) as raised:
+                cc.load_config(self.repo, **options)
+            return str(raised.exception)
+        self.write(self.template)
+        for wrong in ('codex,codex', 'claude'):
+            self.assertEqual(error(fallback=wrong, review=True), f'--fallback: {rule}')
+        self.assertEqual(error(second='codex', fallback='codex', review=True), f'--fallback: {rule}')
+        # What the file says stays the file's error, beside the option's and under an option that did not cause it.
+        (self.repo / cc.AGENTS_CONFIG).unlink()
+        (self.repo / cc.CONFIG).write_text(json.dumps({**self.config, 'rounds': -1}))
+        self.assertEqual(error(fallback='codex'),
+                         f'--fallback: {rule}; config/cross-check.json: rounds is a whole number from 0')
+        (self.repo / cc.CONFIG).write_text(json.dumps({**self.config, 'fallback': 'cursor'}))
+        for options in ({}, {'second': 'antigravity'}, {'pair': ['antigravity', 'codex']}):
+            self.assertIn(f'config/cross-check.json: {rule}', error(**options))
+
     def test_a_malformed_step_is_told_what_is_wrong_with_it(self):
         def errors(step):
             return cc.agents_errors({**self.template, 'steps': {**self.template['steps'], 'x': step}})

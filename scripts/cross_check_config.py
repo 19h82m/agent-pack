@@ -313,7 +313,7 @@ def load_config(repo: Path, second: str | None = None, fallback: str | None = No
         config.update(clients_of(agents, step, config),
                       step=step, fallback_on=agents.get('fallback_on', list(TRIGGERS)), second=None, fallbacks=[],
                       sides=apart(sides))
-        refuse_errors(config, agents, source)
+        refuse_errors(config, agents, source, fallback=fallback)
         return config
     chain = step_chain(agents, step)
     # The command line changes the external agents only; the session's subagent or skill stays the last resort.
@@ -339,20 +339,25 @@ def load_config(repo: Path, second: str | None = None, fallback: str | None = No
         if pair:
             config['sides'] = apart([{'agent': pair[0], 'fallbacks': []},
                                      {'agent': pair[1], 'fallbacks': config['fallbacks']}])
-    refuse_errors(config, agents, source, review)
+    refuse_errors(config, agents, source, review, fallback)
     return config
 
 
-def refuse_errors(config: dict[str, Any], agents: dict[str, Any], source: str, review: bool = False) -> None:
+def refuse_errors(config: dict[str, Any], agents: dict[str, Any], source: str, review: bool = False,
+                  fallback: str | None = None) -> None:
     """Raise what is wrong with the settings of a run, each error after the file that holds it: a client's model and
     effort come from source when its step's or its top-level `clients` set them (clients_of), else from the client's
-    section in config/cross-check.json; without one there, source is where it belongs. The errors of
-    config/cross-check.json come first."""
+    section in config/cross-check.json; without one there, source is where it belongs. Fallbacks that --fallback
+    (fallback) set are that option's error, which comes first, then those of config/cross-check.json; --second and
+    --pair are checked whole when the command line is read."""
     top, own = agents.get('clients') or {}, step_of(agents, config['step']).get('clients') or {}
     clients = [(CONFIG if name not in top and key not in own.get(name, {}) and set(config.get(name) or {}) - set(own.get(name, {}))
                 else source, error)
                for name, key, error in client_errors(config, review)]
-    said = {CONFIG: config_errors(config, agents=False) + agent_errors(config), AGENTS_CONFIG: []}
+    option = fallback_errors(config) if fallback else []
+    said = {'--fallback': option,
+            CONFIG: config_errors(config, agents=False) + [e for e in agent_errors(config) if e not in option],
+            AGENTS_CONFIG: []}
     for file, error in clients:
         said[file].append(error)
     if any(said.values()):
@@ -372,16 +377,22 @@ def agent_errors(config: dict[str, Any]) -> list[str]:
     errors = []
     if config.get('second') not in (None, *SECONDS):
         errors.append(f'second is {" or ".join(SECONDS)}')
-    fallbacks = fallbacks_of(config)
-    if (any(name not in SECONDS for name in fallbacks) or len(set(fallbacks)) != len(fallbacks)
-            or (config.get('second') or 'codex') in fallbacks):
-        errors.append(f'fallback is {", ".join(SECONDS)} other than the second agent, each once, or none')
+    errors += fallback_errors(config)
     if not isinstance(config.get('fallback_on', []), list) or any(t not in TRIGGERS for t in config.get('fallback_on', [])):
         errors.append(f'fallback_on is a list of {", ".join(TRIGGERS)}')
     if config.get('sides') and (len(config['sides']) != 2 or any(a not in AGENTS for a in run_agents(config))
                                 or pair(config)[0] == pair(config)[1]):
         errors.append(f'the two sides are different agents of {", ".join(AGENTS)}')
     return errors
+
+
+def fallback_errors(config: dict[str, Any]) -> list[str]:
+    """What is wrong with the second agent's fallbacks."""
+    fallbacks = fallbacks_of(config)
+    if (any(name not in SECONDS for name in fallbacks) or len(set(fallbacks)) != len(fallbacks)
+            or (config.get('second') or 'codex') in fallbacks):
+        return [f'fallback is {", ".join(SECONDS)} other than the second agent, each once, or none']
+    return []
 
 
 def client_errors(config: dict[str, Any], review: bool = False) -> list[tuple[str, str, str]]:
