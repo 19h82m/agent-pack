@@ -22,12 +22,17 @@ BULLET = re.compile(r'\s*[-*]\s')
 # it is no text of the item above it.
 PART = re.compile(r'\s*(?:[-*]\s+)?\**(?:Checked scenarios|Evidence|Defect|Unresolved rule|Consequences|Proposed change'
                   r'|Acceptance|Found by)\b[^:\n]{0,40}:', re.I)
-# path:line or path:line-line, the path from the repository root. An extension starts with a letter (127.0.0.1:8080
-# is no citation), and a path under / or ~ is not the repository's. A backtick span that is one citation and nothing
-# else is one path, so `src/my file.py:1` is not file.py:1; any other span is read like the text around it.
+# path:line or path:line-line, the path from the repository root; one under / or ~ is not the repository's. A backtick
+# span that is one citation and nothing else is one path, so `src/my file.py:1` is not file.py:1; any other span is read
+# like the text around it, where a bracket belongs to a path only as a pair, as in app/(auth)/[slug]/page.tsx.
 LINES = r':(\d+)(?:-(\d+))?'
-CITATION = re.compile(r'`((?:[\w.-][\w. -]*/)*[\w.-][\w. -]*\.[A-Za-z]\w*)' + LINES + '`'
-                      r'|(?<![\w./~-])((?:[\w.-]+/)*[\w.-]+\.[A-Za-z]\w*)' + LINES)
+CHARS = r'\w.$@+\-'
+NAME = rf'(?:[{CHARS}]|\([{CHARS}]+\)|\[[{CHARS}]+\])+'
+CITATION = re.compile(rf'`((?:[{CHARS}()\[\]][{CHARS}()\[\] ]*/)*[{CHARS}()\[\]][{CHARS}()\[\] ]*){LINES}`'
+                      rf'|(?<![{CHARS}/~])((?:{NAME}/)*{NAME}){LINES}')
+# An extension that starts with a letter. Without one (Dockerfile:12, .gitignore:5) it is a citation only when the
+# commit has the file: localhost:8080, 127.0.0.1:8080 and 10:30 look the same.
+EXTENSION = re.compile(r'[^/]\.[A-Za-z]\w*$')
 
 
 def fenced(lines: Iterable[str]) -> Iterator[tuple[str, bool]]:
@@ -45,10 +50,12 @@ def fenced(lines: Iterable[str]) -> Iterator[tuple[str, bool]]:
         yield line, bool(opened or fence)
 
 
-def tasks_of(text: str) -> list[tuple[str, list[str]]] | None:
+def tasks_of(text: str) -> tuple[list[tuple[str, list[str]]], list[str]] | None:
     """The tasks of the `## Tasks` section as (name, lines), the name being the heading up to its title and the lines
-    starting with the heading; None without that section. A heading inside a code fence is text."""
+    starting with the heading, and the lines before the first task; None without that section. A heading inside a code
+    fence is text."""
     tasks: list[tuple[str, list[str]]] | None = None
+    before: list[str] = []
     for line, inside in fenced(text.splitlines()):
         heading = None if inside else re.match(r'(#{1,3})\s+(.*)', line)
         if heading and len(heading[1]) < 3:
@@ -60,7 +67,16 @@ def tasks_of(text: str) -> list[tuple[str, list[str]]] | None:
             tasks.append((re.split(r':\s| - ', heading[2])[0].strip()[:60], [line]))
         elif tasks:
             tasks[-1][1].append(line)
-    return tasks
+        elif tasks is not None:
+            before.append(line)
+    return None if tasks is None else (tasks, before)
+
+
+def loose_task(line: str) -> bool:
+    """Whether a line of a section without task headings holds a task written in another form, not a sentence that there
+    is none: a list item, a table row, a deeper heading, bold text, a label or a citation."""
+    return bool(re.match(r'\s*(?:[-*+]\s|\d+[.)]\s|[|#]|\*\*)', line) or PART.match(line)
+                or any(EXTENSION.search(path) for _, path, _, _ in citations(line)))
 
 
 def items_of(lines: list[str]) -> dict[str, str]:
@@ -130,28 +146,48 @@ def final_problems(folder: Path) -> tuple[list[str], str]:
     if not (isinstance(status, dict) and all(status.get(key) and isinstance(status[key], str) for key in ('repo', 'sha'))):
         raise RunError(f'{folder.name}: status.json names no repo and sha, so there is no checked commit to read')
     try:
-        tasks = tasks_of((folder / 'final-result.md').read_text(encoding='utf-8'))
+        section = tasks_of((folder / 'final-result.md').read_text(encoding='utf-8'))
     except OSError:
         return done(['no final-result.md in the run folder'], '')
     except ValueError:
         return done(['final-result.md is not UTF-8 text'], '')
-    if tasks is None:
+    if section is None:
         return done(['no `## Tasks` section'], '')
+    tasks, before = section
+    if not tasks and any(loose_task(line) for line in before):
+        return done(['the `## Tasks` section has no `### ` heading: start each task with one, or write `None.` when there '
+                     'is none'], '')
     repo, sha, read = Path(status['repo']), status['sha'], not status.get('with_changes')
     problems: list[str] = []
     sizes: dict[str, int | None] = {}
     places = 0
+
+    def size_at(path: str) -> int | None:
+        if path not in sizes:
+            sizes[path] = lines_at(repo, sha, path)
+        return sizes[path]
+
+    def cited(text: str) -> list[tuple[str, str, int, int]]:
+        """The citations of text, without the names that have no extension and are no file; a sign a client puts before
+        a path it mentions (@src/app.py) is left out when only the rest is a file."""
+        found = []
+        for place, path, first, last in citations(text):
+            bare = path.lstrip('@+')
+            if bare != path and size_at(path) is None and size_at(bare) is not None:
+                path = bare
+            if EXTENSION.search(path) or size_at(path) is not None or not read and (repo / path).is_file():
+                found.append((place, path, first, last))
+        return found
+
     for name, lines in tasks:
         items = items_of(lines)
         for word, label, purpose in PARTS:
             if not items.get(word):
                 problems.append(f'{name}: no `{label}` item{purpose}')
-            elif word == 'Evidence' and not CITATION.search(items[word]):
+            elif word == 'Evidence' and not cited(items[word]):
                 problems.append(f'{name}: its `{label}` item cites no path:line')
-        for place, path, first, last in citations('\n'.join(lines)) if read else ():
-            if path not in sizes:
-                sizes[path] = lines_at(repo, sha, path)
-            size = sizes[path]
+        for place, path, first, last in cited('\n'.join(lines)) if read else ():
+            size = size_at(path)
             places += 1
             if size is None:
                 problems.append(f'{name}: {place} names no file at {sha[:12]}; write the path from the repository root')

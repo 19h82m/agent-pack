@@ -3,6 +3,7 @@ the name of a review's worktree, and clean, which removes those no live process 
 import contextlib
 import fcntl
 import os
+import sys
 import threading
 import time
 from collections.abc import Iterator
@@ -63,6 +64,16 @@ def unlocked_remove_worktree(repo: str | Path, base: Path, path: Path) -> None:
         pass  # missing, or another run's worktree is in it
 
 
+def discard_worktree(repo: str | Path, base: Path, path: Path) -> str | None:
+    """remove_worktree at the end of a run or a review: a failure is the returned warning, since it must not replace a
+    result that is already there."""
+    try:
+        remove_worktree(repo, base, path)
+    except (RunError, OSError) as error:
+        return f'the worktree {path} was not removed ({error}); remove it with python3 -B scripts/cross_check.py clean'
+    return None
+
+
 def add_worktree(repo: str | Path, base: Path, run: str, sha: str, patch: Path | None = None) -> Path:
     with worktree_lock(repo):
         return unlocked_add_worktree(repo, base, run, sha, patch)
@@ -95,17 +106,27 @@ def review_name(now: datetime | None = None) -> str:
 
 
 def clean(repo: Path, config: dict[str, Any]) -> list[Path]:
-    """Remove the worktrees of runs and reviews that no process runs any more; a live one's worktree stays."""
+    """Remove the worktrees of runs and reviews that no process runs any more; a live one's worktree stays, also one
+    whose status.json cannot say whether it lives. What stays for such a reason is a line on stderr."""
     base, reports = worktrees_dir(repo, config), reports_dir(repo, config)
     removed: list[Path] = []
     for path in listed_worktrees(repo):
         if path.parent.resolve() == base.resolve():
             status_file = reports / path.name / 'status.json'
-            if status_file.is_file() and alive(read_status(status_file.parent)):
+            try:
+                if status_file.is_file() and alive(read_status(status_file.parent)):
+                    continue
+            except (OSError, ValueError, RecursionError, AttributeError) as error:  # AttributeError: not an object
+                print(f'warning: {path} stays: {status_file} cannot be read ({error}); when no run uses it: '
+                      f'git worktree remove --force {path}', file=sys.stderr)
                 continue
             found = REVIEW_NAME.fullmatch(path.name)
             if found and alive({'status': 'running', 'pid': int(found[1]), 'pid_started': int(found[2]) or None}):
                 continue
-            remove_worktree(repo, base, path)
+            try:
+                remove_worktree(repo, base, path)
+            except (RunError, OSError) as error:
+                print(f'warning: {path} was not removed: {error}', file=sys.stderr)
+                continue
             removed.append(path)
     return removed

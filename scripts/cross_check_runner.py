@@ -3,6 +3,7 @@ next fallback and keeps status.json current; rounds() runs the rounds left in a 
 end."""
 import os
 import signal
+import subprocess
 import tempfile
 import threading
 import time
@@ -28,7 +29,7 @@ from cross_check_config import (
 from cross_check_launch import START_PREFIX, changed_text, launch, over_budget, record_runs
 from cross_check_prompts import prompt
 from cross_check_status import combine, duration, parse_block, process_started, result_name, write_status
-from cross_check_worktree import add_worktree, remove_worktree
+from cross_check_worktree import add_worktree, discard_worktree
 from redact import redact
 from sync_backups import atomic_bytes
 
@@ -50,12 +51,13 @@ class Runner:
     """Runs the agents of one cross-check run: their processes, waits for a usage limit and the status updates."""
 
     def __init__(self, repo: Path, folder: Path, config: dict[str, Any], status: dict[str, Any],
-                 sleep: Callable[[float], Any] = time.sleep, now: Callable[[], datetime] = datetime.now) -> None:
+                 sleep: Callable[[float], Any] | None = None, now: Callable[[], datetime] = datetime.now) -> None:
         self.repo, self.folder, self.config, self.status = repo, folder, config, status
-        self.sleep, self.now = sleep, now
+        self.stopping = threading.Event()
+        # stop() also ends the wait for a usage limit.
+        self.sleep, self.now = sleep or self.stopping.wait, now
         self.lock = threading.Lock()
         self.pids: set[int] = set()
-        self.stopping = False
         # Per agent, its OpenCode session and the folder it began in (OpenCode continues it only while that folder
         # exists): from the lookup before a round, or from the run that started the session.
         self.homes: dict[str, tuple[Any, Any]] = {}
@@ -70,8 +72,8 @@ class Runner:
             self.pids.add(pid)
 
     def stop(self) -> None:
-        """Stop the agents still running (on an interruption)."""
-        self.stopping = True
+        """Stop the agents still running and those that wait for a limit (on an interruption)."""
+        self.stopping.set()
         with self.lock:
             pids = list(self.pids)
         for pid in pids:
@@ -204,7 +206,7 @@ class Runner:
         free_state: dict[str, Any] = {}
         logs = self.folder / 'logs'
         while True:
-            if self.stopping:
+            if self.stopping.is_set():
                 raise RunError(f'{agent}: stopped')
             attempt = waits + retried + restarts
             log = logs / f"{round_no:02d}-{agent}{f'-{attempt}' if attempt else ''}.log"
@@ -222,7 +224,7 @@ class Runner:
                      **(self.status.get('check') or {})}
             try:
                 result, answer, spent, changed = launch(self.repo, self.config, agent, worktree, text, log, self.started,
-                                                        session, keep, free_state, lambda: self.stopping, start)
+                                                        session, keep, free_state, self.stopping.is_set, start)
             except RunError as error:
                 record_runs(self.repo, self.config, agent, error, None, None, **about)
                 raise
@@ -252,7 +254,7 @@ class Runner:
                 raise RunError(f"claude, round {round_no}: reached max_budget_usd (${self.config['max_budget_usd']}) "
                                f'of {CONFIG}; raise it there before resume (log {log})')
             trigger = TRIGGER_OF.get(result.error)
-            if trigger and not self.stopping and (fallback := self.take_over(side, agent, round_no, result, trigger)):
+            if trigger and not self.stopping.is_set() and (fallback := self.take_over(side, agent, round_no, result, trigger)):
                 # At once, without waiting: the same round again with the fallback, which keeps the side from now on.
                 agent, free_state = fallback, {}
                 session = self.session_of(agent, round_no, worktree)
@@ -261,7 +263,8 @@ class Runner:
                               resumed=bool(session))
                 waits = retried = limit_waited = restarts = 0
                 continue
-            if result.error == 'limit' and waits < self.config.get('limit_waits', LIMIT_WAITS) and not self.stopping:
+            if (result.error == 'limit' and waits < self.config.get('limit_waits', LIMIT_WAITS)
+                    and not self.stopping.is_set()):
                 waits += 1
                 seconds = (result.reset if result.reset is not None
                            else self.config.get('limit_wait_seconds', ar.LIMIT_WAIT)) + 60
@@ -329,7 +332,7 @@ def header(status: dict[str, Any], config: dict[str, Any], agent: str, round_no:
 
 
 def rounds(repo: Path, folder: Path, config: dict[str, Any], status: dict[str, Any],
-           sleep: Callable[[float], Any] = time.sleep) -> dict[str, Any]:
+           sleep: Callable[[float], Any] | None = None) -> dict[str, Any]:
     """Run the rounds left in a run, in a worktree removed at the end; returns the status."""
     # The run keeps its agents and their models and effort, also on resume after the settings changed.
     config = {**config, **{agent: status[agent] for agent in run_agents(status) if agent in status}}
@@ -345,6 +348,7 @@ def rounds(repo: Path, folder: Path, config: dict[str, Any], status: dict[str, A
     if previous is not None:
         signal.signal(signal.SIGTERM, terminated)
     begun = time.monotonic()
+    status.pop('waiting', None)  # of a run that was killed while it waited for a limit
     try:
         worktree = add_worktree(repo, base, status['run'], status['sha'], patch)
         runner.save(status='running', error=None, worktree=str(worktree), pid=os.getpid(),
@@ -394,12 +398,19 @@ def rounds(repo: Path, folder: Path, config: dict[str, Any], status: dict[str, A
                                                                     'finished round')
     except RunError as error:
         runner.save(status='failed', current_round=None, error=str(error))
+    except Exception as error:
+        runner.save(status='failed', current_round=None, error=f'{type(error).__name__}: {error}')
+        if not isinstance(error, (OSError, subprocess.SubprocessError)):
+            raise
     finally:
-        if worktree is not None:
-            remove_worktree(repo, base, worktree)
-        if previous is not None:
-            signal.signal(signal.SIGTERM, previous)
-        # A resumed run adds its own time; the pause between the two is not counted.
-        runner.save(worktree=None, pid=None, pid_started=None,
-                    elapsed_seconds=round((status.get('elapsed_seconds') or 0) + time.monotonic() - begun, 1))
+        left = None
+        try:
+            left = discard_worktree(repo, base, worktree) if worktree is not None else None
+        finally:
+            if previous is not None:
+                signal.signal(signal.SIGTERM, previous)
+            # A resumed run adds its own time; the pause between the two is not counted.
+            runner.save(worktree=None, pid=None, pid_started=None,
+                        **({'warnings': [*status.get('warnings', []), left]} if left else {}),
+                        elapsed_seconds=round((status.get('elapsed_seconds') or 0) + time.monotonic() - begun, 1))
     return status

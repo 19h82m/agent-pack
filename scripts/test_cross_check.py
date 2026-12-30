@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -542,6 +543,58 @@ class RoundTests(CrossCheckTestCase):
         self.assertEqual(cc.read_status(Path(status['folder']))['status'], 'interrupted')
 
 
+    def failing_removal(self):
+        """remove_worktree fails for a worktree that exists, as when Git or its lock refuses."""
+        real = ccw.unlocked_remove_worktree
+
+        def refuse(repo, base, path):
+            if path.exists():
+                raise cc.RunError('git worktree remove: busy')
+            real(repo, base, path)
+        return patch.object(ccw, 'unlocked_remove_worktree', refuse)
+
+    def test_a_worktree_that_cannot_be_removed_does_not_replace_a_finished_run(self):
+        handler = signal.getsignal(signal.SIGTERM)
+        with self.failing_removal():
+            status = self.start(max_rounds=0)
+        self.assertEqual(status['status'], 'done')
+        self.assertIs(signal.getsignal(signal.SIGTERM), handler)
+        saved = cc.read_status(Path(status['folder']))
+        self.assertEqual((saved['status'], saved['pid']), ('done', None))
+        self.assertIn('git worktree remove: busy', ' '.join(saved['warnings']))
+        self.assertEqual([p.name for p in cc.clean(self.repo, self.config)], [status['run']])
+
+    def test_an_error_of_git_or_the_system_ends_the_run_as_failed(self):
+        for number, error in enumerate((subprocess.CalledProcessError(128, ['git', 'status']), OSError(28, 'No space left'))):
+            with self.subTest(error=error), patch.object(cc.Runner, 'run', side_effect=error):
+                status = self.start(name=f'error-{number}')
+                saved = cc.read_status(Path(status['folder']))
+                self.assertEqual((saved['status'], saved['pid'], saved['current_round']), ('failed', None, None))
+                self.assertIn(str(error), saved['error'])
+
+    def test_an_unexpected_error_is_raised_and_leaves_no_running_status(self):
+        with patch.object(cc.Runner, 'run', side_effect=ValueError('a defect')), self.assertRaisesRegex(ValueError, 'a defect'):
+            self.start()
+        saved = cc.read_status(cc.find_run(self.repo, self.config))
+        self.assertEqual((saved['status'], saved['error']), ('failed', 'ValueError: a defect'))
+
+    def test_a_stop_ends_the_wait_for_a_limit(self):
+        runner = cc.Runner(self.repo, Path(self.tmp.name), self.config, {})
+        waiting = threading.Thread(target=runner.sleep, args=(20,), daemon=True)
+        waiting.start()
+        runner.stop()
+        waiting.join(5)
+        self.assertFalse(waiting.is_alive())
+
+    def test_a_resumed_run_forgets_the_wait_of_the_killed_one(self):
+        status = self.start(max_rounds=0)
+        cc.write_status(Path(status['folder']), {**status, 'status': 'running', 'completed_round': -1,
+                                                 'waiting': {'claude': '2026-11-11T16:00:00'}})
+        status = cc.resume(self.repo, self.config, status['run'], sleep=self.slept.append)
+        self.assertEqual(status['status'], 'done')
+        self.assertNotIn('waiting: ', cc.summary(status))
+
+
 class SessionTests(CrossCheckTestCase):
     """reuse_sessions: round 0 records each agent's session, rounds 1..N continue it with only the round's instructions
     and the other agent's answer, and the restrictions of a new run."""
@@ -820,8 +873,9 @@ class SessionTests(CrossCheckTestCase):
             removed.extend([Path(path)] if Path(path) in made else [])
             return real_rmtree(path, *args, **kwargs)
         with patch.object(ccr.Runner, 'home_of', home_of), patch.object(ccl, 'tree_state', tree_state), \
-                patch.object(shutil, 'rmtree', rmtree), self.assertRaisesRegex(OSError, 'no worktree state'):
-            self.start(max_rounds=1)
+                patch.object(shutil, 'rmtree', rmtree):
+            status = self.start(max_rounds=1)
+        self.assertEqual((status['status'], status['error']), ('failed', 'OSError: no worktree state'))
         self.assertEqual(len(self.calls('opencode')), 2 if after_the_run else 1)
         return made, removed
 
@@ -964,6 +1018,25 @@ class WorktreeTests(CrossCheckTestCase):
         git(self.repo, 'worktree', 'add', '-q', '--detach', str(other), self.sha)
         self.assertEqual([p.name for p in cc.clean(self.repo, self.config)], ['a'])
         self.assertIn(other.resolve(), [p.resolve() for p in cc.listed_worktrees(self.repo)])
+
+    def test_clean_goes_on_after_a_damaged_status_and_a_failed_removal(self):
+        base, reports = self.base(), cc.reports_dir(self.repo, self.config)
+        for run, written in (('a', '{not json'), ('b', '[]'), ('c', None), ('d', None)):
+            cc.add_worktree(self.repo, base, run, self.sha)
+            if written:
+                (reports / run).mkdir(parents=True)
+                (reports / run / 'status.json').write_text(written)
+        real = ccw.unlocked_remove_worktree
+
+        def refuse(repo, folder, path):
+            if path.name == 'c':
+                raise cc.RunError('git worktree remove: busy')
+            real(repo, folder, path)
+        with patch.object(ccw, 'unlocked_remove_worktree', refuse), contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual([p.name for p in cc.clean(self.repo, self.config)], ['d'])
+        # Whether a run with a damaged status still lives is not known, so its worktree stays.
+        self.assertTrue((base / 'a').is_dir() and (base / 'b').is_dir())
+        self.assertEqual(len(err.getvalue().splitlines()), 3, err.getvalue())
 
     def test_removal_leaves_a_half_made_worktree_of_another_run(self):
         # `git worktree add` makes .git/worktrees/<name> before its gitdir and locked files; a prune then removed it.
@@ -2223,6 +2296,22 @@ class FreeModelTests(CrossCheckTestCase):
                 self.assertEqual([entry['model'] for entry in status['free_models']],
                                  [None, f'opencode/{order[-1]}-free'])
 
+    def test_resets_are_compared_as_points_in_time(self):
+        # a-free resets 100 s after its attempt ended at 10, b-free 50 s after 70: a-free is first, 40 s from now.
+        clock = iter((0, 10, 10, 70, 70))
+        now = [0]
+
+        def tick():
+            now[0] = next(clock, now[0])
+            return now[0]
+        results = [ar.Result(['opencode'], 1, 'limit', '', '', reset=100), ar.Result(['opencode'], 1, 'limit', '', '', reset=50)]
+        state = {}
+        with patch.object(ar, 'opencode_models', return_value=(['opencode/a-free', 'opencode/b-free'], None)), \
+                patch.object(ar, 'run', side_effect=results), patch.object(ccl, 'time', argparse.Namespace(monotonic=tick)):
+            result = cc.launch(self.repo, self.config, 'opencode', self.repo, 'Check', Path(self.tmp.name) / 'l.log',
+                               free_state=state)[0]
+        self.assertEqual((result.model, state['next'], result.reset), ('opencode/a-free', 'opencode/a-free', 40))
+
     def test_a_limit_without_a_reset_time_waits_as_the_settings_say(self):
         # Both the choice of the earliest model (launch) and the wait itself (runner) take limit_wait_seconds.
         self.config.update(fallbacks=[], limit_wait_seconds=60)
@@ -3142,6 +3231,27 @@ class ReviewTests(CrossCheckTestCase):
             self.assertEqual(self.main(brief='  ')[0], 1)
         self.assertIn('the brief is empty', err.getvalue())
 
+    def test_a_worktree_that_cannot_be_removed_does_not_replace_the_answer(self):
+        self.agents()
+        real = ccw.unlocked_remove_worktree
+
+        def refuse(repo, base, path):
+            if path.exists():
+                raise cc.RunError('git worktree remove: busy')
+            real(repo, base, path)
+        with patch.object(ccw, 'unlocked_remove_worktree', refuse), contextlib.redirect_stderr(io.StringIO()) as err:
+            code, out = self.main()
+        self.assertEqual(code, 0, out)
+        self.assertIn('review: codex (Codex) answered in', out)
+        self.assertIn('git worktree remove: busy', err.getvalue())
+
+    def test_the_ledger_counts_model_requests_not_tool_calls(self):
+        self.agents()
+        code, out = self.main('--second', 'opencode', '--fallback', 'none')
+        self.assertEqual(code, 0, out)
+        # The fake reports one tool call and the usage of two requests.
+        self.assertEqual(self.usage_rows()[-1]['requests'], 2)
+
     # review --tier: the whole review of an /ap-parallel task or group by its tier (#306).
 
     def second_output(self):
@@ -3185,6 +3295,28 @@ class ReviewTests(CrossCheckTestCase):
         self.assertEqual(code, 0, out)
         self.assertEqual((self.reviewer(self.output), self.reviewer(self.second_output())), ('antigravity', 'opencode'))
         self.assertIn(f'result 2: opencode reviewed in {self.second_output()}, weak fallback\n', out)
+
+    def test_both_reviews_of_a_tier_cover_the_commit_of_its_start(self):
+        self.agents()
+        real = cc.review_command
+        for args in (('--since', 'HEAD'), ('--with-changes',)):
+            with self.subTest(args=args):
+                sha = git(self.repo, 'rev-parse', 'HEAD')
+                (self.repo / 'app.py').write_text(f'print({args!r})\n')
+
+                def then_commit(*given, **named):
+                    found = real(*given, **named)
+                    git(self.repo, 'commit', '-q', '-am', 'meanwhile')
+                    (self.repo / 'app.py').write_text('print("later")\n')
+                    return found
+                with patch.object(cc, 'review_command', then_commit):
+                    code, out = self.main('--tier', 'high', '--mode', 'queue', *args)
+                self.assertEqual(code, 0, out)
+                for path in (self.output, self.second_output()):
+                    self.assertIn(f'commit {sha}', path.read_text().splitlines()[0])
+                rows = self.run_records()[-2:]
+                self.assertEqual([row['sha'] for row in rows], [sha, sha])
+                self.assertEqual({row.get('start') for row in rows}, {sha if '--since' in args else None})
 
     def test_a_second_review_no_other_agent_gives_goes_to_the_reviewer_subagent(self):
         self.agents()
@@ -3924,6 +4056,47 @@ class FinalCheckTests(CrossCheckTestCase):
             self.assertIn(cited, tasks)
             self.assertEqual(cc.final_problems(self.run_folder(tasks, name=f'2026-12-27-140{number}-span'))[0], expected, cited)
 
+    def test_files_without_an_extension_and_paths_with_signs_are_citations(self):
+        for name in ('Dockerfile', '.gitignore', 'src/routes/$id.tsx', 'app/(auth)/page.tsx', 'app/[slug]/page.tsx',
+                     'lib/@scope/a+b.ts'):
+            path = self.repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('one\ntwo\n')
+        git(self.repo, 'add', '-A')
+        git(self.repo, 'commit', '-q', '-m', 'paths')
+        self.sha = git(self.repo, 'rev-parse', 'HEAD')
+        short, number = self.sha[:12], 0
+        for name in ('Dockerfile', '.gitignore', 'src/routes/$id.tsx', 'app/(auth)/page.tsx', 'app/[slug]/page.tsx',
+                     'lib/@scope/a+b.ts'):
+            for form in ('`{}`', '{}', '({})'):
+                for line, expected in ((2, []), (3, [f'T1 (X-01, A-02): {name}:3 is past the end of the file at {short} (2 lines)'])):
+                    number += 1
+                    cited = form.format(f'{name}:{line}')
+                    tasks = self.TASK.replace('`app.py:1`', cited)
+                    self.assertEqual(cc.final_problems(self.run_folder(tasks, name=f'2026-12-27-{number}-path'))[0], expected, cited)
+        for cited, expected in (
+                # A name without an extension is a citation only when the commit has the file: this is a host, a time, an ID.
+                ('`app.py:1` on localhost:8080 at 10:30, `127.0.0.1:8080`, X-01:3', []),
+                ('`localhost:8080`', ['T1 (X-01, A-02): its `Evidence:` item cites no path:line']),
+                # The sign a client puts before a path it mentions is not part of it.
+                ('@app.py:1', []),
+                ('user@example.com:22 and `app.py:1`', None)):
+            number += 1
+            tasks = self.TASK.replace('`app.py:1`', cited)
+            problems = cc.final_problems(self.run_folder(tasks, name=f'2026-12-27-{number}-other'))[0]
+            if expected is not None:
+                self.assertEqual(problems, expected, cited)
+        folder = self.run_folder(self.TASK.replace('`app.py:1`', '`Dockerfile:9`'), with_changes=True, name='2026-12-27-999-changes')
+        self.assertEqual(cc.final_problems(folder)[0], [])
+
+    def test_tasks_that_are_no_headings_are_a_problem(self):
+        listed = self.TASK.replace('### T1', '- **T1**')
+        for number, tasks in enumerate((listed, self.TASK.replace('### ', '#### '), '1. T1: drop the import\n',
+                                        'T1: drop the import, see `app.py:1`\n', '**T1** drop the import\n')):
+            problems = cc.final_problems(self.run_folder(tasks, name=f'2026-12-27-170{number}-list'))[0]
+            self.assertEqual(problems, ['the `## Tasks` section has no `### ` heading: start each task with one, or write '
+                                        '`None.` when there is none'], tasks)
+
     def test_a_line_number_too_long_for_int_is_past_the_end(self):
         short = self.sha[:12]
         tasks = self.TASK.replace('`app.py:1`', '`app.py:1`, app.py:' + '1' * 4301 + ' and app.py:1-' + '9' * 4301)
@@ -4044,6 +4217,7 @@ class FleetMirrorTests(unittest.TestCase):
             cc.record_review_usage(
                 repo, 'codex', 'gpt-6.2-sol', 'abc1234', 'queue.task-review',
                 {'input_tokens': 1200, 'cache_read_tokens': 400, 'output_tokens': 80, 'steps': 4, 'cost_usd': None},
+                requests=5,
             )
             log = cc.review_usage_path(repo)
             self.assertTrue(log.is_file())
@@ -4051,7 +4225,7 @@ class FleetMirrorTests(unittest.TestCase):
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0]['client'], 'codex')
             self.assertEqual(rows[0]['model'], 'gpt-6.2-sol')
-            self.assertEqual(rows[0]['requests'], 4)
+            self.assertEqual(rows[0]['requests'], 5)
             self.assertEqual(rows[0]['input'], 1200)
             self.assertEqual(rows[0]['cached'], 400)
             self.assertEqual(rows[0]['output'], 80)
