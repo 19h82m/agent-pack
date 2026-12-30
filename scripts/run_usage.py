@@ -333,10 +333,9 @@ def input_details(calls: Iterable[Call] | None, config: dict[str, Any], tracked:
             'largest_output': max(known, default=0) if whole else None}
 
 
-def run_details(client: str, stdout: str, config: dict[str, Any], since: datetime | None = None,
-                repo: Path = ROOT, steps: object = None) -> dict[str, Any]:
-    """What the stream of one external run, and the session the client saved for it, say beyond the token totals. steps:
-    the turns the client reported, the only count of a Claude Code run whose transcript is not found."""
+def streamed(client: str, stdout: str, since: datetime | None) -> tuple[list[int], list[Call] | None]:
+    """The context of each model request of one external run, [] when the client names none, and its tool calls (None:
+    not known), from its stream and the session it saved."""
     contexts: list[int] = []
     calls: list[Call] | None = []
     if client == 'codex':
@@ -354,6 +353,24 @@ def run_details(client: str, stdout: str, config: dict[str, Any], since: datetim
     elif saved:
         transcript = claude_transcript(saved, since)
         contexts, calls = transcript['contexts'], transcript['calls']
+    return contexts, calls
+
+
+def request_count(client: str, stdout: str, since: datetime | None = None, steps: object = None) -> int:
+    """The model requests of one external run, at least 1: those the client names, else its tool calls plus one, else
+    steps, the turns the client reported (as in run_details)."""
+    try:
+        contexts, calls = streamed(client, stdout, since)
+    except Exception:  # noqa: BLE001 - client formats are undocumented; a count never fails the run it describes
+        return 1
+    return len(contexts) or (len(calls) + 1 if calls is not None else steps if isinstance(steps, int) and steps > 0 else 1)
+
+
+def run_details(client: str, stdout: str, config: dict[str, Any], since: datetime | None = None,
+                repo: Path = ROOT, steps: object = None) -> dict[str, Any]:
+    """What the stream of one external run, and the session the client saved for it, say beyond the token totals. steps:
+    the turns the client reported, the only count of a Claude Code run whose transcript is not found."""
+    contexts, calls = streamed(client, stdout, since)
     requests = len(calls) + 1 if calls is not None else steps if isinstance(steps, int) else None
     return {**context_fields(contexts, requests), **input_details(calls, config, tracked_files(repo))}
 

@@ -84,6 +84,16 @@ class RunUsageTests(unittest.TestCase):
                 ru.load_config(self.root)
             self.assertEqual(ru.load_config(self.root, prices=False)['prices'], ru.PRICES)  # records go on
 
+    def test_requests_are_those_the_client_names_or_its_tool_calls_plus_one(self):
+        command = {'type': 'item.completed', 'item': {'type': 'command_execution', 'command': 'ls'}}
+        step = {'type': 'step_finish', 'part': {'tokens': {'input': 5}}}
+        for client, out, expected in (('codex', lines(command, command), 3), ('opencode', lines(step, step), 2),
+                                      ('codex', '', 1), ('opencode', lines({'type': 'step_finish', 'part': {'tokens': {'input': 'x'}}}), 1)):
+            self.assertEqual(ru.request_count(client, out), expected, out)
+        # Claude Code prints only totals: without its saved session the turns it reports are the count.
+        self.assertEqual(ru.request_count('claude', '{"num_turns": 5}', steps=5), 5)
+        self.assertEqual(ru.request_count('claude', ''), 1)
+
     def test_codex_has_calls_but_no_contexts(self):
         out = lines({'type': 'thread.started', 'thread_id': 'none-saved'}, command('git diff a..b', 'd' * 25000),
                     command('sed -n 1,9p src/x.py', 'c' * 10), command('cat /tmp/review-1/src/x.py', 'c' * 10))

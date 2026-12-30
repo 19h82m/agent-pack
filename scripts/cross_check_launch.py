@@ -1,5 +1,6 @@
 """One read-only run of one agent (Claude Code, Codex, Antigravity or OpenCode) on a worktree: its argument list, the
 free models OpenCode's auto-free tries, the worktree's state before and after, the answer and what the run used."""
+import math
 import os
 import shutil
 import subprocess
@@ -93,7 +94,7 @@ def launch(repo: Path, config: dict[str, Any], agent: str, worktree: Path, text:
         free = agent == 'opencode' and config[agent]['model'] == ar.AUTO_FREE
         models: Sequence[str | None] = [None]
         skipped: list[dict[str, Any]] = []
-        limited: list[ar.Result] = []
+        limited: list[tuple[float, ar.Result]] = []  # with the time its limit resets
         attempts: list[tuple[ar.Result, dict[str, Any]]] = []
         result = None
         if free:
@@ -118,7 +119,8 @@ def launch(repo: Path, config: dict[str, Any], agent: str, worktree: Path, text:
             result = ar.run(argv, cwd=cwd, env_allowlist=config['env_allowlist'], timeout=config['timeout_seconds'],
                             log_path=Path(log).with_name(f'{Path(log).stem}-free{index}.log') if index else log,
                             stdin_text=stdin, on_start=on_start, env_extra=extra)
-            own = run_usage(result, time.monotonic() - begun)
+            ended = time.monotonic()
+            own = run_usage(result, ended - begun)
             result.began = began
             result.session_id = ar.session_id(result.argv[0], result.stdout) or session
             attempts.append((result, own))
@@ -129,7 +131,8 @@ def launch(repo: Path, config: dict[str, Any], agent: str, worktree: Path, text:
             result.model, result.skipped = model, skipped
             skipped.append({'model': model, 'why': result.summary()})
             if result.error == 'limit':
-                limited.append(result)
+                unknown = config.get('limit_wait_seconds', ar.LIMIT_WAIT)
+                limited.append((ended + (unknown if result.reset is None else result.reset), result))
             elif free_state is not None:
                 free_state.setdefault('refused', []).append(model)
             if keep and not session:
@@ -138,8 +141,10 @@ def launch(repo: Path, config: dict[str, Any], agent: str, worktree: Path, text:
         else:
             if limited:
                 # Every free model failed: the run waits for the earliest reset of a limited one and starts there.
-                unknown = config.get('limit_wait_seconds', ar.LIMIT_WAIT)
-                result = min(limited, key=lambda found: unknown if found.reset is None else found.reset)
+                deadline, result = min(limited, key=lambda found: found[0])
+                if result.reset is not None:
+                    # From now on, not from the end of its own attempt: the later models took time too.
+                    result.reset = max(0, math.ceil(deadline - time.monotonic()))
                 if free_state is not None:
                     free_state['next'] = result.model
         # The folder the run began in: a session it started continues only from there (OpenCode 2.5.1).
