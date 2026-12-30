@@ -55,6 +55,7 @@ class Session:
     title: str = ""
     messages: list[tuple[str, str, str]] = field(default_factory=list)  # (timestamp, role, text)
     tools: list[tuple[str, str]] = field(default_factory=list)  # (timestamp, tool name)
+    where: str = ""  # a handoff of another worktree or of a pushed branch: which one
 
     @property
     def start(self) -> str:
@@ -407,21 +408,175 @@ def antigravity_sessions(root: Path) -> Iterator[Session]:
         yield session
 
 
-def memory_documents(root: Path) -> Iterator[Session]:
-    """Memory notes (note:NAME, role = their Status) and handoffs (handoff:NAME, those of sessions/archive/ too) as
-    sessions of one line per message."""
-    folder = root / MEMORY
-    paths = [("note", p) for p in sorted(folder.glob("*.md")) if p.name not in ("README.md", "CONTRACT.md")]
-    live = sorted((folder / "sessions").glob("*.md"))
-    names = {p.name for p in live}  # a name in both folders (a move that found its target taken) is read in sessions/ only
-    paths += [("handoff", p) for p in live + sorted(p for p in (folder / "sessions/archive").glob("*.md") if p.name not in names)]
-    for kind, path in paths:
+@dataclass
+class HandoffFile:
+    name: str
+    path: Path  # the file, or <remote branch>:<path> for one read from a pushed branch
+    text: str
+    archived: bool  # it lies in sessions/archive/
+    where: str = ""  # "" in the checkout at root, else "branch NAME" or "detached worktree NAME"
+
+
+HANDOFFS = f"{MEMORY}/sessions"
+
+
+def blob_name(data: bytes, like: str) -> str:
+    """The object name Git gives a file with these bytes, in the hash of the object name `like`."""
+    return hashlib.new("sha256" if len(like) == 64 else "sha1", b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def checkout_handoffs(base: Path, where: str) -> dict[str, tuple[HandoffFile, bytes]]:
+    """The handoffs on disk below the project folder base, committed or not, by file name; a name in both folders (a
+    move that found its target taken) is read in sessions/ only."""
+    found: dict[str, tuple[HandoffFile, bytes]] = {}
+    for folder, archived in ((base / HANDOFFS, False), (base / HANDOFFS / "archive", True)):
         try:
-            text = path.read_text(encoding="utf-8")
+            paths = sorted(folder.glob("*.md"))
+        except OSError:
+            continue
+        for path in paths:
+            if path.name in found:
+                continue
+            try:
+                data = path.read_bytes()
+                text = data.decode("utf-8").replace("\r\n", "\n")
+            except FileNotFoundError:
+                if path.is_symlink():
+                    STATUS["unreadable"].append(str(path))
+                    print(f"sessions: skipped {path}: broken link", file=sys.stderr)
+                continue  # else the worktree or the file went away since the listing
+            except (OSError, UnicodeError) as error:
+                STATUS["unreadable"].append(str(path))
+                print(f"sessions: skipped {path}: {error}", file=sys.stderr)
+                continue
+            found[path.name] = HandoffFile(path.name, path, text, archived, where), data
+    return found
+
+
+def branch_handoffs(root: Path, prefix: str) -> list[tuple[HandoffFile, int]]:
+    """(handoff, time of its commit) for each handoff that a pushed branch not merged into the base added or changed,
+    read through Git without a checkout: four Git calls however many branches there are."""
+    base = resolve_base(root, None)[1]
+    if not base:
+        return []
+    refs, err = _git_out(root, "for-each-ref", f"--no-merged={base}", "--format=%(refname)", "refs/remotes")
+    # R/HEAD repeats another branch and has no name of its own: a commit attributed to it would be lost.
+    refs = "\n".join(ref for ref in (refs or "").splitlines() if short_branch(ref))
+    if not refs:
+        return []
+    log, err = _git_bytes(root, "log", "--stdin", "--source", "--date-order", "--raw", "--no-abbrev", "--no-renames",
+                          "--format=%x01%ct%x09%S", "--", HANDOFFS, data=f"{refs}\n^{base}\n".encode())
+    newest: dict[tuple[str, str], tuple[str, int] | None] = {}  # (ref, path): (blob, time); None: deleted there
+    when_ref = (0, "")
+    for line in (log or b"").decode("utf-8", errors="replace").splitlines():
+        if line.startswith("\x01"):
+            stamp_, _, ref = line[1:].partition("\t")
+            when_ref = (int(stamp_), ref)
+        elif line.startswith(":"):
+            meta, _, path = line.partition("\t")
+            blob, status = meta.split()[3:5]
+            relative = path.removeprefix(prefix)
+            folder, _, name = relative.rpartition("/")
+            if folder in (HANDOFFS, f"{HANDOFFS}/archive") and name.endswith(".md"):
+                newest.setdefault((when_ref[1], relative), None if status == "D" else (blob, when_ref[0]))
+    wanted = {value[0] for value in newest.values() if value}
+    raw, batch_err = _git_bytes(root, "cat-file", "--batch", data="".join(f"{b}\n" for b in wanted).encode()) \
+        if wanted else (b"", "")
+    if log is None or raw is None:
+        STATUS["unreadable"].append("pushed branches")
+        print(f"sessions: handoffs of pushed branches not read: {err or batch_err}", file=sys.stderr)
+        return []
+    blobs: dict[str, bytes] = {}
+    at = 0
+    while at < len(raw):
+        end = raw.index(b"\n", at)
+        head = raw[at:end].split()
+        at = end + 1
+        if len(head) == 3:
+            blobs[head[0].decode()] = raw[at:at + int(head[2])]
+            at += int(head[2]) + 1
+    found: list[tuple[HandoffFile, int]] = []
+    for (ref, relative), value in sorted(newest.items()):
+        if value and value[0] in blobs:
+            folder, _, name = relative.rpartition("/")
+            spec = f"{ref.removeprefix('refs/remotes/')}:{prefix}{relative}"
+            text = blobs[value[0]].decode("utf-8", errors="replace").replace("\r\n", "\n")
+            found.append((HandoffFile(name, Path(spec), text, folder.endswith("/archive"),
+                                      f"branch {short_branch(ref)}"), value[1]))
+    return found
+
+
+def disk_times(base: Path, found: list[tuple[HandoffFile, bytes]]) -> list[int]:
+    """When each of these files of one checkout was written: the time of the last commit that touched it, or for a file
+    that differs from HEAD (changed, untracked or ignored) its modification time."""
+    tree, _ = _git_out(base, "ls-tree", "-r", "HEAD", "--", HANDOFFS)
+    blobs = {path: meta.split()[2] for meta, _, path in (line.partition("\t") for line in (tree or "").splitlines())}
+    log, _ = _git_out(base, "log", "--format=%x01%ct", "--name-only", "--relative", "HEAD", "--", HANDOFFS)
+    committed: dict[str, int] = {}
+    at = 0
+    for line in (log or "").splitlines():
+        if line.startswith("\x01"):
+            at = int(line[1:])
+        elif line:
+            committed.setdefault(line, at)
+    times = []
+    for handoff, data in found:
+        relative = handoff.path.relative_to(base).as_posix()
+        blob = blobs.get(relative, "")
+        if blob and blob_name(data, blob) == blob and relative in committed:
+            times.append(committed[relative])
+            continue
+        try:
+            times.append(int(handoff.path.stat().st_mtime))
+        except OSError:
+            times.append(0)
+    return times
+
+
+def handoff_files(root: Path) -> list[HandoffFile]:
+    """The handoffs of the project, one per file name: those of the checkout at root, of every other live worktree
+    (committed or not) and of pushed branches not merged into the base. Copies with the same text count as the first of
+    them in that order; of different texts the newest wins."""
+    root = root.resolve()
+    prefix = (_git_out(root, "rev-parse", "--show-prefix")[0] or "").strip()
+    places: list[tuple[Path, str]] = [(root, "")]
+    for tree in _worktrees(root):
+        base = Path(tree["path"], prefix).resolve()
+        if base != root and base.is_dir():
+            where = f"branch {tree['branch']}" if tree["branch"] else f"detached worktree {Path(tree['path']).name}"
+            places.append((base, where))
+    copies: dict[str, list[tuple[HandoffFile, Path | None, bytes, int]]] = {}
+    for base, where in places:
+        for name, (handoff, data) in checkout_handoffs(base, where).items():
+            copies.setdefault(name, []).append((handoff, base, data, 0))
+    for handoff, at in branch_handoffs(root, prefix):
+        copies.setdefault(handoff.name, []).append((handoff, None, b"", at))
+    differing = {name for name, found in copies.items() if len({c[0].text for c in found}) > 1}
+    times: dict[int, int] = {}
+    for base, _ in places:  # Git is asked only about the files whose copies differ
+        mine = [(c[0], c[2]) for name in differing for c in copies[name] if c[1] == base]
+        if mine:
+            times.update({id(h): at for (h, _), at in zip(mine, disk_times(base, mine), strict=True)})
+    return [max(copies[name], key=lambda c: times.get(id(c[0]), c[3]))[0] if name in differing else copies[name][0][0]
+            for name in sorted(copies)]
+
+
+def memory_documents(root: Path) -> Iterator[Session]:
+    """Memory notes (note:NAME, role = their Status) and handoffs (handoff:NAME, those of sessions/archive/, of other
+    worktrees and of pushed branches too, see handoff_files) as sessions of one line per message."""
+    folder = root / MEMORY
+    documents: list[tuple[str, Path, str, str]] = []  # kind, path, text, where
+    for path in sorted(folder.glob("*.md")):
+        if path.name in ("README.md", "CONTRACT.md"):
+            continue
+        try:
+            documents.append(("note", path, path.read_text(encoding="utf-8"), ""))
         except (OSError, UnicodeError) as error:
             STATUS["unreadable"].append(str(path))
             print(f"sessions: skipped {path}: {error}", file=sys.stderr)
-            continue
+    documents += [("handoff", h.path, h.text, h.where)
+                  for h in sorted(handoff_files(root), key=lambda h: (h.archived, h.name))]
+    for kind, path, text, where in documents:
         head = text.split("\n## ", 1)[0]
         found = lambda field, head=head: cast(str, (re.search(rf"^{field}:[ \t]*(\S.*)$", head, re.M) or [None, ""])[1]).strip()
         if kind == "note":
@@ -430,7 +585,7 @@ def memory_documents(root: Path) -> Iterator[Session]:
             role, stamp = "handoff", found("Date") or path.name[:10]
         stamp = stamp if re.fullmatch(r"\d{4}-\d{2}-\d{2}", stamp) else ""
         title = next((line[2:] for line in text.splitlines() if line.startswith("# ")), path.stem)
-        session = Session(kind, f"{kind}:{path.stem}", path, title)
+        session = Session(kind, f"{kind}:{path.stem}", path, title, where=where)
         session.messages = [(stamp, role, line) for line in text.splitlines()]
         yield session
 
@@ -474,6 +629,7 @@ class Handoff(TypedDict):
     continues: str
     title: str
     sections: dict[str, list[str]]
+    where: str
 
 
 def added_times(folder: Path) -> dict[str, int]:
@@ -491,39 +647,53 @@ def added_times(folder: Path) -> dict[str, int]:
     return times
 
 
-def handoffs(root: Path) -> Iterator[Handoff]:
+def sections_of(text: str) -> dict[str, list[str]]:
+    """{section name: its items} of a handoff; a section repeated by a later edit adds its items."""
+    sections: dict[str, list[str]] = {}
+    for name, _, body in (p.partition("\n") for p in re.split(r"^## ", text, flags=re.M)[1:]):
+        sections.setdefault(name.strip(), []).extend(section_items(body))
+    return sections
+
+
+def handoffs(root: Path, everywhere: bool = False) -> Iterator[Handoff]:
     """Dated handoffs (sessions/YYYY-MM-DD-*.md) by date, those of one date in the order Git added them (uncommitted
-    ones last, then by name), with their header fields and sections."""
+    ones last, then by name), with their header fields and sections: those of the checkout at root, or with everywhere
+    those of handoff_files (other worktrees and pushed branches too)."""
     folder = root / MEMORY / "sessions"
     added = added_times(folder) if folder.is_dir() else {}
-    for path in sorted(folder.glob("*.md"), key=lambda p: (p.name[:10], added.get(p.name, float("inf")), p.name)):
-        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}-.+\.md", path.name):
+    found_files: list[tuple[str, str, str]] = []  # name, text, where
+    if everywhere:
+        found_files = [(h.name, h.text, h.where) for h in handoff_files(root) if not h.archived]
+    else:
+        for path in folder.glob("*.md"):
+            try:
+                found_files.append((path.name, path.read_text(encoding="utf-8"), ""))
+            except (OSError, UnicodeError) as error:
+                print(f"sessions: skipped {path}: {error}", file=sys.stderr)
+    for name, text, where in sorted(found_files, key=lambda f: (f[0][:10], added.get(f[0], float("inf")), f[0])):
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}-.+\.md", name):
             continue
-        try:
-            text = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeError) as error:
-            print(f"sessions: skipped {path}: {error}", file=sys.stderr)
-            continue
-        head, *parts = re.split(r"^## ", text, flags=re.M)
-        sections: dict[str, list[str]] = {}
-        for name, _, body in (p.partition("\n") for p in parts):  # a section repeated by a later edit adds its items
-            sections.setdefault(name.strip(), []).extend(section_items(body))
+        head = re.split(r"^## ", text, maxsplit=1, flags=re.M)[0]
+        sections = sections_of(text)
         found = lambda field, head=head: cast(str, (re.search(rf"^{field}:[ \t]*(\S.*)$", head, re.M) or [None, ""])[1]).strip()
         branch, _, commit = found("Branch").partition(" @ ")
-        title = next((line[2:] for line in head.splitlines() if line.startswith("# ")), path.stem)
+        title = next((line[2:] for line in head.splitlines() if line.startswith("# ")), Path(name).stem)
         header_date = found("Date")
-        yield {"file": path.name, "date": header_date if re.fullmatch(r"\d{4}-\d{2}-\d{2}", header_date) else path.name[:10], "branch": branch.strip(),
-               "commit": (commit.split() or [""])[0], "continues": found("Continues"), "title": title, "sections": sections}
+        yield {"file": name, "date": header_date if re.fullmatch(r"\d{4}-\d{2}-\d{2}", header_date) else name[:10],
+               "branch": branch.strip(), "commit": (commit.split() or [""])[0], "continues": found("Continues"),
+               "title": title, "sections": sections, "where": where}
 
 
 def print_handoffs(root: Path, topic: re.Pattern[str] | None, raw: bool) -> None:
     """Each dated handoff (or those whose file name, title or Goal match topic) with its open and done items."""
-    every = list(handoffs(root))
+    every = list(handoffs(root, everywhere=True))
     norm = lambda text: unicodedata.normalize("NFC", text)
     matches = [h for h in every if not topic or any(topic.search(norm(text)) for text in
                (h["file"], h["title"], " ".join(h["sections"].get("Goal", []))))]
     for h in matches:
-        lines = [f"## {h['file']} · {h['date']} · {h['branch'] or '?'} @ {h['commit'][:12] or '?'}", f"Title: {h['title']}"]
+        found = f" · found in {h['where']}" if h["where"] else ""
+        lines = [f"## {h['file']} · {h['date']} · {h['branch'] or '?'} @ {h['commit'][:12] or '?'}{found}",
+                 f"Title: {h['title']}"]
         for name in ("Goal", "Work in flight", "For the user", "Open", "Unverified", "Done", "Decisions", "Next step"):
             items = h["sections"].get(name, [])
             if name in ("Goal", "Next step"):
@@ -664,10 +834,10 @@ def resume_text(root: Path, name: str | None = None) -> tuple[str | None, str]:
     return match.group(1).strip(), path.name
 
 
-def _git_bytes(root: Path, *args: str) -> tuple[bytes | None, str]:
+def _git_bytes(root: Path, *args: str, data: bytes | None = None) -> tuple[bytes | None, str]:
     try:
         done = subprocess.run(["git", "-C", str(root), "--no-optional-locks", "-c", "core.quotepath=off", *args],
-                              capture_output=True, timeout=15)
+                              capture_output=True, timeout=15, input=data)
     except (OSError, subprocess.TimeoutExpired) as error:
         return None, str(error)
     if done.returncode != 0:
@@ -1621,7 +1791,8 @@ def main() -> int:
     search_parser.add_argument("pattern")
     search_parser.add_argument("--limit", type=int, default=20, metavar="N",
                                help="show the newest N matches (default 20; 0 shows all)")
-    handoffs_parser = commands.add_parser("handoffs", help="the open, unverified, done and decision items of each dated handoff")
+    handoffs_parser = commands.add_parser("handoffs", help="the open, unverified, done and decision items of each dated "
+                                          "handoff of every worktree and unmerged pushed branch")
     handoffs_parser.add_argument("--topic", metavar="REGEX",
                                  help="only handoffs whose file name, title or Goal match (case-insensitive)")
     issues_parser = commands.add_parser("issues", help="the open issues of the project's GitHub or GitLab tracker")

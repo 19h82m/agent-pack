@@ -19,6 +19,7 @@ import contextlib
 import fcntl
 import functools
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -1060,15 +1061,21 @@ def memory_docs(document: sessions.Session, root: Path) -> list[Doc]:
     path = document.path
     return [{"kind": document.client, "ref": document.id, "title": document.title, "created": stamp,
              "body": "\n".join(text for _, _, text in document.messages), "state": role if document.client == "note" else "",
+             "author": document.where,
              "url": str(path.relative_to(root)) if path.is_relative_to(root) else str(path)}]
 
 
 def sync_memory(con: sqlite3.Connection, root: Path) -> int:
-    """Notes (note:NAME, state = their Status) and handoffs (handoff:NAME) of docs/agent-memory, one document each."""
+    """Notes (note:NAME, state = their Status) and handoffs (handoff:NAME, author = the worktree or branch it was found
+    in) of docs/agent-memory, one document each; a handoff whose worktree and branch are gone is dropped."""
     files = Files(con, "memory")
     for document in sessions.memory_documents(root):
-        if files.stale(document.path, sig := signature(document.path)):
-            files.replace(document.path, sig, functools.partial(memory_docs, document, root))
+        # A handoff is keyed by its name, which stays when its newest copy moves to another place.
+        key = Path(document.id) if document.client == "handoff" else document.path
+        content = "\n".join([str(document.path), document.where, *(text for _, _, text in document.messages)])
+        sig = hashlib.sha256(content.encode("utf-8", "surrogateescape")).hexdigest()
+        if files.stale(key, sig):
+            files.replace(key, sig, functools.partial(memory_docs, document, root))
     files.drop_unseen()
     return files.changed
 
@@ -1154,6 +1161,8 @@ def label(con: sqlite3.Connection, row: sqlite3.Row) -> str:
     if kind == "session":
         client, _, sid = ref.partition(":")
         return f"{client} session {sid[:12]} · {row['author']}"
+    if kind == "handoff" and row["author"]:
+        return f"{ref} ({row['author']})"
     return ref + (f" ({row['state']})" if row["state"] else "")
 
 
@@ -1172,9 +1181,9 @@ def where_of(row: sqlite3.Row) -> str:
     return ""
 
 
-def print_row(con: sqlite3.Connection, row: sqlite3.Row, snippet: str) -> None:
+def print_row(con: sqlite3.Connection, row: sqlite3.Row, snippet: str, mark: str = "") -> None:
     date = (row["updated"] or row["created"] or "")[:10] or "?"
-    parts = [label(con, row), date, one_line(title_of(con, row), 70)]
+    parts = [label(con, row), date, one_line(title_of(con, row), 70), mark]
     line = " · ".join(p for p in parts if p)
     if snippet:
         line += " — " + one_line(snippet, 160)
@@ -1184,7 +1193,7 @@ def print_row(con: sqlite3.Connection, row: sqlite3.Row, snippet: str) -> None:
 
 
 def search(con: sqlite3.Connection, query: str, kinds: list[str], state: str | None, since: str | None,
-           column: str = "") -> tuple[list[sqlite3.Row], str]:
+           column: str = "", joiners: tuple[str, ...] = ("AND", "OR")) -> tuple[list[sqlite3.Row], str]:
     """bm25-ranked matches (a title hit weighs five times a body hit): all words first, else any of them."""
     filters, params = [], []
     if kinds:
@@ -1200,7 +1209,8 @@ def search(con: sqlite3.Connection, query: str, kinds: list[str], state: str | N
     sql = ("select d.*, bm25(docs_fts, 5.0, 1.0) as rank, snippet(docs_fts, 1, '[', ']', '…', 16) as snip"
            " from docs_fts join docs d on d.id = docs_fts.rowid where docs_fts match ?"
            + "".join(" and " + f for f in filters) + f" order by rank limit {MATCH_LIMIT}")
-    for joiner, how in (("AND", "all words"), ("OR", "any word")):
+    for joiner in joiners:
+        how = "all words" if joiner == "AND" else "any word"
         text = fts_query(query, joiner, column)
         if not text:
             return [], "no words to search for"
@@ -1211,14 +1221,58 @@ def search(con: sqlite3.Connection, query: str, kinds: list[str], state: str | N
 
 
 MATCH_LIMIT = 5000
+FILL = 5  # find: with fewer threads than this that hold all words, those with any of them follow
+
+
+def thread_key(row: sqlite3.Row) -> tuple[str, str]:
+    return "tracker" if row["kind"] in TRACKER_KINDS else row["kind"], row["thread"]
 
 
 def best_per_thread(rows: list[sqlite3.Row]) -> list[sqlite3.Row]:
     best: dict[tuple[str, str], sqlite3.Row] = {}
     for row in rows:
-        family = "tracker" if row["kind"] in TRACKER_KINDS else row["kind"]
-        best.setdefault((family, row["thread"]), row)
+        best.setdefault(thread_key(row), row)
     return list(best.values())
+
+
+def open_handoffs(con: sqlite3.Connection, query: str, joiner: str, since: str | None) -> list[sqlite3.Row]:
+    """Handoffs outside sessions/archive/ whose Open or Unverified items match, ranked; an item is left out when every
+    issue or merge request it names is closed or merged. Read from the indexed text into a temporary table."""
+    closed = {r[0] for r in con.execute("select ref from docs where kind in ('issue', 'pr') and state in"
+                                        " ('closed', 'merged')")}
+    rows = []
+    for row in con.execute("select id, body, coalesce(nullif(updated, ''), created) as day from docs where"
+                           " kind = 'handoff' and url not like '%/sessions/archive/%'"):
+        if since and row["day"] < since:
+            continue
+        sections = sessions.sections_of(row["body"])
+        items = []
+        for item in sections.get("Open", []) + sections.get("Unverified", []):
+            refs = {f"{mark}{number}" for mark, number in ISSUE_REF.findall(item)}
+            if not refs or refs - closed:
+                items.append(item)
+        if items:
+            rows.append((row["id"], "\n".join(items)))
+    con.execute("create virtual table if not exists temp.open_items using fts5 (body,"
+                " tokenize='unicode61 remove_diacritics 2')")
+    con.execute("delete from temp.open_items")
+    con.executemany("insert into temp.open_items (rowid, body) values (?, ?)", rows)
+    text = fts_query(query, joiner)
+    return con.execute("select d.*, bm25(open_items) as rank, snippet(open_items, 0, '[', ']', '…', 16) as snip"
+                       " from temp.open_items join docs d on d.id = open_items.rowid where open_items match ?"
+                       " order by rank", (text,)).fetchall() if text else []
+
+
+def find_matches(con: sqlite3.Connection, args: argparse.Namespace, kinds: list[str], joiner: str) -> list[sqlite3.Row]:
+    """The documents that hold all (AND) or any (OR) of the words; with --open, those of open issues and PRs and the
+    open items of handoffs, in turn."""
+    if not args.open:
+        return search(con, args.query, kinds, args.state, args.since, joiners=(joiner,))[0]
+    wanted = kinds or [*TRACKER_KINDS, "handoff"]
+    tracked = [k for k in wanted if k in TRACKER_KINDS]
+    issues = search(con, args.query, tracked, "open", args.since, joiners=(joiner,))[0] if tracked else []
+    handoffs = open_handoffs(con, args.query, joiner, args.since) if "handoff" in wanted else []
+    return [row for pair in itertools.zip_longest(best_per_thread(issues), handoffs) for row in pair if row]
 
 
 def footer(con: sqlite3.Connection, root: Path, tracker: str | None) -> None:
@@ -1257,14 +1311,30 @@ def cmd_index(con: sqlite3.Connection, root: Path, args: argparse.Namespace) -> 
 
 def cmd_find(con: sqlite3.Connection, root: Path, args: argparse.Namespace) -> int:
     kinds = [k for k in (args.kind or "").split(",") if k]
-    tracker = refresh(con, root, args, kinds)
-    rows, how = search(con, args.query, kinds, args.state, args.since)
+    # --open reads the states of the tracker and the handoffs, whatever --kind names.
+    tracker = refresh(con, root, args, [] if args.open else kinds)
+    rows = find_matches(con, args, kinds, "AND")
     threads = best_per_thread(rows)
-    for row in threads[:args.limit]:
-        print_row(con, row, row["snip"])
+    every = len(threads)
+    documents = len(rows)
+    if every < FILL:
+        any_rows = find_matches(con, args, kinds, "OR")
+        seen = {thread_key(row) for row in threads}
+        threads += [row for row in best_per_thread(any_rows) if thread_key(row) not in seen]
+        documents = len(any_rows)
+    for n, row in enumerate(threads[:args.limit]):
+        print_row(con, row, row["snip"], "any word" if n >= every else "")
     shown = min(len(threads), args.limit)
-    many = "the best " if len(rows) >= MATCH_LIMIT else ""
-    print(f"# {len(threads)} threads match ({how}, {many}{len(rows)} documents); showing {shown}, best first.")
+    many = "the best " if documents >= MATCH_LIMIT else ""
+    if not fts_query(args.query, "AND"):
+        how = "no words to search for"
+    elif not threads:
+        how = "no match"
+    elif not every:
+        how = "any word"
+    else:
+        how = "all words" + (f": {every}, any word: {len(threads) - every} more" if len(threads) > every else "")
+    print(f"# {len(threads)} threads match ({how}, {many}{documents} documents); showing {shown}, best first.")
     footer(con, root, tracker)
     return 0
 
@@ -1515,7 +1585,7 @@ def stale_work(con: sqlite3.Connection, root: Path, settings: dict[str, Any]) ->
             continue
         quiet.append(task_line(row, f"{age} days" + ("" if claims is not None else ", claims not read")))
     carried: dict[str, list[Any]] = {}
-    for handoff in sessions.handoffs(root):
+    for handoff in sessions.handoffs(root, everywhere=True):
         for item in handoff["sections"].get("Unverified", []):
             seen = carried.setdefault(" ".join(item.split()).casefold(), [item, []])
             if handoff["file"] not in seen[1]:
@@ -1610,7 +1680,11 @@ def main() -> int:
     index.add_argument("--rebuild", action="store_true", help="delete the index and build it again")
     index.add_argument("--local", action="store_true", help="skip the tracker")
     find = commands.add_parser("find", help="bm25-ranked lines with sources, one per issue, PR, session or file")
-    find.add_argument("query", help='words (all must match, else any) and "quoted phrases"')
+    find.add_argument("query", help=f'words and "quoted phrases"; all must match, and with fewer than {FILL} such'
+                                    " threads those with any of them follow")
+    find.add_argument("--open", action="store_true",
+                      help="only open issues and PRs and handoffs whose Open or Unverified items match (an item whose"
+                           " issues are all closed is left out); --kind narrows it, not with --state")
     find.add_argument("--kind", metavar="K[,K]", help="only these kinds: " + ", ".join(KINDS))
     find.add_argument("--state", help="only threads in this state (open, closed, merged; a note's Status)")
     find.add_argument("--since", metavar="YYYY-MM-DD", help="only documents updated on or after this date")
@@ -1652,6 +1726,14 @@ def main() -> int:
     kinds = [k for k in (args.kind or "").split(",") if k] if args.command == "find" else []
     if unknown := [k for k in kinds if k not in KINDS]:
         parser.error(f"unknown kind {', '.join(unknown)}; choose from {', '.join(KINDS)}")
+    if getattr(args, "open", False):
+        if args.state:
+            parser.error("--open cannot be combined with --state")
+        if kinds and not set(kinds) & {*TRACKER_KINDS, "handoff"}:
+            parser.error("--open reads only " + ", ".join((*TRACKER_KINDS, "handoff")))
+        if kinds:
+            args.kind = ",".join(k for k in kinds if k in (*TRACKER_KINDS, "handoff"))
+            kinds = args.kind.split(",")
     for name in ("since", "updated_since", "created_since", "closed_since"):
         if getattr(args, name, None) and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", getattr(args, name)):
             parser.error(f"--{name.replace('_', '-')} must be YYYY-MM-DD")
