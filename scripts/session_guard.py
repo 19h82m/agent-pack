@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Keep parallel sessions out of each other's way. Claude Code hook (PreToolUse of the editing tools and Bash, SessionStart);
+"""Keep parallel sessions out of each other's way. Claude Code hook (PreToolUse of the editing tools and Bash, SessionStart,
+UserPromptSubmit);
 OpenCode calls it from the pack's .opencode/plugins/agent-pack-session-guard/index.ts before edit, write, patch and shell,
 and Codex from the generated .codex/hooks.json (PreToolUse of apply_patch and Bash).
 
@@ -16,7 +17,10 @@ and Codex from the generated .codex/hooks.json (PreToolUse of apply_patch and Ba
   a no the requester may appeal once and the second answer is final. The request is in the shared file, so the guard hook of
   every client shows it to the holder at its next tool call. A yes moves the claim to the requester in one step. Nobody
   answering within transfer_answer_minutes, or a final no, goes to the user with both reasons; nothing is granted by itself.
-- SessionStart names the folders that other live sessions hold and the issues of other branches.
+- SessionStart shows a card of each other live session: its folder, the issues it works on now, plans next and has
+  finished; then the issues of branches without a live session. At a later user message (UserPromptSubmit) the session is
+  told once what another one claimed, planned, finished or gave up since. `plan N` only warns: a planned issue can be
+  claimed by anyone. sessions.cards_command gives the cards of a project with a register of its own.
 
 The holders and claims are in <git common dir>/agent-pack-sessions.json, which all worktrees of a repository share. The settings are
 `sessions` of config/agent-pack.json; AGENT_PACK_SESSION_GUARD=0 turns the hook off. A problem of the hook's own never
@@ -30,6 +34,9 @@ Usage:
   session_guard.py release [FOLDER]    # give a folder (default: this one) free; for the user to decide
   session_guard.py claim N [N ...]     # take these issues for this folder's branch: all or, with exit 1, none
   session_guard.py unclaim N [N ...]   # give them free
+  session_guard.py done N [N ...]      # they are finished: give them free and show them as done (a merge commit does so itself)
+  session_guard.py plan N [N ...]      # this session wants them next: a warning for the others, no lock
+  session_guard.py unplan N [N ...]    # it does not
   session_guard.py transfer-request N --reason TEXT    # ask the branch that holds issue N to hand it over
   session_guard.py transfer-answer N yes|no --reason TEXT [--patch PATH]   # the holder answers
   session_guard.py transfer-appeal N --reason TEXT     # after a no: one appeal, whose answer is final
@@ -43,6 +50,8 @@ import math
 import os
 import re
 import shlex
+import signal
+import sqlite3
 import subprocess
 import sys
 import time
@@ -60,7 +69,8 @@ from worktrees import worktree_items  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 STATE = 'agent-pack-sessions.json'
 DEFAULTS: dict[str, Any] = {'same_folder': 'block', 'same_file': 'warn', 'idle_minutes': 30, 'recent_days': 3,
-                            'ignore_paths': [], 'claim_from_branch': True, 'claim_hours': 24, 'transfer_answer_minutes': 30}
+                            'ignore_paths': [], 'claim_from_branch': True, 'claim_hours': 24, 'transfer_answer_minutes': 30,
+                            'cards_command': ''}
 MODES = {'same_folder': ('block', 'warn', 'off'), 'same_file': ('warn', 'off')}
 EDITS = ('Edit', 'Write', 'MultiEdit', 'NotebookEdit')
 # git commands that change the files, the index or the branch of the folder they run in.
@@ -81,6 +91,11 @@ STATES = ('asked', 'declined', 'appealed', 'final', 'granted')   # of a transfer
 PENDING = ('asked', 'appealed')   # the holder's answer is awaited
 TOLD_AGAIN = 300     # seconds until the holder is shown an unanswered request again
 REASON_MAX = 500
+CARDS_TIME = 3.0     # seconds for sessions.cards_command, inside BUDGET
+CARD_LINES = 10      # of the cards, and of the news
+CARD_ISSUES = 5      # issues with a title in one line, and finished ones in a card
+DONE_KEPT = 20       # finished issues a session's record keeps
+TITLE_MAX = 70
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n.*?\n\s*\2(?=\n|$)", re.S)
 
 
@@ -102,6 +117,8 @@ def guard_settings(config: dict[str, Any]) -> dict[str, Any]:
             raise ValueError(f'sessions.{key} is a whole number above 0')
     if not isinstance(found['ignore_paths'], list) or not all(isinstance(item, str) and item for item in found['ignore_paths']):
         raise ValueError('sessions.ignore_paths is a list of globs')
+    if not isinstance(found['cards_command'], str):
+        raise ValueError('sessions.cards_command is a shell command (a string)')
     return found
 
 
@@ -266,7 +283,21 @@ def read_state(common: Path) -> tuple[str, dict[str, Any]]:
         item['told'] = {role: float(at) for role, at in (told if isinstance(told, dict) else {}).items()
                         if finite(at)}
         item['barred'] = [entry for entry in (barred if isinstance(barred, list) else []) if isinstance(entry, dict)]
+    sessions = data.get('sessions')
+    data['sessions'] = {key: session_record(item) for key, item in (sessions if isinstance(sessions, dict) else {}).items()
+                        if isinstance(item, dict) and type(item.get('pid')) is int and item.get('start')}
     return text, data
+
+
+def session_record(item: dict[str, Any]) -> dict[str, Any]:
+    """The record of a session (see register()) without parts that a hand-edited file got wrong."""
+    plan, done, shown = item.get('plan'), item.get('done'), item.get('shown')
+    entries = shown if isinstance(shown, list) else [None]
+    return {**item, 'at': float(item['at']) if finite(item.get('at')) else 0.0,
+            'plan': [n for n in (plan if isinstance(plan, list) else []) if isinstance(n, str) and ISSUE.fullmatch(n)],
+            'done': {n: float(at) for n, at in (done if isinstance(done, dict) else {}).items() if ISSUE.fullmatch(n) and finite(at)},
+            'shown': shown if all(isinstance(entry, list) and len(entry) == 4 and all(isinstance(part, str) for part in entry)
+                                  for entry in entries) else None}
 
 
 @contextlib.contextmanager
@@ -650,6 +681,8 @@ def claim(numbers: list[str], top: Path, common: Path, branch: str, mine: dict[s
                         data['transfers'].pop(number, None)   # the old negotiations ended with their claim
                     data['claims'][number] = {**mine, 'branch': branch, 'folder': str(top), 'at': time.time(),
                                               'merged_tip': merged_tip}
+                    if (record := data['sessions'].get(files_key(mine))) and number in record['plan']:
+                        record['plan'].remove(number)
                     if (asked := data['transfers'].get(number)) and asked['state'] != 'granted' and branch \
                             and asked['holder'].get('branch') == branch:   # the same holder in a new session
                         asked['holder'].update({key: data['claims'][number].get(key) for key in ('pid', 'start', 'thread', 'folder')})
@@ -674,17 +707,21 @@ def claims_of_edit(top: Path, common: Path, mine: dict[str, Any], found: dict[st
                 data['transfers'].pop(number, None)   # the old negotiations ended with their claim
             data['claims'][number]['at'] = now
         told = data['files'].get(key, {})
+        if mine.get('start'):
+            register(data, mine).update(at=now, branch=branch)
     wanted = [number for number in branch_issues(branch) if number not in own]
     if not found['claim_from_branch'] or not wanted:
         return None
     taken = claim(wanted, top, common, branch, mine, found, base_of(top), partly=True)
+    planned = planned_text(common, [number for number in wanted if number not in taken], mine)   # once: then it is claimed
     if not (new := {number: item for number, item in taken.items() if f'#{number}' not in told}):
-        return None
+        return planned
     with state(common) as data:
         data['files'].setdefault(key, {'at': now}).update({f'#{number}': [now, []] for number in new})
     return ('The name of this branch holds an issue that another branch works on:\n'
             + '\n'.join(f'- {claim_text(number, item)}' for number, item in new.items())
-            + '\nLook at that branch first. If it is the same work, stop and tell the user.')
+            + '\nLook at that branch first. If it is the same work, stop and tell the user.'
+            + (f'\n{planned}' if planned else ''))
 
 
 def active_claims(folder: Path) -> dict[str, dict[str, Any]]:
@@ -716,7 +753,7 @@ def caller(top: Path, base: str) -> tuple[str, dict[str, Any]] | None:
 
 
 def claim_command(action: str, numbers: list[str]) -> int:
-    """`claim` and `unclaim` of the command line."""
+    """`claim`, `unclaim`, `done`, `plan` and `unplan` of the command line."""
     if not (where := repository(Path.cwd())):
         print('not a Git checkout', file=sys.stderr)
         return 1
@@ -729,16 +766,408 @@ def claim_command(action: str, numbers: list[str]) -> int:
         print(f"given free: {', '.join('#' + number for number in gone) or 'none, nobody had them'}")
         return 0
     base = base_of(top)
+    if action in ('plan', 'unplan'):
+        return plan_command(action, numbers, top, common, base)
     if not (who := caller(top, base)):
         return 1
     branch, mine = who
+    if action == 'done':
+        return done_command(numbers, common, branch, mine)
     if taken := claim(numbers, top, common, branch, mine, settings(), base):
         print('Taken, nothing was claimed. Leave it to that branch and take another issue, or ask the user:\n'
               + '\n'.join(f'- {claim_text(number, item)}' for number, item in taken.items()))
         return 1
     print(f"claimed for {branch or 'this session'}: {', '.join('#' + number for number in numbers)}"
           + ('' if branch else '; claim again in the folder of the branch once it is made'))
+    if planned := planned_text(common, numbers, mine):
+        print(planned)
     return 0
+
+
+def done_command(numbers: list[str], common: Path, branch: str, mine: dict[str, Any]) -> int:
+    with state(common) as data:
+        live = live_sessions(data)
+        foreign = [number for number in numbers if (item := data['claims'].get(number)) and not claims_it(item, branch, mine)]
+        free = [number for number in numbers if number not in data['claims']]
+        if not foreign and not free:
+            for number in numbers:
+                owner = owner_of(data['claims'][number], live, data)
+                if mine.get('start') or owner:
+                    record = register(data, mine if mine.get('start') else live[owner or ''])
+                    finish(record, number, time.time())
+                del data['claims'][number]
+                data['transfers'].pop(number, None)
+    if foreign or free:
+        print(f"Nothing was changed. Not claimed by {branch or 'this session'}: "
+              + ', '.join(f'#{number}' for number in foreign + free), file=sys.stderr)
+        return 1
+    print(f"done: {', '.join('#' + number for number in numbers)}")
+    return 0
+
+
+# What each session does now, next and has done
+
+def register(data: dict[str, Any], mine: dict[str, Any]) -> dict[str, Any]:
+    """The record of a session in the state (made when it has none): client, pid, start and thread, the time (at) and the
+    branch of its last change, plan, done {issue: time} and what it was shown of the others (shown). Records of ended
+    sessions, and with them their plans, are dropped when a new one is made."""
+    key = files_key(mine)
+    if key not in data['sessions']:
+        data['sessions'] = {old: item for old, item in data['sessions'].items() if alive(item)}
+        data['sessions'][key] = session_record({name: mine[name] for name in ('pid', 'start', 'thread', 'client') if mine.get(name)})
+    data['sessions'][key]['session'] = mine.get('session') or data['sessions'][key].get('session') or ''
+    return data['sessions'][key]
+
+
+def finish(record: dict[str, Any], number: str, at: float) -> None:
+    """Put an issue into the done of a session's record, which keeps the newest DONE_KEPT."""
+    record['done'][number] = at
+    record['done'] = dict(sorted(record['done'].items(), key=lambda pair: -pair[1])[:DONE_KEPT])
+
+
+def live_sessions(data: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """The live sessions by files_key(): those with a record, and the holders of folders that have none."""
+    found = {key: item for key, item in data['sessions'].items() if alive(item)}
+    for holder in data['folders'].values():
+        if not holder.get('removing') and (key := files_key(holder)) not in found and alive(holder):
+            found[key] = session_record(holder)
+    return found
+
+
+def owner_of(claim_: dict[str, Any], live: dict[str, dict[str, Any]], data: dict[str, Any]) -> str | None:
+    """The one live session that works on a claim: the holder of a folder of its branch, else the session that claimed it,
+    else the one that was on the branch last."""
+    branch = claim_.get('branch')
+    holding = [files_key(holder) for holder in data['folders'].values() if branch and holder.get('branch') == branch]
+    claimed = [files_key(claim_)] if claim_.get('start') else []
+    there = sorted((key for key, item in live.items() if branch and item.get('branch') == branch), key=lambda key: -live[key]['at'])
+    return next((key for key in [*holding, *claimed, *there] if key in live), None)
+
+
+def merge_named(top: Path, claim_: dict[str, Any], base: str) -> bool:
+    """A deleted branch came into base: a merge commit since its last edit names it, as Git and GitHub word it."""
+    since = int(float(claim_.get('at') or 0)) - 60
+    subjects = git(top, 'log', '--merges', '--first-parent', f'--since=@{max(0, since)}', '--format=%s', base) or ''
+    return re.search(rf"(?:^|[\s/'\"]){re.escape(str(claim_['branch']))}(?=$|['\"\s])", subjects, re.M) is not None
+
+
+def survey(top: Path, common: Path, found: dict[str, Any]) -> tuple[dict[str, Any], dict[str, dict[str, Any]], dict[str, str | None]]:
+    """(state, live sessions, {issue: its live session or None} of the claims that stand). A claim whose branch was merged
+    goes to the done of its session; it and one whose branch is gone leave the file, so that they are not looked up again."""
+    data = read_state(common)[1]
+    live, base = live_sessions(data), base_of(top) if data['claims'] else ''
+    owners: dict[str, str | None] = {}
+    over: dict[str, bool] = {}   # issue: merged
+    for number, item in sorted(data['claims'].items(), key=lambda pair: int(pair[0])):
+        if not claim_ended(top, item, base, found):
+            owners[number] = owner_of(item, live, data)
+            continue
+        branch = item.get('branch')
+        tip = (git(top, 'rev-parse', '--verify', '-q', f'refs/heads/{branch}') or '').strip() if branch else ''
+        came = tip != item.get('merged_tip') and merged(top, tip, base) if tip else bool(branch) and merge_named(top, item, base)
+        if came or not tip and (branch or not alive(item)):   # else only claim_hours passed: an edit brings it back
+            over[number] = came
+    if over and not gave_up:
+        now = time.time()
+        with state(common) as fresh_data:
+            for number, came in over.items():
+                if fresh_data['claims'].get(number) != data['claims'][number]:
+                    continue
+                owner = owner_of(data['claims'][number], live, data)
+                if came and owner:
+                    finish(register(fresh_data, live[owner]), number, now)
+                del fresh_data['claims'][number]
+                fresh_data['transfers'].pop(number, None)
+        ended = {number: item for number, item in data['claims'].items() if number not in owners}
+        data = read_state(common)[1]
+        live = live_sessions(data)   # another session may have changed any claim meanwhile
+        owners = {number: owner_of(item, live, data) for number, item in sorted(data['claims'].items(), key=lambda pair: int(pair[0]))
+                  if ended.get(number) != item}
+    return data, live, owners
+
+
+def own_cards(top: Path, common: Path, mine: dict[str, Any], found: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, str], set[str]]:
+    """(cards of the other live sessions, {issue: branch} of claims without a live session, my own issues)."""
+    data, live, owners = survey(top, common, found)
+    here, key = (git(top, 'branch', '--show-current') or '').strip(), files_key(mine)
+    own = {number for number, owner in owners.items()
+           if owner == key or owner is None and claims_it(data['claims'][number], here, mine)}   # another's stay on its card
+    held = {} if found['same_folder'] == 'off' else data['folders']
+    cards = []
+    for name, item in live.items():
+        if name == key:
+            continue
+        now = [number for number, owner in owners.items() if owner == name and number not in own]
+        cards.append({'key': name, 'branch': item.get('branch') or '', 'who': named(item), 'at': item['at'],
+                      'folders': [path for path, holder in sorted(held.items()) if files_key(holder) == name
+                                  and Path(path).is_dir() and not idle_and_clean(Path(path), holder, found)],
+                      'now': now, 'next': [number for number in item['plan'] if number not in now],
+                      'done': [number for number in sorted(item['done'], key=lambda n: -item['done'][n]) if number not in now],
+                      'titles': {}})
+    loose = {number: str(data['claims'][number].get('branch') or '') for number, owner in owners.items()
+             if owner is None and number not in own}
+    return cards, loose, own
+
+
+def command_output(command: str, folder: Path) -> str:
+    """stdout of a shell command that exits 0 within CARDS_TIME; else raises. What it started is ended with it."""
+    with subprocess.Popen(command, shell=True, cwd=folder, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, start_new_session=True) as process:
+        try:
+            out = process.communicate(timeout=max(0.1, min(CARDS_TIME, time_left())))[0]
+        finally:
+            with contextlib.suppress(OSError):
+                os.killpg(process.pid, signal.SIGKILL)
+    if process.returncode:
+        raise ValueError(f'cards_command: exit {process.returncode}')
+    return out.decode(errors='replace')
+
+
+def short(text: Any) -> str:
+    """One line without control characters: titles and names come from outside."""
+    line = one_line(''.join(sign if sign.isprintable() else ' ' for sign in str(text)))
+    return line if len(line) <= TITLE_MAX else line[:TITLE_MAX - 1] + '…'
+
+
+def project_cards(command: str, top: Path, mine: dict[str, Any]) -> list[dict[str, Any]]:
+    """The cards of the other live sessions as sessions.cards_command prints them (docs/configuration.md has the format);
+    raises ValueError for any other output."""
+    given = json.loads(command_output(command, top))
+    if not isinstance(given, list) or not all(isinstance(item, dict) for item in given):
+        raise ValueError('cards_command: not a list of objects')
+    cards = []
+    for item in given:
+        pid, start, session = item.get('pid'), item.get('start'), item.get('session')
+        texts = [item.get(key) for key in ('session', 'client', 'start', 'branch')]
+        if not (all(text is None or isinstance(text, str) for text in texts) and (session or pid)
+                and (pid is None or type(pid) is int and pid > 0) and (item.get('at') is None or finite(item['at']))):
+            raise ValueError('cards_command: wrong type of a field')
+        titles: dict[str, str] = {}
+        card: dict[str, Any] = {'titles': titles}
+        for key in ('now', 'next', 'done'):
+            issues = [] if item.get(key) is None else item[key]
+            if not isinstance(issues, list):
+                raise ValueError(f'cards_command: {key} is no list')
+            card[key] = []
+            for issue in issues:
+                number = issue.get('number') if isinstance(issue, dict) else issue
+                if type(number) is not int or not ISSUE.fullmatch(str(number)):
+                    raise ValueError(f'cards_command: {key} holds no issue number')
+                card[key].append(str(number))
+                if isinstance(issue, dict) and issue.get('title') is not None:
+                    if not isinstance(issue['title'], str):
+                        raise ValueError('cards_command: a title is no text')
+                    titles[str(number)] = short(issue['title'])
+        if pid == mine['pid'] and start in (None, mine['start']) or session and session == mine['session']:
+            continue
+        if pid is not None and (now := started(pid)) != (start or now) or pid is not None and now is None:
+            continue   # it ended
+        card |= {'key': session or f'pid {pid}', 'branch': short(item.get('branch') or ''), 'at': item.get('at'), 'folders': [],
+                 'who': ' '.join(filter(None, [short(item.get('client') or ''), f'pid {pid}' if pid else f'session {short(session)}']))}
+        cards.append(card)
+    return cards
+
+
+def issue_titles(common: Path, numbers: list[str]) -> dict[str, str]:
+    """Titles of issues as search_index.py's cache on this machine has them; no sync, and {} without a cache."""
+    if not numbers:
+        return {}
+    try:
+        from search_index import SCHEMA, index_path  # here: only a text that names issues needs it
+        path = index_path(common.parent if common.name == '.git' else common)
+        with contextlib.closing(sqlite3.connect(f'{path.resolve().as_uri()}?mode=ro', uri=True, timeout=0.3)) as con:
+            if con.execute('pragma user_version').fetchone()[0] != SCHEMA:
+                return {}
+            rows = con.execute(f"select number, title from issue where kind = 'issue' and number in ({', '.join('?' * len(numbers))})",
+                               [int(number) for number in numbers]).fetchall()
+    except (ImportError, OSError, ValueError, sqlite3.Error):
+        return {}
+    return {str(number): short(title) for number, title in rows if title}
+
+
+def issues_line(numbers: list[str], titles: dict[str, str]) -> str:
+    """Every number, since a session is told of each one once; the first CARD_ISSUES with their titles."""
+    return ', '.join(f'#{number} {titles.get(number, "") if at < CARD_ISSUES else ""}'.strip() for at, number in enumerate(numbers))
+
+
+def rest_line(count: int, numbers: list[str]) -> str:
+    """The last line of a text that is too long: how many sessions it leaves out, and their issues."""
+    return f'- and {count} more' + (f": {issues_line(list(dict.fromkeys(numbers)), {})}" if numbers else '')
+
+
+def cards_text(cards: list[dict[str, Any]], common: Path) -> str | None:
+    """The cards in about CARD_LINES lines: sessions with an issue in work first, then the newest change."""
+    if not cards:
+        return None
+    lines: list[str] = []
+    cards = sorted(cards, key=lambda card: (not card['now'], -(card['at'] or 0)))
+    titles = issue_titles(common, [number for card in cards for number in card['now'] if number not in card['titles']])
+    left = len(cards)
+    for card in cards:
+        head = ', '.join([*filter(None, [card['branch'], card['who']]), *(f'in {path}' for path in card['folders'][:3])])
+        change = f"last change {ago(float(card['at']))}" if card['at'] else 'no change yet' if card['at'] is not None else ''
+        block = [f"- {', '.join(filter(None, [head, change]))}"]
+        for label, key in (('now: ', 'now'), ('next:', 'next'), ('done:', 'done')):
+            if card[key]:   # titles only for what is in work, to keep the text short
+                shown = card[key][:CARD_ISSUES] if key == 'done' else card[key]
+                more = f' and {len(card[key]) - len(shown)} more' if len(card[key]) > len(shown) else ''
+                block.append(f"    {label} {issues_line(shown, {**titles, **card['titles']} if key == 'now' else {})}{more}")
+        if lines and len(lines) + len(block) > CARD_LINES:
+            break
+        lines += block
+        left -= 1
+    rules = []
+    if any(card['now'] for card in cards):
+        rules.append('Do not start on the issues they do now.')
+    if any(card['next'] for card in cards):
+        rules.append('Those under next are only planned: prefer others.')
+    if any(card['folders'] for card in cards):
+        rules.append('Do not edit in their folders, use a worktree of your own.')
+    return '\n'.join(['Other live sessions in this repository:', *lines, *([rest_line(left, [number for card in cards[-left:] for number in card['now']])] if left else []),
+                      *([' '.join(rules)] if rules else [])])
+
+
+def entries(cards: list[dict[str, Any]], loose: dict[str, str]) -> list[list[str]]:
+    """What a session was shown: [now, next or done, issue, session, branch or name]."""
+    return [[key, number, card['key'], card['branch'] or card['who']] for card in cards for key in ('now', 'next', 'done')
+            for number in card[key]] + [['now', number, '', branch] for number, branch in loose.items()]
+
+
+def news_text(old: list[list[str]], cards: list[dict[str, Any]], loose: dict[str, str], own: set[str], common: Path) -> str | None:
+    """What the others claimed, planned, finished or gave up since old. The end of a session is no news, nor is another
+    session that goes on with the same branch."""
+    new = entries(cards, loose)
+    said: dict[str, list[tuple[str, str]]] = {}
+    for key, number, session, who in new:
+        if not any(entry[:2] == [key, number] and (entry[2] == session or entry[3] == who) for entry in old):
+            said.setdefault(who, []).append(({'now': 'claimed', 'next': 'planned', 'done': 'finished'}[key], number))
+    taken = own | {entry[1] for entry in new if entry[0] != 'next' and entry not in old}   # who took it over is the news
+    names = {card['key']: card['branch'] or card['who'] for card in cards}
+    for number, session in dict.fromkeys((entry[1], entry[2]) for entry in old if entry[0] != 'done'):
+        if number not in taken and session in names and not any(
+                entry[1] == number and entry[0] != 'done' and (entry[2] == session or entry[3] == names[session]) for entry in new):
+            said.setdefault(names[session], []).append(('gave up', number))
+    if not said:
+        return None
+    titles = issue_titles(common, [number for items in said.values() for _, number in items])
+    for card in cards:
+        titles |= card['titles']
+    lines = [f"- {who or 'a session without a branch'}: " + '; '.join(
+        f'{what} {issues_line([number for name, number in items if name == what], titles)}'
+        for what in dict.fromkeys(name for name, _ in items)) for who, items in said.items()]
+    rest = [number for items in list(said.values())[CARD_LINES:] for _, number in items]
+    more = [rest_line(len(lines) - CARD_LINES, rest)] if rest else []
+    return '\n'.join(['News from the other sessions in this repository:', *lines[:CARD_LINES], *more])
+
+
+def remember(common: Path, mine: dict[str, Any], **changes: Any) -> None:
+    if mine.get('start'):
+        with state(common) as data:
+            register(data, mine).update(changes)
+
+
+def start_text(folder: Path, mine: dict[str, Any]) -> str | None:
+    """The text of SessionStart about the other sessions, their folders and their issues."""
+    found = settings()
+    if not (where := repository(folder)):
+        return None
+    top, common = where
+    if found['cards_command']:
+        failed = 0.0
+        try:
+            cards = project_cards(found['cards_command'], top, mine)
+        except (OSError, ValueError, RecursionError, subprocess.SubprocessError):
+            failed = time.time()
+        said = [] if failed else [cards_text(cards, common)]
+        if found['same_folder'] != 'off' and (held := others_text(folder, mine)):
+            said.append('Other live sessions work in this repository; do not edit in their folders, use a worktree of your own:\n' + held)
+        if failed and (claimed := claims_text(folder)):
+            said.append('Issues that other branches have; do not start on them:\n' + claimed)
+        remember(common, mine, cards_failed=failed, shown=None if failed else entries(cards, {}))
+        return '\n\n'.join(filter(None, said)) or None
+    here = (git(top, 'branch', '--show-current') or '').strip()
+    with state(common) as data:
+        if mine.get('start') and not (record := register(data, mine)).get('branch'):
+            record['branch'] = here   # until its first change
+    cards, loose, _ = own_cards(top, common, mine, found)
+    said = [cards_text(cards, common)]
+    if loose:
+        claims = read_state(common)[1]['claims']
+        said.append('Issues that other branches have; do not start on them:\n'
+                    + '\n'.join(f'- {claim_text(number, claims[number])}' for number in loose if number in claims))
+    remember(common, mine, shown=None if gave_up else entries(cards, loose))
+    return '\n\n'.join(filter(None, said)) or None
+
+
+def prompt_text(folder: Path, mine: dict[str, Any]) -> str | None:
+    """The news for UserPromptSubmit; None when nothing changed since the last text, or when that cannot be known now."""
+    found = settings()
+    if not (where := repository(folder)):
+        return None
+    top, common = where
+    record = read_state(common)[1]['sessions'].get(files_key(mine), {})
+    loose: dict[str, str] = {}
+    own: set[str] = set()
+    if found['cards_command']:
+        if finite(record.get('cards_failed')) and time.time() - record['cards_failed'] < RECHECK:
+            return None
+        try:
+            cards = project_cards(found['cards_command'], top, mine)
+        except (OSError, ValueError, RecursionError, subprocess.SubprocessError):
+            remember(common, mine, cards_failed=time.time())
+            return None
+    else:
+        cards, loose, own = own_cards(top, common, mine, found)
+        if gave_up:
+            return None
+    old, new = record.get('shown'), entries(cards, loose)
+    if old != new:
+        remember(common, mine, shown=new)
+    return None if old is None else news_text(old, cards, loose, own, common)
+
+
+def planned_text(common: Path, numbers: list[str], mine: dict[str, Any]) -> str | None:
+    """Which other live sessions planned the issues."""
+    live = live_sessions(read_state(common)[1])
+    return '\n'.join(f"#{number} is planned by {', '.join(filter(None, [item.get('branch'), named(item)]))}: a plan is no lock, "
+                     'you may go on. Tell the user when both would do the same work.'
+                     for number in numbers for key, item in live.items() if number in item['plan'] and key != files_key(mine)) or None
+
+
+def plan_command(action: str, numbers: list[str], top: Path, common: Path, base: str) -> int:
+    pid = claude_above()
+    mine = {'session': '', 'pid': pid, 'start': started(pid) if pid else None}
+    if not pid:   # another client: the session that holds the folder
+        holder = read_state(common)[1]['folders'].get(str(top))
+        if not holder or holder.get('removing') or not alive(holder):
+            print('no session to plan for: run this in Claude Code, or in the folder that your session edits', file=sys.stderr)
+            return 1
+        mine = holder
+    branch = (git(top, 'branch', '--show-current') or '').strip()
+    with state(common) as data:
+        record = register(data, mine)
+        if branch != base.removeprefix('origin/') or not record.get('branch'):
+            record['branch'] = branch
+        if holder_at := float(mine.get('at') or 0):
+            record['at'] = max(record['at'], holder_at)
+        record['plan'] = [number for number in record['plan'] if number not in numbers] + (numbers if action == 'plan' else [])
+    if action == 'unplan':
+        print(f"no longer planned: {', '.join('#' + number for number in numbers)}")
+        return 0
+    print(f"planned: {', '.join('#' + number for number in numbers)}; claim each one when you start on it")
+    if taken := [claim_text(number, item) for number, item in active_claims(top).items()
+                 if number in numbers and not claims_it(item, branch, mine)]:
+        print('Another branch works on these now:\n' + '\n'.join(f'- {text}' for text in taken))
+    if planned := planned_text(common, numbers, mine):
+        print(planned)
+    return 0
+
+
+def plans_status(folder: Path) -> str | None:
+    if not (where := repository(folder)):
+        return None
+    return '\n'.join(f"- {', '.join(filter(None, [item.get('branch'), named(item)]))}: {', '.join('#' + n for n in item['plan'])}"
+                     for item in live_sessions(read_state(where[1])[1]).values() if item['plan']) or None
 
 
 # Handing an issue over
@@ -1147,14 +1576,15 @@ def hook(event: dict[str, Any]) -> dict[str, Any]:
         return {}
     if name == 'SessionStart':
         folder, said = Path(str(event.get('cwd') or ROOT)), []
-        if settings()['same_folder'] != 'off' and (held := others_text(folder, me(event))):
-            said.append('Other live sessions work in this repository; do not edit in their folders, use a worktree of your own:\n' + held)
-        if claimed := claims_text(folder):
-            said.append('Issues that other branches have; do not start on them:\n' + claimed)
+        if others := start_text(folder, me(event)):
+            said.append(others)
         with contextlib.suppress(Exception):   # what is said above counts more
             if asked := transfer_notes(folder, event):
                 said.append(asked)
         return {'hookSpecificOutput': {'hookEventName': name, 'additionalContext': '\n\n'.join(said)}} if said else {}
+    if name == 'UserPromptSubmit':
+        news = prompt_text(Path(str(event.get('cwd') or ROOT)), me(event))
+        return {'hookSpecificOutput': {'hookEventName': name, 'additionalContext': news}} if news else {}
     refused, text = before_tool(event)
     if not refused:
         with contextlib.suppress(Exception):   # the claims and files above count more
@@ -1183,6 +1613,8 @@ def main(argv: list[str] | None = None) -> int:
     if args == ['status']:
         print(others_text(Path.cwd(), None) or 'No live session holds a folder of this repository.')
         print(f'Claimed issues:\n{claimed}' if (claimed := claims_text(Path.cwd(), True)) else 'No issue is claimed.')
+        if planned := plans_status(Path.cwd()):
+            print(f'Planned issues:\n{planned}')
         if asked := transfers_status(Path.cwd()):
             print(f'Requests to hand an issue over:\n{asked}')
         return 0
@@ -1195,7 +1627,7 @@ def main(argv: list[str] | None = None) -> int:
         except OSError as error:
             print(f'the requests cannot be written ({error}); in a sandbox, run this outside it', file=sys.stderr)
             return 1
-    if args[:1] in (['claim'], ['unclaim']) and len(args) > 1 and all(re.fullmatch(r'#?0*[1-9][0-9]{0,8}', arg) for arg in args[1:]):
+    if args[:1] in (['claim'], ['unclaim'], ['done'], ['plan'], ['unplan']) and len(args) > 1 and all(re.fullmatch(r'#?0*[1-9][0-9]{0,8}', arg) for arg in args[1:]):
         try:
             return claim_command(args[0], list(dict.fromkeys(arg.lstrip('#0') for arg in args[1:])))
         except OSError as error:

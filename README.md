@@ -391,12 +391,14 @@ Separate Git worktrees let multiple sessions work without stashing or switching 
 - **Checkout ownership:** Claude Code and Codex hooks and the OpenCode session-guard plugin record the first active writer to a checkout. A competing writer receives a refusal and a worktree suggestion. Read-only operations can still proceed.
 - **File overlap discovery:** The guard uses Git to detect files changed by another worktree since its merge base and warns before an edit or at a Git checkpoint. It can see changes made by any client through Git. Automatic enforcement is available in Claude Code, Codex and OpenCode. Codex requires trust of the generated PreToolUse hook.
 - **Issue claims:** `session_guard.py claim N` assigns an issue to a branch on the local machine. This provides a common convention across all clients. Use `status` to inspect holders and issue claims and `unclaim N` when the claim is no longer needed.
+- **What the others do:** A Claude Code session starts with a card of each other live session: the issues it works on now, plans next (`plan N`, a warning and no lock) and has finished (a merge commit, or `done N`). At a later message it is told once what changed. `sessions.cards_command` shows the cards of a project's own register.
 - **Release:** An ended session or an idle clean checkout becomes available again according to the guard's rules. Uncommitted changes are surfaced. A human can explicitly release a held checkout.
 
 ```bash
 python3 -B scripts/session_guard.py status
 python3 -B scripts/session_guard.py claim 42
 python3 -B scripts/session_guard.py unclaim 42
+python3 -B scripts/session_guard.py plan 43 44
 python3 -B scripts/worktrees.py
 python3 -B scripts/tidy.py
 ```
@@ -434,7 +436,7 @@ python3 -B scripts/sessions.py issues [--closed-since YYYY-MM-DD]
 python3 -B scripts/sessions.py decide N --action comment|label|close [--text T | --text-file FILE|-] [--yes] [--dry-run] [--force-public]   # write a /ap-one-by-one decision onto an issue and refresh its index row; exit 3: tracker unreachable, queued in the outbox
 python3 -B scripts/sessions.py outbox [send [--held ID --yes] | drop ID --yes]   # the queued tracker writes; only `search_index.py index` and `outbox send` send them (never a query), a write whose issue changed or was unknown is held for the user and shown again by every `outbox send`
 python3 -B scripts/sessions.py archive [--apply [--expect ID]] [--today YYYY-MM-DD]   # move continued or all-closed handoffs and those older than `archive_after_days` (7) to sessions/archive/, never the newest `archive_keep_newest` (15), both in config/tracker.json (dry run by default; with `--expect ID`, `--apply` moves nothing and exits 2 unless the list is the one with that ID)
-python3 -B scripts/session_guard.py claim N      # take issue N for this branch; unclaim N, status
+python3 -B scripts/session_guard.py claim N      # take issue N for this branch; unclaim N, done N, plan N, unplan N, status
 python3 -B scripts/sessions.py stats [--since YYYY-MM-DD] [--until YYYY-MM-DD]   # quick Claude Code token summary
 ```
 
@@ -552,7 +554,7 @@ After installing the Claude Code plugin as described in the [installation guide]
 |---------------|---------|--------------|
 | `sync_agents.py` (after Edit, Write, Bash) | Claude Code | Synchronizes generated adapters and reports failures without blocking. |
 | `note_context.py` (before Read / edits) | Claude Code | Surfaces the memory note whose `Paths:` match the file, once per session. |
-| `session_guard.py` (before edits and Bash; session start in Claude Code only) | Claude Code, Codex, OpenCode (`.opencode/plugins/agent-pack-session-guard/index.ts`) | Keeps parallel sessions apart: a second live session gets a worktree of its own instead of editing in the first one's folder, a file changed in another worktree is named before the edit (in OpenCode right after it), and an issue belongs to one branch: every client takes it with `session_guard.py claim N`, Claude Code, Codex and OpenCode also from a branch name such as `fix/123-title` (`sessions` in `config/agent-pack.json`, `AGENT_PACK_SESSION_GUARD=0` disables). |
+| `session_guard.py` (before edits and Bash; session start and user messages in Claude Code only) | Claude Code, Codex, OpenCode (`.opencode/plugins/agent-pack-session-guard/index.ts`) | Keeps parallel sessions apart: a second live session gets a worktree of its own instead of editing in the first one's folder, a file changed in another worktree is named before the edit (in OpenCode right after it), and an issue belongs to one branch: every client takes it with `session_guard.py claim N`, Claude Code, Codex and OpenCode also from a branch name such as `fix/123-title`. Claude Code sessions see what each other live session does now, plans next and has done (`sessions` in `config/agent-pack.json`, `AGENT_PACK_SESSION_GUARD=0` disables). |
 | `context_watch.py`, `clear_handoff.py` (main session) | Claude Code, Codex CLI, Antigravity CLI, OpenCode 2.4.4+ | Prepares the handoff at 40% and asks for a clean conversation after work settles at 45%. Loads the selected Resume once after reset. Arming refuses a handoff over the length limit of `check_memory.py` and names the Open items without an issue. |
 | `context_watch.py` (subagent watch) | Claude Code, Codex (`.codex/hooks.json`), Antigravity (`.agents/hooks.json`), OpenCode (`.opencode/plugins/agent-pack-context/index.ts`, 2.4.4+) | At `context.subagent_handoff_at_tokens` of `config/agent-pack.json` (default `200000`), tells a subagent whose commit is not yet made to save a partial patch and exit with `STATUS: PARTIAL`, so the parent continues with a fresh worker instead of letting context bloat. |
 | `agent_model_guard.py` (before Agent calls) | Claude Code | Blocks general-purpose subagents without an explicit `model` and typed subagents asked for a stronger model than configured (`AGENT_PACK_MODEL_GUARD=0` disables). |

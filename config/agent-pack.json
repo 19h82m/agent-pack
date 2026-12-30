@@ -100,7 +100,8 @@
     ],
     "claim_from_branch": true,
     "claim_hours": 24,
-    "transfer_answer_minutes": 30
+    "transfer_answer_minutes": 30,
+    "cards_command": ""
   },
   "context": {
     "window_tokens": 400000,

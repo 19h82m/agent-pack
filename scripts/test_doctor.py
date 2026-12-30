@@ -138,6 +138,7 @@ class DoctorTests(DoctorTestCase):
             '.claude/settings.json: add a PreToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/note_context.py" --hook',
             '.claude/settings.json: add a PreToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/session_guard.py" --hook and matcher Edit|Write|MultiEdit|NotebookEdit|Bash',
             '.claude/settings.json: add a SessionStart hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/session_guard.py" --hook',
+            '.claude/settings.json: add a UserPromptSubmit hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/session_guard.py" --hook',
             '.claude/settings.json: add a PreToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/agent_model_guard.py" --hook',
             '.claude/settings.json: add a PreToolUse hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/irreversible_guard.py" --hook and matcher Bash',
             '.claude/settings.json: add a PreSkillShellCommand hook with command python3 "${CLAUDE_PROJECT_DIR}/scripts/skill_shell_guard.py" --hook and matcher Bash|PowerShell',

@@ -81,7 +81,7 @@ HOOKS = (('.claude/settings.json', 'PostToolUse', 'scripts/sync_agents.py',
           'python3 "${CLAUDE_PROJECT_DIR}/scripts/note_context.py" --hook'),
          *(('.claude/settings.json', event, 'scripts/session_guard.py',
             'python3 "${CLAUDE_PROJECT_DIR}/scripts/session_guard.py" --hook')
-           for event in ('PreToolUse', 'SessionStart')),
+           for event in ('PreToolUse', 'SessionStart', 'UserPromptSubmit')),
          ('.claude/settings.json', 'PreToolUse', 'scripts/agent_model_guard.py',
           'python3 "${CLAUDE_PROJECT_DIR}/scripts/agent_model_guard.py" --hook'),
          ('.claude/settings.json', 'PreToolUse', 'scripts/irreversible_guard.py',
