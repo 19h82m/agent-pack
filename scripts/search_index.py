@@ -42,6 +42,7 @@ SCHEMA = 5  # a different user_version drops and rebuilds the cache
 KINDS = ("issue", "pr", "comment", "review", "handoff", "note", "commit", "session")
 TRACKER_KINDS = ("issue", "pr", "comment", "review")
 LOCAL_KINDS = ("handoff", "note", "commit", "session")
+GIT_TIMEOUT = 120  # seconds for one git command; the first sync reads the whole history
 # A reference to an issue (#12) or a GitLab merge request (!12), and a backticked path such as `scripts/sessions.py`.
 ISSUE_REF = re.compile(r"(?<![\w/&#!])([#!])(\d+)\b")
 PATH_REF = re.compile(r"`((?:[\w.-]+/)+[\w.-]+|[\w-]+\.[A-Za-z]{1,5})`")
@@ -1087,8 +1088,16 @@ def sync_memory(con: sqlite3.Connection, root: Path) -> int:
 
 
 def git(root: Path, *args: str) -> str | None:
-    done = subprocess.run(["git", "-C", str(root), "--no-optional-locks", "-c", "core.quotepath=off", *args],
-                          capture_output=True, text=True, errors="replace")
+    """The output of a git command that reads this repository, or None when it failed or took over GIT_TIMEOUT seconds.
+    It never goes to the network: a partial clone would fetch missing objects (git log --name-only needs the trees, rename detection the file contents), so
+    no transport is allowed, which older Git obeys too, unlike GIT_NO_LAZY_FETCH."""
+    try:
+        done = subprocess.run(["git", "-C", str(root), "--no-optional-locks", "-c", "core.quotepath=off", *args],
+                              env={**os.environ, "GIT_ALLOW_PROTOCOL": "none"}, stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, errors="replace", timeout=GIT_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        print(f"search_index: git {args[0]} did not end in {GIT_TIMEOUT} s", file=sys.stderr)
+        return None
     return done.stdout if done.returncode == 0 else None
 
 
@@ -1102,7 +1111,7 @@ def sync_commits(con: sqlite3.Connection, root: Path) -> int:
     if last == head:
         return 0
     span = [f"{last}..{head}"] if last and git(root, "merge-base", "--is-ancestor", last, head) is not None else [head]
-    log = git(root, "log", "--format=%x1e%H%x1f%an%x1f%aI%x1f%s%x1f%b%x1f", "--name-only", *span)
+    log = git(root, "log", "--format=%x1e%H%x1f%an%x1f%aI%x1f%s%x1f%b%x1f", "--name-only", "--no-renames", *span)
     if log is None:  # keep the indexed commits and the watermark; the next sync tries again
         print("search_index: git log failed; commits not synced", file=sys.stderr)
         return 0

@@ -131,6 +131,8 @@ class Result:
     stderr: str
     # With error "limit": seconds until the limit resets, when the client said.
     reset: int | None = None
+    # Seconds from now until the run may try again, when launch() took the time of later attempts off (auto-free).
+    wait: int | None = None
     # OpenCode with auto-free: the free model of the last attempt, and each one skipped before it with why.
     model: str | None = None
     skipped: list = field(default_factory=list)

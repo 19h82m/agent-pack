@@ -648,7 +648,7 @@ first, and a source file is kept as a SHA-256 of its path. Sync is incremental: 
 the newest updated time seen, session files, notes, handoffs and the OpenCode database by size and mtime (a changed
 file is read again whole and its documents replaced; a file that is gone takes its documents with it; a file that could not be read keeps its old documents and is tried
 again), commits from
-the last indexed HEAD (all of HEAD's history again when that commit is no longer an ancestor; a failed git log changes nothing). A tracker
+the last indexed HEAD (all of HEAD's history again when that commit is no longer an ancestor; a failed git log, or one over two minutes, changes nothing; Git may not go to the network, so in a partial clone without the trees commits stay out). A tracker
 sync is one transaction, so a failed call (or a GraphQL error) keeps every watermark. GitLab notes of an updated item
 replace its old ones and a cleared GitHub review body removes that review, but a deleted GitHub comment stays until
 `index --rebuild`, since the since= endpoints do not report deletions; review bodies are read up to 100 per PR. find QUERY matches all

@@ -266,7 +266,7 @@ class Runner:
             if (result.error == 'limit' and waits < self.config.get('limit_waits', LIMIT_WAITS)
                     and not self.stopping.is_set()):
                 waits += 1
-                seconds = (result.reset if result.reset is not None
+                seconds = (result.wait if result.wait is not None else result.reset if result.reset is not None
                            else self.config.get('limit_wait_seconds', ar.LIMIT_WAIT)) + 60
                 until = (self.now() + timedelta(seconds=seconds)).isoformat(timespec='seconds')
                 cap = self.config.get('max_limit_wait_seconds', MAX_LIMIT_WAIT)
