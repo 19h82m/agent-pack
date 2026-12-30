@@ -618,6 +618,95 @@ class ExistingProjectTests(unittest.TestCase):
         self.assertEqual((self.project / 'docs/shared-agent-context.md').read_text(), orig_docs)
         self.assertEqual(sa.sync_pack(self.project, check=True), [])
 
+    def recover(self):
+        with patch.object(bootstrap, 'ROOT', self.source), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(bootstrap.bootstrap(self.project, recover=True), 0)
+        return out.getvalue()
+
+    def kill_before_the_journal_goes(self):
+        """Run an upgrade that is killed after write_lock and before the journal is removed."""
+        real = Path.unlink
+
+        def unlink(path, *args, **kwargs):
+            if path == bootstrap.journal_path(self.project):
+                raise KeyboardInterrupt('killed')
+            return real(path, *args, **kwargs)
+        with patch.object(Path, 'unlink', unlink), self.assertRaises(KeyboardInterrupt):
+            self.run_upgrade()
+        self.assertTrue(bootstrap.journal_path(self.project).is_file())
+
+    def test_recover_after_the_lock_was_written_keeps_the_finished_upgrade(self):
+        self.run_bootstrap()
+        (self.source / 'config/agent-pack.version').write_text('9.9.9\n')
+        self.kill_before_the_journal_goes()
+        lock = (self.project / bootstrap.LOCK).read_text()
+        self.assertEqual(json.loads(lock)['pack_version'], '9.9.9')
+        with patch.object(bootstrap, 'ROOT', self.source), self.assertRaisesRegex(ValueError, '--recover'):
+            bootstrap.bootstrap(self.project, accept_review=['config/parallel.json'])  # it would change the lock
+        self.assertIn('had finished', self.run_upgrade(preview=True)[1])
+        self.assertIn('had finished', self.recover())
+        self.assertEqual((self.project / 'config/agent-pack.version').read_text(), '9.9.9\n')
+        self.assertEqual((self.project / bootstrap.LOCK).read_text(), lock)
+        self.assertFalse(bootstrap.journal_path(self.project).is_file())
+        self.assertEqual(sa.sync_pack(self.project, check=True), [])
+
+    def test_recover_classifies_files_after_the_sync_rollback(self):
+        (self.project / 'AGENTS.md').unlink()  # the install copies the pack's, then sync writes its block into it
+        with patch.object(bootstrap, 'write_lock', side_effect=KeyboardInterrupt('killed')), \
+                self.assertRaises(KeyboardInterrupt):
+            self.run_bootstrap()
+        self.assertTrue((self.project / 'AGENTS.md').is_file())
+        out = self.recover()
+        self.assertFalse((self.project / 'AGENTS.md').exists())
+        self.assertIn('kept 0 local edit(s)', out)
+
+    def customised(self, max_lines):
+        """The pack's config/parallel.json changes; the project keeps its own copy."""
+        rel = 'config/parallel.json'
+        data = json.loads((self.source / rel).read_text())
+        (self.source / rel).write_text(json.dumps({**data, 'max_lines': max_lines}, indent=2) + '\n')
+        return bootstrap.pack_hash(self.source, rel)
+
+    def lock_reviews(self, rel='config/parallel.json'):
+        lock = json.loads((self.project / bootstrap.LOCK).read_text())
+        return lock['project_owned'][rel], lock.get('pending_reviews', {}).get(rel)
+
+    def test_accepting_a_review_with_a_newer_pack_keeps_the_newer_change_listed(self):
+        rel = 'config/parallel.json'
+        for upgrade in (False, True):
+            with self.subTest(upgrade=upgrade):
+                self.tearDown()
+                self.setUp()
+                self.run_bootstrap()
+                second = self.customised(5)
+                self.run_upgrade()
+                third = self.customised(4)
+                with patch.object(bootstrap, 'ROOT', self.source), contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(bootstrap.bootstrap(self.project, upgrade=upgrade, accept_review=[rel]), 0)
+                self.assertEqual(self.lock_reviews(), (second, third if upgrade else None))
+                self.assertIn(('review', rel), bootstrap.upgrade_plan(self.source, self.project)[0])
+
+    def test_a_plain_install_over_an_installed_project_keeps_the_pending_review(self):
+        self.run_bootstrap()
+        self.customised(5)
+        self.run_upgrade()
+        before = self.lock_reviews()
+        self.assertIsNotNone(before[1])
+        with patch.object(bootstrap, 'inventory', return_value=[]):
+            self.run_bootstrap()
+        self.assertEqual(self.lock_reviews(), before)
+
+    def test_a_pack_ignored_by_the_project_around_it_is_whole(self):
+        subprocess.run(['git', 'init', '-q', str(self.project)], check=True)
+        (self.project / '.gitignore').write_text('.venv/\n')
+        inside = self.project / '.venv/pack'
+        shutil.copytree(self.source, inside, symlinks=True)
+        self.assertEqual(bootstrap.pack_paths(inside), bootstrap.pack_paths(self.source))
+        # In the pack's own checkout the ignored files still stay out.
+        subprocess.run(['git', 'init', '-q', str(inside)], check=True)
+        (inside / '.gitignore').write_text('scripts/doctor.py\n')
+        self.assertNotIn('scripts/doctor.py', bootstrap.pack_paths(inside))
+
     def test_recover_rolls_back_a_sync_killed_after_its_first_generated_file(self):
         self.run_bootstrap()
         rel, agent = 'config/subagents/ap-reviewer.md', '.claude/agents/ap-reviewer.md'

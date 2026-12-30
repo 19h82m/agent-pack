@@ -14,7 +14,8 @@ sent, the text stays in the prompt and a tmux message says so.
 
 Guards: AGENT_PACK_AUTO_CLEAR is not 0; inside tmux (TMUX and TMUX_PANE); the pane runs this Claude Code process in the
 foreground; the turn has ended and the prompt line is empty before anything is typed; the marker is fresh
-(clear_handoff.TTL, 30 minutes, checked again with a 60 s margin before /clear) and not yet cleared; no work in flight.
+(clear_handoff.TTL, 30 minutes, checked again with a 60 s margin before /clear) and not yet cleared; no message came
+after the arming (the transcript, checked again right before Enter of /clear); no work in flight.
 Other clients keep the manual workflow.
 
 Usage:
@@ -30,6 +31,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Mapping
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -92,6 +94,43 @@ def marker_refusal(marker: Path, session: str, now: float) -> str | None:
         return 'the handoff marker belongs to another conversation or is already used'
     if not 0 <= now - armed <= TTL:
         return f'the handoff marker is older than {TTL // 60} minutes'
+    return None
+
+
+def later_prompt(entry: Any, armed: float) -> bool:
+    """Whether a transcript entry is a message that started a turn after the arming. Tool results belong to the turn
+    itself, meta entries without an origin are texts of the client, and a task notification is the end of work the
+    armed handoff waited for."""
+    if not isinstance(entry, dict) or entry.get('type') != 'user' or entry.get('isSidechain'):
+        return False
+    message, origin = entry.get('message'), entry.get('origin')
+    content = message.get('content') if isinstance(message, dict) else None
+    if isinstance(content, list) and any(isinstance(part, dict) and part.get('type') == 'tool_result' for part in content):
+        return False
+    if (entry.get('isMeta') and not origin) or (isinstance(origin, dict) and origin.get('kind') == 'task-notification'):
+        return False
+    return datetime.fromisoformat(entry['timestamp']).timestamp() > armed
+
+
+def conversation_refusal(transcript: Path, marker: Path) -> str | None:
+    """Why /clear would drop something the armed handoff does not have (None when no message came after the arming)."""
+    try:
+        armed = float(json.loads(marker.read_text())['armed_at'])
+    except (OSError, ValueError, KeyError, TypeError):
+        return 'no armed handoff marker'
+    try:
+        with transcript.open('rb') as lines:
+            for line in lines:
+                if b'"user"' not in line:
+                    continue
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue  # a line still being written
+                if later_prompt(entry, armed):
+                    return 'the conversation went on after the handoff was armed (arm it again)'
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        return f'the transcript cannot be read ({type(error).__name__})'
     return None
 
 
@@ -175,8 +214,10 @@ def type_line(pane: str, text: str, sleep: Sleep = time.sleep, guard: Callable[[
 
 
 def tell(pane: str, message: str) -> None:
+    """Show the message as it is: display-message expands #(command), #{format} and the % of strftime, and the message
+    may quote text from the pane."""
     try:
-        tmux('display-message', '-t', pane, message)
+        tmux('display-message', '-t', pane, message.replace('#', '##').replace('%', '%%'))
     except (OSError, ValueError, subprocess.SubprocessError):
         pass
 
@@ -191,7 +232,7 @@ def wait_for(check: Callable[[], str | None], limit: float, sleep: Sleep, clock:
         sleep(POLL)
 
 
-def send(pane: str, pid: int, marker: Path, session: str, sleep: Sleep = time.sleep,
+def send(pane: str, pid: int, marker: Path, session: str, transcript: Path, sleep: Sleep = time.sleep,
          clock: Clock = time.monotonic, wall: Clock = time.time) -> int:
     """Type /clear, wait for the marker to be claimed, type Continue. Every wait ends at a deadline; a failure is
     shown in the pane and leaves the manual workflow."""
@@ -200,8 +241,12 @@ def send(pane: str, pid: int, marker: Path, session: str, sleep: Sleep = time.sl
     def guard() -> str | None:  # the last look at who owns the terminal, right before Enter
         return pane_refusal(pane, pid, screen=False)
 
+    def clear_guard() -> str | None:
+        return conversation_refusal(transcript, marker) or guard()
+
     sleep(START_DELAY)
-    reason = wait_for(lambda: pane_refusal(pane, pid) or marker_refusal(marker, session, wall()), IDLE_WAIT, sleep, clock)
+    reason = (wait_for(lambda: pane_refusal(pane, pid) or marker_refusal(marker, session, wall()), IDLE_WAIT, sleep, clock)
+              or conversation_refusal(transcript, marker))
     if reason:
         tell(pane, f'auto_clear: {reason}; {fallback}')
         return 1
@@ -215,9 +260,10 @@ def send(pane: str, pid: int, marker: Path, session: str, sleep: Sleep = time.sl
             return 1
         loaded = loaded_path(marker)
         loaded.unlink(missing_ok=True)
-        if reason := type_line(pane, '/clear', sleep, guard):
+        if reason := type_line(pane, '/clear', sleep, clear_guard):
             tell(pane, f'auto_clear: {reason}; {fallback}')
             return 1
+        fallback = 'send Continue yourself'  # another /clear would drop the handoff just loaded
         end, gone = clock() + CLAIM_WAIT, None
         while not loaded.exists():  # the SessionStart clear hook writes it after it has returned the handoff
             gone = (gone if gone is not None else clock()) if not marker.exists() else None
@@ -257,15 +303,16 @@ def acquire(marker: Path, now: float) -> Path | None:
     return lock
 
 
-def spawn(pane: str, pid: int, marker: Path, session: str, lock: Path) -> None:
+def spawn(pane: str, pid: int, marker: Path, session: str, lock: Path, transcript: Path) -> None:
     subprocess.Popen([sys.executable, '-B', str(Path(__file__).resolve()), '--send', '--pane', pane, '--pid', str(pid),
-                      '--marker', str(marker), '--session', session, '--lock', str(lock)],
+                      '--marker', str(marker), '--session', session, '--lock', str(lock),
+                      '--transcript', str(transcript)],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      start_new_session=True, close_fds=True)
 
 
 def hook(event: object, env: Mapping[str, str] | None = None, now: float | None = None,
-         start: Callable[[str, int, Path, str, Path], None] = spawn) -> dict[str, Any]:
+         start: Callable[[str, int, Path, str, Path, Path], None] = spawn) -> dict[str, Any]:
     """The Stop hook's output: {} when there is nothing to do, else a systemMessage with the outcome."""
     env = os.environ if env is None else env
     now = time.time() if now is None else now
@@ -283,7 +330,9 @@ def hook(event: object, env: Mapping[str, str] | None = None, now: float | None 
         return {}
     if not marker.is_file():
         return {}  # nothing armed: the normal case at almost every turn end
+    transcript = Path(str(event.get('transcript_path') or ''))
     reason = (environment_refusal(env) or marker_refusal(marker, session, now)
+              or conversation_refusal(transcript, marker)
               or (f'work in flight: {busy}' if (busy := active_work(pid, session)) else None)
               or pane_refusal(env['TMUX_PANE'], pid, screen=False))
     if reason:
@@ -291,7 +340,7 @@ def hook(event: object, env: Mapping[str, str] | None = None, now: float | None 
     lock = acquire(marker, now)
     if lock is None:
         return {}
-    start(env['TMUX_PANE'], pid, marker, session, lock)
+    start(env['TMUX_PANE'], pid, marker, session, lock, transcript)
     return {'systemMessage': f'auto_clear: clearing this conversation in tmux pane {env["TMUX_PANE"]} '
                              'and sending Continue'}
 
@@ -301,7 +350,7 @@ def main() -> int:
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--hook', action='store_true')
     mode.add_argument('--send', action='store_true', help='internal: the detached sender')
-    for name in ('pane', 'pid', 'marker', 'session', 'lock'):
+    for name in ('pane', 'pid', 'marker', 'session', 'lock', 'transcript'):
         parser.add_argument(f'--{name}')
     args = parser.parse_args()
     if args.hook:
@@ -311,10 +360,10 @@ def main() -> int:
             output = {}
         print(json.dumps(output))
         return 0
-    if not all((args.pane, args.pid, args.marker, args.session, args.lock)):
-        parser.error('--send requires --pane, --pid, --marker, --session and --lock')
+    if not all((args.pane, args.pid, args.marker, args.session, args.lock, args.transcript)):
+        parser.error('--send requires --pane, --pid, --marker, --session, --lock and --transcript')
     try:
-        return send(args.pane, int(args.pid), Path(args.marker), args.session)
+        return send(args.pane, int(args.pid), Path(args.marker), args.session, Path(args.transcript))
     finally:
         Path(args.lock).unlink(missing_ok=True)
 

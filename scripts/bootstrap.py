@@ -109,13 +109,18 @@ LEGACY_HOOKS = ('sync_claude_rules.py', '.cursor/hooks/bootstrap_claude_memory.p
 IGNORED = ('__pycache__', '*.pyc', '.env', '.env.*', '*.local.*')
 
 
+def own_checkout(source: Path) -> bool:
+    """Whether source is the top of a Git work tree. The pack tree of a wheel installed in a project's .venv lies
+    inside the project's work tree, whose ignore rules and commits say nothing about the pack."""
+    top = subprocess.run(['git', '-C', str(source), 'rev-parse', '--show-toplevel'], capture_output=True, text=True)
+    return top.returncode == 0 and Path(top.stdout.rstrip('\n')).resolve() == source.resolve()
+
+
 def git_ignored(source: Path, paths: list[str]) -> set[str]:
-    """The paths Git ignores in source, a Git work tree: build output, tool caches and local files left in the pack's
-    checkout. Tracked files count as not ignored. Outside Git (the pack tree in a wheel, which setup.py built from
-    this list) nothing is."""
-    inside = subprocess.run(['git', '-C', str(source), 'rev-parse', '--is-inside-work-tree'],
-                            capture_output=True, text=True).stdout.strip() == 'true'
-    if not inside or not paths:
+    """The paths Git ignores in source, the pack's own checkout: build output, tool caches and local files left there.
+    Tracked files count as not ignored. Anywhere else (the pack tree in a wheel, which setup.py built from this list)
+    nothing is."""
+    if not paths or not own_checkout(source):
         return set()
     done = subprocess.run(['git', '-C', str(source), 'check-ignore', '--stdin', '-z'], input='\0'.join(paths),
                           capture_output=True, text=True)
@@ -494,13 +499,16 @@ def pack_version(source: Path) -> str | None:
 
 
 def write_lock(source: Path, target: Path, kept: dict[str, str] | None = None,
-               owned_base: dict[str, str] | None = None) -> None:
+               owned_base: dict[str, str | None] | None = None, journal: dict[str, Any] | None = None) -> None:
     """Record the pack commit, the hash of every pack file installed unchanged and task_workflow false, which tells
     load_lock (and a pack older than 0.97.0) that this lock is not from before the task workflow's removal.
 
-    When owned_base is given (an upgrade), a project-owned file whose pack copy changed keeps its old base and is
+    When owned_base is given (the project had a lock), a project-owned file whose pack copy changed keeps its old base and is
     recorded in pending_reviews until the project matches the pack copy or accepts it with --accept-review. A file the
-    project does not have (derived from another, or deleted) has nothing to merge and records the pack hash."""
+    project does not have (derived from another, or deleted) has nothing to merge and records the pack hash.
+
+    The journal learns the hash of the new lock first, so --recover can tell a finished run from one killed before
+    this write."""
     files = {rel: pack_hash(source, rel) for rel in pack_paths(source, excluded_skills(target))
              if rel not in PROJECT_OWNED and local_hash(pack_destination(target, rel)) == pack_hash(source, rel)}
     # A file of a skill the project now leaves out, still installed unchanged, keeps its old entry, so that a later
@@ -522,14 +530,19 @@ def write_lock(source: Path, target: Path, kept: dict[str, str] | None = None,
             pending[rel] = upstream
         else:
             owned[rel] = upstream
-    result = subprocess.run(['git', '-C', str(source), 'rev-parse', 'HEAD'], capture_output=True, text=True)
+    commit = (subprocess.run(['git', '-C', str(source), 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout.strip()
+              if own_checkout(source) else '')
     lock: dict[str, Any] = {'version': 1, 'source': str(source), 'pack_version': pack_version(source),
-            'commit': result.stdout.strip() if result.returncode == 0 else None,
+            'commit': commit or None,
             'task_workflow': False, 'files': dict(sorted(files.items())),
             'project_owned': owned}
     if pending:
         lock['pending_reviews'] = dict(sorted(pending.items()))
-    pack_destination(target, LOCK).write_text(json.dumps(lock, indent=2) + '\n')
+    data = (json.dumps(lock, indent=2) + '\n').encode()
+    if journal is not None:
+        journal['files'][LOCK]['expected_after_sha256'] = hashlib.sha256(data).hexdigest()
+        write_journal(target, journal)
+    atomic_bytes(lock_path, data, lock_path.stat().st_mode & 0o7777 if lock_path.is_file() else 0o644)
 
 
 def load_lock(target: Path) -> dict[str, Any]:
@@ -647,7 +660,9 @@ def restore(saved: dict[Path, tuple[Any, ...] | None]) -> None:
 
 
 def accept_reviews(root: Path, paths: Iterable[str], source: Path | None = None) -> int:
-    """Record the current pack hash for each accepted project-owned file and clear its pending review."""
+    """Record what was reviewed for each accepted project-owned file and clear its pending review: the hash in
+    pending_reviews, not that of a newer pack running now, whose change stays to be reviewed. Without a pending review
+    only the running pack (source) can say it."""
     lock = load_lock(root)
     pending = dict(lock.get('pending_reviews', {}))
     owned = dict(lock.get('project_owned', {}))
@@ -656,13 +671,12 @@ def accept_reviews(root: Path, paths: Iterable[str], source: Path | None = None)
         rel = pack_rel(raw)
         if rel not in PROJECT_OWNED:
             raise ValueError(f"{rel} is not a project-owned file")
-        if source is not None:
-            new_hash = pack_hash(source, rel)
-            pending.pop(rel, None)
-        else:
-            if rel not in pending:
-                raise ValueError(f"{rel} has no pending review in {LOCK}")
+        if rel in pending:
             new_hash = pending.pop(rel)
+        elif source is not None:
+            new_hash = pack_hash(source, rel)
+        else:
+            raise ValueError(f"{rel} has no pending review in {LOCK}")
         owned[rel] = new_hash
         accepted.append(rel)
     lock['project_owned'] = owned
@@ -731,7 +745,7 @@ def build_journal(source: Path, root: Path, plan: list[tuple[str, str]], fresh: 
         elif status == 'readme':
             expected = local_hash(source / 'templates/README.md')
         else:
-            expected = None  # lock hash is written last; any changed lock is not expected before completion
+            expected = None  # write_lock fills it in right before it writes the lock
         before['expected_after_sha256'] = expected
         entries[rel] = before
     return {'version': 1, 'mode': mode, 'started_at': datetime.now(UTC).isoformat(),
@@ -739,7 +753,8 @@ def build_journal(source: Path, root: Path, plan: list[tuple[str, str]], fresh: 
 
 
 def inspect_journal(root: Path) -> dict[str, Any] | None:
-    """Classify each journaled path as already-clean, restorable, or kept-local-edit."""
+    """Classify each journaled path as already-clean, restorable, or kept-local-edit. finished: the new lock, which is
+    written last, is in place, so only the removal of the journal is missing."""
     path = journal_path(root)
     if not path.is_file():
         return None
@@ -754,7 +769,9 @@ def inspect_journal(root: Path) -> dict[str, Any] | None:
             restorable.append(rel)
         else:
             kept_edits.append(rel)
-    return {'stage': data.get('stage', 'unknown'), 'started_at': data.get('started_at', ''),
+    lock_hash = data.get('files', {}).get(LOCK, {}).get('expected_after_sha256')
+    finished = lock_hash is not None and local_hash(pack_destination(root, LOCK)) == lock_hash
+    return {'stage': data.get('stage', 'unknown'), 'started_at': data.get('started_at', ''), 'finished': finished,
             'sync_runs': list(data.get('sync_runs', [])), 'restorable': restorable,
             'kept_edits': kept_edits, 'clean': clean, 'raw': data}
 
@@ -765,6 +782,12 @@ def recover_journal(root: Path, preview: bool = False) -> int:
     if report is None:
         print("No interrupted upgrade journal found.")
         return 0
+    if report['finished']:
+        print("The interrupted run had finished; only its journal is left"
+              + (" (--recover removes it)." if preview else " and is removed now."))
+        if not preview:
+            journal_path(root).unlink(missing_ok=True)
+        return int(preview)
     print(f"Interrupted upgrade journal (stage: {report['stage']}):")
     if report['sync_runs']:
         print("  Sync runs to roll back: " + ", ".join(report['sync_runs']))
@@ -780,6 +803,8 @@ def recover_journal(root: Path, preview: bool = False) -> int:
             sync_pack(root, rollback=run)
         except Exception as error:
             problems.append(f"sync backup {run} not rolled back ({error})")
+    # Sync also writes into files the pack copied (AGENTS.md): only now do they show whether someone else edited them.
+    report = inspect_journal(root) or report
     files = report['raw'].get('files', {})
     for rel in report['restorable']:
         entry = files[rel]
@@ -812,6 +837,8 @@ def bootstrap(target: str | Path | None = None, preview: bool = False, upgrade: 
     if accepted and not upgrade:
         root = ROOT if target is None else Path(target).resolve()
         refuse_legacy_layout(root)
+        if inspect_journal(root) is not None:
+            raise ValueError(f"Interrupted upgrade journal found at {JOURNAL}; run with --recover first")
         return accept_reviews(root, accepted, source=None if target is None else ROOT)
     if target is None:
         if preview or upgrade:
@@ -851,13 +878,16 @@ def bootstrap(target: str | Path | None = None, preview: bool = False, upgrade: 
     if upgrade and pack_destination(root, 'config/agent-pack.json').is_file() and pack_destination(root, 'AGENTS.md').is_file():
         desired(root, pack=ROOT, kept={rel for status, rel in plan if status == 'kept'})
     accepted_set = set()
+    # A pending review of an older pack accepts that pack's copy; a change since then stays to be reviewed.
+    reviewed = {rel: value for rel, value in (old_lock or {}).get('pending_reviews', {}).items()
+                if value != pack_hash(ROOT, rel)}
     for raw in accepted:
         rel = pack_rel(raw)
         if rel not in PROJECT_OWNED:
             raise ValueError(f"{rel} is not a project-owned file")
         accepted_set.add(rel)
     if accepted_set:
-        plan = [(status, rel) for status, rel in plan if not (status == 'review' and rel in accepted_set)]
+        plan = [(status, rel) for status, rel in plan if not (status == 'review' and rel in accepted_set - set(reviewed))]
     if preview:
         if upgrade:
             assert old_lock is not None   # --upgrade loaded the lock above
@@ -907,10 +937,10 @@ def bootstrap(target: str | Path | None = None, preview: bool = False, upgrade: 
             raise ValueError("Pack remains out of sync")
         # The lock is written last, so it never describes a half-applied install.
         owned_base = None
-        if upgrade:
-            assert old_lock is not None   # --upgrade loaded the lock above
-            owned_base = {rel: value for rel, value in old_lock.get('project_owned', {}).items() if rel not in accepted_set}
-        write_lock(ROOT, root, kept, owned_base)
+        if old_lock is not None:
+            owned_base = {rel: reviewed.get(rel) if rel in accepted_set else value
+                          for rel, value in old_lock.get('project_owned', {}).items()}
+        write_lock(ROOT, root, kept, owned_base, journal)
         journal_path(root).unlink(missing_ok=True)
     except Exception as error:
         # Undo the sync runs first: their rollback checks the generated files they wrote.
