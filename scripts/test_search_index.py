@@ -4,6 +4,7 @@ import fcntl
 import json
 import os
 import re
+import shutil
 import sqlite3
 import stat
 import subprocess
@@ -452,6 +453,292 @@ class SearchIndexTests(unittest.TestCase):
             found = self.datasets()[name]
             self.assertIn("issues and PRs not synced (", found["last_error"], name)
             self.assertEqual(found["last_success"], clean[name]["last_success"], name)
+
+    def handoff_in(self, root, name, *open_items, unverified=("None.",), date="2026-12-10", archive=False):
+        folder = root / "docs/agent-memory/sessions" / ("archive" if archive else "")
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{name}.md"
+        items = lambda rows: "".join(f"- {row}\n" for row in rows)
+        path.write_text(f"# {name}\n\nDate: {date}\n\n## Open\n\n{items(open_items)}\n## Unverified\n\n"
+                        f"{items(unverified)}")
+        return path
+
+    def sessions_tool(self, *args, root=None):
+        result = subprocess.run([sys.executable, "-B", str(SESSIONS), "--root", str(root or self.project), *args],
+                                capture_output=True, text=True, env=self.env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result.stdout
+
+    def handoff_lines(self, query):
+        return [line for line in self.run_tool("find", query, "--kind", "handoff").splitlines()
+                if line.startswith("handoff:")]
+
+    def test_handoffs_of_other_worktrees_appear_once_and_the_newest_wins(self):
+        (self.project / ".gitignore").write_text("docs/agent-memory/sessions/2026-12-1*\n")
+        tree, gone = self.project / ".claude/worktrees/side", self.project.parent / "gone"
+        self.git("worktree", "add", "-q", "-b", "feat/side", str(tree))
+        self.git("worktree", "add", "-q", "-b", "feat/gone", str(gone))
+        self.handoff_in(tree, "2026-12-10-zebra", "Feed the zebra.")  # ignored by Git, read on disk
+        self.handoff_in(gone, "2026-12-11-okapi", "Brush the okapi.")
+        self.git("worktree", "add", "-q", "--detach", str(self.project.parent / "lost"))
+        shutil.rmtree(self.project.parent / "lost")  # prunable
+        self.assertEqual(len(self.handoff_lines("zebra")), 1)
+        self.assertIn("handoff:2026-12-10-zebra (branch feat/side)", self.handoff_lines("zebra")[0])
+        self.assertIn(".claude/worktrees/side/docs/agent-memory/sessions/2026-12-10-zebra.md",
+                      self.handoff_lines("zebra")[0])
+        out = self.sessions_tool("handoffs")
+        self.assertIn("2026-12-10-zebra.md · 2026-12-10 · ? @ ? · found in branch feat/side", out)
+        self.assertIn("2026-12-11-okapi.md", out)
+        self.assertIn("handoff:2026-12-10-zebra", self.sessions_tool("--memory", "search", "zebra"))
+        # The committed handoff of setUp is the same in every checkout: once, with no branch.
+        self.assertEqual(out.count("## 2026-12-03-rotation.md"), 1, out)
+        self.assertNotIn("(branch", self.handoff_lines("refresh")[0])
+        # A later text in a worktree wins over the committed one; an older one on disk loses.
+        changed = self.handoff_in(tree, "2026-12-03-rotation", "Rotate the walrus.", date="2026-12-03")
+        self.assertIn("(branch feat/side)", self.handoff_lines("walrus")[0])
+        self.assertEqual(self.handoff_lines("refresh"), [])
+        self.assertEqual(self.sessions_tool("handoffs").count("## 2026-12-03-rotation.md"), 1)
+        os.utime(changed, (1_000_000_000, 1_000_000_000))
+        self.assertEqual(self.handoff_lines("walrus"), [])
+        self.assertNotIn("(branch", self.handoff_lines("refresh")[0])
+        # From inside the worktree the same list, with the branch of the main checkout's copies.
+        self.handoff_in(self.project, "2026-12-12-ibis", "Count the ibis.", date="2026-12-12")
+        self.assertIn("2026-12-12-ibis.md · 2026-12-12 · ? @ ? · found in branch main",
+                      self.sessions_tool("handoffs", root=tree))
+        shutil.rmtree(gone)
+        self.assertEqual(self.handoff_lines("okapi"), [])
+        self.git("worktree", "remove", "--force", str(tree))
+        self.assertEqual(self.handoff_lines("zebra"), [])
+
+    def test_handoffs_of_pushed_unmerged_branches_are_read_without_a_checkout(self):
+        def pushed(branch, name, item):
+            self.git("switch", "-qc", branch, "main")
+            path = self.handoff_in(self.project, name, item)
+            self.git("add", str(path))
+            self.git("commit", "-qm", f"Add {name}")
+            self.git("update-ref", f"refs/remotes/origin/{branch}", "HEAD")
+            self.git("switch", "-q", "main")
+            self.git("branch", "-qD", branch)
+
+        pushed("feat/open", "2026-12-10-tapir", "Weigh the tapir.")
+        pushed("feat/merged", "2026-12-10-lemur", "Count the lemur.")
+        self.git("merge", "-q", "--no-ff", "-m", "Merge", "refs/remotes/origin/feat/merged")
+        found = self.handoff_lines("tapir")
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("handoff:2026-12-10-tapir (branch feat/open)", found[0])
+        self.assertIn("origin/feat/open:docs/agent-memory/sessions/2026-12-10-tapir.md", found[0])
+        self.assertNotIn("(branch", self.handoff_lines("lemur")[0])
+        self.assertIn("found in branch feat/open", self.sessions_tool("handoffs"))
+        self.assertFalse((self.handoff.parent / "2026-12-10-tapir.md").exists())
+        # A copy that the checkout archived is the same handoff: listed once, from the archive.
+        archived = self.handoff_in(self.project, "2026-12-10-tapir", "Weigh the tapir.", archive=True)
+        self.assertIn("sessions/archive/2026-12-10-tapir.md", self.handoff_lines("tapir")[0])
+        self.assertNotIn("tapir", self.sessions_tool("handoffs"))
+        archived.unlink()
+        self.git("update-ref", "-d", "refs/remotes/origin/feat/open")
+        self.assertEqual(self.handoff_lines("tapir"), [])
+
+    def commit_handoff(self, name, *open_items):
+        path = self.handoff_in(self.project, name, *open_items)
+        self.git("add", str(path))
+        self.git("commit", "-qm", f"Write {name}")
+
+    def push(self, branch, ref=None):
+        """The commit of the local branch becomes refs/remotes/origin/<ref>; the checkout goes back to main."""
+        self.git("update-ref", f"refs/remotes/origin/{ref or branch}", branch)
+        self.git("switch", "-q", "main")
+
+    def object_name(self, rev, root=None):
+        return subprocess.run(["git", "-C", str(root or self.project), "rev-parse", rev], check=True, env=self.env,
+                              capture_output=True, text=True).stdout.strip()
+
+    def find_handoffs(self, query, root=None):
+        """(stdout, stderr) of a find among the handoffs."""
+        result = subprocess.run([sys.executable, "-B", str(SCRIPT), "--root", str(root or self.project), "find", query,
+                                 "--kind", "handoff"], capture_output=True, text=True, env=self.env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result.stdout, result.stderr
+
+    def test_a_shared_handoff_deleted_on_one_pushed_branch_is_read_from_the_other(self):
+        self.git("switch", "-qc", "shared", "main")
+        self.commit_handoff("2026-12-10-tapir", "Weigh the tapir.")
+        self.git("switch", "-qc", "deletes")
+        self.git("rm", "-q", "docs/agent-memory/sessions/2026-12-10-tapir.md")
+        self.git("commit", "-qm", "Drop it")
+        self.git("switch", "-qc", "keeps", "shared")
+        (self.project / "scripts/cache.py").write_text("x = 2\n")
+        self.git("commit", "-qam", "Change code only")
+        self.git("switch", "-q", "main")
+        for deleter, keeper in (("feat/a", "feat/b"), ("feat/b", "feat/a")):  # git log names one ref per commit
+            self.push("deletes", deleter)
+            self.push("keeps", keeper)
+            found = self.handoff_lines("tapir")
+            self.assertEqual(len(found), 1, (keeper, found))
+            self.assertIn(f"(branch {keeper})", found[0])
+
+    def test_the_resolution_of_a_merge_on_a_pushed_branch_is_read(self):
+        self.commit_handoff("2026-12-10-tapir", "Weigh the tapir.")
+        self.git("switch", "-qc", "side")
+        self.commit_handoff("2026-12-10-tapir", "Wash the tapir.")
+        self.git("switch", "-q", "main")
+        self.commit_handoff("2026-12-10-tapir", "Feed the tapir.")
+        self.git("switch", "-q", "side")
+        self.git("merge", "-q", "--no-commit", "-s", "ours", "main")
+        self.env["GIT_COMMITTER_DATE"] = "2035-01-01T00:00:00Z"  # newer than the copy on main
+        self.commit_handoff("2026-12-10-tapir", "Wash and feed the capybara.")
+        self.push("side")
+        found = self.handoff_lines("capybara")
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("(branch side)", found[0])
+
+    def test_a_broken_remote_ref_is_named_once_and_the_other_branches_are_read(self):
+        self.git("switch", "-qc", "side")
+        self.commit_handoff("2026-12-10-tapir", "Weigh the tapir.")
+        self.push("side")
+        folder = self.project / ".git/refs/remotes/origin"
+        for name, text in (("lost", "1" * 40), ("torn", "garbage")):  # no such commit; no object name at all
+            with self.subTest(name):
+                (folder / name).write_text(text + "\n")
+                out, err = self.find_handoffs("tapir")
+                self.assertIn("handoff:2026-12-10-tapir (branch side)", out)
+                self.assertIn("# Incomplete: 1 unreadable", out)
+                self.assertEqual(err.count(f"refs/remotes/origin/{name}"), 1, err)
+                (folder / name).unlink()
+
+    def test_a_failed_scan_of_pushed_branches_keeps_their_handoffs_until_a_complete_one(self):
+        self.git("switch", "-qc", "side")
+        self.commit_handoff("2026-12-10-tapir", "Weigh the tapir.")
+        self.push("side")
+        fake = self.project.parents[1] / "bin/git"
+        fake.write_text('#!/bin/sh\necho "${GIT_NO_LAZY_FETCH:-0} $*" >> "$FAKE_GH_DATA/git.log"\n'
+                        'case "$*" in *for-each-ref*refs/remotes*)\n'
+                        '  [ -f "$FAKE_GH_DATA/fail" ] && exit 1;; esac\nexec /usr/bin/git "$@"\n')
+        fake.chmod(0o755)
+        self.assertEqual(len(self.handoff_lines("tapir")), 1)
+        calls = (self.data / "git.log").read_text().splitlines()
+        for command in ("for-each-ref", "cat-file", "rev-list", "log"):
+            scan = [c for c in calls if f"core.quotepath=off {command} " in c and ("sessions" in c or command != "log")]
+            self.assertTrue(scan and all(c.startswith("1 ") for c in scan), (command, scan))
+        (self.data / "fail").touch()
+        self.assertEqual(len(self.handoff_lines("tapir")), 1)
+        (self.data / "fail").unlink()
+        self.git("update-ref", "-d", "refs/remotes/origin/side")
+        self.assertEqual(self.handoff_lines("tapir"), [])
+
+    def test_a_missing_blob_of_one_pushed_branch_keeps_its_handoff_and_reads_the_others(self):
+        for branch, name in (("one", "2026-12-10-tapir"), ("two", "2026-12-10-lemur")):
+            self.git("switch", "-qc", branch, "main")
+            self.commit_handoff(name, f"Weigh the {name[11:]}.")
+            self.push(branch)
+        self.assertEqual(len(self.handoff_lines("tapir")), 1)
+        blob = self.object_name("one:docs/agent-memory/sessions/2026-12-10-tapir.md")
+        (self.project / ".git/objects" / blob[:2] / blob[2:]).unlink()
+        self.git("switch", "-q", "two")
+        self.commit_handoff("2026-12-10-lemur", "Count the okapi.")
+        self.push("two")
+        self.assertEqual(len(self.handoff_lines("okapi")), 1)
+        self.assertEqual(len(self.handoff_lines("tapir")), 1)
+
+    def test_a_partial_clone_is_not_made_to_fetch_the_handoffs_it_lacks(self):
+        for branch, name in (("one", "2026-12-10-tapir"), ("two", "2026-12-10-lemur")):
+            self.git("switch", "-qc", branch, "main")
+            self.commit_handoff(name, f"Weigh the {name[11:]}.")
+            self.git("switch", "-q", "main")
+        self.git("config", "uploadpack.allowFilter", "true")
+        clone = self.project.parent / "clone"
+        self.git("clone", "-q", "--no-checkout", "--filter=blob:none", self.project.as_uri(), str(clone))
+        absent = self.object_name("origin/one:docs/agent-memory/sessions/2026-12-10-tapir.md", clone)
+        self.object_name("origin/two:docs/agent-memory/sessions/2026-12-10-lemur.md", clone)
+        subprocess.run(["git", "-C", str(clone), "cat-file", "blob", "origin/two:docs/agent-memory/sessions/"
+                        "2026-12-10-lemur.md"], check=True, env=self.env, capture_output=True)  # fetched by hand
+        out, _ = self.find_handoffs("weigh", clone)
+        self.assertIn("handoff:2026-12-10-lemur (branch two)", out)
+        self.assertNotIn("tapir", out)
+        self.assertIn("# Incomplete: 1 unreadable", out)
+        missing = subprocess.run(["git", "-C", str(clone), "rev-list", "--objects", "--missing=print", "origin/one"],
+                                 check=True, env=self.env, capture_output=True, text=True).stdout
+        self.assertIn(f"?{absent}", missing.split())
+
+    def test_find_open_counts_the_documents_not_the_threads(self):
+        self.serve("issues", [issue(7, "Heron feeder", "", "2026-12-06T10:00:00Z")])
+        self.serve("issues_comments", [{"id": n, "issue_url": "https://api.github.com/repos/example/demo/issues/7",
+                                        "body": "The heron again", "user": {"login": "bo"},
+                                        "created_at": "2026-12-06T11:00:00Z", "updated_at": "2026-12-06T11:00:00Z",
+                                        "html_url": f"c{n}"} for n in (52, 53)])
+        out = self.run_tool("find", "heron", "--open")
+        self.assertIn("# 1 threads match (all words, 3 documents)", out)
+
+    def test_find_adds_any_word_hits_when_few_threads_hold_every_word(self):
+        words = "nightly export silently drops the last invoice"
+        self.serve("issues", [issue(21, "Nightly export drops the last invoice", "It happens at night.",
+                                    "2026-12-06T10:00:00Z")])
+        self.serve("issues_comments", [])
+        self.serve("pulls_comments", [])
+        for n in range(3):  # long sessions that hold every word
+            jsonl(self.transcript.with_name(f"long{n}.jsonl"), [
+                {"type": "user", "cwd": str(self.project), "timestamp": "2026-12-04T10:00:00Z",
+                 "message": {"role": "user", "content": f"{words} " + "filler " * 300}}])
+        out = self.run_tool("find", words)
+        found = [line for line in out.splitlines() if not line.startswith("# ")]
+        self.assertEqual(len([line for line in found if line.startswith("#21 issue open")]), 1, out)
+        self.assertTrue(next(line for line in found if line.startswith("#21 ")).count("· any word"), out)
+        self.assertNotIn("any word", found[0])  # those with every word stay first
+        self.assertIn("(all words: 3, any word: ", out)
+        threads = [line.split(" · ")[0] for line in found]
+        self.assertEqual(len(threads), len(set(threads)), out)
+        for n in range(3, 5):  # five with every word: nothing is added
+            jsonl(self.transcript.with_name(f"long{n}.jsonl"), [
+                {"type": "user", "cwd": str(self.project), "timestamp": "2026-12-04T10:00:00Z",
+                 "message": {"role": "user", "content": words}}])
+        out = self.run_tool("find", words)
+        self.assertIn("# 5 threads match (all words, ", out)
+        self.assertNotIn("any word", out)
+        self.assertNotIn("#21", out)
+
+    def test_find_open_lists_open_issues_prs_and_open_handoff_items(self):
+        self.serve("issues", [
+            issue(7, "Heron feeder", "", "2026-12-06T10:00:00Z"),
+            issue(8, "Heron fence", "", "2026-12-06T10:00:00Z", state="closed"),
+            issue(9, "Heron pond PR", "", "2026-12-06T10:00:00Z", pull={"merged_at": None}),
+            issue(10, "Heron nest", "", "2026-12-06T10:00:00Z", state="closed",
+                  pull={"merged_at": "2026-12-06T10:00:00Z"})])
+        self.handoff_in(self.project, "2026-12-10-open", "Heron bath, see #7.")
+        self.handoff_in(self.project, "2026-12-11-closed", "Heron roof, see #8 and #10.", unverified=("None.",))
+        self.handoff_in(self.project, "2026-12-12-mixed", "Heron roof, see #8.", unverified=("Heron diet is unchecked.",))
+        self.handoff_in(self.project, "2026-12-13-none", "None.")
+        self.handoff_in(self.project, "2026-12-14-done", "Heron hat, see #7.", archive=True)
+        (self.handoff.parent / "2026-12-13-none.md").write_text(
+            "# heron\n\nDate: 2026-12-13\n\n## Done\n\n- heron done\n\n## Open\n\nNone.\n")
+        out = self.run_tool("find", "heron", "--open", "--limit", "20")
+        found = sorted(line.split(" · ")[0] for line in out.splitlines() if not line.startswith("# "))
+        self.assertEqual(found, ["#7 issue open", "#9 pr open", "handoff:2026-12-10-open", "handoff:2026-12-12-mixed"], out)
+        self.assertNotIn("roof", out)  # the item whose issue is closed is not part of what matched
+        out = self.run_tool("find", "heron", "--open", "--kind", "handoff,commit")
+        self.assertNotIn("#7 issue", out)
+        self.assertIn("handoff:2026-12-10-open", out)
+        out = self.run_tool("find", "heron", "--open", "--kind", "issue")
+        self.assertIn("#7 issue open", out)
+        self.assertNotIn("handoff:", out)
+        self.run_tool("find", "heron", "--open", "--state", "open", code=2)
+        self.run_tool("find", "heron", "--open", "--kind", "commit", code=2)
+
+    def test_find_open_on_gitlab_tells_issues_and_merge_requests_apart(self):
+        self.git("remote", "set-url", "origin", "https://gitlab.com/example/demo.git")
+        gl = lambda iid, title, state: {"iid": iid, "title": title, "description": "", "state": state,
+                                        "author": {"username": "ana"}, "created_at": "2026-12-06T10:00:00Z",
+                                        "updated_at": "2026-12-06T10:00:00Z", "web_url": f"https://gitlab.com/x/{iid}"}
+        self.serve("gl_issues", [gl(3, "Heron feeder", "opened"), gl(4, "Heron fence", "closed")])
+        self.serve("gl_merge_requests", [gl(3, "Heron pond", "merged"), gl(4, "Heron nest", "opened")])
+        for name in ("issues_3", "issues_4", "merge_requests_3", "merge_requests_4"):
+            self.serve(f"gl_{name}_notes", [])
+        self.handoff_in(self.project, "2026-12-10-kept", "Heron bath, see #3.")
+        self.handoff_in(self.project, "2026-12-11-merged", "Heron roof, see !3.")
+        self.handoff_in(self.project, "2026-12-12-closed", "Heron diet, see #4.")
+        self.handoff_in(self.project, "2026-12-13-open-mr", "Heron hat, see !4.")
+        out = self.run_tool("find", "heron", "--open", "--limit", "20")
+        found = sorted(line.split(" · ")[0] for line in out.splitlines() if not line.startswith("# "))
+        self.assertEqual(found, ["!4 pr open", "#3 issue open", "handoff:2026-12-10-kept",
+                                 "handoff:2026-12-13-open-mr"], out)
 
     def serve_tasks(self):
         """Issues #7 (open, rich), #9 (open) and #11 (closed) for the issue query; PR #8 keeps the REST path."""

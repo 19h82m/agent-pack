@@ -581,8 +581,14 @@ subagent's agentType from <session>/subagents/agent-*.meta.json (subagent withou
 cost far less, dominate the share. A reply is written once per content block with one message id and counts once;
 <synthetic> replies (limits, errors) are skipped; Codex and OpenCode record usage in other forms and are not counted.
 handoffs reads only
-the dated handoffs (sessions/YYYY-MM-DD-*.md, never native histories) and prints each one's file, date, branch and
-commit, title, Goal, the items of Open, Unverified, Done and Decisions (None. is left out) and Next step; --topic REGEX
+the dated handoffs (sessions/YYYY-MM-DD-*.md, never native histories) of this checkout, of every other live worktree
+(`git worktree list`; committed or not, also where Git ignores them; a missing folder is skipped) and of pushed
+branches (refs/remotes, as last fetched) not merged into the base of `issues --progress`, which are read through Git
+without a checkout (only the handoffs those branches added or changed and still have). Nothing is fetched, also in a partial clone: a ref or an object that cannot be read is named on stderr, the other branches are still read, and search_index.py keeps the handoffs it already had from pushed branches until a complete scan. Each file name appears once: of different
+texts the newest wins (the time of the last commit that touched it, or the file's modification time when it is changed,
+untracked or ignored); the same text counts as this checkout's, else the main checkout's, another worktree's or a
+branch's. A name that this checkout's winning copy has in sessions/archive/ is not listed. It prints each one's file,
+date, branch and commit (with `found in branch NAME` or `found in detached worktree NAME` for one from elsewhere), title, Goal, the items of Open, Unverified, Done and Decisions (None. is left out) and Next step; --topic REGEX
 (case-insensitive, NFC) keeps those whose file name, title or Goal match, and the last line counts them. handoff-facts [--commits N] [--days N] [--format markdown|plain] [--write FILE] (default 10 commits, 0 omits them; 2 days) prints deterministic, read-only Git state (`--no-optional-locks`: date, branch, full HEAD SHA, working-tree status, staged and unstaged diff stats, recent commits and today's handoffs, masked unless `--raw`; exit 1 if Git state cannot be read) so `/ap-handoff` collects exact identifiers mechanically instead of re-summarizing them from memory. With `--format markdown` (the default; `plain` stops after the handoffs) it ends with the sections `/ap-handoff` pastes verbatim: Branches and PRs (a table of every worktree's branch and every local branch with no upstream or ahead of it whose last commit is at most `--days` old: commit, worktree, pushed / ahead / behind, and, from one `gh pr list` call on a GitHub tracker, PR number, base, state and CI rollup passing / failing / pending; without gh, a GitHub tracker or on a gh failure the PR columns say `-` with one note line and the command still succeeds), Working tree (changed files per worktree) and a Checks placeholder the agent replaces, since tests are not discoverable from Git. `--write FILE` (markdown only) also creates the handoff FILE: the template of `config/commands/ap-handoff.md`, read from that file, with the Date, Branch and Working tree lines and those sections in place (of Working tree only the worktrees that are not clean; none: no section) and every other line left as its `<...>` text; a file that exists, or a project without that command text, is refused with exit 1 and nothing is printed. archive [--apply] [--today YYYY-MM-DD] moves into sessions/archive/ (`git mv` when tracked; a dry run unless --apply) the handoffs dated before today that a later one names in `Continues:` and carries over (each Open and Unverified item names an issue or is repeated there), or whose file-name date is more than `archive_after_days` of `config/tracker.json` before today (7; 0: no age rule; the line counts its Open and Unverified items that name no issue, which leave `/ap-whats-left` with it), or whose Open and Unverified items all name issues the tracker reports closed. The newest `archive_keep_newest` handoffs (15; 0: none) never move, by any of the three rules. A clash with an existing archive file keeps the handoff; an unread tracker keeps one that only the closed-issues rule would move (the age rule asks the tracker nothing). A value of either key that is not a whole number from 0 is refused with exit 2 and nothing moves. issues
 [--closed-since YYYY-MM-DD] prints the tracker's open issues (or those closed on or after the date) through `gh` or
 `glab`, one line each with number, title, labels, date and URL, masked like the rest, and ends with a `# Tracker:` line
@@ -633,7 +639,7 @@ or sync it; a second query waits. Linux only, with no sync
 between machines. It indexes issues and PRs with their comments, inline review comments and review bodies (GitHub
 through `gh api`: REST issues, issues/comments and pulls/comments with since=, review bodies through GraphQL by PR
 update time; GitLab through `glab api`: issues (#N) and merge requests (!N) with updated_after= and their non-system
-notes, one call per updated item), the notes and handoffs of docs/agent-memory, the commit messages of the main
+notes, one call per updated item), the notes of docs/agent-memory and the handoffs that `sessions.py handoffs` lists, archived ones too (a line from another worktree or branch names it; one whose worktree and branch are gone leaves the index at the next sync), the commit messages of the main
 checkout's HEAD with the files they touch, and the user and assistant text of Claude Code, Codex, OpenCode and
 Antigravity sessions through the readers of scripts/sessions.py (the same filtering: no tool input or output, no
 thinking, no injected context; Antigravity: prompts only; Codex and OpenCode subagent threads are left out). Every
@@ -646,11 +652,16 @@ the last indexed HEAD (all of HEAD's history again when that commit is no longer
 sync is one transaction, so a failed call (or a GraphQL error) keeps every watermark. GitLab notes of an updated item
 replace its old ones and a cleared GitHub review body removes that review, but a deleted GitHub comment stays until
 `index --rebuild`, since the since= endpoints do not report deletions; review bodies are read up to 100 per PR. find QUERY matches all
-words, else any of them (words of four or more letters also match longer forms; "quoted phrases" stay phrases), ranks
+words, and when fewer than 5 threads hold them all, those with any of them follow, each marked `any word` (words of
+four or more letters also match longer forms; "quoted phrases" stay phrases), ranks
 by bm25 with a title hit worth five body hits, prints one line per thread (an issue or PR with its comments and
 reviews, a session, a note, a handoff or a commit) with kind, state, date, title, a snippet and its URL, path or
 `sessions.py show ID`, and takes --kind, --state (an issue's or PR's open, closed or merged, which comments and reviews
-inherit; a note's Status), --since and --limit. related PATH lists the commits, issues, PRs, notes, handoffs and sessions
+inherit; a note's Status), --since and --limit. find --open QUERY lists only open issues and PRs / merge requests (with
+their comments and reviews) and handoffs outside sessions/archive/ whose Open or Unverified items match; an item is
+left out when every `#N` or `!N` it names is closed or merged (one that names none stays; `None.` is no item). Open
+issues and handoffs take turns in the list. --kind narrows it to those of issue, pr, comment, review and handoff that
+it names (another kind alone is refused), --state is refused with it, and it syncs the tracker whatever --kind says. related PATH lists the commits, issues, PRs, notes, handoffs and sessions
 that name a file or folder (backticked paths, touched files, inline review comments) and the issues those commits and
 notes name; dupes TITLE ranks issues and PRs by title only (`--titles-file FILE`, `-` for stdin, checks one title per line in one sync; `--json` prints each title with its matches, which `/ap-tasks-from-notes` uses before it creates issues and then proposes `waiting_prefix` / `env_prefix` labels). find, related and dupes sync first (find only the sources
 its --kind reads; --no-sync skips it); when the tracker is unreachable they answer from the index and a # line says how

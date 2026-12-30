@@ -329,7 +329,7 @@ A script, not a command: the `ap-docs-sync-before-push` skill calls it before a 
 
 ### `/ap-whats-left` — Open Items & Issue Reconciliation
 - **Use it to:** Audit what recent handoffs left open alongside open GitHub/GitLab issues (`config/tracker.json`), cross-referencing recent commits, handoffs and closed issues to surface what is already done vs. truly still open.
-- **How it works:** Items with an issue number follow the tracker's state. Other items can be matched against later evidence and marked likely closed for confirmation. Open issues that no handoff mentions appear as the remaining backlog. Before that it prints three short blocks from the search index (`scripts/search_index.py whats-left`, `--full` for every line): issues waiting on you (`waiting:user`), stale work (in progress without a live claim and without an update for `stale_days` days, Unverified items two handoffs carry) and what changed since its previous run (new, closed, status changed, new comments; the snapshot is shared by every worktree of the checkout). The command keeps unresolved work visible across separate sessions.
+- **How it works:** With a topic it starts with `search_index.py find --open "TOPIC"`. Handoffs come from every live worktree and from pushed branches that are not merged, one per file name (the newest wins). Items with an issue number follow the tracker's state. Other items can be matched against later evidence and marked likely closed for confirmation. Open issues that no handoff mentions appear as the remaining backlog. Before that it prints three short blocks from the search index (`scripts/search_index.py whats-left`, `--full` for every line): issues waiting on you (`waiting:user`), stale work (in progress without a live claim and without an update for `stale_days` days, Unverified items two handoffs carry) and what changed since its previous run (new, closed, status changed, new comments; the snapshot is shared by every worktree of the checkout). The command keeps unresolved work visible across separate sessions.
 
 ### `/ap-one-by-one` — Interactive Item-by-Item Walkthrough
 - **Use it to:** Work through a list of open items, review findings or decisions one item at a time with explicit user confirmation per item, tracked in Fleet Board's `Runs` block via `scripts/run_progress.py`.
@@ -445,6 +445,7 @@ One ranked call answers "has this been discussed, decided or filed?" across issu
 
 ```bash
 python3 -B scripts/search_index.py find "QUERY" [--kind issue,pr,comment,review,handoff,note,commit,session] [--state open] [--since YYYY-MM-DD] [--limit N]
+python3 -B scripts/search_index.py find --open "QUERY"   # only open issues and PRs / merge requests and handoffs whose Open or Unverified items match: is there a task for this?
 python3 -B scripts/search_index.py related PATH       # commits, issues, PRs, notes, handoffs and sessions naming a file or folder
 python3 -B scripts/search_index.py dupes "TITLE"      # issues and PRs with a similar title, before filing a new one (--titles-file FILE [--json]: many titles at once)
 python3 -B scripts/search_index.py whats-left [--full] [--no-save]   # (--no-save keeps the snapshot of the next run) waiting on you, stale work, what changed since the last run (the snapshot is shared by every worktree of the checkout)
