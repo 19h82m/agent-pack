@@ -7,7 +7,8 @@ creation and output tokens: what the context holds now; synthetic replies with n
 the context first reaches a level of context.handoff_at_percent (default 40 and 45), the agent
 gets added context. In clear mode the first mark prepares a handoff and the second mark finishes only the
 active step, waits for running work, and prepares /clear with automatic Resume loading. Existing projects
-without a transition retain the new-session launcher rules (AGENT_PACK_NEW_SESSION, invocation.new_session).
+without a transition retain the new-session launcher rules (AGENT_PACK_NEW_SESSION, invocation.new_session);
+the launcher is Claude Code's, so Codex, OpenCode and Antigravity are asked to give the user the handoff's Resume text.
 Each level is named once per session; when the context drops below the lowest level again (after
 a compaction), the levels start over. State: a 0600 file in the temp directory.
 
@@ -21,8 +22,8 @@ context.subagent_handoff_at_tokens (default 200000) the subagent is told to
 finish the step in progress without committing, and end with STATUS: PARTIAL and a handoff so the parent can
 start a fresh subagent on the uncommitted edits. Named once per subagent (a marker keyed by session and agent,
 created with O_EXCL so overlapping hooks warn once), apart from the main session's levels.
-Codex, OpenCode and Antigravity use the same subagent handling and can use the main thresholds in clear
-mode. Codex reads its rollout, OpenCode passes latest assistant usage from its plugin, and Antigravity reads
+Codex, OpenCode and Antigravity use the same subagent handling and use the main thresholds with the clear
+and new_session transitions. Codex reads its rollout, OpenCode passes latest assistant usage from its plugin, and Antigravity reads
 the transcript during PreInvocation. A short user continuation phrase identifies the exact handoff in a
 fresh conversation. Pack-launched headless tasks keep only subagent warnings on these three clients.
 The hook never blocks: on any problem it prints {} and exits 0.
@@ -363,7 +364,8 @@ def main_context(event: dict[str, Any], client: str, session: object, tokens: ob
     if not isinstance(session, str) or not session or type(tokens) is not int or tokens <= 0:
         return None
     strategy = transition(ROOT)
-    if client != "claude" and (strategy != "clear" or os.environ.get("AGENT_PACK_CONTEXT_HEADLESS") == "1"):
+    if client != "claude" and (strategy not in ("clear", "new_session")
+                               or os.environ.get("AGENT_PACK_CONTEXT_HEADLESS") == "1"):
         return None
     size, marks = window(), levels()
     percent = tokens * 100 / size
@@ -381,7 +383,14 @@ def main_context(event: dict[str, Any], client: str, session: object, tokens: ob
     if strategy == "clear" and len(marks) > 1 and max(reached) == marks[0]:
         return (size_note + "Prepare or update the session handoff (/ap-handoff). Continue the current work; "
                 "the clear transition is requested at the next threshold.")
-    mode = relaunch_mode(event) if strategy == "new_session" else None
+    # scripts/new_session.py starts and closes Claude Code sessions only, and the reset command differs per client:
+    # with new_session the others get neither, only the Resume text for the user (user decision 2026-12-30).
+    by_hand = client != "claude" and strategy == "new_session"
+    resume = "the handoff's Resume text (python3 -B scripts/sessions.py resume <handoff file>)"
+    if by_hand and max(reached) == marks[0]:
+        return (size_note + "If the current task is finished (e.g. its PR merged), update the session's handoff "
+                f"(/ap-handoff) and give the person {resume} to start a new session with; mid-task, go on.")
+    mode = relaunch_mode(event) if strategy == "new_session" and not by_hand else None
     run = ("ask the person in one line whether to start the next session and, after their yes, run python3 -B "
            "scripts/new_session.py --handoff <file> --confirmed" if mode == "propose"
            else "start the next session with python3 -B scripts/new_session.py --handoff <file>")
@@ -420,6 +429,9 @@ def main_context(event: dict[str, Any], client: str, session: object, tokens: ob
         return (text + "verify /tasks, then run python3 -B scripts/clear_handoff.py --arm <handoff file>. "
                 "If armed, tell the user to run /clear and then send Continue. Skip printing the Resume text. "
                 "If arming fails, give the named handoff and Resume fallback.")
+    if by_hand:
+        return (text + "tell the person in one line that the session stopped at a clean point and end the reply "
+                f"with {resume}, from which they start the next session.")
     return text + (f"{run}." if mode else "tell the person in one line that the session stopped at a clean point "
                                           "and the next one starts from the handoff's Resume text.")
 

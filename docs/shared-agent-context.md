@@ -235,7 +235,7 @@ subagent got the warning and ended with STATUS: PARTIAL. Antigravity subagents g
 from .agents/ (agy runs a hook in the folder that holds hooks.json; elsewhere it prints {}). It identifies a subagent
 when conversationId differs from rootConversationId and reads its transcript (input, cache read and output
 tokens of its last model call) and returns the text once per subagent as an injectSteps systemMessage, which stays in
-the conversation. The main Antigravity session uses the same transcript reader in clear mode. Live test with agy 1.5.30 on
+the conversation. The main Antigravity session uses the same transcript reader with the clear and `new_session` transitions. Live test with agy 1.5.30 on
 2026-12-14: the hook ran inside the subagent and the injected text reached it; in a second run (threshold 11000, a
 12-step task) the subagent got it once and ended with STATUS: PARTIAL after step 2. agy runs workspace hooks without a trust prompt, so a change of
 scripts/context_watch.py runs at once, as with the Claude Code hooks; doctor warns about a .agents/hooks.json that
@@ -243,7 +243,12 @@ differs from the generated one. For Codex CLI, Antigravity CLI and OpenCode main
 the exact saved handoff to the client and Git worktree (the handoff file itself may be the main checkout's, as above). A fresh conversation before its first reply takes the marker
 once when the user sends its short continuation phrase. Codex uses UserPromptSubmit, Antigravity uses PreInvocation,
 and OpenCode expands the phrase into the admitted user message so the Resume remains available on later steps.
-OpenCode's per-request plugin also monitors the root session's tokens. The pack's external runners skip these main
+OpenCode's per-request plugin also monitors the root session's tokens. With `context.transition: new_session`, also
+when the field is absent (a project that never set it gets this after its upgrade; user decision 2026-12-30), the main
+sessions of the three clients get reminders at the same two marks with no launcher, no reset command and no
+continuation phrase: at the first, once the task is finished, update the handoff and give the user its Resume text; at
+the second, finish the active step, update the handoff and end with that Resume text, from which the user starts the
+next session. `manual` gives them none. The pack's external runners skip these main
 reminders for the three clients. For the Claude Code new-session launcher, with AGENT_PACK_NEW_SESSION set (a command, for example in the env of
 ~/.claude/settings.json) and invocation.new_session of config/agent-pack.json at auto, both texts tell the agent, once
 the task is finished (after the second level: the step in progress) and nothing is in flight, to start the next session itself with python3 -B scripts/new_session.py
@@ -253,7 +258,10 @@ a handoff whose Work in flight is not None., and work that scripts/session_work.
 background agents and shells (Claude Code: tasks/<id>.output whose last <task-notification> status or SubagentHandback report in the main or parent subagent transcript does not say it ended, or held open by a
 shell; Codex: a SubAgentActivity child whose last turn has not ended; OpenCode: a busy child session in opencode.db)
 and known agent commands (claude -p, codex exec, opencode run, agy --print, cross_check.py) under this tmux session's
-panes. It runs the command in the current folder with the handoff's Resume text as
+panes. With --keep-old the old session does not close, so running work does not stop the start and the output names
+it; a handoff whose Work in flight is not None. is still refused, since the new session could take that work for its
+own, and the message says to set it to None. and keep that work out of the Resume text. It runs the command in the
+current folder with the handoff's Resume text as
 its last argument (no shell; for a personal launcher such as ap-launch -- that starts claude --remote-control in tmux;
 the command must exit 0 only once the new session started, the one signal the script trusts) and, after exit 0 inside
 tmux (TMUX, TMUX_PANE), kills this tmux session by its session id (only while it keeps its name and python3 -B scripts/session_work.py --tmux
