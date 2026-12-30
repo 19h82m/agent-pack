@@ -314,7 +314,7 @@ preview and apply list what such a kept file still lacks or still refers to (MAN
 and .env.* (git check-ignore on .env and a made-up .env.* name inside Git, so tracked templates such as !.env.local are
 fine; exact lines outside), a Claude PostToolUse command with scripts/sync_agents.py --hook, a SessionStart command with
 scripts/bootstrap_claude_memory.py --hook, PreToolUse commands with scripts/note_context.py --hook and
-scripts/agent_model_guard.py --hook, a PreToolUse command with scripts/irreversible_guard.py --hook (matcher Bash), a PreSkillShellCommand command with scripts/skill_shell_guard.py --hook (covering Bash and PowerShell), a PostToolUse command (covering Bash) and a PreToolUse command (covering Edit, Write, MultiEdit and NotebookEdit) with scripts/output_redact.py --hook, PreToolUse (covering Edit, Write, MultiEdit, NotebookEdit and Bash) and SessionStart commands with scripts/session_guard.py --hook, a SubagentStop command with scripts/run_usage.py --hook, PreToolUse,
+scripts/agent_model_guard.py --hook, a PreToolUse command with scripts/irreversible_guard.py --hook (matcher Bash), a PreSkillShellCommand command with scripts/skill_shell_guard.py --hook (covering Bash and PowerShell), a PostToolUse command (covering Bash) and a PreToolUse command (covering Edit, Write, MultiEdit and NotebookEdit) with scripts/output_redact.py --hook, PreToolUse (covering Edit, Write, MultiEdit, NotebookEdit and Bash) and SessionStart and UserPromptSubmit commands with scripts/session_guard.py --hook, a SubagentStop command with scripts/run_usage.py --hook, PreToolUse,
 Notification and Stop commands with scripts/notify.py --hook, PostToolUse and UserPromptSubmit commands with
 scripts/context_watch.py --hook, Claude hooks that still run .cursor/hooks scripts, a pack rule duplicated by a project
 rule of the same name, pack Python files that no exclude pattern of the pre-commit config matches while it runs ruff,
@@ -887,8 +887,7 @@ nothing; that of a running one stays however long Git takes, another `tidy.py` o
 
 The hook also names, once per session, a file that another worktree changed since its merge base, before the edit, or at
 `git commit` for files changed through the shell. Git is the source, so the changes of Codex, OpenCode and Antigravity
-count too, but Antigravity has no session-guard hook yet. At SessionStart a Claude Code session learns
-which folders the others hold. An edit through the shell (sed, a script) is seen only at the next git command.
+count too, but Antigravity has no session-guard hook yet. An edit through the shell (sed, a script) is seen only at the next git command.
 `python3 -B scripts/session_guard.py status` lists the holders, and `release [FOLDER]` frees one when the person decides so.
 The state is `<git-common-dir>/agent-pack-sessions.json`, on this machine only.
 
@@ -898,7 +897,7 @@ warning is added to the result of the session's next tool that completes. One Op
 holder is the main session, whose subagents share its folders, and not the process. The end of a session does not show
 while the server runs: one that changed nothing for `sessions.idle_minutes` counts as ended, also when it left
 uncommitted changes, which are then named to the next session. AGENT_PACK_SESSION_GUARD is read in the server's
-environment. There is no text at session start. When the script fails or does not answer in 8 s, the tool runs.
+environment. There is no text at session start (see the cards below). When the script fails or does not answer in 8 s, the tool runs.
 
 Codex uses a generated PreToolUse hook for `apply_patch` and `Bash`. Approve the new hook in `/hooks`.
 A standalone CLI process owns its checkout, while an app-server thread has its own identity and idle lifetime.
@@ -913,6 +912,43 @@ or a commit on it by any client (uncommitted files count by their modification t
 it is claimed again in the folder of its branch; another client makes the branch first. In Claude Code, Codex and OpenCode an edit on a branch
 whose name starts with a number (`fix/123-title`, `chore/12-13-tidy`; not a date) claims it by itself; a taken issue is then
 only named, since the number is a guess. SessionStart, `status` and `sessions.py issues` name the claims.
+
+Each Claude Code session learns what the others do (#342, approved 2026-12-30). At SessionStart it gets a card of every
+other live session of the repository, in about 10 lines and then "and N more":
+
+```
+Other live sessions in this repository:
+- feat/123-title, pid 4242, in /path/to/worktree, last change 6 min ago
+    now:  #123 title
+    next: #130, #131
+    done: #122
+Do not start on the issues they do now. Those under next are only planned: prefer others. Do not edit in their folders, use a worktree of your own.
+```
+
+- A session is live while its process runs, however long ago its last change was. Its folder is named while it holds it.
+- `now` is the claims of its branches. An issue is on one card: that of the session that holds a folder of the branch, else
+  of the one that claimed it. A claim whose branch has no live session is listed below the cards, as before.
+- `next` comes from `session_guard.py plan N...` (`unplan N...`). A plan is a warning and no lock: who claims a planned
+  issue, by `claim` or by an edit on a branch with its number, is told who planned it and goes on. The session's own claim
+  turns its plan into work. Plans end with the session's process, so they outlive /clear. A client other than Claude Code
+  can plan in a folder that its session holds.
+- `done` is what the session finished while it lived: its branch came into the base with a merge commit (also when the
+  branch was deleted afterwards and the merge commit names it), or `session_guard.py done N...`, needed after a squash or
+  fast-forward merge, which Git does not show. It is seen once the base was fetched. A merged claim leaves the state file.
+- At the next user message (UserPromptSubmit) one short text says what another session claimed, planned, finished or gave
+  up since the last text; without a change there is no output. The end of a session is no news, and neither is a new
+  session that goes on with the same branch.
+- Titles come from the local cache of `search_index.py`; the hook makes no network call.
+- A project that keeps its claims elsewhere sets `sessions.cards_command`
+  ([format](configuration.md#the-cards-of-a-projects-own-register)); its cards then stand in place of the pack's, also for the news, and the
+  folders that others hold are named as before. When the command fails, takes over 3 seconds or prints something else,
+  the start shows the folders and the pack's claims as plain lines, and the messages of the next 10 minutes do not ask it again.
+
+Only Claude Code shows cards and news. The sessions of the other clients are on them once they changed a folder. Checked 2026-12-30: Codex
+documents SessionStart and UserPromptSubmit hooks with `additionalContext` ([hooks](https://learn.chatgpt.com/docs/hooks)),
+so it could show both; the generated .codex/hooks.json does not connect them yet and nothing was tried live. The OpenCode plugin
+pages read name no session-start hook; the pack's own context plugin already adds text to a model call and could carry the cards.
+There, `session_guard.py status` lists folders, claims and plans.
 
 A session may ask the holder of an issue to hand it over (user decision 2026-12-22: the minimal version, with the user as
 arbiter). `session_guard.py transfer-request N --reason TEXT` stores the request with the claim in the shared file, so

@@ -96,6 +96,29 @@ the order or drop an agent in `steps`.
 | `sessions` → `claim_from_branch` | `true` | an edit on a branch whose name starts with an issue number (`fix/123-title`) claims that issue |
 | `sessions` → `claim_hours` | 24 | hours without an edit or a commit on its branch after which the claim of an issue ends |
 | `sessions` → `transfer_answer_minutes` | 30 | minutes the holder of an issue has to answer a `transfer-request`; after that the requester is told to ask the user with both reasons, and nothing is granted by itself |
+| `sessions` → `cards_command` | `""` | a shell command that prints the cards of the live sessions as JSON, for a project with a register of its own ([format](#the-cards-of-a-projects-own-register)); empty: the pack's own claims and plans ([shared context](shared-agent-context.md#parallel-sessions)) |
+
+### The cards of a project's own register
+
+`sessions.cards_command` runs with `sh -c` in the top folder of the session's checkout, at the start of a Claude Code session and at
+each user message, so it must be quick and must not write. It has 3 seconds, exits 0 and prints one JSON list, `[]` when no
+session runs:
+
+```json
+[{"session": "5f0c", "client": "Claude Code", "pid": 4242, "start": "8812345", "branch": "feat/123-title", "at": 1798650000,
+  "now": [{"number": 123, "title": "title"}], "next": [130, 131], "done": [122]}]
+```
+
+| Field | Content |
+|-------|---------|
+| `session` | a text that stays the same while the session lives; needed when there is no `pid` |
+| `client`, `branch` | texts for the card, optional |
+| `pid`, `start` | optional: the process of the session and when it began, as field 22 of `/proc/PID/stat` or, without `/proc`, as `ps -o lstart=` prints it. A card whose process ended is left out; without a `pid` the command itself leaves out ended sessions |
+| `at` | optional: the time of the last change, in seconds since 1970 |
+| `now`, `next`, `done` | lists of issues, each a number or an object with `number` and `title`; `done` newest first; a missing list is empty |
+
+The session that asks is left out by its `pid`, or by a `session` equal to its Claude Code session ID. Another type in one of these
+fields makes the whole output invalid, and the text falls back to the pack's own; unknown fields are ignored.
 
 ### Context handoff tuning
 

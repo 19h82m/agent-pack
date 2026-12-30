@@ -604,7 +604,7 @@ class GuardTests(unittest.TestCase):
         self.edit('b', two / 'two.py')   # named before, and taken now that it is free
         self.assertIn('#13: branch fix/13-two', self.claim(one, 'status')[1])
         text = self.call('b', None, {}, event='SessionStart')[1]
-        self.assertIn('- #12: branch fix/12-13-one', text)
+        self.assertRegex(text, r'- fix/12-13-one, .*\n    now:  #12\n')
         self.settings['claim_from_branch'] = False
         three = self.worktree('fix/14-three')
         self.edit('b', three / 'two.py')
@@ -627,10 +627,10 @@ class GuardTests(unittest.TestCase):
         self.edit('a', self.side / 'one.py')
         self.assertEqual(self.call('a', None, {}, event='SessionStart')[1], None)
         text = self.call('b', None, {}, event='SessionStart')[1]
-        self.assertIn(f'- {self.side}: branch side, pid {self.procs["a"].pid}', text)
+        self.assertIn(f'- side, pid {self.procs["a"].pid}, in {self.side}, last change', text)
         later = time.time() + self.settings['idle_minutes'] * 60 + 5
-        with patch.object(sg.time, 'time', lambda: later):   # free to take over, so not named
-            self.assertEqual(self.call('b', None, {}, event='SessionStart')[1], None)
+        with patch.object(sg.time, 'time', lambda: later):   # free to take over, so only the session is named
+            self.assertNotIn(str(self.side), self.call('b', None, {}, event='SessionStart')[1])
         self.end('a')
         self.assertEqual(self.call('b', None, {}, event='SessionStart')[1], None)
 
