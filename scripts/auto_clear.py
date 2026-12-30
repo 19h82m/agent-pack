@@ -42,6 +42,8 @@ from session_guard import repository  # noqa: E402
 from session_work import ancestors, parent_map  # noqa: E402
 
 CONTINUE = 'Continue'
+MOVED_ON = ('the conversation went on after the handoff was armed; bring the handoff up to date and arm it again, '
+            'a /clear now would drop the later messages')
 IDLE_WAIT = 20.0    # seconds the sender waits for the turn to end and the prompt to be empty
 CLAIM_WAIT = 60.0   # seconds the sender waits for the SessionStart clear hook to claim the marker
 START_DELAY = 1.0   # seconds between the Stop hook and the first look at the pane
@@ -105,7 +107,7 @@ def later_prompt(entry: Any, armed: float) -> bool:
         return False
     message, origin = entry.get('message'), entry.get('origin')
     content = message.get('content') if isinstance(message, dict) else None
-    if isinstance(content, list) and any(isinstance(part, dict) and part.get('type') == 'tool_result' for part in content):
+    if isinstance(content, list) and content and all(isinstance(part, dict) and part.get('type') == 'tool_result' for part in content):
         return False
     if (entry.get('isMeta') and not origin) or (isinstance(origin, dict) and origin.get('kind') == 'task-notification'):
         return False
@@ -128,10 +130,15 @@ def conversation_refusal(transcript: Path, marker: Path) -> str | None:
                 except ValueError:
                     continue  # a line still being written
                 if later_prompt(entry, armed):
-                    return 'the conversation went on after the handoff was armed (arm it again)'
+                    return MOVED_ON
     except (OSError, ValueError, KeyError, TypeError) as error:
         return f'the transcript cannot be read ({type(error).__name__})'
     return None
+
+
+def advice(reason: str, fallback: str) -> str:
+    """The message for a refusal: what the user does by hand, except where that would drop the later messages."""
+    return f'auto_clear: {reason}' if MOVED_ON in reason else f'auto_clear: {reason}; {fallback}'
 
 
 def screen_lines(text: str) -> list[str]:
@@ -248,7 +255,7 @@ def send(pane: str, pid: int, marker: Path, session: str, transcript: Path, slee
     reason = (wait_for(lambda: pane_refusal(pane, pid) or marker_refusal(marker, session, wall()), IDLE_WAIT, sleep, clock)
               or conversation_refusal(transcript, marker))
     if reason:
-        tell(pane, f'auto_clear: {reason}; {fallback}')
+        tell(pane, advice(reason, fallback))
         return 1
     try:
         # the detached sender is not below Claude Code, so the scan leaves out the ancestors of the Claude Code pid
@@ -256,12 +263,12 @@ def send(pane: str, pid: int, marker: Path, session: str, transcript: Path, slee
             tell(pane, f'auto_clear: work in flight or unknown: {busy}; {fallback}')
             return 1
         if reason := marker_refusal(marker, session, wall() + TTL_MARGIN):  # still fresh when /clear is submitted
-            tell(pane, f'auto_clear: {reason}; {fallback}')
+            tell(pane, advice(reason, fallback))
             return 1
         loaded = loaded_path(marker)
         loaded.unlink(missing_ok=True)
         if reason := type_line(pane, '/clear', sleep, clear_guard):
-            tell(pane, f'auto_clear: {reason}; {fallback}')
+            tell(pane, advice(reason, fallback))
             return 1
         fallback = 'send Continue yourself'  # another /clear would drop the handoff just loaded
         end, gone = clock() + CLAIM_WAIT, None
@@ -336,7 +343,7 @@ def hook(event: object, env: Mapping[str, str] | None = None, now: float | None 
               or (f'work in flight: {busy}' if (busy := active_work(pid, session)) else None)
               or pane_refusal(env['TMUX_PANE'], pid, screen=False))
     if reason:
-        return {'systemMessage': f'auto_clear: {reason}; run /clear, then send Continue'}
+        return {'systemMessage': advice(reason, 'run /clear, then send Continue')}
     lock = acquire(marker, now)
     if lock is None:
         return {}

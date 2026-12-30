@@ -686,6 +686,32 @@ class ExistingProjectTests(unittest.TestCase):
                 self.assertEqual(self.lock_reviews(), (second, third if upgrade else None))
                 self.assertIn(('review', rel), bootstrap.upgrade_plan(self.source, self.project)[0])
 
+    def test_accepting_an_older_review_shows_the_review_of_a_pack_that_went_back(self):
+        self.run_bootstrap()
+        rel = 'config/parallel.json'
+        first = (self.source / rel).read_text()
+        (self.project / rel).write_text('{"max_lines": 2}\n')
+        self.customised(5)
+        self.run_upgrade()
+        (self.source / rel).write_text(first)
+        with patch.object(bootstrap, 'ROOT', self.source), contextlib.redirect_stdout(io.StringIO()) as out:
+            bootstrap.bootstrap(self.project, preview=True, upgrade=True, accept_review=[rel])
+        self.assertIn(f'merge by hand) (1):\n  {rel}\n', out.getvalue())
+
+    def test_recover_stops_at_an_older_journal_whose_lock_changed(self):
+        self.run_bootstrap()
+        (self.source / 'config/agent-pack.version').write_text('9.9.9\n')
+        self.kill_before_the_journal_goes()
+        path = bootstrap.journal_path(self.project)
+        journal = json.loads(path.read_text())
+        journal['files'][bootstrap.LOCK]['expected_after_sha256'] = None  # as an older pack wrote it
+        bootstrap.write_journal(self.project, journal)
+        before = snapshot(self.project)
+        with patch.object(bootstrap, 'ROOT', self.source), contextlib.redirect_stdout(io.StringIO()), \
+                self.assertRaisesRegex(ValueError, 'does not say whether the run finished'):
+            bootstrap.bootstrap(self.project, recover=True)
+        self.assertEqual(snapshot(self.project), before)
+
     def test_a_plain_install_over_an_installed_project_keeps_the_pending_review(self):
         self.run_bootstrap()
         self.customised(5)

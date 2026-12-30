@@ -793,6 +793,11 @@ def recover_journal(root: Path, preview: bool = False) -> int:
         print("  Sync runs to roll back: " + ", ".join(report['sync_runs']))
     if report['restorable']:
         print("  Restorable safely: " + ", ".join(report['restorable']))
+    raw_lock = report['raw'].get('files', {}).get(LOCK, {})
+    if report['stage'] == 'writing-lock' and LOCK in report['kept_edits'] and raw_lock.get('expected_after_sha256') is None:
+        raise ValueError(f"the journal of an older pack does not say whether the run finished, but {LOCK} changed since "
+                         f"it began: delete {JOURNAL} to keep the installed files, or restore the lock from Git and run "
+                         "--recover again to undo the run")
     if report['kept_edits']:
         print("  Kept (local edits after interruption): " + ", ".join(report['kept_edits']))
     if preview:
@@ -887,7 +892,9 @@ def bootstrap(target: str | Path | None = None, preview: bool = False, upgrade: 
             raise ValueError(f"{rel} is not a project-owned file")
         accepted_set.add(rel)
     if accepted_set:
-        plan = [(status, rel) for status, rel in plan if not (status == 'review' and rel in accepted_set - set(reviewed))]
+        plan = [(status, rel) for status, rel in plan if not (status == 'review' and rel in accepted_set)]
+        plan += [('review', rel) for rel in sorted(accepted_set & set(reviewed))
+                 if node(root, rel) is not None and node_hash(node(root, rel)) != pack_hash(ROOT, rel)]
     if preview:
         if upgrade:
             assert old_lock is not None   # --upgrade loaded the lock above

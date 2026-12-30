@@ -246,7 +246,10 @@ class HookTests(unittest.TestCase):
     def test_a_prompt_after_the_arming_refuses_until_the_handoff_is_armed_again(self):
         with self.transcript.open('a') as file:
             file.write(entry(1400))
-        self.refused('the conversation went on after the handoff was armed')
+        message = self.run_hook()['systemMessage']
+        self.assertIn('the conversation went on after the handoff was armed', message)
+        self.assertNotIn('run /clear', message)  # that would drop the message
+        self.assertEqual(self.started, [])
         self.marker.write_text(json.dumps({'session': 'old', 'armed_at': 1450.0, 'cleared': False}))
         self.assertIn('clearing this conversation', self.run_hook()['systemMessage'])
 
@@ -255,6 +258,11 @@ class HookTests(unittest.TestCase):
             file.write(entry(1400, '<task-notification>', origin={'kind': 'task-notification'}))
             file.write(entry(1401, 'a skill text', isMeta=True) + '{"type": "user", "times')
         self.assertIn('clearing this conversation', self.run_hook()['systemMessage'])
+
+    def test_text_beside_a_tool_result_counts_as_a_message(self):
+        with self.transcript.open('a') as file:
+            file.write(entry(1400, [*TOOL_RESULT, {'type': 'text', 'text': 'one more thing'}]))
+        self.assertIn('the conversation went on', self.run_hook()['systemMessage'])
 
     def test_an_unreadable_transcript_refuses(self):
         self.transcript.unlink()
@@ -335,6 +343,7 @@ class SendTests(unittest.TestCase):
         self.assertEqual(ac.send('%3', 7, self.marker, 'old', self.transcript, sleep, self.clock, lambda: 1500.0), 1)
         self.assertEqual(self.fake.keys, [])
         self.assertIn('the conversation went on', self.fake.messages[0])
+        self.assertNotIn('run /clear', self.fake.messages[0])
 
     def test_a_follow_up_prompt_right_before_enter_stops_the_clear(self):
         real = self.fake.__call__
@@ -346,6 +355,7 @@ class SendTests(unittest.TestCase):
         with patch.object(ac, 'tmux', typed):
             self.assertEqual(self.run_send(), 1)
         self.assertEqual(self.fake.keys, ['/clear'])
+        self.assertNotIn('run /clear', self.fake.messages[0])
 
     def test_a_failure_after_the_clear_does_not_advise_another_clear(self):
         real = self.fake.__call__

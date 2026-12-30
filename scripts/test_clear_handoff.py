@@ -355,10 +355,12 @@ class LinkedWorktreeTests(unittest.TestCase):
         import auto_clear as ac
         started = []
         clear.arm(self.main, self.name)
+        transcript = self.tree / 'old.jsonl'
+        transcript.write_text('')
         with patch.object(ac, 'auto_clear', return_value=True), patch.object(ac, 'active_work', return_value=None), \
                 patch.object(ac, 'pane_refusal', return_value=None), patch.object(ac, 'acquire', return_value=Path('lock')):
-            output = ac.hook({'hook_event_name': 'Stop', 'session_id': 'old', 'cwd': str(self.tree)},
-                             {'TMUX': 'x', 'TMUX_PANE': '%1'}, None, lambda *args: started.append(args))
+            output = ac.hook({'hook_event_name': 'Stop', 'session_id': 'old', 'cwd': str(self.tree),
+                              'transcript_path': str(transcript)}, {'TMUX': 'x', 'TMUX_PANE': '%1'}, None, lambda *args: started.append(args))
         self.assertIn('clearing this conversation', output['systemMessage'])
         self.assertEqual(started[0][2], clear.location(self.main)[1])
 
