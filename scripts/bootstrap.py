@@ -793,8 +793,9 @@ def recover_journal(root: Path, preview: bool = False) -> int:
         print("  Sync runs to roll back: " + ", ".join(report['sync_runs']))
     if report['restorable']:
         print("  Restorable safely: " + ", ".join(report['restorable']))
-    raw_lock = report['raw'].get('files', {}).get(LOCK, {})
-    if report['stage'] == 'writing-lock' and LOCK in report['kept_edits'] and raw_lock.get('expected_after_sha256') is None:
+    raw_lock = report['raw'].get('files', {}).get(LOCK)
+    if (report['stage'] == 'writing-lock' and raw_lock and raw_lock.get('expected_after_sha256') is None
+            and LOCK not in report['clean']):  # changed or deleted
         raise ValueError(f"the journal of an older pack does not say whether the run finished, but {LOCK} changed since "
                          f"it began: delete {JOURNAL} to keep the installed files, or restore the lock from Git and run "
                          "--recover again to undo the run")

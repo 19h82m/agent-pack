@@ -136,8 +136,11 @@ def conversation_refusal(transcript: Path, marker: Path) -> str | None:
     return None
 
 
-def advice(reason: str, fallback: str) -> str:
-    """The message for a refusal: what the user does by hand, except where that would drop the later messages."""
+def advice(reason: str, fallback: str, transcript: Path, marker: Path) -> str:
+    """The message for a refusal: what the user does by hand, except where that would drop later messages, whichever
+    guard refused first."""
+    if MOVED_ON not in reason and conversation_refusal(transcript, marker) == MOVED_ON:
+        reason = f'{reason}; {MOVED_ON}'
     return f'auto_clear: {reason}' if MOVED_ON in reason else f'auto_clear: {reason}; {fallback}'
 
 
@@ -255,20 +258,20 @@ def send(pane: str, pid: int, marker: Path, session: str, transcript: Path, slee
     reason = (wait_for(lambda: pane_refusal(pane, pid) or marker_refusal(marker, session, wall()), IDLE_WAIT, sleep, clock)
               or conversation_refusal(transcript, marker))
     if reason:
-        tell(pane, advice(reason, fallback))
+        tell(pane, advice(reason, fallback, transcript, marker))
         return 1
     try:
         # the detached sender is not below Claude Code, so the scan leaves out the ancestors of the Claude Code pid
         if busy := active_work(pid, session, own_pid=pid):
-            tell(pane, f'auto_clear: work in flight or unknown: {busy}; {fallback}')
+            tell(pane, advice(f'work in flight or unknown: {busy}', fallback, transcript, marker))
             return 1
         if reason := marker_refusal(marker, session, wall() + TTL_MARGIN):  # still fresh when /clear is submitted
-            tell(pane, advice(reason, fallback))
+            tell(pane, advice(reason, fallback, transcript, marker))
             return 1
         loaded = loaded_path(marker)
         loaded.unlink(missing_ok=True)
         if reason := type_line(pane, '/clear', sleep, clear_guard):
-            tell(pane, advice(reason, fallback))
+            tell(pane, advice(reason, fallback, transcript, marker))
             return 1
         fallback = 'send Continue yourself'  # another /clear would drop the handoff just loaded
         end, gone = clock() + CLAIM_WAIT, None
@@ -290,7 +293,7 @@ def send(pane: str, pid: int, marker: Path, session: str, transcript: Path, slee
             return 1
         loaded.unlink(missing_ok=True)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
-        tell(pane, f'auto_clear: {error}; {fallback}')
+        tell(pane, advice(str(error), fallback, transcript, marker))
         return 1
     return 0
 
@@ -343,7 +346,7 @@ def hook(event: object, env: Mapping[str, str] | None = None, now: float | None 
               or (f'work in flight: {busy}' if (busy := active_work(pid, session)) else None)
               or pane_refusal(env['TMUX_PANE'], pid, screen=False))
     if reason:
-        return {'systemMessage': advice(reason, 'run /clear, then send Continue')}
+        return {'systemMessage': advice(reason, 'run /clear, then send Continue', transcript, marker)}
     lock = acquire(marker, now)
     if lock is None:
         return {}

@@ -706,11 +706,15 @@ class ExistingProjectTests(unittest.TestCase):
         journal = json.loads(path.read_text())
         journal['files'][bootstrap.LOCK]['expected_after_sha256'] = None  # as an older pack wrote it
         bootstrap.write_journal(self.project, journal)
-        before = snapshot(self.project)
-        with patch.object(bootstrap, 'ROOT', self.source), contextlib.redirect_stdout(io.StringIO()), \
-                self.assertRaisesRegex(ValueError, 'does not say whether the run finished'):
-            bootstrap.bootstrap(self.project, recover=True)
-        self.assertEqual(snapshot(self.project), before)
+        for deleted in (False, True):
+            if deleted:
+                (self.project / bootstrap.LOCK).unlink()
+            before = snapshot(self.project)
+            with self.subTest(deleted=deleted), patch.object(bootstrap, 'ROOT', self.source), \
+                    contextlib.redirect_stdout(io.StringIO()), \
+                    self.assertRaisesRegex(ValueError, 'does not say whether the run finished'):
+                bootstrap.bootstrap(self.project, recover=True)
+            self.assertEqual(snapshot(self.project), before)
 
     def test_a_plain_install_over_an_installed_project_keeps_the_pending_review(self):
         self.run_bootstrap()

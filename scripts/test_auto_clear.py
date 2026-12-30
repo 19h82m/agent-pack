@@ -259,6 +259,15 @@ class HookTests(unittest.TestCase):
             file.write(entry(1401, 'a skill text', isMeta=True) + '{"type": "user", "times')
         self.assertIn('clearing this conversation', self.run_hook()['systemMessage'])
 
+    def test_another_guard_does_not_hide_a_later_message(self):
+        with self.transcript.open('a') as file:
+            file.write(entry(1400))
+        for why, kwargs in (('older than 30 minutes', {'now': 1000.0 + ac.TTL + 1}), ('not inside tmux', {'env': {}})):
+            message = self.run_hook(**kwargs)['systemMessage']
+            self.assertIn(why, message)
+            self.assertIn('the conversation went on', message)
+            self.assertNotIn('run /clear', message)
+
     def test_text_beside_a_tool_result_counts_as_a_message(self):
         with self.transcript.open('a') as file:
             file.write(entry(1400, [*TOOL_RESULT, {'type': 'text', 'text': 'one more thing'}]))
