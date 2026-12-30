@@ -2,13 +2,13 @@
 
 Status: approved
 Created: 2026-12-10
-Updated: 2026-12-27
+Updated: 2026-12-30
 Source: User decisions 2026-12-10 (review on commit as variant B; review only the fixup; mixed coverage) and 2026-12-11 (review before the push); #138, #139, #141, #145, #146 (`preflight.py --review-needed`, step 7a of the ap-docs-sync-before-push skill)
 Paths: `scripts/preflight.py`, `.agents/skills/ap-docs-sync-before-push/SKILL.md`, `docs/cross-check.md`
 
 ## Validation
 
-- 2026-12-27: Checked the branch for #315 on these paths: docs/cross-check.md gained the paragraph on `cross_check.py final-check` (the form check of `final-result.md`) and names the module `cross_check_final.py`; after the review fixup that paragraph also says how fences, nested lines, backtick spans and long line numbers (leading zeros not counted) are read. `scripts/preflight.py`, step 7a and the section "Review before the push" are unchanged; the decisions below still hold.
+- 2026-12-30: Checked the three commits 483c6f5..6dc11f3 on docs/cross-check.md (#346), the only ones on these paths: worktrees that cannot be removed, `clean`, the citations `final-check` reads and `--pair` refused with `--tier`. `scripts/preflight.py`, step 7a and the section "Review before the push" are unchanged. The decisions still hold.
 - 2026-12-25: Checked the branch for #289 (user decision 2026-12-25 to build it, after a review benchmark): the default `queue.task-review` chain, which step 7a uses, is Codex, Antigravity, then the `ap-reviewer` subagent, without OpenCode; a review answered by an agent in `weak` of `config/agents.json` (default `opencode:auto-free`) is marked `weak fallback` in its header, on stdout and in the PR comment line and still counts, as a not independent one does. Step 7a and docs/cross-check.md say so; after the review fixup docs/cross-check.md also says that a fixup's review continuing a saved session keeps the mark of its first review. When a review is needed and what blocks a merge are unchanged; the decisions below still hold.
 - 2026-12-23: Checked the commits c8db6f8..a98ca0d that changed `scripts/preflight.py`, step 7a and docs/cross-check.md: they add the prepared review package, `review_coverage.py`, `cross_check.py fixup-brief`, an optional fixup review in the first reviewer's own session (off by default) and a question about untested guards at levels 3-5. `config/check-levels.json` still gives a fixup `parallel.review-low` and at most 2 rounds; when a review is needed or counts is unchanged. The decisions still hold.
 - 2026-12-18: User decisions (check levels 0-5; lighter fixup reviews, on the user's instruction to build them), recorded in the handoffs 2026-12-18-audit-fixes-and-review-cost.md and 2026-12-18-check-levels.md; branch feat/check-levels implements them in `config/check-levels.json`, step 7a and docs/cross-check.md. The decisions below still hold with the two entries added.
