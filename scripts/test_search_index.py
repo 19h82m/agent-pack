@@ -538,6 +538,136 @@ class SearchIndexTests(unittest.TestCase):
         self.git("update-ref", "-d", "refs/remotes/origin/feat/open")
         self.assertEqual(self.handoff_lines("tapir"), [])
 
+    def commit_handoff(self, name, *open_items):
+        path = self.handoff_in(self.project, name, *open_items)
+        self.git("add", str(path))
+        self.git("commit", "-qm", f"Write {name}")
+
+    def push(self, branch, ref=None):
+        """The commit of the local branch becomes refs/remotes/origin/<ref>; the checkout goes back to main."""
+        self.git("update-ref", f"refs/remotes/origin/{ref or branch}", branch)
+        self.git("switch", "-q", "main")
+
+    def object_name(self, rev, root=None):
+        return subprocess.run(["git", "-C", str(root or self.project), "rev-parse", rev], check=True, env=self.env,
+                              capture_output=True, text=True).stdout.strip()
+
+    def find_handoffs(self, query, root=None):
+        """(stdout, stderr) of a find among the handoffs."""
+        result = subprocess.run([sys.executable, "-B", str(SCRIPT), "--root", str(root or self.project), "find", query,
+                                 "--kind", "handoff"], capture_output=True, text=True, env=self.env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result.stdout, result.stderr
+
+    def test_a_shared_handoff_deleted_on_one_pushed_branch_is_read_from_the_other(self):
+        self.git("switch", "-qc", "shared", "main")
+        self.commit_handoff("2026-12-10-tapir", "Weigh the tapir.")
+        self.git("switch", "-qc", "deletes")
+        self.git("rm", "-q", "docs/agent-memory/sessions/2026-12-10-tapir.md")
+        self.git("commit", "-qm", "Drop it")
+        self.git("switch", "-qc", "keeps", "shared")
+        (self.project / "scripts/cache.py").write_text("x = 2\n")
+        self.git("commit", "-qam", "Change code only")
+        self.git("switch", "-q", "main")
+        for deleter, keeper in (("feat/a", "feat/b"), ("feat/b", "feat/a")):  # git log names one ref per commit
+            self.push("deletes", deleter)
+            self.push("keeps", keeper)
+            found = self.handoff_lines("tapir")
+            self.assertEqual(len(found), 1, (keeper, found))
+            self.assertIn(f"(branch {keeper})", found[0])
+
+    def test_the_resolution_of_a_merge_on_a_pushed_branch_is_read(self):
+        self.commit_handoff("2026-12-10-tapir", "Weigh the tapir.")
+        self.git("switch", "-qc", "side")
+        self.commit_handoff("2026-12-10-tapir", "Wash the tapir.")
+        self.git("switch", "-q", "main")
+        self.commit_handoff("2026-12-10-tapir", "Feed the tapir.")
+        self.git("switch", "-q", "side")
+        self.git("merge", "-q", "--no-commit", "-s", "ours", "main")
+        self.env["GIT_COMMITTER_DATE"] = "2035-01-01T00:00:00Z"  # newer than the copy on main
+        self.commit_handoff("2026-12-10-tapir", "Wash and feed the capybara.")
+        self.push("side")
+        found = self.handoff_lines("capybara")
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("(branch side)", found[0])
+
+    def test_a_broken_remote_ref_is_named_once_and_the_other_branches_are_read(self):
+        self.git("switch", "-qc", "side")
+        self.commit_handoff("2026-12-10-tapir", "Weigh the tapir.")
+        self.push("side")
+        folder = self.project / ".git/refs/remotes/origin"
+        for name, text in (("lost", "1" * 40), ("torn", "garbage")):  # no such commit; no object name at all
+            with self.subTest(name):
+                (folder / name).write_text(text + "\n")
+                out, err = self.find_handoffs("tapir")
+                self.assertIn("handoff:2026-12-10-tapir (branch side)", out)
+                self.assertIn("# Incomplete: 1 unreadable", out)
+                self.assertEqual(err.count(f"refs/remotes/origin/{name}"), 1, err)
+                (folder / name).unlink()
+
+    def test_a_failed_scan_of_pushed_branches_keeps_their_handoffs_until_a_complete_one(self):
+        self.git("switch", "-qc", "side")
+        self.commit_handoff("2026-12-10-tapir", "Weigh the tapir.")
+        self.push("side")
+        fake = self.project.parents[1] / "bin/git"
+        fake.write_text('#!/bin/sh\necho "${GIT_NO_LAZY_FETCH:-0} $*" >> "$FAKE_GH_DATA/git.log"\n'
+                        'case "$*" in *for-each-ref*refs/remotes*)\n'
+                        '  [ -f "$FAKE_GH_DATA/fail" ] && exit 1;; esac\nexec /usr/bin/git "$@"\n')
+        fake.chmod(0o755)
+        self.assertEqual(len(self.handoff_lines("tapir")), 1)
+        calls = (self.data / "git.log").read_text().splitlines()
+        for command in ("for-each-ref", "cat-file", "rev-list", "log"):
+            scan = [c for c in calls if f"core.quotepath=off {command} " in c and ("sessions" in c or command != "log")]
+            self.assertTrue(scan and all(c.startswith("1 ") for c in scan), (command, scan))
+        (self.data / "fail").touch()
+        self.assertEqual(len(self.handoff_lines("tapir")), 1)
+        (self.data / "fail").unlink()
+        self.git("update-ref", "-d", "refs/remotes/origin/side")
+        self.assertEqual(self.handoff_lines("tapir"), [])
+
+    def test_a_missing_blob_of_one_pushed_branch_keeps_its_handoff_and_reads_the_others(self):
+        for branch, name in (("one", "2026-12-10-tapir"), ("two", "2026-12-10-lemur")):
+            self.git("switch", "-qc", branch, "main")
+            self.commit_handoff(name, f"Weigh the {name[11:]}.")
+            self.push(branch)
+        self.assertEqual(len(self.handoff_lines("tapir")), 1)
+        blob = self.object_name("one:docs/agent-memory/sessions/2026-12-10-tapir.md")
+        (self.project / ".git/objects" / blob[:2] / blob[2:]).unlink()
+        self.git("switch", "-q", "two")
+        self.commit_handoff("2026-12-10-lemur", "Count the okapi.")
+        self.push("two")
+        self.assertEqual(len(self.handoff_lines("okapi")), 1)
+        self.assertEqual(len(self.handoff_lines("tapir")), 1)
+
+    def test_a_partial_clone_is_not_made_to_fetch_the_handoffs_it_lacks(self):
+        for branch, name in (("one", "2026-12-10-tapir"), ("two", "2026-12-10-lemur")):
+            self.git("switch", "-qc", branch, "main")
+            self.commit_handoff(name, f"Weigh the {name[11:]}.")
+            self.git("switch", "-q", "main")
+        self.git("config", "uploadpack.allowFilter", "true")
+        clone = self.project.parent / "clone"
+        self.git("clone", "-q", "--no-checkout", "--filter=blob:none", self.project.as_uri(), str(clone))
+        absent = self.object_name("origin/one:docs/agent-memory/sessions/2026-12-10-tapir.md", clone)
+        self.object_name("origin/two:docs/agent-memory/sessions/2026-12-10-lemur.md", clone)
+        subprocess.run(["git", "-C", str(clone), "cat-file", "blob", "origin/two:docs/agent-memory/sessions/"
+                        "2026-12-10-lemur.md"], check=True, env=self.env, capture_output=True)  # fetched by hand
+        out, _ = self.find_handoffs("weigh", clone)
+        self.assertIn("handoff:2026-12-10-lemur (branch two)", out)
+        self.assertNotIn("tapir", out)
+        self.assertIn("# Incomplete: 1 unreadable", out)
+        missing = subprocess.run(["git", "-C", str(clone), "rev-list", "--objects", "--missing=print", "origin/one"],
+                                 check=True, env=self.env, capture_output=True, text=True).stdout
+        self.assertIn(f"?{absent}", missing.split())
+
+    def test_find_open_counts_the_documents_not_the_threads(self):
+        self.serve("issues", [issue(7, "Heron feeder", "", "2026-12-06T10:00:00Z")])
+        self.serve("issues_comments", [{"id": n, "issue_url": "https://api.github.com/repos/example/demo/issues/7",
+                                        "body": "The heron again", "user": {"login": "bo"},
+                                        "created_at": "2026-12-06T11:00:00Z", "updated_at": "2026-12-06T11:00:00Z",
+                                        "html_url": f"c{n}"} for n in (52, 53)])
+        out = self.run_tool("find", "heron", "--open")
+        self.assertIn("# 1 threads match (all words, 3 documents)", out)
+
     def test_find_adds_any_word_hits_when_few_threads_hold_every_word(self):
         words = "nightly export silently drops the last invoice"
         self.serve("issues", [issue(21, "Nightly export drops the last invoice", "It happens at night.",

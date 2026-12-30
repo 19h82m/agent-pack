@@ -584,7 +584,7 @@ handoffs reads only
 the dated handoffs (sessions/YYYY-MM-DD-*.md, never native histories) of this checkout, of every other live worktree
 (`git worktree list`; committed or not, also where Git ignores them; a missing folder is skipped) and of pushed
 branches (refs/remotes, as last fetched) not merged into the base of `issues --progress`, which are read through Git
-without a checkout (only the handoffs those branches added or changed). Each file name appears once: of different
+without a checkout (only the handoffs those branches added or changed and still have). Nothing is fetched, also in a partial clone: a ref or an object that cannot be read is named on stderr, the other branches are still read, and search_index.py keeps the handoffs it already had from pushed branches until a complete scan. Each file name appears once: of different
 texts the newest wins (the time of the last commit that touched it, or the file's modification time when it is changed,
 untracked or ignored); the same text counts as this checkout's, else the main checkout's, another worktree's or a
 branch's. A name that this checkout's winning copy has in sessions/archive/ is not listed. It prints each one's file,

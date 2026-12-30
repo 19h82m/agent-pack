@@ -1014,9 +1014,12 @@ class Files:
                              " family = excluded.family", (key, self.family, sig))
         self.changed += 1
 
-    def drop_unseen(self) -> None:
+    def drop_unseen(self, keep: str = "") -> None:
+        """Drop the documents of files not seen, except those whose signature starts with keep, when it is given."""
         with self.con:
             for path in set(self.known) - self.seen:
+                if keep and self.known[path].startswith(keep):
+                    continue
                 self.con.execute("delete from docs where source = ?", (path,))
                 self.con.execute("delete from files where path = ?", (path,))
 
@@ -1067,16 +1070,19 @@ def memory_docs(document: sessions.Session, root: Path) -> list[Doc]:
 
 def sync_memory(con: sqlite3.Connection, root: Path) -> int:
     """Notes (note:NAME, state = their Status) and handoffs (handoff:NAME, author = the worktree or branch it was found
-    in) of docs/agent-memory, one document each; a handoff whose worktree and branch are gone is dropped."""
+    in) of docs/agent-memory, one document each; a handoff whose worktree and branch are gone is dropped, but none
+    read from a pushed branch while the scan of those is incomplete."""
     files = Files(con, "memory")
     for document in sessions.memory_documents(root):
         # A handoff is keyed by its name, which stays when its newest copy moves to another place.
         key = Path(document.id) if document.client == "handoff" else document.path
         content = "\n".join([str(document.path), document.where, *(text for _, _, text in document.messages)])
         sig = hashlib.sha256(content.encode("utf-8", "surrogateescape")).hexdigest()
+        if document.client == "handoff" and not document.path.is_absolute():
+            sig = "branch:" + sig  # its path is a Git "ref:path"
         if files.stale(key, sig):
             files.replace(key, sig, functools.partial(memory_docs, document, root))
-    files.drop_unseen()
+    files.drop_unseen(keep="branch:" if sessions.BRANCHES in sessions.STATUS["unreadable"] else "")
     return files.changed
 
 
@@ -1263,16 +1269,19 @@ def open_handoffs(con: sqlite3.Connection, query: str, joiner: str, since: str |
                        " order by rank", (text,)).fetchall() if text else []
 
 
-def find_matches(con: sqlite3.Connection, args: argparse.Namespace, kinds: list[str], joiner: str) -> list[sqlite3.Row]:
-    """The documents that hold all (AND) or any (OR) of the words; with --open, those of open issues and PRs and the
-    open items of handoffs, in turn."""
+def find_matches(con: sqlite3.Connection, args: argparse.Namespace, kinds: list[str],
+                 joiner: str) -> tuple[list[sqlite3.Row], int]:
+    """The documents that hold all (AND) or any (OR) of the words and how many they are; with --open, those of open
+    issues and PRs (the best one per thread, the number counts every one) and the open items of handoffs, in turn."""
     if not args.open:
-        return search(con, args.query, kinds, args.state, args.since, joiners=(joiner,))[0]
+        rows = search(con, args.query, kinds, args.state, args.since, joiners=(joiner,))[0]
+        return rows, len(rows)
     wanted = kinds or [*TRACKER_KINDS, "handoff"]
     tracked = [k for k in wanted if k in TRACKER_KINDS]
     issues = search(con, args.query, tracked, "open", args.since, joiners=(joiner,))[0] if tracked else []
     handoffs = open_handoffs(con, args.query, joiner, args.since) if "handoff" in wanted else []
-    return [row for pair in itertools.zip_longest(best_per_thread(issues), handoffs) for row in pair if row]
+    rows = [row for pair in itertools.zip_longest(best_per_thread(issues), handoffs) for row in pair if row]
+    return rows, len(issues) + len(handoffs)
 
 
 def footer(con: sqlite3.Connection, root: Path, tracker: str | None) -> None:
@@ -1313,15 +1322,13 @@ def cmd_find(con: sqlite3.Connection, root: Path, args: argparse.Namespace) -> i
     kinds = [k for k in (args.kind or "").split(",") if k]
     # --open reads the states of the tracker and the handoffs, whatever --kind names.
     tracker = refresh(con, root, args, [] if args.open else kinds)
-    rows = find_matches(con, args, kinds, "AND")
+    rows, documents = find_matches(con, args, kinds, "AND")
     threads = best_per_thread(rows)
     every = len(threads)
-    documents = len(rows)
     if every < FILL:
-        any_rows = find_matches(con, args, kinds, "OR")
+        any_rows, documents = find_matches(con, args, kinds, "OR")
         seen = {thread_key(row) for row in threads}
         threads += [row for row in best_per_thread(any_rows) if thread_key(row) not in seen]
-        documents = len(any_rows)
     for n, row in enumerate(threads[:args.limit]):
         print_row(con, row, row["snip"], "any word" if n >= every else "")
     shown = min(len(threads), args.limit)

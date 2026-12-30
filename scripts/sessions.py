@@ -18,7 +18,7 @@ import subprocess
 import sys
 import tempfile
 import unicodedata
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -453,65 +453,165 @@ def checkout_handoffs(base: Path, where: str) -> dict[str, tuple[HandoffFile, by
     return found
 
 
-def branch_handoffs(root: Path, prefix: str) -> list[tuple[HandoffFile, int]]:
-    """(handoff, time of its commit) for each handoff that a pushed branch not merged into the base added or changed,
-    read through Git without a checkout: four Git calls however many branches there are."""
-    base = resolve_base(root, None)[1]
-    if not base:
-        return []
-    refs, err = _git_out(root, "for-each-ref", f"--no-merged={base}", "--format=%(refname)", "refs/remotes")
-    # R/HEAD repeats another branch and has no name of its own: a commit attributed to it would be lost.
-    refs = "\n".join(ref for ref in (refs or "").splitlines() if short_branch(ref))
-    if not refs:
-        return []
-    log, err = _git_bytes(root, "log", "--stdin", "--source", "--date-order", "--raw", "--no-abbrev", "--no-renames",
-                          "--format=%x01%ct%x09%S", "--", HANDOFFS, data=f"{refs}\n^{base}\n".encode())
-    newest: dict[tuple[str, str], tuple[str, int] | None] = {}  # (ref, path): (blob, time); None: deleted there
-    when_ref = (0, "")
-    for line in (log or b"").decode("utf-8", errors="replace").splitlines():
-        if line.startswith("\x01"):
-            stamp_, _, ref = line[1:].partition("\t")
-            when_ref = (int(stamp_), ref)
-        elif line.startswith(":"):
-            meta, _, path = line.partition("\t")
-            blob, status = meta.split()[3:5]
-            relative = path.removeprefix(prefix)
-            folder, _, name = relative.rpartition("/")
-            if folder in (HANDOFFS, f"{HANDOFFS}/archive") and name.endswith(".md"):
-                newest.setdefault((when_ref[1], relative), None if status == "D" else (blob, when_ref[0]))
-    wanted = {value[0] for value in newest.values() if value}
-    raw, batch_err = _git_bytes(root, "cat-file", "--batch", data="".join(f"{b}\n" for b in wanted).encode()) \
-        if wanted else (b"", "")
-    if log is None or raw is None:
-        STATUS["unreadable"].append("pushed branches")
-        print(f"sessions: handoffs of pushed branches not read: {err or batch_err}", file=sys.stderr)
-        return []
-    blobs: dict[str, bytes] = {}
+# STATUS["unreadable"] entry of an incomplete scan of pushed branches: the search index then keeps what it had.
+BRANCHES = "pushed branches"
+_reported: set[str] = set()  # one process may scan twice; each problem is named once
+
+
+def _branches_incomplete(problem: str) -> None:
+    if BRANCHES not in STATUS["unreadable"]:
+        STATUS["unreadable"].append(BRANCHES)
+    if problem not in _reported:
+        _reported.add(problem)
+        print(f"sessions: handoffs of pushed branches not read: {problem}", file=sys.stderr)
+
+
+def _git_batch(root: Path, names: Iterable[str]) -> dict[str, bytes]:
+    """The content of each named Git object, one call for all; a missing one is left out and makes the scan
+    incomplete."""
+    wanted = list(dict.fromkeys(names))
+    if not wanted:
+        return {}
+    raw, err = _git_bytes(root, "cat-file", "--batch", data="".join(f"{n}\n" for n in wanted).encode(), lazy=False)
+    if raw is None:
+        _branches_incomplete(err)
+        return {}
+    found: dict[str, bytes] = {}
     at = 0
-    while at < len(raw):
+    for name in wanted:
         end = raw.index(b"\n", at)
         head = raw[at:end].split()
         at = end + 1
         if len(head) == 3:
-            blobs[head[0].decode()] = raw[at:at + int(head[2])]
+            found[name] = raw[at:at + int(head[2])]
             at += int(head[2]) + 1
+        else:
+            _branches_incomplete(f"missing object {name}")
+    return found
+
+
+def _tree_entries(data: bytes, width: int) -> dict[str, tuple[bool, str]]:
+    """name: (is a folder, object name) of a Git tree object whose object names are width bytes long."""
+    return {name.decode("utf-8", errors="replace"): (mode == b"40000", sha.hex())
+            for mode, name, sha in re.findall(rb"(\d+) ([^\0]*)\0(.{%d})" % width, data, re.DOTALL)}
+
+
+def _git_trees(root: Path, names: Iterable[str], width: int) -> dict[str, dict[str, tuple[bool, str]]]:
+    return {name: _tree_entries(data, width) for name, data in _git_batch(root, names).items()}
+
+
+def branch_handoffs(root: Path, prefix: str | None) -> list[tuple[HandoffFile, int]]:
+    """(handoff, time of its commit) for each handoff that a pushed branch not merged into the base added or changed
+    and still has, read through Git without a checkout and without fetching: a constant number of Git calls however
+    many branches there are. The trees of the branch tips say what a branch has, its history only when it was written.
+    prefix is the project folder in the repository, None when Git did not say."""
+    if not any((folder / ".git").exists() for folder in (root, *root.parents)):
+        return []
+    listed, err = _git_bytes(root, "for-each-ref", "--format=%(symref)%09%(objectname)%09%(refname)", "refs/remotes",
+                             lazy=False, warnings=True)
+    if listed is None or prefix is None:
+        _branches_incomplete(err or "git rev-parse failed")
+        return []
+    for ref in re.findall(r"refs/remotes/[^\s:'\"]+", err):  # a ref file Git cannot read is only warned about
+        _branches_incomplete(f"broken ref {ref}")
+    refs: list[tuple[str, str]] = []  # (ref, object name), in the order of the ref names
+    for line in listed.decode("utf-8", errors="replace").splitlines():
+        symref, sha, ref = line.split("\t", 2)
+        if not symref and short_branch(ref):  # R/HEAD repeats another branch and has no name of its own
+            refs.append((ref, sha))
+    if not refs:
+        return []
+    base = resolve_base(root, None, lazy=False)[1]
+    if not base:
+        _branches_incomplete("no base branch")
+        return []
+    checked, err = _git_bytes(root, "cat-file", "--batch-check",
+                              data="".join(f"{sha}^{{commit}}\n" for _, sha in refs).encode(), lazy=False)
+    if checked is None:
+        _branches_incomplete(err)
+        return []
+    tips: dict[str, str] = {}  # commit: the first ref at it
+    for (ref, _), line in zip(refs, checked.decode("utf-8", errors="replace").splitlines(), strict=True):
+        head = line.split()
+        if len(head) == 3:
+            tips.setdefault(head[0], ref)
+        else:
+            _branches_incomplete(f"broken ref {ref}")
+    if not tips:
+        return []
+    revs = "".join(f"{sha}\n" for sha in tips) + f"^{base}\n"
+    ahead, err = _git_bytes(root, "rev-list", "--stdin", data=revs.encode(), lazy=False)
+    if ahead is None:
+        _branches_incomplete(err)
+        return []
+    tips = {sha: tips[sha] for sha in sorted(set(tips) & set(ahead.decode().split()), key=tips.__getitem__)}
+    if not tips:
+        return []
+    log, err = _git_bytes(root, "log", "--stdin", "--raw", "--no-abbrev", "--no-renames", "--full-history",
+                          "--diff-merges=combined", "--format=%x01%ct", "--", HANDOFFS,
+                          data=("".join(f"{sha}\n" for sha in tips) + f"^{base}\n").encode(), lazy=False)
+    if log is None:
+        _branches_incomplete(err)
+        return []
+    written: dict[tuple[str, str], int] = {}  # (path, blob) that an unmerged commit added or changed: its newest time
+    stamp_ = 0
+    for line in log.decode("utf-8", errors="replace").splitlines():
+        if line.startswith("\x01"):
+            stamp_ = int(line[1:])
+        elif line.startswith(":"):
+            meta, _, path = line.partition("\t")
+            parents = len(meta) - len(meta.lstrip(":"))  # a merge line has the modes and blobs of every parent
+            key = (path.removeprefix(prefix), meta.split()[2 * parents + 1])
+            written[key] = max(stamp_, written.get(key, 0))
+    if not written:
+        return []
+    width = len(next(iter(tips))) // 2
+    at_tip = {sha: f"{sha}^{{tree}}" for sha in tips}
+    for part in f"{prefix}{HANDOFFS}".split("/"):
+        trees = _git_trees(root, at_tip.values(), width)
+        at_tip = {sha: entry[1] for sha, name in at_tip.items() if (entry := trees.get(name, {}).get(part)) and entry[0]}
+    folders = _git_trees(root, at_tip.values(), width)
+    archives = {sha: entry[1] for sha, name in at_tip.items()
+                if (entry := folders.get(name, {}).get("archive")) and entry[0]}
+    archived = _git_trees(root, archives.values(), width)
+    carried: list[tuple[str, str, str]] = []  # (ref, path, blob)
+    for subfolder, at, read in ((HANDOFFS, at_tip, folders), (f"{HANDOFFS}/archive", archives, archived)):
+        for sha, name in at.items():
+            for file, (is_folder, blob) in read.get(name, {}).items():
+                relative = f"{subfolder}/{file}"
+                if not is_folder and file.endswith(".md") and (relative, blob) in written:
+                    carried.append((tips[sha], relative, blob))
+    if not carried:
+        return []
+    # A partial clone's cat-file dies on a blob it would have to fetch: ask first which ones are not here.
+    listing, err = _git_bytes(root, "rev-list", "--objects", "--missing=print", "--stdin",
+                              data="".join(f"{name}\n" for name in sorted(set(at_tip.values()))).encode(), lazy=False)
+    if listing is None:
+        _branches_incomplete(err)
+        return []
+    absent = {line[1:] for line in listing.decode("utf-8", errors="replace").splitlines() if line.startswith("?")}
+    for blob in sorted(absent & {blob for _, _, blob in carried}):
+        _branches_incomplete(f"missing object {blob}")
+    blobs = _git_batch(root, (blob for _, _, blob in carried if blob not in absent))
     found: list[tuple[HandoffFile, int]] = []
-    for (ref, relative), value in sorted(newest.items()):
-        if value and value[0] in blobs:
+    for ref, relative, blob in sorted(carried):
+        if blob in blobs:
             folder, _, name = relative.rpartition("/")
             spec = f"{ref.removeprefix('refs/remotes/')}:{prefix}{relative}"
-            text = blobs[value[0]].decode("utf-8", errors="replace").replace("\r\n", "\n")
+            text = blobs[blob].decode("utf-8", errors="replace").replace("\r\n", "\n")
             found.append((HandoffFile(name, Path(spec), text, folder.endswith("/archive"),
-                                      f"branch {short_branch(ref)}"), value[1]))
+                                      f"branch {short_branch(ref)}"), written[relative, blob]))
     return found
 
 
 def disk_times(base: Path, found: list[tuple[HandoffFile, bytes]]) -> list[int]:
     """When each of these files of one checkout was written: the time of the last commit that touched it, or for a file
     that differs from HEAD (changed, untracked or ignored) its modification time."""
-    tree, _ = _git_out(base, "ls-tree", "-r", "HEAD", "--", HANDOFFS)
+    tree, _ = _git_out(base, "ls-tree", "-r", "HEAD", "--", HANDOFFS, lazy=False)
     blobs = {path: meta.split()[2] for meta, _, path in (line.partition("\t") for line in (tree or "").splitlines())}
-    log, _ = _git_out(base, "log", "--format=%x01%ct", "--name-only", "--relative", "HEAD", "--", HANDOFFS)
+    # --no-renames: rename detection reads file contents, which a partial clone would fetch.
+    log, _ = _git_out(base, "log", "--format=%x01%ct", "--name-only", "--no-renames", "--relative", "HEAD", "--",
+                      HANDOFFS, lazy=False)
     committed: dict[str, int] = {}
     at = 0
     for line in (log or "").splitlines():
@@ -538,7 +638,8 @@ def handoff_files(root: Path) -> list[HandoffFile]:
     (committed or not) and of pushed branches not merged into the base. Copies with the same text count as the first of
     them in that order; of different texts the newest wins."""
     root = root.resolve()
-    prefix = (_git_out(root, "rev-parse", "--show-prefix")[0] or "").strip()
+    shown = _git_out(root, "rev-parse", "--show-prefix")[0]
+    prefix = (shown or "").strip()
     places: list[tuple[Path, str]] = [(root, "")]
     for tree in _worktrees(root):
         base = Path(tree["path"], prefix).resolve()
@@ -549,7 +650,7 @@ def handoff_files(root: Path) -> list[HandoffFile]:
     for base, where in places:
         for name, (handoff, data) in checkout_handoffs(base, where).items():
             copies.setdefault(name, []).append((handoff, base, data, 0))
-    for handoff, at in branch_handoffs(root, prefix):
+    for handoff, at in branch_handoffs(root, None if shown is None else prefix):
         copies.setdefault(handoff.name, []).append((handoff, None, b"", at))
     differing = {name for name, found in copies.items() if len({c[0].text for c in found}) > 1}
     times: dict[int, int] = {}
@@ -834,20 +935,25 @@ def resume_text(root: Path, name: str | None = None) -> tuple[str | None, str]:
     return match.group(1).strip(), path.name
 
 
-def _git_bytes(root: Path, *args: str, data: bytes | None = None) -> tuple[bytes | None, str]:
+def _git_bytes(root: Path, *args: str, data: bytes | None = None, lazy: bool = True,
+               warnings: bool = False) -> tuple[bytes | None, str]:
+    """(output, "") of a Git call, or (None, why it failed). lazy=False: a partial clone must not fetch a missing
+    object, the call fails instead. warnings: a successful call returns its stderr too."""
+    # An older Git ignores GIT_NO_LAZY_FETCH: with no transport allowed it cannot reach a remote either.
+    env = None if lazy else {**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
     try:
         done = subprocess.run(["git", "-C", str(root), "--no-optional-locks", "-c", "core.quotepath=off", *args],
-                              capture_output=True, timeout=15, input=data)
+                              capture_output=True, timeout=15, input=data, env=env)
     except (OSError, subprocess.TimeoutExpired) as error:
         return None, str(error)
+    err = done.stderr.decode("utf-8", errors="replace").strip()
     if done.returncode != 0:
-        err = done.stderr.decode("utf-8", errors="replace").strip()
         return None, err or f"git {args[0]} exited {done.returncode}"
-    return done.stdout, ""
+    return done.stdout, err if warnings else ""
 
 
-def _git_out(root: Path, *args: str) -> tuple[str | None, str]:
-    raw, err = _git_bytes(root, *args)
+def _git_out(root: Path, *args: str, lazy: bool = True) -> tuple[str | None, str]:
+    raw, err = _git_bytes(root, *args) if lazy else _git_bytes(root, *args, lazy=False)
     if raw is None:
         return None, err
     return raw.decode("utf-8", errors="replace").rstrip("\r\n"), ""
@@ -1488,10 +1594,11 @@ def default_branch(root: Path) -> str:
     return head.split("/", 1)[1] if head and "/" in head else "main"
 
 
-def resolve_base(root: Path, base: str | None) -> tuple[str, str | None]:
+def resolve_base(root: Path, base: str | None, lazy: bool = True) -> tuple[str, str | None]:
     """(name, ref) of the branch the work is expected to reach: --base, else the project's pr_base, else the default
     branch. A plain name, given or not, is looked up as origin/<name> first, since that is what the pull request sees,
-    then as it is; origin/... and refs/... names are used as they are. ref is None when no such branch exists."""
+    then as it is; origin/... and refs/... names are used as they are. ref is None when no such branch exists. lazy: see
+    _git_bytes."""
     name = base
     if not name:
         try:
@@ -1502,7 +1609,8 @@ def resolve_base(root: Path, base: str | None) -> tuple[str, str | None]:
             name = None
         name = name or default_branch(root)
     for ref in ([name] if name.startswith(("origin/", "refs/")) else [f"origin/{name}", name]):
-        if _git_out(root, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")[0]:
+        verify = ("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
+        if (_git_out(root, *verify) if lazy else _git_out(root, *verify, lazy=False))[0]:
             return name, ref
     return name, None
 
