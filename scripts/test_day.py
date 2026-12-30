@@ -152,6 +152,21 @@ class ModelsTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertTrue(out.startswith('SKIP models: newest Claude models not read (OSError: offline)'))
 
+    def test_a_lookup_without_the_pinned_family_is_a_skip(self):
+        for page, env in (('<html>moved</html>', {}), (json.dumps({'data': []}), {'ANTHROPIC_API_KEY': 'k'})):
+            code, out, _ = run_day(['start', '--only', 'models'], Fake(), files={'agent-pack.json': pack('claude-opus-5-5')},
+                                   fetch=lambda url, headers, page=page: page, env=env)
+            self.assertEqual(code, 0)
+            self.assertTrue(out.startswith('SKIP models: newest Claude models not read (ValueError: no model ID'), out)
+        files = {'agent-pack.json': pack('claude-opus-5-5'), 'agents.json': {'clients': {'claude': {'model': 'claude-sonnet-5-5'}}}}
+        for newest, code_wanted, start in (('claude-sonnet-5-5', 0, 'SKIP models: no newest model found for 1 of 2 pinned'),
+                                           ('claude-sonnet-5-6', 1, 'WARN models: 1 pinned model(s) behind:')):
+            code, out, _ = run_day(['start', '--only', 'models'], Fake(), files=files, fetch=lambda url, headers, newest=newest: newest)
+            self.assertEqual(code, code_wanted, out)
+            self.assertTrue(out.startswith(start), out)
+            self.assertIn('  config/agent-pack.json ap-reviewer claude-opus-5-5: no claude-opus model in the list', out)
+            self.assertIn('  codex: gpt-6.2-sol', out)
+
     def test_client_listing_is_compared_when_it_exists(self):
         fake = Fake({'codex debug models': (0, json.dumps({'models': [{'slug': 'gpt-6.3-astra'}]}), '')})
         _, out, _ = run_day(['start', '--only', 'models'], fake, files={'agent-pack.json': pack('opus')},
@@ -445,6 +460,15 @@ class DayTests(unittest.TestCase):
         self.assertTrue(out.startswith('WARN handoff: work is open (uncommitted changes)'))
         code, out, _ = run_day(['end', '--only', 'handoff'], Fake())
         self.assertEqual(status_lines(out), ['OK  handoff: no open work'])
+
+    def test_handoff_names_a_git_command_that_failed(self):
+        for command in ('git status', 'git rev-list'):
+            code, out, _ = run_day(['end', '--only', 'handoff'], Fake({command: (128, '', 'fatal: bad index\n')}))
+            self.assertEqual(code, 1)
+            self.assertEqual(status_lines(out), [f'WARN handoff: open work not known: {command} failed (exit 128): fatal: bad index'])
+        fake = Fake({'git status': (0, ' M a\n', ''), 'git rev-list': (128, '', 'fatal: x\n')})
+        _, out, _ = run_day(['end', '--only', 'handoff'], fake)
+        self.assertTrue(out.startswith('WARN handoff: work is open (uncommitted changes, git rev-list failed (exit 128): fatal: x)'), out)
 
     def test_todays_open_items(self):
         with tempfile.TemporaryDirectory() as tmp:

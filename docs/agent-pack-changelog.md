@@ -4,6 +4,11 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+- Five defects of the hooks and the daily steps are fixed (third group of #346).
+  - With one mark in `context.handoff_at_percent` the agent is asked for the handoff at that mark in every transition. Outside the clear workflow it got only the mild text of a first mark, so the final instruction never came.
+  - Parallel tool hooks name a mark once: `scripts/context_watch.py` reads and writes its state under a lock, for which a hook waits at most a second; without it a mark may still be named twice.
+  - `/ap-day start`: the `models` step is SKIP when the list of newest models holds no model ID, or none of a pinned family; it said `OK … up to date`. `/ap-day end`: a failed `git status` or `git rev-list` makes the `handoff` step WARN; it could say `no open work`.
+  - `scripts/doctor.py` takes every exact PEP 440 version of a uvx package as pinned (`==0.6`, `==1.2.3rc1`, `==1.2.3.post1`), not only three numbers.
 - Twelve defects that gave a cross-check or a review a wrong result, or lost it, are fixed (second group of #346).
   - `review --tier` resolves the head and the start of the range once: a commit made between its two reviews gave them different commits. With `--with-changes` both read one patch, taken at the start; a subagent that reviews instead is given it as a file. `review` alone reads the uncommitted changes against the same commit too.
   - A worktree that cannot be removed at the end is a warning; before, it replaced the finished result of a review or a run. An error of Git or the system ends a run as `failed` with its text (it stayed `running` without one), and `clean` goes on after a damaged `status.json` or a failed removal, which it names on stderr.
