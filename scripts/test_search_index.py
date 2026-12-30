@@ -249,6 +249,27 @@ class SearchIndexTests(unittest.TestCase):
         self.assertIn("git log failed; commits not synced", done.stderr)
         self.assertEqual(sorted(clone.glob(".git/objects/pack/*")), packs)
 
+    def test_a_clone_without_old_file_contents_indexes_an_edited_rename(self):
+        # Rename detection compares contents, which a blob:none clone would have to fetch.
+        old, new = self.project / "scripts/cache.py", self.project / "scripts/store.py"
+        old.write_text("".join(f"line {n}\n" for n in range(40)))
+        self.git("commit", "-qam", "Fill the cache module")
+        new.write_text(old.read_text() + "one more\n")
+        old.unlink()
+        self.git("add", "-A")
+        self.git("commit", "-qm", "Rename the cache module")
+        self.git("config", "uploadpack.allowFilter", "true")
+        clone = self.project.parent / "blobless"
+        subprocess.run(["git", "clone", "-q", "--no-checkout", "--filter=blob:none", f"file://{self.project}", str(clone)],
+                       check=True, env=self.env, capture_output=True)
+        packs = sorted(clone.glob(".git/objects/pack/*"))
+        done = subprocess.run([sys.executable, "-B", str(SCRIPT), "--root", str(clone), "index", "--local"],
+                              capture_output=True, text=True, env=self.env)
+        self.assertNotIn("git log failed", done.stderr)
+        for path in ("scripts/cache.py", "scripts/store.py"):
+            self.assertIn("Rename the cache module", self.run_tool("related", path, root=clone))
+        self.assertEqual(sorted(clone.glob(".git/objects/pack/*")), packs)
+
     def test_a_git_command_that_hangs_ends_at_the_timeout(self):
         slow = Path(self.env["PATH"].partition(":")[0]) / "git"
         slow.write_text("#!/bin/sh\nexec sleep 30\n")

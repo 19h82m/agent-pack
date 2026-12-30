@@ -1089,7 +1089,7 @@ def sync_memory(con: sqlite3.Connection, root: Path) -> int:
 
 def git(root: Path, *args: str) -> str | None:
     """The output of a git command that reads this repository, or None when it failed or took over GIT_TIMEOUT seconds.
-    It never goes to the network: a partial clone would fetch missing objects (git log --name-only needs the trees), so
+    It never goes to the network: a partial clone would fetch missing objects (git log --name-only needs the trees, rename detection the file contents), so
     no transport is allowed, which older Git obeys too, unlike GIT_NO_LAZY_FETCH."""
     try:
         done = subprocess.run(["git", "-C", str(root), "--no-optional-locks", "-c", "core.quotepath=off", *args],
@@ -1111,7 +1111,7 @@ def sync_commits(con: sqlite3.Connection, root: Path) -> int:
     if last == head:
         return 0
     span = [f"{last}..{head}"] if last and git(root, "merge-base", "--is-ancestor", last, head) is not None else [head]
-    log = git(root, "log", "--format=%x1e%H%x1f%an%x1f%aI%x1f%s%x1f%b%x1f", "--name-only", *span)
+    log = git(root, "log", "--format=%x1e%H%x1f%an%x1f%aI%x1f%s%x1f%b%x1f", "--name-only", "--no-renames", *span)
     if log is None:  # keep the indexed commits and the watermark; the next sync tries again
         print("search_index: git log failed; commits not synced", file=sys.stderr)
         return 0
