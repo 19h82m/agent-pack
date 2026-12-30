@@ -268,6 +268,12 @@ def _mcp_packages(launcher: str, args: list[str]) -> list[str]:
     return [pkg for pkg in packages if pkg]
 
 
+# An exact pin of a Python package: == or === (uvx also @) and a whole PEP 440 version, so no ==1.2.*.
+_PEP440 = (r'(?:\d+!)?\d+(?:\.\d+)*(?:[-_.]?(?:alpha|beta|preview|pre|rc|a|b|c)[-_.]?\d*)?'
+           r'(?:-\d+|[-_.]?(?:post|rev|r)[-_.]?\d*)?(?:[-_.]?dev[-_.]?\d*)?(?:\+[a-z0-9]+(?:[-_.][a-z0-9]+)*)?')
+_UVX_PIN = re.compile(rf'(?:(?<![<>~!=])={{2,3}}\s*v?|@){_PEP440}$', re.I)
+
+
 def mcp_warnings(root: Path) -> list[tuple[str, str, str]]:
     """(level, 'mcp', detail) for configured mcpServers in config/agent-pack.json: lists them and warns on unpinned
     or floating npx/uvx package specs."""
@@ -294,7 +300,7 @@ def mcp_warnings(root: Path) -> list[tuple[str, str, str]]:
         for pkg in _mcp_packages(launcher, args):
             if launcher == 'npx' and not re.search(r'@\d+\.\d+\.\d+(?:[-+][\w.-]+)?$', pkg):
                 results.append(('WARN', 'mcp', f'{name}: unpinned npx package {pkg!r}; pin an exact version (@X.Y.Z)'))
-            elif launcher == 'uvx' and not re.search(r'(?:==|@)\d+\.\d+\.\d+(?:[-+][\w.-]+)?$', pkg):
+            elif launcher == 'uvx' and not _UVX_PIN.search(pkg):
                 results.append(('WARN', 'mcp', f'{name}: unpinned uvx package {pkg!r}; pin an exact version (==X.Y.Z or @X.Y.Z)'))
     return results
 

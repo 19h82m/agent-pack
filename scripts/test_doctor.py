@@ -376,6 +376,16 @@ class DoctorTests(DoctorTestCase):
         self.assertIn("py-float: unpinned uvx package 'demo-pkg==1.2.*'", warns[7])
         self.assertIn("py-unpinned: unpinned uvx package 'mcp-server-sqlite'", warns[8])
 
+    def test_exact_pep_440_pins_of_uvx_packages_are_pinned(self):
+        exact = ('a==0.6', 'a==7', 'a==1.2.3rc1', 'a==1.2.3.post1', 'a==1!2.0', 'a==1.0.dev3', 'a==1.2.3a1.post2.dev3', 'a==1.0+cu121',
+                 'a==1.2.3-1', 'a[extra]==0.6', 'a===0.6', 'a == 0.6', 'a==v1.0', 'a==1.0RC1', 'a==1.0-beta.2', 'a@0.6', 'a@1.2.3rc1')
+        loose = ('a', 'a==1.*', 'a==1.2.*', 'a>=0.6', 'a~=0.6', 'a<=0.6', 'a@latest', 'a==', 'a!=0.6', 'a>=1,<2', 'a==1.2.x')
+        servers = {f's{n:02}': {'command': 'uvx', 'args': [spec]} for n, spec in enumerate(exact + loose)}
+        (self.root / 'config').mkdir(exist_ok=True)
+        (self.root / 'config/agent-pack.json').write_text(json.dumps({'mcpServers': servers}))
+        warned = [detail.split("package '")[1].split("'")[0] for level, detail in self.levels('mcp') if level == 'WARN']
+        self.assertEqual(warned, list(loose))
+
 
 if __name__ == '__main__':
     unittest.main()

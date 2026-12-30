@@ -33,12 +33,16 @@ Usage:
 """
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import hashlib
 import json
 import os
 import re
 import sys
 import tempfile
+import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +51,7 @@ DEFAULT_WINDOW = 400_000
 DEFAULT_LEVELS = (40, 45)
 DEFAULT_SUBAGENT_AT = 200_000
 TAIL_BYTES = 4 * 1024 * 1024
+LOCK_WAIT = 1.0  # seconds a hook waits for a parallel one to write the state
 
 
 def context_settings(config: dict[str, Any]) -> tuple[int, tuple[int, ...], int]:
@@ -247,6 +252,30 @@ def write_state(path: Path, fired: set[int]) -> None:
         pass
 
 
+@contextlib.contextmanager
+def state_lock(path: Path) -> Iterator[None]:
+    """One hook of a session at a time reads and writes its state. Without the lock after LOCK_WAIT, or without a
+    writable temp directory, the hook goes on: a level named twice is better than one never named."""
+    try:
+        descriptor = os.open(path.with_suffix(".lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError:
+        yield
+        return
+    try:
+        end = time.monotonic() + LOCK_WAIT
+        while True:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() >= end:
+                    break
+                time.sleep(0.01)
+        yield
+    finally:
+        os.close(descriptor)
+
+
 def relaunch_mode(event: dict[str, Any]) -> str | None:
     """auto or propose when the agent may start the next session (AGENT_PACK_NEW_SESSION set and
     invocation.new_session not manual), else None."""
@@ -370,31 +399,33 @@ def main_context(event: dict[str, Any], client: str, session: object, tokens: ob
     size, marks = window(), levels()
     percent = tokens * 100 / size
     state = state_file(session if client == "claude" else f"{client}:{ROOT}:{session}")
-    fired = read_state(state)
-    if percent < marks[0]:
-        if fired:
-            write_state(state, set())
-        return None
-    reached = [level for level in marks if percent >= level and level not in fired]
-    if not reached:
-        return None
-    write_state(state, fired | set(reached))
+    with state_lock(state):
+        fired = read_state(state)
+        if percent < marks[0]:
+            if fired:
+                write_state(state, set())
+            return None
+        reached = [level for level in marks if percent >= level and level not in fired]
+        if not reached:
+            return None
+        write_state(state, fired | set(reached))
+    first = len(marks) > 1 and max(reached) == marks[0]  # a single mark is the last one: it asks for the handoff now
     size_note = f"Context is at about {percent:.0f} % ({tokens:,} of {size:,} tokens). "
-    if strategy == "clear" and len(marks) > 1 and max(reached) == marks[0]:
+    if strategy == "clear" and first:
         return (size_note + "Prepare or update the session handoff (/ap-handoff). Continue the current work; "
                 "the clear transition is requested at the next threshold.")
     # scripts/new_session.py starts and closes Claude Code sessions only, and the reset command differs per client:
     # with new_session the others get neither, only the Resume text for the user (user decision 2026-12-30).
     by_hand = client != "claude" and strategy == "new_session"
     resume = "the handoff's Resume text (python3 -B scripts/sessions.py resume <handoff file>)"
-    if by_hand and max(reached) == marks[0]:
+    if by_hand and first:
         return (size_note + "If the current task is finished (e.g. its PR merged), update the session's handoff "
                 f"(/ap-handoff) and give the person {resume} to start a new session with; mid-task, go on.")
     mode = relaunch_mode(event) if strategy == "new_session" and not by_hand else None
     run = ("ask the person in one line whether to start the next session and, after their yes, run python3 -B "
            "scripts/new_session.py --handoff <file> --confirmed" if mode == "propose"
            else "start the next session with python3 -B scripts/new_session.py --handoff <file>")
-    if strategy != "clear" and max(reached) == marks[0]:
+    if strategy != "clear" and first:
         if mode:
             return (size_note + "If the current task is finished (e.g. its PR merged) and nothing is in flight (no "
                     "running subagents or background shell tasks, no wait on CI or a merge), update the session's "

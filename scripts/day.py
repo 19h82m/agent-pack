@@ -226,6 +226,8 @@ class Day:
         else:
             for found in CLAUDE_ID.finditer(self.fetch(MODELS_PAGE, {})):
                 newest[found.group(1)] = max(newest.get(found.group(1), (0, 0)), version(found))
+        if not newest:
+            raise ValueError('no model ID in the answer')
         return newest
 
     def listing(self, client: str) -> set[str] | None:
@@ -246,6 +248,7 @@ class Day:
         claude = [(where, model) for where, client, model in pinned if client == "claude"]
         pins = [(where, model) for where, model in claude if CLAUDE_ID.match(model)]
         behind: list[str] = []
+        unknown: list[str] = []
         if pins:
             try:
                 newest = self.newest_claude()
@@ -255,7 +258,9 @@ class Day:
                 found = CLAUDE_ID.match(model)
                 assert found
                 latest = newest.get(found.group(1))
-                if latest and latest > version(found):
+                if not latest:
+                    unknown.append(f"{where} {model}: no claude-{found.group(1)} model in the list")
+                elif latest > version(found):
                     behind.append(f"{where} {model} -> claude-{found.group(1)}-{latest[0]}-{latest[1]}")
         notes: list[str] = []
         for client in LISTINGS:
@@ -269,7 +274,9 @@ class Day:
                 notes.append(f"{client}: " + ", ".join(v if v in listed else f"{v} (not in the client's model list)"
                                                          for v in values))
         if behind:
-            return "WARN", f"{len(behind)} pinned model(s) behind:", behind + notes
+            return "WARN", f"{len(behind)} pinned model(s) behind:", behind + unknown + notes
+        if unknown:
+            return "SKIP", f"no newest model found for {len(unknown)} of {len(pins)} pinned", unknown + notes
         return "OK", f"Claude aliases follow Claude Code; {len(pins)} pinned up to date", notes
 
     def confirm(self, step: str, items: list[str], what: str) -> Result | None:
@@ -332,17 +339,24 @@ class Day:
 
     def handoff(self) -> Result:
         reasons: list[str] = []
-        code, out, _ = self.runner(["git", "status", "--porcelain"], self.root, TIMEOUT, None)
-        if code == 0 and out.strip():
+        failed: list[str] = []
+        code, out, err = self.runner(["git", "status", "--porcelain"], self.root, TIMEOUT, None)
+        if code != 0:
+            failed.append(f"git status failed (exit {code}): {last_line(err, out)}")
+        elif out.strip():
             reasons.append("uncommitted changes")
-        code, out, _ = self.runner(["git", "rev-list", "--count", "HEAD", "--not", "--remotes"], self.root, TIMEOUT, None)
-        if code == 0 and out.strip() not in ("", "0"):
+        code, out, err = self.runner(["git", "rev-list", "--count", "HEAD", "--not", "--remotes"], self.root, TIMEOUT, None)
+        if code != 0:
+            failed.append(f"git rev-list failed (exit {code}): {last_line(err, out)}")
+        elif out.strip() not in ("", "0"):
             reasons.append(f"{out.strip()} commit(s) not on any remote")
         open_items = todays_open_items(self.root)
         if open_items:
             reasons.append(f"{open_items} open item(s) in today's handoffs")
         if reasons:
-            return "WARN", "work is open (" + ", ".join(reasons) + "): run the shared ap-handoff command", []
+            return "WARN", "work is open (" + ", ".join(reasons + failed) + "): run the shared ap-handoff command", []
+        if failed:
+            return "WARN", "open work not known: " + ", ".join(failed), []
         return "OK", "no open work", []
 
 

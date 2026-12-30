@@ -4,7 +4,10 @@ import io
 import json
 import os
 import tempfile
+import threading
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -60,6 +63,40 @@ class ContextWatchTests(unittest.TestCase):
         text = context_watch.context(self.event())
         self.assertIn("45 %", text)
         self.assertIn("start no new work", text)
+
+    def test_a_single_level_is_the_final_one_in_every_transition(self):
+        with patch.dict(os.environ, {"AGENT_PACK_HANDOFF_AT": "45"}):
+            for mode in ("manual", "new_session", "clear", "auto_clear"):
+                for client in ("claude", "codex"):
+                    if client == "codex" and mode == "manual":
+                        continue  # silent by design
+                    with self.subTest(mode=mode, client=client):
+                        (self.dir / "config/agent-pack.json").write_text(json.dumps({"context": {"transition": mode}}))
+                        text = context_watch.main_context(self.event(), client, f"{mode}-{client}", 180_000)
+                        self.assertIn("start no new work", text)
+                        self.assertNotIn("mid-task, go on", text.lower())
+
+    def test_parallel_hooks_name_a_level_once(self):
+        self.write(reply(180_000))
+        real, together = context_watch.read_state, threading.Barrier(4)
+
+        def slow(path):
+            found = real(path)
+            time.sleep(0.05)  # without a lock every hook has read the state before the first one writes it
+            return found
+
+        def hook():
+            together.wait()
+            return context_watch.context(self.event())
+        with patch.object(context_watch, "read_state", slow), ThreadPoolExecutor(4) as pool:
+            said = [found.result() for found in [pool.submit(hook) for _ in range(4)]]
+        self.assertEqual(len([text for text in said if text]), 1, said)
+
+    def test_a_lock_that_stays_taken_does_not_hold_the_hook(self):
+        self.write(reply(180_000))
+        path = context_watch.state_file(self.session)
+        with context_watch.state_lock(path), patch.object(context_watch, "LOCK_WAIT", 0.05):
+            self.assertIn("start no new work", context_watch.context(self.event()))
 
     def test_clear_mode_prepares_at_160k_and_arms_at_180k(self):
         config = self.dir / "config/agent-pack.json"
