@@ -258,7 +258,10 @@ a handoff whose Work in flight is not None., and work that scripts/session_work.
 background agents and shells (Claude Code: tasks/<id>.output whose last <task-notification> status or SubagentHandback report in the main or parent subagent transcript does not say it ended, or held open by a
 shell; Codex: a SubAgentActivity child whose last turn has not ended; OpenCode: a busy child session in opencode.db)
 and known agent commands (claude -p, codex exec, opencode run, agy --print, cross_check.py) under this tmux session's
-panes. It runs the command in the current folder with the handoff's Resume text as
+panes. With --keep-old the old session does not close, so running work does not stop the start and the output names
+it; a handoff whose Work in flight is not None. is still refused, since the new session could take that work for its
+own, and the message says to set it to None. and keep that work out of the Resume text. It runs the command in the
+current folder with the handoff's Resume text as
 its last argument (no shell; for a personal launcher such as ap-launch -- that starts claude --remote-control in tmux;
 the command must exit 0 only once the new session started, the one signal the script trusts) and, after exit 0 inside
 tmux (TMUX, TMUX_PANE), kills this tmux session by its session id (only while it keeps its name and python3 -B scripts/session_work.py --tmux

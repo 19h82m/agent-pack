@@ -13,9 +13,10 @@ The command must exit 0 only once the new session has started (ap-launch exits 1
 stops at once): exit 0 is the only signal this script trusts. It refuses a handoff whose "Work in
 flight" is not "None.", and work that session_work.py still finds running (the client's background
 agents and shells, known agent commands under this tmux session's panes): both would end with the old
-session. After the command exits 0, and when this session runs in tmux (TMUX and TMUX_PANE set), a
-detached process kills this tmux session after --close-after seconds (default 90; by tmux session
-id, only while that session keeps its name and session_work.py --tmux still finds no running work),
+session. With --keep-old nothing closes, so running work does not stop the start and the output names it; such a
+handoff is still refused, since the new session could take that work for its own. After the command exits 0, and when
+this session runs in tmux (TMUX and TMUX_PANE set), a detached process kills this tmux session after --close-after
+seconds (default 90; by tmux session id, only while that session keeps its name and session_work.py --tmux still finds no running work),
 so the agent can still report the new session; only
 a Claude Code session is closed, since only its records cover subagents and background shells
 (session_work.py); --keep-old leaves it running.
@@ -132,18 +133,21 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     busy = in_flight(path)  # the same file the Resume text came from
     if busy is not None:
-        print(f"new_session: {detail} has work in flight, so this session stays: {busy.splitlines()[0]}",
-              file=sys.stderr)
+        why = ("so nothing started, since the new session could take that work for its own; set its Work in flight to "
+               "None., keep that work out of its Resume text and rerun") if args.keep_old else "so this session stays"
+        print(f"new_session: {detail} has work in flight, {why}: {busy.splitlines()[0]}", file=sys.stderr)
         return 1
     here = tmux_session()
     running, keep = in_flight_work(os.environ, tmux_panes(here[0]) if here else [])   # outside tmux nothing closes
-    if running:
+    if running and not args.keep_old:
         print(f"new_session: work still runs in this session, so nothing started and it stays: {'; '.join(running)}",
               file=sys.stderr)
         return 1
     old = None if args.keep_old or keep else here
     stays = f"this session stays open ({keep}; close it yourself)" if keep and here and not args.keep_old \
         else "this session stays open (close it yourself)"
+    if running:   # only with --keep-old
+        stays += f"; work still running in it: {'; '.join(running)}"
     if args.dry_run:
         print(shlex.join([*command, "<Resume text of " + detail + ">"]))
         print(f"would close tmux session {old[1]} ({old[0]}) after {args.close_after} s unless renamed or work runs then" if old
