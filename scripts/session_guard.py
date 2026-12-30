@@ -1087,11 +1087,13 @@ def prompt_text(folder: Path, mine: dict[str, Any]) -> str | None:
         return None
     top, common = where
     record = read_state(common)[1]['sessions'].get(files_key(mine), {})
+    loose: dict[str, str] = {}
+    own: set[str] = set()
     if found['cards_command']:
         if finite(record.get('cards_failed')) and time.time() - record['cards_failed'] < RECHECK:
             return None
         try:
-            cards, loose, own = project_cards(found['cards_command'], top, mine), {}, set()
+            cards = project_cards(found['cards_command'], top, mine)
         except (OSError, ValueError, RecursionError, subprocess.SubprocessError):
             remember(common, mine, cards_failed=time.time())
             return None
