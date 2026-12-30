@@ -126,6 +126,57 @@ class ContextWatchTests(unittest.TestCase):
                 self.assertIn(f"--client {client} --session {self.session}", handoff)
                 self.assertIsNone(context_watch.context(event(client, 180_000), client))
 
+    def client_event(self, client, tokens):
+        if client == "codex":
+            rollout = self.codex_rollout(tokens, name=f"codex-{self.session}-{tokens}.jsonl")
+            return self.event(transcript_path=rollout)
+        if client == "antigravity":
+            self.transcript.write_text(json.dumps({"input_tokens": tokens}))
+            return {"conversationId": self.session, "rootConversationId": self.session,
+                    "transcriptPath": str(self.transcript)}
+        return {"session_id": self.session, "tokens": tokens}
+
+    def test_other_clients_get_both_marks_with_new_session_and_no_launcher(self):
+        config = self.dir / "config/agent-pack.json"
+        os.environ["AGENT_PACK_NEW_SESSION"] = "ap-launch --"
+        for written in ({"invocation": {"new_session": "auto"}},   # no transition: a project that never set it
+                        {"invocation": {"new_session": "propose"}, "context": {"transition": "new_session"}}):
+            config.write_text(json.dumps(written))
+            for client in ("codex", "antigravity", "opencode"):
+                with self.subTest(client=client, config=written):
+                    self.session = f"s-{client}-{len(written)}"
+                    say = lambda tokens, who=client: context_watch.context(self.client_event(who, tokens), who)
+                    self.assertIsNone(say(159_999))
+                    with patch.dict(os.environ, {"AGENT_PACK_CONTEXT_HEADLESS": "1"}):
+                        self.assertIsNone(say(180_000))
+                    first = say(160_000)
+                    self.assertIn("If the current task is finished", first)
+                    self.assertIn("mid-task, go on", first)
+                    self.assertNotIn("start no new work", first)
+                    self.assertIsNone(say(170_000))
+                    second = say(180_000)
+                    self.assertIn("start no new work", second)
+                    self.assertIn("end the reply with the handoff's Resume text", second)
+                    self.assertIsNone(say(200_000))
+                    self.assertIsNone(say(100_000))   # below the first mark: the levels start over
+                    both = say(250_000)               # both marks crossed at once: the second text
+                    self.assertIn("start no new work", both)
+                    self.assertIsNone(say(250_000))
+                    self.assertIsNone(say(100_000))
+                    self.assertIn("mid-task, go on", say(165_000))
+                    for text in (first, second, both):
+                        self.assertIn("scripts/sessions.py resume <handoff file>", text)
+                        for forbidden in ("new_session", "/clear", "clear_handoff", "--confirmed"):
+                            self.assertNotIn(forbidden, text)
+
+    def test_other_clients_get_nothing_with_a_manual_or_invalid_transition(self):
+        config = self.dir / "config/agent-pack.json"
+        for written in ("manual", "sideways"):
+            config.write_text(json.dumps({"context": {"transition": written}}))
+            for client in ("codex", "antigravity", "opencode"):
+                with self.subTest(client=client, transition=written):
+                    self.assertIsNone(context_watch.context(self.client_event(client, 250_000), client))
+
     def test_fresh_root_continuation_dispatch(self):
         common = {"cwd": str(self.dir), "prompt": "Continue AP-123456abcdef"}
         for client, event in (
@@ -303,6 +354,7 @@ class ContextWatchTests(unittest.TestCase):
 
     def test_opencode_child_session_is_warned_on_every_call_past_the_threshold(self):
         # live test 2026-12-14 (OpenCode 2.5.1): a context-hook push lasts one model request, so no marker
+        self.manual_transition()
         event = {"session_id": "ses_parent", "agent_id": "ses_child", "tokens": 199_999}
         self.assertIsNone(context_watch.context(event, "opencode"))
         for _ in range(2):
@@ -320,7 +372,11 @@ class ContextWatchTests(unittest.TestCase):
             self.assertEqual(context_watch.main(), 0)
         self.assertIn("250,000 tokens", json.loads(out.getvalue())["hookSpecificOutput"]["additionalContext"])
 
+    def manual_transition(self):
+        (self.dir / "config/agent-pack.json").write_text(json.dumps({"context": {"transition": "manual"}}))
+
     def test_codex_main_session_and_missing_usage_say_nothing(self):
+        self.manual_transition()
         rollout = self.codex_rollout(390_000, name="rollout-main.jsonl")
         main = {"session_id": self.session, "transcript_path": rollout, "hook_event_name": "PostToolUse"}
         self.assertIsNone(context_watch.context(main, "codex"))
@@ -374,6 +430,7 @@ class ContextWatchTests(unittest.TestCase):
         self.assertIn("200,000 tokens", context_watch.context(other, "antigravity"))
 
     def test_antigravity_main_conversation_and_missing_data_say_nothing(self):
+        self.manual_transition()
         transcript = self.agy_transcript((2_000, 300_000))
         main = {"conversationId": "root", "rootConversationId": "root", "transcriptPath": transcript}
         self.assertIsNone(context_watch.context(main, "antigravity"))
@@ -392,6 +449,7 @@ class ContextWatchTests(unittest.TestCase):
                                                 "antigravity"))
 
     def test_antigravity_hook_prints_inject_steps_only(self):
+        self.manual_transition()
         event = {"conversationId": "sub", "rootConversationId": "root2",
                  "transcriptPath": self.agy_transcript((2_000, 250_000))}
         for payload, injected in ((event, True), ({**event, "conversationId": "root2"}, False)):
