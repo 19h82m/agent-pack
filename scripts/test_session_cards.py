@@ -131,6 +131,60 @@ class CardTests(Base):
         self.start('c', one)   # such as a review that reads the same folder
         self.assertEqual(self.start('b').count('#123'), 1)
 
+    def test_a_second_session_in_the_folder_sees_the_claims_of_its_holder(self):
+        one = self.worktree('feat/42-x')
+        self.edit('a', one / 'one.py')
+        self.assertIn('now:  #42', self.start('b', one))
+        self.cli('a', one, 'claim', '43')
+        self.assertIn('claimed #43', self.prompt('b', one))
+        self.end('a')
+        self.assertIsNone(self.start('b', one))   # nobody else holds the branch: the claims are its own
+
+    def test_a_claim_changed_during_the_survey_does_not_stop_the_text(self):
+        one, two = self.worktree('fix/5-x'), self.worktree('fix/6-y')
+        self.edit('a', one / 'one.py')
+        self.edit('a', two / 'one.py')
+        self.cli('a', two, 'plan', '7')
+        self.merge(one, 'fix/5-x')
+        real, changed = sg.claim_ended, []
+
+        def ended(top, item, *rest):
+            answer = real(top, item, *rest)
+            if item['branch'] == 'fix/6-y' and not changed:
+                changed.append(1)
+                self.cli('a', two, 'unclaim', '6')
+            return answer
+        with patch.object(sg, 'claim_ended', ended):
+            text = self.start('b')
+        self.assertTrue(changed)
+        self.assertIn('done: #5', text)
+        self.assertNotIn('#6', text)
+
+    def test_every_issue_in_work_is_named_also_beyond_the_limits(self):
+        one = self.worktree('feat/one')
+        numbers = [str(number) for number in range(20, 27)]
+        self.start('a', one)
+        self.start('b')
+        self.cli('a', one, 'claim', *numbers)
+        self.assertIn('claimed ' + ', '.join(f'#{number}' for number in numbers), self.prompt('b'))
+        self.assertIn('now:  ' + ', '.join(f'#{number}' for number in numbers), self.start('b'))
+        with patch.object(sg, 'CARD_LINES', 1):
+            two = self.worktree('feat/two')
+            self.procs['c'] = subprocess.Popen(['sleep', '60'])
+            self.start('c', two)
+            self.cli('c', two, 'claim', '30')
+            self.cli('a', one, 'claim', '31')
+            self.assertRegex(self.prompt('b'), r'- and 1 more: #3[01]$')
+            self.assertRegex(self.start('b'), r'- and 1 more: (#30|#20, .*#31)\n')
+
+    def test_a_record_keeps_the_newest_finished_issues(self):
+        numbers = [str(number) for number in range(1, sg.DONE_KEPT + 2)]
+        for number in numbers:
+            self.cli('a', self.side, 'claim', number)
+            self.cli('a', self.side, 'done', number)
+        record = next(iter(json.loads((self.repo / '.git' / sg.STATE).read_text())['sessions'].values()))
+        self.assertEqual(sorted(record['done'], key=int), numbers[1:])
+
     # Plans
 
     def test_a_plan_warns_and_never_locks(self):
@@ -212,6 +266,22 @@ class CardTests(Base):
         self.assertIn('gave up #6', text)
         self.assertIsNone(self.prompt('b'))
 
+    def test_what_one_gives_up_is_news_also_when_another_plans_it(self):
+        one, two = self.worktree('feat/one'), self.worktree('feat/two')
+        self.procs['c'] = subprocess.Popen(['sleep', '60'])
+        self.cli('a', one, 'claim', '42')
+        for number in ('42', '50'):
+            self.cli('c', two, 'plan', number)
+        self.cli('a', one, 'plan', '50')
+        self.start('b')
+        self.cli('a', one, 'unclaim', '42')
+        self.cli('a', one, 'unplan', '50')
+        text = self.prompt('b')
+        self.assertRegex(text, r'- feat/one: gave up (#42, #50|#50, #42)$')
+        self.assertIsNone(self.prompt('b'))
+        self.cli('c', two, 'claim', '42')
+        self.assertRegex(self.prompt('b'), r'- feat/two: claimed #42$')   # its plan became work: not given up
+
     def test_the_end_of_a_session_and_its_successor_on_the_branch_are_no_news(self):
         one = self.worktree('fix/5-x')
         self.edit('a', one / 'one.py')
@@ -284,6 +354,8 @@ class CardTests(Base):
         self.cli('a', self.side, 'claim', '5')
         for command in ('exit 3', 'echo nonsense', 'echo {}', "echo '[5]'", """echo '[{"now": ["x"]}]'""",
                         """echo '[{"session": "s", "now": [true]}]'""", """echo '[{"session": "s", "pid": "7"}]'""",
+                        """echo '[{"session": "s", "now": false}]'""", """echo '[{"session": "s", "done": ""}]'""",
+                        """echo '[{"session": "s", "now": [{"number": 8, "title": 8}]}]'""",
                         'sleep 30; echo "[]"'):
             with self.subTest(command=command), patch.object(sg, 'CARDS_TIME', 0.5):
                 self.cards(command)

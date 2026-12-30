@@ -93,7 +93,7 @@ TOLD_AGAIN = 300     # seconds until the holder is shown an unanswered request a
 REASON_MAX = 500
 CARDS_TIME = 3.0     # seconds for sessions.cards_command, inside BUDGET
 CARD_LINES = 10      # of the cards, and of the news
-CARD_ISSUES = 5      # issues in one line of a card
+CARD_ISSUES = 5      # issues with a title in one line, and finished ones in a card
 DONE_KEPT = 20       # finished issues a session's record keeps
 TITLE_MAX = 70
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n.*?\n\s*\2(?=\n|$)", re.S)
@@ -794,7 +794,7 @@ def done_command(numbers: list[str], common: Path, branch: str, mine: dict[str, 
                 owner = owner_of(data['claims'][number], live, data)
                 if mine.get('start') or owner:
                     record = register(data, mine if mine.get('start') else live[owner or ''])
-                    record['done'][number] = time.time()
+                    finish(record, number, time.time())
                 del data['claims'][number]
                 data['transfers'].pop(number, None)
     if foreign or free:
@@ -817,6 +817,12 @@ def register(data: dict[str, Any], mine: dict[str, Any]) -> dict[str, Any]:
         data['sessions'][key] = session_record({name: mine[name] for name in ('pid', 'start', 'thread', 'client') if mine.get(name)})
     data['sessions'][key]['session'] = mine.get('session') or data['sessions'][key].get('session') or ''
     return data['sessions'][key]
+
+
+def finish(record: dict[str, Any], number: str, at: float) -> None:
+    """Put an issue into the done of a session's record, which keeps the newest DONE_KEPT."""
+    record['done'][number] = at
+    record['done'] = dict(sorted(record['done'].items(), key=lambda pair: -pair[1])[:DONE_KEPT])
 
 
 def live_sessions(data: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -869,13 +875,14 @@ def survey(top: Path, common: Path, found: dict[str, Any]) -> tuple[dict[str, An
                     continue
                 owner = owner_of(data['claims'][number], live, data)
                 if came and owner:
-                    register(fresh_data, live[owner])['done'][number] = now
+                    finish(register(fresh_data, live[owner]), number, now)
                 del fresh_data['claims'][number]
                 fresh_data['transfers'].pop(number, None)
-            for item in fresh_data['sessions'].values():
-                item['done'] = dict(sorted(item['done'].items(), key=lambda pair: -pair[1])[:DONE_KEPT])
+        ended = {number: item for number, item in data['claims'].items() if number not in owners}
         data = read_state(common)[1]
-        live = live_sessions(data)
+        live = live_sessions(data)   # another session may have changed any claim meanwhile
+        owners = {number: owner_of(item, live, data) for number, item in sorted(data['claims'].items(), key=lambda pair: int(pair[0]))
+                  if ended.get(number) != item}
     return data, live, owners
 
 
@@ -884,7 +891,7 @@ def own_cards(top: Path, common: Path, mine: dict[str, Any], found: dict[str, An
     data, live, owners = survey(top, common, found)
     here, key = (git(top, 'branch', '--show-current') or '').strip(), files_key(mine)
     own = {number for number, owner in owners.items()
-           if owner == key or claims_it(data['claims'][number], here, mine)}
+           if owner == key or claims_it(data['claims'][number], '' if owner else here, mine)}   # a live holder's stay on its card
     held = {} if found['same_folder'] == 'off' else data['folders']
     cards = []
     for name, item in live.items():
@@ -938,7 +945,7 @@ def project_cards(command: str, top: Path, mine: dict[str, Any]) -> list[dict[st
         titles: dict[str, str] = {}
         card: dict[str, Any] = {'titles': titles}
         for key in ('now', 'next', 'done'):
-            issues = item.get(key) or []
+            issues = [] if item.get(key) is None else item[key]
             if not isinstance(issues, list):
                 raise ValueError(f'cards_command: {key} is no list')
             card[key] = []
@@ -947,7 +954,9 @@ def project_cards(command: str, top: Path, mine: dict[str, Any]) -> list[dict[st
                 if type(number) is not int or not ISSUE.fullmatch(str(number)):
                     raise ValueError(f'cards_command: {key} holds no issue number')
                 card[key].append(str(number))
-                if isinstance(issue, dict) and isinstance(issue.get('title'), str):
+                if isinstance(issue, dict) and issue.get('title') is not None:
+                    if not isinstance(issue['title'], str):
+                        raise ValueError('cards_command: a title is no text')
                     titles[str(number)] = short(issue['title'])
         if pid == mine['pid'] and start in (None, mine['start']) or session and session == mine['session']:
             continue
@@ -977,8 +986,13 @@ def issue_titles(common: Path, numbers: list[str]) -> dict[str, str]:
 
 
 def issues_line(numbers: list[str], titles: dict[str, str]) -> str:
-    more = f' and {len(numbers) - CARD_ISSUES} more' if len(numbers) > CARD_ISSUES else ''
-    return ', '.join(f'#{number} {titles.get(number, "")}'.strip() for number in numbers[:CARD_ISSUES]) + more
+    """Every number, since a session is told of each one once; the first CARD_ISSUES with their titles."""
+    return ', '.join(f'#{number} {titles.get(number, "") if at < CARD_ISSUES else ""}'.strip() for at, number in enumerate(numbers))
+
+
+def rest_line(count: int, numbers: list[str]) -> str:
+    """The last line of a text that is too long: how many sessions it leaves out, and their issues."""
+    return f'- and {count} more' + (f": {issues_line(list(dict.fromkeys(numbers)), {})}" if numbers else '')
 
 
 def cards_text(cards: list[dict[str, Any]], common: Path) -> str | None:
@@ -995,7 +1009,9 @@ def cards_text(cards: list[dict[str, Any]], common: Path) -> str | None:
         block = [f"- {', '.join(filter(None, [head, change]))}"]
         for label, key in (('now: ', 'now'), ('next:', 'next'), ('done:', 'done')):
             if card[key]:   # titles only for what is in work, to keep the text short
-                block.append(f"    {label} {issues_line(card[key], {**titles, **card['titles']} if key == 'now' else {})}")
+                shown = card[key][:CARD_ISSUES] if key == 'done' else card[key]
+                more = f' and {len(card[key]) - len(shown)} more' if len(card[key]) > len(shown) else ''
+                block.append(f"    {label} {issues_line(shown, {**titles, **card['titles']} if key == 'now' else {})}{more}")
         if lines and len(lines) + len(block) > CARD_LINES:
             break
         lines += block
@@ -1007,7 +1023,7 @@ def cards_text(cards: list[dict[str, Any]], common: Path) -> str | None:
         rules.append('Those under next are only planned: prefer others.')
     if any(card['folders'] for card in cards):
         rules.append('Do not edit in their folders, use a worktree of your own.')
-    return '\n'.join(['Other live sessions in this repository:', *lines, *([f'- and {left} more'] if left else []),
+    return '\n'.join(['Other live sessions in this repository:', *lines, *([rest_line(left, [number for card in cards[-left:] for number in card['now']])] if left else []),
                       *([' '.join(rules)] if rules else [])])
 
 
@@ -1025,9 +1041,11 @@ def news_text(old: list[list[str]], cards: list[dict[str, Any]], loose: dict[str
     for key, number, session, who in new:
         if not any(entry[:2] == [key, number] and (entry[2] == session or entry[3] == who) for entry in old):
             said.setdefault(who, []).append(({'now': 'claimed', 'next': 'planned', 'done': 'finished'}[key], number))
-    known, names = own | {entry[1] for entry in new}, {card['key']: card['branch'] or card['who'] for card in cards}
+    taken = own | {entry[1] for entry in new if entry[0] == 'now' or entry[0] == 'done' and entry not in old}
+    names = {card['key']: card['branch'] or card['who'] for card in cards}
     for number, session in dict.fromkeys((entry[1], entry[2]) for entry in old if entry[0] != 'done'):
-        if number not in known and session in names:
+        if number not in taken and session in names and not any(
+                entry[1] == number and entry[0] != 'done' and (entry[2] == session or entry[3] == names[session]) for entry in new):
             said.setdefault(names[session], []).append(('gave up', number))
     if not said:
         return None
@@ -1037,7 +1055,8 @@ def news_text(old: list[list[str]], cards: list[dict[str, Any]], loose: dict[str
     lines = [f"- {who or 'a session without a branch'}: " + '; '.join(
         f'{what} {issues_line([number for name, number in items if name == what], titles)}'
         for what in dict.fromkeys(name for name, _ in items)) for who, items in said.items()]
-    more = [f'- and {len(lines) - CARD_LINES} more'] if len(lines) > CARD_LINES else []
+    rest = [number for items in list(said.values())[CARD_LINES:] for _, number in items]
+    more = [rest_line(len(lines) - CARD_LINES, rest)] if rest else []
     return '\n'.join(['News from the other sessions in this repository:', *lines[:CARD_LINES], *more])
 
 

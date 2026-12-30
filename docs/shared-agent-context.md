@@ -914,7 +914,7 @@ whose name starts with a number (`fix/123-title`, `chore/12-13-tidy`; not a date
 only named, since the number is a guess. SessionStart, `status` and `sessions.py issues` name the claims.
 
 Each Claude Code session learns what the others do (#342, approved 2026-12-30). At SessionStart it gets a card of every
-other live session of the repository, in about 10 lines and then "and N more":
+other live session of the repository, in about 10 lines and then "and N more" with the issues those sessions work on:
 
 ```
 Other live sessions in this repository:
