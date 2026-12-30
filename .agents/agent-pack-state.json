@@ -34,17 +34,17 @@
   ".agents/skills/ap-cross-check/agents/openai.yaml": "a1499d95abd8447558c535fe5554adcc3c9b988a0a39264a6283d430effe1e94",
   ".agents/skills/ap-day/SKILL.md": "ec9426dd647c795e1e00ce1daa66ffc4838f7c291899d42d0ceb293c3f78cb62",
   ".agents/skills/ap-day/agents/openai.yaml": "a1499d95abd8447558c535fe5554adcc3c9b988a0a39264a6283d430effe1e94",
-  ".agents/skills/ap-handoff/SKILL.md": "4b538aba520a6794f04c136741c94f4f43ce067fc7b2f9152985c1ac15be582a",
+  ".agents/skills/ap-handoff/SKILL.md": "adb43ecec51d941dc8e66f4533b4b28f1796f84325bda1cb7b2021e9fd7ffedc",
   ".agents/skills/ap-handoff/agents/openai.yaml": "8619a54e8c098122a7f3881394f84ca89b684366e848233a29ad18b6ec363935",
   ".agents/skills/ap-one-by-one/SKILL.md": "5e2eed537bf0472b654c010791f4218a5c0f9b32b8e8e36e8dc7ec069b3dd292",
   ".agents/skills/ap-one-by-one/agents/openai.yaml": "8619a54e8c098122a7f3881394f84ca89b684366e848233a29ad18b6ec363935",
-  ".agents/skills/ap-parallel/SKILL.md": "58f3d338a8e17a014190868369eb72af891f9d0f3e5320f83b3b4efc98027df2",
+  ".agents/skills/ap-parallel/SKILL.md": "9aa2bfcf96956d556d30f8b0575fd9bd874189cde21b533db4919c154193b8e1",
   ".agents/skills/ap-parallel/agents/openai.yaml": "8619a54e8c098122a7f3881394f84ca89b684366e848233a29ad18b6ec363935",
   ".agents/skills/ap-tasks-from-notes/SKILL.md": "7f913471ef02c2ce145eb7e942d876036a647a1b26947412b2c8fd0f2395b609",
   ".agents/skills/ap-tasks-from-notes/agents/openai.yaml": "8619a54e8c098122a7f3881394f84ca89b684366e848233a29ad18b6ec363935",
   ".agents/skills/ap-usage/SKILL.md": "b8c7ffa26ebc3f719f631a9acb38d9decfbe6a2013f9b628c8b12d66a4e71bef",
   ".agents/skills/ap-usage/agents/openai.yaml": "a1499d95abd8447558c535fe5554adcc3c9b988a0a39264a6283d430effe1e94",
-  ".agents/skills/ap-whats-left/SKILL.md": "009829003e32954f91e7023d8f18d1857a3cf2aabb1dbeb63d98c2d99647c598",
+  ".agents/skills/ap-whats-left/SKILL.md": "920a41b4f0f795f2743960a092690b379127cd0e0ab7b7f66f4aa13f8a4574f9",
   ".agents/skills/ap-whats-left/agents/openai.yaml": "8619a54e8c098122a7f3881394f84ca89b684366e848233a29ad18b6ec363935",
-  "opencode.json": "5481b765bc29018a45ab7ebbdb097ec8008c5ef7cbf56b183d1cb87974f7ab3f"
+  "opencode.json": "bdd51841e7b7e6e3dbd4d286a948148124e92fd9368db040b35429c2e173172d"
 }
