@@ -115,7 +115,7 @@ class NewSessionTests(unittest.TestCase):
         self.handoff("- Background agent reviewing #160, writes /tmp/review.md")
         code, _, err = self.run_main()
         self.assertEqual(code, 1)
-        self.assertIn("work in flight", err)
+        self.assertIn("work in flight, so this session stays: - Background agent", err)
         self.assertFalse(self.record.exists())
         self.close.assert_not_called()
 
@@ -128,6 +128,32 @@ class NewSessionTests(unittest.TestCase):
                       "Claude Code background agent a1; codex exec (pid 9)", err)
         self.assertEqual(self.work.call_args.args[1], [101])
         self.panes.assert_called_once_with("$7")
+        self.assertFalse(self.record.exists())
+        self.close.assert_not_called()
+
+    def test_keep_old_starts_beside_running_work_and_names_it(self):
+        self.handoff()
+        self.work.return_value = (["Claude Code background agent a1", "codex exec (pid 9)"], None)
+        named = ("this session stays open (close it yourself); work still running in it: "
+                 "Claude Code background agent a1; codex exec (pid 9)")
+        code, out, _ = self.run_main("--keep-old", "--dry-run")
+        self.assertEqual(code, 0)
+        self.assertIn(f"would start; {named}", out)
+        self.assertFalse(self.record.exists())
+        code, out, _ = self.run_main("--keep-old")
+        self.assertEqual(code, 0)
+        self.assertTrue(self.record.exists())
+        self.assertIn(f"started from 2026-12-11-topic.md; {named}", out)
+        self.close.assert_not_called()
+
+    def test_keep_old_refuses_a_handoff_with_work_in_flight(self):
+        self.handoff("- Background agent reviewing #160")
+        for argv in (["--keep-old"], ["--keep-old", "--dry-run"]):
+            code, out, err = self.run_main(*argv)
+            self.assertEqual((code, out), (1, ""))
+            self.assertIn("could take that work for its own; set its Work in flight to None.", err)
+            self.assertIn("- Background agent reviewing #160", err)
+            self.assertNotIn("this session stays", err)
         self.assertFalse(self.record.exists())
         self.close.assert_not_called()
 
