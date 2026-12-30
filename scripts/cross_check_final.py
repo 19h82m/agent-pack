@@ -76,7 +76,7 @@ def loose_task(line: str) -> bool:
     """Whether a line of a section without task headings holds a task written in another form, not a sentence that there
     is none: a list item, a table row, a deeper heading, bold text, a label or IDs before a colon (T1: or X-01, A-02:).
     A citation counts too, which final_problems reads."""
-    return bool(re.match(r'\s*(?:[-*+]\s|\d+[.)]\s|[|#]|\*\*|[A-Z]+-?\d+(?:,\s*[A-Z]+-?\d+)*\s*:)', line) or PART.match(line))
+    return bool(re.match(r'\s*(?:[-*+]\s|\d+[.)]\s|[|#]|\*\*|[A-Z]+-?\d[\d.]*(?:,\s*[A-Z]+-?\d[\d.]*)*\s*:)', line) or PART.match(line))
 
 
 def items_of(lines: list[str]) -> dict[str, str]:

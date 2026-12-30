@@ -3303,7 +3303,7 @@ class ReviewTests(CrossCheckTestCase):
             with self.subTest(args=args):
                 patches = []
 
-                def seen(repo, base, name, sha, patch):
+                def seen(repo, base, name, sha, patch, patches=patches):
                     patches.append(patch and patch.read_text())
                     return real_worktree(repo, base, name, sha, patch)
                 sha = git(self.repo, 'rev-parse', 'HEAD')
@@ -3325,6 +3325,25 @@ class ReviewTests(CrossCheckTestCase):
                 rows = self.run_records()[-2:]
                 self.assertEqual([row['sha'] for row in rows], [sha, sha])
                 self.assertEqual({row.get('start') for row in rows}, {sha if '--since' in args else None})
+
+    def test_a_subagent_of_a_tier_gets_the_patch_the_other_review_read(self):
+        self.agents()
+        self.behave(codex=['limit'], opencode=['auth'])
+        (self.repo / 'app.py').write_text('print("first")\n')
+        real = cc.review_command
+
+        def then_edit(*given, **named):
+            try:
+                return real(*given, **named)
+            finally:
+                (self.repo / 'app.py').write_text('print("later")\n')
+        with patch.object(cc, 'review_command', then_edit):
+            code, out = self.main('--tier', 'high', '--mode', 'queue', '--with-changes')
+        self.assertEqual(code, cc.USE_SUBAGENT, out)
+        kept = self.output.with_name('T-1-changes.patch')
+        self.assertIn(f'the uncommitted changes to review are the patch {kept}', out.split('next: ')[1])
+        self.assertIn('+print("first")', kept.read_text())
+        self.assertNotIn('later', kept.read_text())
 
     def test_a_second_review_no_other_agent_gives_goes_to_the_reviewer_subagent(self):
         self.agents()
@@ -4105,7 +4124,7 @@ class FinalCheckTests(CrossCheckTestCase):
         listed = self.TASK.replace('### T1', '- **T1**')
         for number, tasks in enumerate((listed, self.TASK.replace('### ', '#### '), '1. T1: drop the import\n',
                                         'T1: drop the import, see `app.py:1`\n', '**T1** drop the import\n',
-                                        'T1: drop the import\n', 'X-01, A-02: drop the import\n',
+                                        'T1: drop the import\n', 'X-01, A-02: drop the import\n', 'T1.1: drop the import\n',
                                         'Drop the line of Dockerfile:2\n', '', '\n\n')):
             problems = cc.final_problems(self.run_folder(tasks, name=f'2026-12-27-170{number}-list'))[0]
             self.assertEqual(problems, ['the `## Tasks` section has no `### ` heading: start each task with one, or write '

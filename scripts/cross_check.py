@@ -1159,6 +1159,11 @@ def tier_review(repo: Path, args: argparse.Namespace) -> int:
         else:
             todo.append(f"next: run the subagent {found['agent']} {on_model(plan['model'])}{at_effort(effort)} on {span}, "
                         f'with the same brief; its report goes to {output}{guard}')
+    if todo and changes is not None:   # a later look at the working tree could show other changes than the reviews read
+        patch = first_output.with_name(f'{first_output.stem}-changes.patch')
+        atomic_bytes(patch, changes, 0o600)
+        todo = [f'{line}; the uncommitted changes to review are the patch {patch}, not the working tree as it is then'
+                for line in todo]
     print('\n'.join([*results, *(todo or ['next: nothing to run'])]))
     return USE_SUBAGENT if todo else 0
 
