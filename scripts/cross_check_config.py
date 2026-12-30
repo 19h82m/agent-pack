@@ -345,10 +345,12 @@ def load_config(repo: Path, second: str | None = None, fallback: str | None = No
 
 def refuse_errors(config: dict[str, Any], agents: dict[str, Any], source: str, review: bool = False) -> None:
     """Raise what is wrong with the settings of a run, each error after the file that holds it: a client's model and
-    effort come from source when its steps' or its top-level `clients` set them (clients_of), else from
-    config/cross-check.json, whose errors come first."""
+    effort come from source when its step's or its top-level `clients` set them (clients_of), else from the client's
+    section in config/cross-check.json; without one there, source is where it belongs. The errors of
+    config/cross-check.json come first."""
     top, own = agents.get('clients') or {}, step_of(agents, config['step']).get('clients') or {}
-    clients = [(source if name in top or key in own.get(name, {}) else CONFIG, error)
+    clients = [(CONFIG if name not in top and key not in own.get(name, {}) and set(config.get(name) or {}) - set(own.get(name, {}))
+                else source, error)
                for name, key, error in client_errors(config, review)]
     said = {CONFIG: config_errors(config, agents=False) + agent_errors(config), AGENTS_CONFIG: []}
     for file, error in clients:

@@ -1967,6 +1967,12 @@ class AgentsConfigTests(CrossCheckTestCase):
         without = {**self.template, 'clients': {name: found for name, found in clients.items() if name != 'codex'}}
         self.assertEqual(error(without, codex={'model': None}),
                          'config/cross-check.json: codex.model must name one model (no list, no default)')
+        # One that neither file sets belongs in agents.json, also when the step sets its effort.
+        for step_clients in ({}, {'codex': {'effort': 'high'}}):
+            own = {**steps, cc.DEFAULT_STEP: {**steps[cc.DEFAULT_STEP], 'clients': step_clients}}
+            self.config.pop('codex', None)
+            self.assertEqual(error({**without, 'steps': own}),
+                             'config/agents.json: codex.model must name one model (no list, no default)')
         (self.repo / cc.AGENTS_CONFIG).unlink()
         with self.assertRaisesRegex(cc.RunError, '^config/cross-check.json: no step nowhere$'):
             (self.repo / cc.CONFIG).write_text(json.dumps(self.config))
@@ -3696,7 +3702,7 @@ class SidesTests(CrossCheckTestCase):
                     cc.load_config(self.repo)
         self.write({**self.template, 'steps': {**steps, cc.DEFAULT_STEP: {'sides': [side('claude'), side('codex')],
                                                                           'agent': 'codex'}}})
-        with self.assertRaisesRegex(cc.RunError, 'alone'):
+        with self.assertRaisesRegex(cc.RunError, 'no key agent'):
             cc.load_config(self.repo)
 
     def test_codex_against_antigravity_end_to_end(self):
