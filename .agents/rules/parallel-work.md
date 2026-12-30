@@ -11,10 +11,10 @@ Group first: tasks that share files or need each other's result are one group, b
 
 | Form | When | Start |
 |---|---|---|
+| `/ap-parallel --queue` | 10 or more clear tasks, and the user wants them done unattended | only when the user types the command |
 | One session | 1-2 small tasks, or all in one group | without asking |
 | Subagents of this session | clear, separate tasks beside the session's own work, at most `max_groups_per_wave` | without asking |
 | A second session with its own handoff | a long group built in order, or one that needs drawings or answers from the user, while this session has other work | after the user's yes |
-| `/ap-parallel --queue` | 10 or more clear tasks, and the user wants them done unattended | only when the user types the command |
 | `/ap-parallel` | 3 or more clear groups of one plan, no decisions on the way | after the user's yes |
 | One session, the groups in order | none of the above | without asking |
 
