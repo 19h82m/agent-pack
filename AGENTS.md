@@ -20,7 +20,8 @@ At session start read docs/agent-memory/README.md, then only notes relevant to t
 | Token usage reports | — | ap-usage (shared command: scripts/usage_ledger.py appends complete days to reports/usage/, breaks down the period since the last usage report and writes a new one; Claude Code in dollars, Codex and OpenCode in tokens, Antigravity not counted) |
 | Designing something new or unclear | — | ap-brainstorm (shared command, auto-invocable: one question at a time, 2-3 approaches, a short design doc and one approval, then ap-tasks-from-notes; writes no code) |
 | Tasks from notes | — | ap-tasks-from-notes (shared command: meeting notes or transcripts, chat exports, emails or comments to a draft of tasks, requirements, decisions and open questions with sources; created only after the user confirms and says where) |
-| Parallel work on a plan | — | ap-parallel (shared command: waves of independent groups, one background subagent and worktree per group in Claude Code, one board of status and questions; `--queue`: a long list unattended on line branches, risky tasks held for cross-check, questions at the end, settings config/parallel.json; docs/shared-agent-context.md) |
+| Form of parallel work (one session, subagents, a second session, /ap-parallel) | parallel-work (always on) | — |
+| Parallel work on a plan | parallel-work (always on) | ap-parallel (shared command: waves of independent groups, one background subagent and worktree per group in Claude Code, one board of status and questions; `--queue`: a long list unattended on line branches, risky tasks held for cross-check, questions at the end, settings config/parallel.json; docs/shared-agent-context.md) |
 | All sessions and what waits for the user | — | fleet-board Claude Code plugin of agent-pack (installed per user from the pack's plugins/, not copied into projects; docs/fleet-board.md) |
 | Checking another agent's answer | — | ap-cross-check (shared command: Claude Code and Codex, Antigravity or OpenCode in rounds via scripts/cross_check.py, the second agent and its ordered fallbacks per step in config/agents.json, else one read-only check; docs/cross-check.md) |
 | Pre-push CI checks | docs-and-skills-sync (always on) | ap-docs-sync-before-push (its gate runs the declared CI checks of config/ci-checks.json with scripts/preflight.py) |
@@ -87,6 +88,27 @@ Adapted from [multica-ai/andrej-karpathy-skills](https://github.com/multica-ai/a
 - Every tool call is a model request that sends the whole context again, however small the command. Put commands that do not depend on each other's output into one call (`;`, `&&`, a short script): the reads and searches of one question together, not one `sed -n` range or one `rg` per call. Wait for a long run in the background (one notification at the end) or in one loop with a deadline, not in a check per call.
 
 Substitution table, flags and install: [ap-linux-cli-modern skill](.agents/skills/ap-linux-cli-modern/SKILL.md).
+
+### Shared rule: parallel-work
+
+# Form of parallel work
+
+When a session starts with two or more tasks, a handoff leaves several or the user adds several, the main session picks the form and says it in one short message, unasked. Use what the issues and the handoff already say; do not explore the code only for this. A form the user already named stands. Subagents skip this rule.
+
+Group first: tasks that share files or need each other's result are one group, built in order. Leave out tasks that wait for a decision. Then take the first form that fits:
+
+| Form | When | Start |
+|---|---|---|
+| One session | 1-2 small tasks, or all in one group | without asking |
+| Subagents of this session | clear, separate tasks beside the session's own work, at most `max_groups_per_wave` | without asking |
+| A second session with its own handoff | a long group built in order, or one that needs drawings or answers from the user, while this session has other work | after the user's yes |
+| `/ap-parallel` | 3 or more clear groups of one plan, no decisions on the way | after the user's yes |
+| `/ap-parallel --queue` | 10 or more clear tasks, unattended | after the user's yes |
+
+- Limits come from `config/parallel.json`: `max_groups_per_wave` (subagents and `/ap-parallel`), `max_lines` (`--queue`).
+- A proposal names the form, which group goes where, why, and the cost: each subagent, worker or session has a context of its own, and reviews come on top.
+- With two sessions, each handoff names its own tasks and the other's worktree; one session alone integrates and writes to shared environments.
+- `/ap-cross-check` (a second opinion on one task) and `/ap-one-by-one` (decisions with the user) do not split work.
 
 ### Shared rule: repository-language
 

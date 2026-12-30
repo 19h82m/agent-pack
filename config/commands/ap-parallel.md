@@ -31,7 +31,7 @@ For each item, read the code it touches and write one line with:
 
 Different files do not make items independent. A group is one or more items for one worker, in order. Groups run in the same wave only when their write sets and shared resources do not overlap and none needs another's result. Later waves start from the integrated result of earlier ones. An item whose write set is unclear runs alone. Shared outputs are never written by workers: the integration step in section 5 writes them.
 
-When the plan is one uniform mechanical change across many places (five or more like units, no shared files, no questions expected), say in one line that Claude Code's built-in `/batch` fits it better, and that its workers open pull requests, then ask whether to go on here. When the list is long (about ten items or more), most items need no decision, and the user would rather not approve each merge, say in one line that the queue mode fits (`/ap-parallel --queue <source>`, section 7) and ask which to use.
+When the plan is one uniform mechanical change across many places (five or more like units, no shared files, no questions expected), say in one line that Claude Code's built-in `/batch` fits it better, and that its workers open pull requests, then ask whether to go on here. When the list fits the `--queue` row of `.agents/rules/parallel-work.md` (the table of forms) and the user would rather not approve each merge, say in one line that the queue mode fits (`/ap-parallel --queue <source>`, section 7) and ask which to use.
 
 ## 3. Preflight
 

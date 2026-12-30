@@ -27,4 +27,4 @@ With a topic, start with `python3 -B scripts/search_index.py find --open "TOPIC"
    - **Dropped:** each item with the handoff that dropped it, in one line;
    - **Closed per user, to verify:** each item with its handoff and date; when a commit or a later handoff now shows it done, quote that trace and call it verified;
    - the Next step of the newest handoff (of each one, when several share the newest date), uncommitted changes and memory warnings.
-   Do not start that work unless the user asks.
+   With two or more open tasks, end with the form of work that `.agents/rules/parallel-work.md` gives them. Do not start that work unless the user asks.

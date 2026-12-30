@@ -32,6 +32,7 @@ When you work across multiple AI coding agents — **Claude Code**, **Codex**, *
 | Situation | Workflow | Result |
 |---|---|---|
 | Different coding agents work on the same repository | One shared configuration and memory | Consistent project instructions, agent roles and engineering decisions across clients. |
+| Several tasks wait and the form of work is unclear | Always-on rule `parallel-work` | The session proposes one session, subagents, a second session or `/ap-parallel`, with the reason and the cost. |
 | A development plan has multiple independent tasks | `/ap-parallel` | Separate worktrees, parallel implementation, task-level reviews and a consolidated status report. |
 | A long backlog needs autonomous progress | `/ap-parallel --queue <source>` | Dependency-aware execution, bounded retries, decisions and held branches for risky changes. |
 | An architecture proposal or difficult diagnosis needs a second opinion | `/ap-cross-check` | Evidence-backed agreement and disagreement from two independently configured agent sides. |
@@ -213,6 +214,7 @@ Rules live in `.agents/rules/` (the only copy) and synchronize into `.claude/rul
 | `agent-memory` | Always on | Skim `docs/agent-memory/README.md` at session start, read matching handoffs and `Paths:`-governed notes before editing, enforce `candidate`/`approved`/`deprecated` lifecycle, isolate parallel sessions in Git worktrees. |
 | `linux-cli-modern` | Always on | Prefer `rg`, `fd`, `jq`/`yq`; keep outputs short; batch independent reads/commands into one tool call to reduce context resends. |
 | `subagent-models` | Always on | Match model tier to task risk (Haiku for search/lookup, Sonnet for tests/docs/mechanical edits/concrete fixups, Opus for design/high-risk work); require deadlines on wait loops. Enforced in Claude Code by `scripts/agent_model_guard.py`. |
+| `parallel-work` | Always on | With two or more tasks, pick one session, subagents, a second session or `/ap-parallel` and say so unasked; what needs the user's yes does not start without it. |
 | `repository-language` | Always on | Keep code, comments, docs, commits, rules, skills, notes and handoffs in English regardless of conversation language (editable per project). |
 | `agent-pack-sync` | Scoped | Edit canonical sources only and verify `sync_agents.py --check`. |
 | `skill-acceptance` | Scoped | Check recurring need, overlap, form, context cost and security before adding a skill or command. |

@@ -777,6 +777,10 @@ exit 2 and never count as free. Use it before a large batch of agent runs instea
 
 ## Parallel work
 
+Which form fits several tasks (one session, subagents, a second session, `/ap-parallel` or its `--queue`) is decided by the
+always-on rule `.agents/rules/parallel-work.md`, the only place with the table of forms. The session proposes the form
+unasked; a second session and both modes of `/ap-parallel` start only after the user's yes.
+
 Queue mode records the approved project policy at initialization (`--policy-root`, `--pr-base`), then uses `next-actions` for read-only claim advice, `verify --record` for immutable task Git facts and applicable checks (its `next` list is the remaining commands of that task with their values filled in), `record-check` and `question` for evidence, `report` for the end-page facts, and `publication` for conservative local eligibility. The coordinator still dispatches native agents, checks shared resources, evaluates semantic findings and obtains required decisions. Review coverage is tracked by `review_coverage.py record/report`, which verifies base and commit ancestry; `suggest` proposes a minimum check level from changed paths and configured risky patterns. These scripts never publish or merge.
 
 The shared ap-parallel command (/ap-parallel; Codex: $ap-parallel) takes a numbered plan and keeps its IDs. For each
