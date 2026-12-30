@@ -1053,7 +1053,8 @@ def tier_plan(repo: Path, args: argparse.Namespace) -> tuple[dict[str, Any], lis
     if not (args.tier and args.mode):
         raise RunError('--tier and --mode go together: the review tier of /ap-parallel and its mode, group or queue')
     given = [f'--{name}' for name, value in (('level', args.level), ('step', args.step), ('second', args.second),
-                                               ('fallback', args.fallback), ('fixup', getattr(args, 'fixup', False)),
+                                               ('fallback', args.fallback), ('pair', getattr(args, 'pair', None)),
+                                               ('fixup', getattr(args, 'fixup', False)),
                                                ('continue', getattr(args, 'continues', None))) if value]
     if given:
         raise RunError(f"--tier sets the step, the level and the agents: leave out {', '.join(given)}")

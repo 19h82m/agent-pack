@@ -48,7 +48,9 @@ class AgentModelGuardTests(unittest.TestCase):
 
     def test_typed_agents_never_get_a_stronger_model(self):
         self.assertIn("explorer agent runs on claude-haiku-5-5", self.deny(subagent_type="explorer", model="sonnet"))
-        self.assertIn("weaker", self.deny(subagent_type="reviewer", model="fable"))
+        denied = self.deny(subagent_type="reviewer", model="fable")
+        self.assertIn("no stronger than", denied)
+        self.assertNotIn("weaker", denied)  # weaker than fable would allow a model above the agent's own
         self.assertIsNotNone(self.deny(subagent_type="explorer", model="something-new"))
         self.assertIsNone(self.deny(subagent_type="explorer", model="haiku"))
         self.assertIsNone(self.deny(subagent_type="explorer"))

@@ -4,6 +4,12 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+- Twelve wrong messages and silently ignored options are fixed (fourth and last group of #346).
+  - `bootstrap.py --recover` refuses `--upgrade` and `--accept-review` given with it, which it ignored. After an interrupted run the message names the whole command, `agent-pack upgrade --recover PATH` or its `bootstrap.py` form; after an `init` it named an option that `init` does not have.
+  - `cross_check.py check --review --tier` refuses `--pair` like the other options a tier sets.
+  - An error in a client's model or effort names the file that holds it, `config/agents.json` or `config/cross-check.json`; a missing step does too. A step with an unknown key is told which key, and a malformed `sides` no longer that it must stand alone, since `clients` may stand beside it.
+  - `final-check` names line 0 and a reversed range (`a.py:20-10`) as such, not as past the end of the file.
+  - The denial of `scripts/agent_model_guard.py` asks for a model no stronger than the agent's own, not for one weaker than the requested; an `opencode models` that could not start is no longer `exited None`; one Open item without an issue is "it", not "they".
 - Five defects of the hooks and the daily steps are fixed (third group of #346).
   - With one mark in `context.handoff_at_percent` the agent is asked for the handoff at that mark in every transition. Outside the clear workflow it got only the mild text of a first mark, so the final instruction never came.
   - Parallel tool hooks name a mark once: `scripts/context_watch.py` reads and writes its state under a lock, for which a hook waits at most a second; without it a mark may still be named twice.

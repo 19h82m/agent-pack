@@ -8,6 +8,7 @@ import json
 import os
 import posixpath
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -776,6 +777,12 @@ def inspect_journal(root: Path) -> dict[str, Any] | None:
             'kept_edits': kept_edits, 'clean': clean, 'raw': data}
 
 
+def recover_command(root: Path) -> str:
+    """The commands that recover: only `upgrade` of the agent-pack command has --recover, also after an init."""
+    path = shlex.quote(str(root))
+    return f"`agent-pack upgrade --recover {path}` or `python3 scripts/bootstrap.py --target {path} --recover`"
+
+
 def recover_journal(root: Path, preview: bool = False) -> int:
     """Report or safely restore an interrupted bootstrap/upgrade journal without overwriting local edits."""
     report = inspect_journal(root)
@@ -784,7 +791,7 @@ def recover_journal(root: Path, preview: bool = False) -> int:
         return 0
     if report['finished']:
         print("The interrupted run had finished; only its journal is left"
-              + (" (--recover removes it)." if preview else " and is removed now."))
+              + (f"; {recover_command(root)} removes it." if preview else " and is removed now."))
         if not preview:
             journal_path(root).unlink(missing_ok=True)
         return int(preview)
@@ -835,6 +842,8 @@ def recover_journal(root: Path, preview: bool = False) -> int:
 def bootstrap(target: str | Path | None = None, preview: bool = False, upgrade: bool = False,
               accept_review: Iterable[str] | None = None, recover: bool = False) -> int:
     if recover:
+        if upgrade or accept_review:
+            raise ValueError("--recover runs alone (or with --preview); upgrade or accept a review after it")
         root = ROOT if target is None else Path(target).resolve()
         return recover_journal(root, preview=preview)
     accepted = list(accept_review or [])
@@ -844,7 +853,7 @@ def bootstrap(target: str | Path | None = None, preview: bool = False, upgrade: 
         root = ROOT if target is None else Path(target).resolve()
         refuse_legacy_layout(root)
         if inspect_journal(root) is not None:
-            raise ValueError(f"Interrupted upgrade journal found at {JOURNAL}; run with --recover first")
+            raise ValueError(f"Interrupted upgrade journal found at {JOURNAL}; first run {recover_command(root)}")
         return accept_reviews(root, accepted, source=None if target is None else ROOT)
     if target is None:
         if preview or upgrade:
@@ -861,7 +870,8 @@ def bootstrap(target: str | Path | None = None, preview: bool = False, upgrade: 
     if inspect_journal(root) is not None:
         if preview:
             return recover_journal(root, preview=True)
-        raise ValueError(f"Interrupted upgrade journal found at {JOURNAL}; run with --recover to restore safe files first")
+        raise ValueError(f"Interrupted upgrade journal found at {JOURNAL}; to restore safe files "
+                         f"first run {recover_command(root)}")
     if root.is_dir():
         refuse_legacy_layout(root)
     # Every mode refuses a lock that only pack 0.99 can migrate, before planning or writing.

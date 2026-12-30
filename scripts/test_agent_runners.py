@@ -454,6 +454,13 @@ class OutputTests(unittest.TestCase):
             'input_tokens': 5, 'output_tokens': 7}})])
         self.assertEqual(ar.usage(ar.Result(['claude'], 0, None, stdout, '')), {'cost_usd': 0.01, 'tokens': 12})
 
+    def test_a_client_that_could_not_start_has_no_exit_code_in_its_summary(self):
+        with patch.object(ar.shutil, 'which', return_value='/bin/opencode'), \
+                patch.object(ar.subprocess, 'run', side_effect=PermissionError(13, 'Permission denied')):
+            found, why = ar.opencode_models(['PATH'])
+        self.assertEqual((found, why.error), ([], 'nonzero'))
+        self.assertEqual(why.summary(), 'opencode models could not start: [Errno 13] Permission denied')
+
     def test_actions_read_each_clients_output_as_steps(self):
         claude = [json.dumps({'type': 'system', 'subtype': 'init', 'timestamp': '2026-11-04T01:00:00Z'}),
                   json.dumps({'type': 'assistant', 'timestamp': '2026-11-04T01:00:01.250Z', 'message': {'content': [

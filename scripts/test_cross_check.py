@@ -1947,6 +1947,59 @@ class AgentsConfigTests(CrossCheckTestCase):
             self.assertEqual(cc.main(['status', status['run']]), 0)
         self.assertEqual(cc.read_status(Path(status['folder']))['agents'], ['claude', 'codex'])
 
+    def test_an_error_names_the_file_that_holds_it(self):
+        clients = self.template['clients']
+        def error(agents, **config):
+            self.write(agents)
+            (self.repo / cc.CONFIG).write_text(json.dumps({**self.config, **config}))
+            with self.assertRaises(cc.RunError) as raised:
+                cc.load_config(self.repo)
+            return str(raised.exception)
+        self.assertEqual(error({**self.template, 'clients': {**clients, 'codex': {'model': None}}}),
+                         'config/agents.json: codex.model must name one model (no list, no default)')
+        self.assertEqual(error({**self.template, 'clients': {**clients, 'codex': {'model': None}}}, rounds=-1),
+                         'config/cross-check.json: rounds is a whole number from 0; '
+                         'config/agents.json: codex.model must name one model (no list, no default)')
+        steps = self.template['steps']
+        own = {**steps, cc.DEFAULT_STEP: {**steps[cc.DEFAULT_STEP], 'clients': {'codex': {'effort': 'huge'}}}}
+        self.assertTrue(error({**self.template, 'steps': own}).startswith('config/agents.json: codex.effort: '))
+        # A client agents.json says nothing about keeps the section, and the error, of cross-check.json.
+        without = {**self.template, 'clients': {name: found for name, found in clients.items() if name != 'codex'}}
+        self.assertEqual(error(without, codex={'model': None}),
+                         'config/cross-check.json: codex.model must name one model (no list, no default)')
+        # One that neither file sets belongs in agents.json, also when the step sets its effort.
+        for step_clients in ({}, {'codex': {'effort': 'high'}}):
+            own = {**steps, cc.DEFAULT_STEP: {**steps[cc.DEFAULT_STEP], 'clients': step_clients}}
+            self.config.pop('codex', None)
+            self.assertEqual(error({**without, 'steps': own}),
+                             'config/agents.json: codex.model must name one model (no list, no default)')
+        (self.repo / cc.AGENTS_CONFIG).unlink()
+        with self.assertRaisesRegex(cc.RunError, '^config/cross-check.json: no step nowhere$'):
+            (self.repo / cc.CONFIG).write_text(json.dumps(self.config))
+            cc.load_config(self.repo, step='nowhere')
+
+    def test_a_malformed_step_is_told_what_is_wrong_with_it(self):
+        def errors(step):
+            return cc.agents_errors({**self.template, 'steps': {**self.template['steps'], 'x': step}})
+        self.assertEqual(errors({'agent': 'codex', 'fallback': ['antigravity']}),
+                         ['steps.x: no key fallback; a step has "agent", "fallbacks" and "clients"'])
+        self.assertEqual(errors({'agent': 'codex', 'fallbacks': 'antigravity'}), ['steps.x: "fallbacks" is a list'])
+        self.assertEqual(errors({'agent': 'cursor'}),
+                         ['steps.x: each agent is codex, antigravity, opencode, subagent:NAME or skill:NAME'])
+        pair = [{'agent': 'claude'}, {'agent': 'codex'}]
+        self.assertEqual(errors({'sides': pair, 'clients': {'codex': {'effort': 'high'}}}), [])
+        self.assertEqual(errors({'sides': pair[:1], 'clients': {}}),
+                         ['steps.x.sides is a list of two {"agent", "fallbacks"}'])
+        self.assertEqual(errors({'sides': pair, 'agent': 'codex'}), ['steps.x: no key agent; a step of two sides has "sides" and "clients"'])
+
+    def test_check_of_a_tier_refuses_a_pair(self):
+        self.write(self.template)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code, out = self.check_review('--tier', 'normal', '--mode', 'group', '--pair', 'claude,codex')
+        self.assertEqual(code, 1, out)
+        self.assertIn('leave out --pair', err.getvalue())
+
     def test_a_cross_check_run_takes_external_agents_only(self):
         self.write(self.template)
         with self.assertRaisesRegex(cc.RunError, 'step queue.task-review names subagent:ap-reviewer'):
@@ -3649,7 +3702,7 @@ class SidesTests(CrossCheckTestCase):
                     cc.load_config(self.repo)
         self.write({**self.template, 'steps': {**steps, cc.DEFAULT_STEP: {'sides': [side('claude'), side('codex')],
                                                                           'agent': 'codex'}}})
-        with self.assertRaisesRegex(cc.RunError, 'alone'):
+        with self.assertRaisesRegex(cc.RunError, 'no key agent'):
             cc.load_config(self.repo)
 
     def test_codex_against_antigravity_end_to_end(self):
@@ -4133,6 +4186,14 @@ class FinalCheckTests(CrossCheckTestCase):
     def test_a_sentence_that_there_is_no_task_is_no_problem(self):
         for number, tasks in enumerate(('None.\n', 'No tasks: both agents agree.\n', 'Няма.\n')):
             self.assertEqual(cc.final_problems(self.run_folder(tasks, name=f'2026-12-27-180{number}-none'))[0], [], tasks)
+
+    def test_line_zero_and_a_reversed_range_are_named_as_such(self):
+        for number, (cited, expected) in enumerate((('app.py:0', 'app.py:0 is no line: lines count from 1'),
+                                                    ('app.py:0-1', 'app.py:0-1 is no line: lines count from 1'),
+                                                    ('app.py:9-1', 'app.py:9-1 is a reversed range'))):
+            tasks = self.TASK.replace('`app.py:1`', f'`{cited}`')
+            self.assertEqual(cc.final_problems(self.run_folder(tasks, name=f'2026-12-27-190{number}-line'))[0],
+                             [f'T1 (X-01, A-02): {expected}'])
 
     def test_a_line_number_too_long_for_int_is_past_the_end(self):
         short = self.sha[:12]

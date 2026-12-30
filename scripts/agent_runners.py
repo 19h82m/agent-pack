@@ -145,8 +145,8 @@ class Result:
             return f'{self.argv[0]} is not installed or not on PATH'
         if self.argv[1:] == ['models']:
             said = (self.stderr.strip() or self.stdout.strip()).splitlines()[-1:] or ['no output']
-            return (f'opencode models: {said[0][:300]}' if self.error != 'nonzero'
-                    else f'opencode models exited {self.code}: {said[0][:300]}')
+            how = '' if self.error != 'nonzero' else ' could not start' if self.code is None else f' exited {self.code}'
+            return f'opencode models{how}: {said[0][:300]}'
         if self.error == 'timeout':
             return f'{self.argv[0]} timed out'
         if self.error == 'stdin':

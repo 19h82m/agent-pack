@@ -191,7 +191,11 @@ def final_problems(folder: Path) -> tuple[list[str], str]:
             places += 1
             if size is None:
                 problems.append(f'{name}: {place} names no file at {sha[:12]}; write the path from the repository root')
-            elif not 1 <= first <= last <= size:
+            elif first < 1:
+                problems.append(f'{name}: {place} is no line: lines count from 1')
+            elif last < first:
+                problems.append(f'{name}: {place} is a reversed range')
+            elif last > size:
                 problems.append(f"{name}: {place} is past the end of the file at {sha[:12]} ({count(size, 'line')})")
     if not read:
         return done(problems, f"{count(len(tasks), 'task')}; cited places not read: the run applied uncommitted changes, "
