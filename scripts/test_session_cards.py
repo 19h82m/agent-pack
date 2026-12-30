@@ -281,6 +281,18 @@ class CardTests(Base):
         self.assertIsNone(self.prompt('b'))
         self.cli('c', two, 'claim', '42')
         self.assertRegex(self.prompt('b'), r'- feat/two: claimed #42$')   # its plan became work: not given up
+        self.cli('a', one, 'plan', '42')
+        self.assertIn('feat/one: planned #42', self.prompt('b'))
+        self.cli('a', one, 'unplan', '42')
+        self.assertRegex(self.prompt('b'), r'- feat/one: gave up #42$')   # that c works on it was known before
+
+    def test_who_claimed_an_issue_sees_that_another_session_holds_its_branch_now(self):
+        one = self.worktree('feat/one')
+        self.start('a', one)
+        self.cli('a', one, 'claim', '42')
+        self.edit('b', one / 'one.py')
+        self.assertIn('claimed #42', self.prompt('a', one))
+        self.assertIn('now:  #42', self.start('a', one))
 
     def test_the_end_of_a_session_and_its_successor_on_the_branch_are_no_news(self):
         one = self.worktree('fix/5-x')

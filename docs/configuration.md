@@ -117,6 +117,8 @@ session runs:
 | `at` | optional: the time of the last change, in seconds since 1970 |
 | `now`, `next`, `done` | lists of issues, each a number or an object with `number` and `title`; `done` newest first; a missing list is empty |
 
+`null` counts as a missing field.
+
 The session that asks is left out by its `pid`, or by a `session` equal to its Claude Code session ID. Another type in one of these
 fields makes the whole output invalid, and the text falls back to the pack's own; unknown fields are ignored.
 

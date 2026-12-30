@@ -891,7 +891,7 @@ def own_cards(top: Path, common: Path, mine: dict[str, Any], found: dict[str, An
     data, live, owners = survey(top, common, found)
     here, key = (git(top, 'branch', '--show-current') or '').strip(), files_key(mine)
     own = {number for number, owner in owners.items()
-           if owner == key or claims_it(data['claims'][number], '' if owner else here, mine)}   # a live holder's stay on its card
+           if owner == key or owner is None and claims_it(data['claims'][number], here, mine)}   # another's stay on its card
     held = {} if found['same_folder'] == 'off' else data['folders']
     cards = []
     for name, item in live.items():
@@ -1041,7 +1041,7 @@ def news_text(old: list[list[str]], cards: list[dict[str, Any]], loose: dict[str
     for key, number, session, who in new:
         if not any(entry[:2] == [key, number] and (entry[2] == session or entry[3] == who) for entry in old):
             said.setdefault(who, []).append(({'now': 'claimed', 'next': 'planned', 'done': 'finished'}[key], number))
-    taken = own | {entry[1] for entry in new if entry[0] == 'now' or entry[0] == 'done' and entry not in old}
+    taken = own | {entry[1] for entry in new if entry[0] != 'next' and entry not in old}   # who took it over is the news
     names = {card['key']: card['branch'] or card['who'] for card in cards}
     for number, session in dict.fromkeys((entry[1], entry[2]) for entry in old if entry[0] != 'done'):
         if number not in taken and session in names and not any(
