@@ -90,6 +90,9 @@ class RunUsageTests(unittest.TestCase):
         for client, out, expected in (('codex', lines(command, command), 3), ('opencode', lines(step, step), 2),
                                       ('codex', '', 1), ('opencode', lines({'type': 'step_finish', 'part': {'tokens': {'input': 'x'}}}), 1)):
             self.assertEqual(ru.request_count(client, out), expected, out)
+        # Claude Code prints only totals: without its saved session the turns it reports are the count.
+        self.assertEqual(ru.request_count('claude', '{"num_turns": 5}', steps=5), 5)
+        self.assertEqual(ru.request_count('claude', ''), 1)
 
     def test_codex_has_calls_but_no_contexts(self):
         out = lines({'type': 'thread.started', 'thread_id': 'none-saved'}, command('git diff a..b', 'd' * 25000),

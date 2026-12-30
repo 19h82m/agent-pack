@@ -356,13 +356,14 @@ def streamed(client: str, stdout: str, since: datetime | None) -> tuple[list[int
     return contexts, calls
 
 
-def request_count(client: str, stdout: str, since: datetime | None = None) -> int:
-    """The model requests of one external run, at least 1: those the client names, else its tool calls plus one."""
+def request_count(client: str, stdout: str, since: datetime | None = None, steps: object = None) -> int:
+    """The model requests of one external run, at least 1: those the client names, else its tool calls plus one, else
+    steps, the turns the client reported (as in run_details)."""
     try:
         contexts, calls = streamed(client, stdout, since)
     except Exception:  # noqa: BLE001 - client formats are undocumented; a count never fails the run it describes
         return 1
-    return len(contexts) or len(calls or ()) + 1
+    return len(contexts) or (len(calls) + 1 if calls is not None else steps if isinstance(steps, int) and steps > 0 else 1)
 
 
 def run_details(client: str, stdout: str, config: dict[str, Any], since: datetime | None = None,

@@ -5,11 +5,11 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 ## [Unreleased]
 
 - Twelve defects that gave a cross-check or a review a wrong result, or lost it, are fixed (second group of #346).
-  - `review --tier` resolves the head and the start of the range once: a commit made between its two reviews gave them different commits. `review` alone reads the uncommitted changes against the same commit too.
+  - `review --tier` resolves the head and the start of the range once: a commit made between its two reviews gave them different commits. With `--with-changes` both read one patch, taken at the start. `review` alone reads the uncommitted changes against the same commit too.
   - A worktree that cannot be removed at the end is a warning; before, it replaced the finished result of a review or a run. An error of Git or the system ends a run as `failed` with its text (it stayed `running` without one), and `clean` goes on after a damaged `status.json` or a failed removal, which it names on stderr.
   - An interrupted run no longer hangs in its wait for a usage limit, and a resumed one forgets the `waiting` entry of the run that was killed.
   - With `auto-free` the limits of several OpenCode models are compared by the time they reset, not by the seconds each one named at its own moment; the wait is counted from now.
-  - `final-check` reads `Dockerfile:12` and `.gitignore:5` when the commit has the file, and whole paths with `$`, `@`, `+` or brackets. A `## Tasks` section whose tasks are no `### ` headings is a problem; it passed with 0 tasks. A section without tasks says `None.`
+  - `final-check` reads `Dockerfile:12` and `.gitignore:5` when the commit has the file, and whole paths with `$`, `@`, `+` or brackets. A `## Tasks` section whose tasks are no `### ` headings is a problem, and so is an empty one; both passed with 0 tasks. A section without tasks says `None.`
   - `requests` in the ledger of one-shot reviews counts model requests as `run_usage.py` does. It held Codex's shell commands or the tool calls of the others, so `clients.csv` has too low numbers for the days before this version.
 - Eight defects that lost data or left a wrong state are fixed in `scripts/bootstrap.py` and `scripts/auto_clear.py` (first group of #346).
   - A pack installed as a wheel in a project's git-ignored `.venv` was taken for the project's own ignored files: `upgrade` planned to delete most pack files and `init` installed almost nothing. The pack asks Git only in its own checkout now; the lock no longer names the project's commit as the pack's.

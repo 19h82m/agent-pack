@@ -781,10 +781,19 @@ def review_package(config: dict[str, Any], worktree: Path, start: str, sha: str)
         return ''
 
 
+def uncommitted(repo: Path, sha: str) -> bytes:
+    """The changes of tracked files since the commit, as a patch."""
+    found = subprocess.run(['git', '-C', str(repo), 'diff', sha, '--binary'], capture_output=True)
+    if found.returncode:
+        raise RunError(f'git diff {sha} --binary: {found.stderr.decode(errors="replace").strip()}')
+    return found.stdout
+
+
 def review(repo: Path, config: dict[str, Any], brief: str, output: str | Path, ref: str | None = None,
            with_changes: bool = False, now: Any = None, author: str | None = None, start: str | None = None,
            check: dict[str, Any] | None = None, keep: bool = False, earlier: dict[str, Any] | None = None,
-           guards: bool = False, head: str | None = None) -> dict[str, Any]:  # noqa: F811 - the param shadows check()
+           guards: bool = False, head: str | None = None,
+           changes: bytes | None = None) -> dict[str, Any]:  # noqa: F811 - the param shadows check()
     """One read-only answer to brief from the first agent of the step's chain (config['chain']) whose client is ready,
     in a temporary worktree of ref (HEAD, with the uncommitted changes of tracked files when with_changes), written to
     output; logs go to the folder <output stem>-logs next to it. An agent whose run ends on a trigger of fallback_on
@@ -798,7 +807,8 @@ def review(repo: Path, config: dict[str, Any], brief: str, output: str | Path, r
     the session next to the logs, for a fixup's review. earlier (saved_review): this is that fixup's review, which first
     continues that session with its model; when it gives no answer, the chain reviews in a new session. guards: add the
     guard-mutation instruction to the prompt. head: the commit the caller already resolved ref to, so that a commit made
-    meanwhile does not move the review; the uncommitted changes are then those since head."""
+    meanwhile does not move the review; the uncommitted changes are then those since head. changes: their patch
+    (uncommitted) when the caller read it already, for with_changes."""
     if not brief.strip():
         raise RunError('the brief is empty')
     if with_changes and ref:
@@ -817,11 +827,8 @@ def review(repo: Path, config: dict[str, Any], brief: str, output: str | Path, r
     scratch = Path(tempfile.mkdtemp(prefix='cross-check-review-'))
     patch = None
     if with_changes:
-        found = subprocess.run(['git', '-C', str(repo), 'diff', sha, '--binary'], capture_output=True)
-        if found.returncode:
-            raise RunError(f'git diff {sha} --binary: {found.stderr.decode(errors="replace").strip()}')
         patch = scratch / 'changes.patch'
-        patch.write_bytes(found.stdout)
+        patch.write_bytes(uncommitted(repo, sha) if changes is None else changes)
     try:
         for entry, went in [*([(earlier['agent'], earlier)] if earlier else []), *((name, None) for name in config['chain'])]:
             if SESSION_RUN.fullmatch(entry):
@@ -885,7 +892,8 @@ def review(repo: Path, config: dict[str, Any], brief: str, output: str | Path, r
                          or (reported if attempt is result else None) or section.get('model') or '?')
                 record_review_usage(repo, entry, model, sha, config.get('step') or '', attempt_used, now=now,
                                     status=status if attempt is result else attempt.error or 'answered', session=ledger_session,
-                                    requests=request_count(entry, attempt.stdout, getattr(attempt, 'began', None)))
+                                    requests=request_count(entry, attempt.stdout, getattr(attempt, 'began', None),
+                                                           (attempt_used or {}).get('steps')))
             record = record_runs(repo, settings, entry, result, used, status, role='review', step=config.get('step'),
                                  sha=sha, start=None if with_changes else start, author=author,
                                  findings=findings_counts(body or ''), package_chars=len(package),
@@ -947,11 +955,11 @@ def print_next(args: argparse.Namespace, plan: dict[str, Any]) -> None:
 
 def review_command(repo: Path, args: argparse.Namespace, plan: dict[str, Any] | None = None, brief: str | None = None,
                    chain: list[str] | None = None,
-                   pinned: tuple[str, str | None] | None = None) -> tuple[int, dict[str, Any]]:
+                   pinned: tuple[str, str | None, bytes | None] | None = None) -> tuple[int, dict[str, Any]]:
     """review for one step: the exit code and what review() found. plan, brief and chain are the tier's (tier_review):
     its plan in place of the level's, the brief read once for every review of the tier, and the entries of the step's
-    chain that may give this review (tier_chain). pinned: the head and the start (review_start) the tier resolved once,
-    so that all its reviews cover the same commits."""
+    chain that may give this review (tier_chain). pinned: the head, the start (review_start) and the patch of the
+    uncommitted changes (with --with-changes) the tier read once, so that all its reviews cover the same code."""
     plan = level_plan(repo, args) if plan is None else plan
     config = load_config(repo, args.second, args.fallback, plan.get('step', args.step), review=True)
     config['chain'] = config['chain'] if chain is None else chain
@@ -959,10 +967,10 @@ def review_command(repo: Path, args: argparse.Namespace, plan: dict[str, Any] | 
     if brief is None:
         brief = Path(args.task_file).read_text() if args.task_file else sys.stdin.read()
     if pinned:
-        head, review_from = pinned
+        head, review_from, changes = pinned
     else:
         head = git(repo, 'rev-parse', '--verify', f'{args.ref or "HEAD"}^{{commit}}')   # one head for both
-        review_from = review_start(repo, head, args.base, args.since)
+        review_from, changes = review_start(repo, head, args.base, args.since), None
     earlier = saved_review(args.continues) if args.continues and plan['keep'] else None
     if args.continues and not earlier:
         print('note: no session to continue: ' + (f'{args.continues} saved none' if plan['keep'] else
@@ -974,7 +982,7 @@ def review_command(repo: Path, args: argparse.Namespace, plan: dict[str, Any] | 
     try:
         found = review(repo, config, brief, args.output, args.ref, args.with_changes, head=head,
                        author=args.author, start=(review_from or '').rpartition(' ')[2], check=check_fields(args),
-                       keep=plan.get('keep', False), earlier=earlier, guards=plan.get('guards', False))
+                       keep=plan.get('keep', False), earlier=earlier, guards=plan.get('guards', False), changes=changes)
     except RunError as error:
         if not plan or plan.get('tier'):   # a tier names the subagent in its own lines
             raise
@@ -1105,6 +1113,7 @@ def tier_review(repo: Path, args: argparse.Namespace) -> int:
     review_from = review_start(repo, head, args.base, args.since)
     since = (review_from or '').rpartition(' ')[2]
     span = reviewed_range(head, since, args.with_changes)
+    changes = uncommitted(repo, head) if args.with_changes else None
     first_output = Path(args.output).resolve()
     used: list[str] = []            # the external agents that reviewed this range
     stands_in: int | None = None    # the review TIER_SUBAGENT gives
@@ -1120,7 +1129,7 @@ def tier_review(repo: Path, args: argparse.Namespace) -> int:
             chain = tier_chain(repo, step, own, used, number)
             if not chain:
                 raise RunError(f'no agent of step {step} is left that has not reviewed it or failed')
-            found = review_command(repo, this, {**plan, 'step': step}, brief, chain, (head, review_from))[1]
+            found = review_command(repo, this, {**plan, 'step': step}, brief, chain, (head, review_from, changes))[1]
         except RunError as error:
             found = {'answered': False, 'kind': 'subagent', 'agent': TIER_SUBAGENT, 'why': str(error)}
         if found['answered']:

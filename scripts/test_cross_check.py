@@ -3298,9 +3298,14 @@ class ReviewTests(CrossCheckTestCase):
 
     def test_both_reviews_of_a_tier_cover_the_commit_of_its_start(self):
         self.agents()
-        real = cc.review_command
+        real, real_worktree = cc.review_command, cc.add_worktree
         for args in (('--since', 'HEAD'), ('--with-changes',)):
             with self.subTest(args=args):
+                patches = []
+
+                def seen(repo, base, name, sha, patch):
+                    patches.append(patch and patch.read_text())
+                    return real_worktree(repo, base, name, sha, patch)
                 sha = git(self.repo, 'rev-parse', 'HEAD')
                 (self.repo / 'app.py').write_text(f'print({args!r})\n')
 
@@ -3309,8 +3314,11 @@ class ReviewTests(CrossCheckTestCase):
                     git(self.repo, 'commit', '-q', '-am', 'meanwhile')
                     (self.repo / 'app.py').write_text('print("later")\n')
                     return found
-                with patch.object(cc, 'review_command', then_commit):
+                with patch.object(cc, 'review_command', then_commit), patch.object(cc, 'add_worktree', seen):
                     code, out = self.main('--tier', 'high', '--mode', 'queue', *args)
+                self.assertEqual(len(patches), 2)
+                self.assertEqual(patches[0], patches[1])  # the later edit is in neither
+                self.assertEqual('with-changes' in (patches[0] or ''), '--with-changes' in args)
                 self.assertEqual(code, 0, out)
                 for path in (self.output, self.second_output()):
                     self.assertIn(f'commit {sha}', path.read_text().splitlines()[0])
@@ -4090,12 +4098,22 @@ class FinalCheckTests(CrossCheckTestCase):
         self.assertEqual(cc.final_problems(folder)[0], [])
 
     def test_tasks_that_are_no_headings_are_a_problem(self):
+        (self.repo / 'Dockerfile').write_text('one\ntwo\n')
+        git(self.repo, 'add', '-A')
+        git(self.repo, 'commit', '-q', '-m', 'docker')
+        self.sha = git(self.repo, 'rev-parse', 'HEAD')
         listed = self.TASK.replace('### T1', '- **T1**')
         for number, tasks in enumerate((listed, self.TASK.replace('### ', '#### '), '1. T1: drop the import\n',
-                                        'T1: drop the import, see `app.py:1`\n', '**T1** drop the import\n')):
+                                        'T1: drop the import, see `app.py:1`\n', '**T1** drop the import\n',
+                                        'T1: drop the import\n', 'X-01, A-02: drop the import\n',
+                                        'Drop the line of Dockerfile:2\n', '', '\n\n')):
             problems = cc.final_problems(self.run_folder(tasks, name=f'2026-12-27-170{number}-list'))[0]
             self.assertEqual(problems, ['the `## Tasks` section has no `### ` heading: start each task with one, or write '
                                         '`None.` when there is none'], tasks)
+
+    def test_a_sentence_that_there_is_no_task_is_no_problem(self):
+        for number, tasks in enumerate(('None.\n', 'No tasks: both agents agree.\n', 'Няма.\n')):
+            self.assertEqual(cc.final_problems(self.run_folder(tasks, name=f'2026-12-27-180{number}-none'))[0], [], tasks)
 
     def test_a_line_number_too_long_for_int_is_past_the_end(self):
         short = self.sha[:12]

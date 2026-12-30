@@ -74,9 +74,9 @@ def tasks_of(text: str) -> tuple[list[tuple[str, list[str]]], list[str]] | None:
 
 def loose_task(line: str) -> bool:
     """Whether a line of a section without task headings holds a task written in another form, not a sentence that there
-    is none: a list item, a table row, a deeper heading, bold text, a label or a citation."""
-    return bool(re.match(r'\s*(?:[-*+]\s|\d+[.)]\s|[|#]|\*\*)', line) or PART.match(line)
-                or any(EXTENSION.search(path) for _, path, _, _ in citations(line)))
+    is none: a list item, a table row, a deeper heading, bold text, a label or IDs before a colon (T1: or X-01, A-02:).
+    A citation counts too, which final_problems reads."""
+    return bool(re.match(r'\s*(?:[-*+]\s|\d+[.)]\s|[|#]|\*\*|[A-Z]+-?\d+(?:,\s*[A-Z]+-?\d+)*\s*:)', line) or PART.match(line))
 
 
 def items_of(lines: list[str]) -> dict[str, str]:
@@ -154,9 +154,6 @@ def final_problems(folder: Path) -> tuple[list[str], str]:
     if section is None:
         return done(['no `## Tasks` section'], '')
     tasks, before = section
-    if not tasks and any(loose_task(line) for line in before):
-        return done(['the `## Tasks` section has no `### ` heading: start each task with one, or write `None.` when there '
-                     'is none'], '')
     repo, sha, read = Path(status['repo']), status['sha'], not status.get('with_changes')
     problems: list[str] = []
     sizes: dict[str, int | None] = {}
@@ -179,6 +176,9 @@ def final_problems(folder: Path) -> tuple[list[str], str]:
                 found.append((place, path, first, last))
         return found
 
+    if not tasks and (not ''.join(before).strip() or any(loose_task(line) or cited(line) for line in before)):
+        return done(['the `## Tasks` section has no `### ` heading: start each task with one, or write `None.` when there '
+                     'is none'], '')
     for name, lines in tasks:
         items = items_of(lines)
         for word, label, purpose in PARTS:
