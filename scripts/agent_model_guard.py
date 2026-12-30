@@ -70,8 +70,8 @@ def reason(event: dict[str, Any], root: Path | None = None) -> str | None:
     own = configured_model(agent, root or ROOT)
     if own is None or strength(model) <= strength(own):
         return None
-    return (f"The {agent} agent runs on {own}; omit model or pass a weaker one than {model}. If the user asked for "
-            f"{model}, say so and use a general-purpose agent with that model.")
+    return (f"The {agent} agent runs on {own}; omit model or pass one no stronger than {own}. If the user "
+            f"asked for {model}, say so and use a general-purpose agent with that model.")
 
 
 def main() -> int:

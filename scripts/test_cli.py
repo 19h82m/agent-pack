@@ -38,7 +38,8 @@ class CliTests(unittest.TestCase):
         for argv in (['upgrade', '--preview', '/p'], ['upgrade', '/p', '--preview']):
             self.assertEqual(self.call(*argv), {'target': Path('/p'), 'preview': True, 'upgrade': True,
                                                 'accept_review': [], 'recover': False})
-        self.assertEqual(self.call('upgrade', '--recover', '--accept-review', 'AGENTS.md')['accept_review'], ['AGENTS.md'])
+        recover = self.call('upgrade', '--recover', '--accept-review', 'AGENTS.md')
+        self.assertEqual((recover['accept_review'], recover['upgrade']), (['AGENTS.md'], False))  # bootstrap refuses the pair
         self.assertEqual(self.call('accept-review', 'AGENTS.md', 'CLAUDE.md', '--target', '/p'),
                          {'target': Path('/p'), 'accept_review': ['AGENTS.md', 'CLAUDE.md']})
 

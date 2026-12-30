@@ -48,7 +48,7 @@ def main(argv: list[str] | None = None) -> int:
                 return bootstrap.bootstrap(target=Path(opts.target), preview=opts.preview)
             if cmd == 'accept-review':
                 return bootstrap.bootstrap(target=Path(opts.target), accept_review=opts.paths)
-            return bootstrap.bootstrap(target=Path(opts.target), preview=opts.preview, upgrade=True,
+            return bootstrap.bootstrap(target=Path(opts.target), preview=opts.preview, upgrade=not opts.recover,
                                        accept_review=opts.accept_review, recover=opts.recover)
         except (ValueError, OSError) as error:  # as bootstrap.py reports them: one line, no traceback
             print(f'agent-pack: {error}', file=sys.stderr)

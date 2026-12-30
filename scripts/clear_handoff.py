@@ -145,7 +145,7 @@ def form_note(root: Path, path: Path) -> str:
     if not found:
         return ''
     return (f"\nNote: {len(found)} Open item{'s' if len(found) > 1 else ''} name{'' if len(found) > 1 else 's'} no issue "
-            f"(line{'s' if len(found) > 1 else ''} {', '.join(map(str, found))}); they live only in this handoff.")
+            f"(line{'s' if len(found) > 1 else ''} {', '.join(map(str, found))}); {'they live' if len(found) > 1 else 'it lives'} only in this handoff.")
 
 
 def arm(cwd: Path, name: str) -> str:

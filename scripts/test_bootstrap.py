@@ -577,6 +577,21 @@ class ExistingProjectTests(unittest.TestCase):
         with patch.object(bootstrap, 'ROOT', self.source), self.assertRaisesRegex(ValueError, '--preview'):
             bootstrap.bootstrap(self.project, preview=True, accept_review=[rel])
 
+    def test_recover_goes_alone(self):
+        self.run_bootstrap()
+        for given in ({'upgrade': True}, {'accept_review': ['README.md']}):
+            with patch.object(bootstrap, 'ROOT', self.source), self.assertRaisesRegex(ValueError, '--recover runs alone'):
+                bootstrap.bootstrap(self.project, recover=True, **given)
+
+    def test_an_interrupted_run_names_the_command_that_recovers(self):
+        with patch.object(bootstrap, 'sync_pack', side_effect=KeyboardInterrupt('killed')):
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_bootstrap()
+        self.assertTrue(bootstrap.journal_path(self.project).is_file())
+        for given in ({}, {'accept_review': ['README.md']}):   # init and accept-review have no --recover of their own
+            with patch.object(bootstrap, 'ROOT', self.source), self.assertRaisesRegex(ValueError, 'agent-pack upgrade --recover'):
+                bootstrap.bootstrap(self.project, **given)
+
     def test_crash_journal_recovers_after_copy_sync_or_before_lock_and_keeps_local_edits(self):
         self.run_bootstrap()
         orig_docs = (self.project / 'docs/shared-agent-context.md').read_text()

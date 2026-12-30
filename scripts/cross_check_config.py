@@ -166,13 +166,15 @@ def agents_errors(agents: Any) -> list[str]:
         elif 'sides' in step:
             errors += sides_errors(name, step)
             errors += step_clients_errors(name, step)
-        elif not isinstance(step.get('fallbacks', []), list) or set(step) - {'agent', 'fallbacks', 'clients'}:
+        elif unknown := set(step) - {'agent', 'fallbacks', 'clients'}:
+            errors.append(f'steps.{name}: no key {", ".join(sorted(unknown))}; a step has "agent", "fallbacks" and "clients"')
+        elif not isinstance(step.get('fallbacks', []), list):
             errors.append(f'steps.{name}: "fallbacks" is a list')
         else:
             chain = [step.get('agent'), *(step.get('fallbacks') or [])]
             errors += step_clients_errors(name, step)
             if any(entry not in SECONDS and not (isinstance(entry, str) and SESSION_RUN.fullmatch(entry)) for entry in chain):
-                errors.append(f'steps.{name}: each agent is {", ".join(SECONDS)} subagent:NAME or skill:NAME')
+                errors.append(f'steps.{name}: each agent is {", ".join(SECONDS)}, subagent:NAME or skill:NAME')
             elif len(set(chain)) != len(chain):
                 errors.append(f'steps.{name}: an agent comes once')
             elif any(SESSION_RUN.fullmatch(entry) for entry in chain[:-1]):
@@ -213,10 +215,12 @@ def sides_errors(name: str, step: dict[str, Any]) -> list[str]:
     """What is wrong with a step of two sides: each side one agent and its fallbacks, any of the four agents, an agent
     once in a side, the two sides' agents different."""
     sides = step.get('sides')
-    if (set(step) - {'sides', 'clients'} or not isinstance(sides, list) or len(sides) != 2
+    if unknown := set(step) - {'sides', 'clients'}:
+        return [f'steps.{name}: no key {", ".join(sorted(unknown))}; a step of two sides has "sides" and "clients"']
+    if (not isinstance(sides, list) or len(sides) != 2
             or any(not isinstance(side, dict) or set(side) - {'agent', 'fallbacks'}
                    or not isinstance(side.get('fallbacks', []), list) for side in sides)):
-        return [f'steps.{name}.sides is a list of two {{"agent", "fallbacks"}}, alone']
+        return [f'steps.{name}.sides is a list of two {{"agent", "fallbacks"}}']
     for side in sides:
         chain = [side.get('agent'), *(side.get('fallbacks') or [])]
         if any(isinstance(entry, str) and SESSION_RUN.fullmatch(entry) for entry in chain):
@@ -230,14 +234,14 @@ def sides_errors(name: str, step: dict[str, Any]) -> list[str]:
     return []
 
 
-def step_of(agents: dict[str, Any], step: str) -> dict[str, Any]:
+def step_of(agents: dict[str, Any], step: str, source: str = AGENTS_CONFIG) -> dict[str, Any]:
     """A step of config/agents.json as it applies: {"agent", "fallbacks"} or {"sides"}; an "inherit" step takes
-    another's."""
+    another's. source: the file the steps come from (load_agents), which the error for a missing step names."""
     seen: list[str] = []
     while True:
         found = (agents.get('steps') or {}).get(step)
         if not isinstance(found, dict):
-            raise RunError(f'{AGENTS_CONFIG}: no step {step}' + (f" (from {' → '.join(seen)})" if seen else ''))
+            raise RunError(f'{source}: no step {step}' + (f" (from {' → '.join(seen)})" if seen else ''))
         if step in seen:
             raise RunError(f"steps.{seen[0]}: inherit goes round in a circle ({' → '.join([*seen, step])})")
         seen.append(step)
@@ -293,7 +297,7 @@ def load_config(repo: Path, second: str | None = None, fallback: str | None = No
         raise RunError('--pair names the agents of a cross-check run; review takes a step of one agent')
     if pair and second:
         raise RunError('--second and --pair: name the agents with one of them')
-    found = step_of(agents, step)
+    found = step_of(agents, step, source)
     if 'sides' in found:
         if review:
             raise RunError(f'{source}: step {step} has two sides; review takes a step with one agent and its '
@@ -309,9 +313,7 @@ def load_config(repo: Path, second: str | None = None, fallback: str | None = No
         config.update(clients_of(agents, step, config),
                       step=step, fallback_on=agents.get('fallback_on', list(TRIGGERS)), second=None, fallbacks=[],
                       sides=apart(sides))
-        errors = config_errors(config)
-        if errors:
-            raise RunError(f'{CONFIG}: ' + '; '.join(errors))
+        refuse_errors(config, agents, source)
         return config
     chain = step_chain(agents, step)
     # The command line changes the external agents only; the session's subagent or skill stays the last resort.
@@ -337,10 +339,22 @@ def load_config(repo: Path, second: str | None = None, fallback: str | None = No
         if pair:
             config['sides'] = apart([{'agent': pair[0], 'fallbacks': []},
                                      {'agent': pair[1], 'fallbacks': config['fallbacks']}])
-    errors = config_errors(config, review=review)
-    if errors:
-        raise RunError(f'{CONFIG}: ' + '; '.join(errors))
+    refuse_errors(config, agents, source, review)
     return config
+
+
+def refuse_errors(config: dict[str, Any], agents: dict[str, Any], source: str, review: bool = False) -> None:
+    """Raise what is wrong with the settings of a run, each error after the file that holds it: a client's model and
+    effort come from source when its steps' or its top-level `clients` set them (clients_of), else from
+    config/cross-check.json, whose errors come first."""
+    top, own = agents.get('clients') or {}, step_of(agents, config['step']).get('clients') or {}
+    clients = [(source if name in top or key in own.get(name, {}) else CONFIG, error)
+               for name, key, error in client_errors(config, review)]
+    said = {CONFIG: config_errors(config, agents=False) + agent_errors(config), AGENTS_CONFIG: []}
+    for file, error in clients:
+        said[file].append(error)
+    if any(said.values()):
+        raise RunError('; '.join(f'{file}: ' + '; '.join(errors) for file, errors in said.items() if errors))
 
 
 def apart(sides: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -350,9 +364,9 @@ def apart(sides: list[dict[str, Any]]) -> list[dict[str, Any]]:
             for side in sides]
 
 
-def agent_errors(config: dict[str, Any], review: bool = False) -> list[str]:
-    """What is wrong with the agents of the settings: the sides (or the second agent and its fallbacks), when
-    fallbacks take over and the sections of the agents that take part."""
+def agent_errors(config: dict[str, Any]) -> list[str]:
+    """What is wrong with the agents of the settings: the sides (or the second agent and its fallbacks) and when
+    fallbacks take over."""
     errors = []
     if config.get('second') not in (None, *SECONDS):
         errors.append(f'second is {" or ".join(SECONDS)}')
@@ -365,26 +379,33 @@ def agent_errors(config: dict[str, Any], review: bool = False) -> list[str]:
     if config.get('sides') and (len(config['sides']) != 2 or any(a not in AGENTS for a in run_agents(config))
                                 or pair(config)[0] == pair(config)[1]):
         errors.append(f'the two sides are different agents of {", ".join(AGENTS)}')
-    taking_part = (run_agents(config) if not review else [*pair(config), *fallbacks] if config.get('second')
+    return errors
+
+
+def client_errors(config: dict[str, Any], review: bool = False) -> list[tuple[str, str, str]]:
+    """What is wrong with the sections of the agents that take part: each the client, its key (model or effort) and the
+    error."""
+    errors = []
+    taking_part = (run_agents(config) if not review else [*pair(config), *fallbacks_of(config)] if config.get('second')
                    else ['claude'])
     for name in (n for n in taking_part if n in AGENTS):
         section = config.get(name)
         if not isinstance(section, dict) or not isinstance(section.get('model'), str) or not section['model'].strip():
-            errors.append(f'{name}.model must name one model (no list, no default)')
+            errors.append((name, 'model', f'{name}.model must name one model (no list, no default)'))
             continue
         if (why := ar.effort_error(name, section['model'], section.get('effort'))):
-            errors.append(f'{name}.effort: {why}')
+            errors.append((name, 'effort', f'{name}.effort: {why}'))
     return errors
 
 
-def config_errors(config: dict[str, Any], review: bool = False, agents: bool = True) -> list[str]:
+def config_errors(config: dict[str, Any], agents: bool = True) -> list[str]:
     """What is wrong with the settings; agents False leaves out the agents, their sections and when fallbacks take over."""
     errors = []
     rounds = config.get('rounds')
     if not isinstance(rounds, int) or isinstance(rounds, bool) or rounds < 0:
         errors.append('rounds is a whole number from 0')
     if agents:
-        errors += agent_errors(config, review)
+        errors += agent_errors(config) + [error for _, _, error in client_errors(config)]
     if not isinstance(config.get('reports_dir'), str) or not config['reports_dir'].strip():
         errors.append('reports_dir is a folder of the project')
     if config.get('worktrees_dir') is not None and not isinstance(config.get('worktrees_dir'), str):

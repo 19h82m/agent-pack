@@ -207,6 +207,9 @@ class ClearHandoffTests(unittest.TestCase):
                 # The phrase the user sends stays at the end of the first line, and it is the one that loads the handoff.
                 phrase = first.partition('then send ')[2].removesuffix('.')
             self.assertRegex(phrase, r'^Continue AP-[0-9a-f]{12}$')
+            self.path.write_text(self.path.read_text().replace('- Try the other client\n', ''))
+            self.assertIn('Note: 1 Open item names no issue (line 14); it lives only in this handoff.', clear.arm(self.root, self.name))
+            self.path.write_text(self.path.read_text() + '- Try the other client\n')
             self.assertIn('Continue task A.', clear.claim_continuation(str(self.root), 'codex', 'new', phrase))
         self.assertTrue(self.marker.exists())
 
