@@ -1,6 +1,8 @@
 """The local search index against a fixture project: Git commits, handoffs and notes, Claude Code and Codex sessions and
 a fake `gh` that serves issues, PRs, comments and reviews and logs its calls."""
+import contextlib
 import fcntl
+import io
 import json
 import os
 import re
@@ -14,7 +16,9 @@ import time
 import unittest
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest.mock import patch
 
+import search_index
 from search_index import field_values, file_key, fts_query, json_values
 
 SCRIPT = Path(__file__).with_name("search_index.py")
@@ -233,6 +237,28 @@ class SearchIndexTests(unittest.TestCase):
                                 capture_output=True, text=True, env=self.env)
         self.assertEqual(result.returncode, code, result.stdout + result.stderr)
         return result.stdout
+
+    def test_the_commit_sync_of_a_partial_clone_fetches_nothing(self):
+        self.git("config", "uploadpack.allowFilter", "true")
+        clone = self.project.parent / "partial"
+        subprocess.run(["git", "clone", "-q", "--no-checkout", "--filter=tree:0", f"file://{self.project}", str(clone)],
+                       check=True, env=self.env, capture_output=True)
+        packs = sorted(clone.glob(".git/objects/pack/*"))
+        done = subprocess.run([sys.executable, "-B", str(SCRIPT), "--root", str(clone), "index", "--local"],
+                              capture_output=True, text=True, env=self.env)
+        self.assertIn("git log failed; commits not synced", done.stderr)
+        self.assertEqual(sorted(clone.glob(".git/objects/pack/*")), packs)
+
+    def test_a_git_command_that_hangs_ends_at_the_timeout(self):
+        slow = Path(self.env["PATH"].partition(":")[0]) / "git"
+        slow.write_text("#!/bin/sh\nexec sleep 30\n")
+        slow.chmod(0o755)
+        err, began = io.StringIO(), time.monotonic()
+        with patch.dict(os.environ, self.env), patch.object(search_index, "GIT_TIMEOUT", 0.2), \
+                contextlib.redirect_stderr(err):
+            self.assertIsNone(search_index.git(self.project, "log"))
+        self.assertLess(time.monotonic() - began, 20)
+        self.assertIn("git log did not end in 0.2 s", err.getvalue())
 
     def db(self):
         return next(self.cache.glob("agent-pack/*/index.db"))

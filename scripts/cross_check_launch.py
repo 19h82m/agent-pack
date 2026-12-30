@@ -142,9 +142,10 @@ def launch(repo: Path, config: dict[str, Any], agent: str, worktree: Path, text:
             if limited:
                 # Every free model failed: the run waits for the earliest reset of a limited one and starts there.
                 deadline, result = min(limited, key=lambda found: found[0])
+                # From now on, not from the end of its own attempt: the later models took time too.
+                result.wait = max(0, math.ceil(deadline - time.monotonic()))
                 if result.reset is not None:
-                    # From now on, not from the end of its own attempt: the later models took time too.
-                    result.reset = max(0, math.ceil(deadline - time.monotonic()))
+                    result.reset = result.wait
                 if free_state is not None:
                     free_state['next'] = result.model
         # The folder the run began in: a session it started continues only from there (OpenCode 2.5.1).

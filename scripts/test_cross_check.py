@@ -2312,6 +2312,21 @@ class FreeModelTests(CrossCheckTestCase):
                                free_state=state)[0]
         self.assertEqual((result.model, state['next'], result.reset), ('opencode/a-free', 'opencode/a-free', 40))
 
+    def test_a_reset_the_client_does_not_name_counts_from_the_end_of_its_own_attempt(self):
+        # a-free ends at 0 without a reset time, b-free 40 s later with one in 300 s: a-free has 20 of its 60 s left.
+        self.config.update(fallbacks=[], limit_wait_seconds=60, max_limit_wait_seconds=100)
+        self.behave(opencode=['free-limit', 'limit-300', 'ok'])
+        clock, run = [0], ar.run
+
+        def timed(*args, **kwargs):
+            if any('b-free' in str(arg) for arg in args[0]):
+                clock[0] += 40
+            return run(*args, **kwargs)
+        with patch.object(ar, 'run', timed), patch.object(ccl, 'time', argparse.Namespace(monotonic=lambda: clock[0])):
+            status = self.start(max_rounds=0)
+        self.assertEqual((status['status'], self.slept), ('done', [80]), status.get('error'))
+        self.assertIn('did not say when it resets', status['free_models'][0]['skipped'][0]['why'])
+
     def test_a_limit_without_a_reset_time_waits_as_the_settings_say(self):
         # Both the choice of the earliest model (launch) and the wait itself (runner) take limit_wait_seconds.
         self.config.update(fallbacks=[], limit_wait_seconds=60)
