@@ -1030,8 +1030,9 @@ config/agent-pack.json ([configuration](configuration.md#configagent-packjson)).
 With a register of the project's own (`sessions.cards_command`) the `now` and `next` of its cards count as the issues and
 plans of the session with that `pid` or Claude Code session ID. `close` then waits until the register gives the issue to
 another live session or to none. The cards show live sessions only, so `status` notes that the issues of a stopped one are
-to be looked up in the register. A card without a `pid` whose session is not found belongs to the session on its branch
-(the ID changes with `/clear`): it keeps that session open and is no proof that another one took the issue over.
+to be looked up in the register. A card with a `pid` belongs to that process only. One without a `pid` whose session is not found
+belongs to the session on its branch (the ID changes with `/clear`): it keeps that session open and is no proof that
+another one took the issue over. Without a branch either, `status` only names it, so give the `pid`.
 
 ## Official format references
 

@@ -642,8 +642,7 @@ class ManagerTests(Base):
         self.second()
         self.settings['cards_command'] = 'x'
         pid = self.procs['b'].pid
-        card = {'key': 'bbbbbbbb-1', 'who': f'pid {pid}', 'now': ['31'], 'next': [], 'done': [], 'titles': {}, 'branch': '', 'at': time.time()}
-        with patch.object(sg, 'project_cards', lambda command, top, mine: [card]):
+        with patch.object(sg, 'command_output', lambda command, folder: json.dumps([{'pid': pid, 'now': [31]}])):
             self.refused('#31')
         with patch.object(sg, 'project_cards', side_effect=ValueError('no list')):
             self.refused('cards_command')
@@ -651,14 +650,10 @@ class ManagerTests(Base):
     # A register of the project's own (#366)
 
     def cards(self, *given):
-        """sessions.cards_command prints these: (who, fields)."""
+        """sessions.cards_command prints these: (who or None, fields); who gives the pid."""
         self.settings['cards_command'] = 'x'
-        listed = []
-        for who, more in given:
-            pid = self.procs[who].pid if who else None
-            listed.append({'key': f'pid {pid}', 'who': f'Claude Code pid {pid}', 'now': [], 'next': [], 'done': [], 'titles': {},
-                           'branch': '', 'at': None, **more})
-        mock = patch.object(sg, 'project_cards', lambda command, top, mine: listed)
+        listed = [{'client': 'Claude Code', **({'pid': self.procs[who].pid} if who else {}), **more} for who, more in given]
+        mock = patch.object(sg, 'command_output', lambda command, folder: json.dumps(listed))
         mock.start()
         self.addCleanup(mock.stop)
 
@@ -670,24 +665,26 @@ class ManagerTests(Base):
     def test_close_waits_for_a_successor_in_the_projects_register(self):
         self.take()
         folder = self.second()
-        self.cards(('b', {'now': ['31']}))
+        self.cards(('b', {'now': [31]}))
         self.refused("#31 in the project's own register")
-        self.assertNotIn('session_guard.py done', self.close()[1])
+        for text in ('session_guard.py done', 'only its branch'):
+            self.assertNotIn(text, self.close()[1])
         self.procs['c'] = subprocess.Popen(['sleep', '60'])
         self.client('c', folder, status='busy')
         self.refused('#31')
-        self.cards(('b', {'now': ['31']}), ('c', {'now': ['31']}))
+        self.cards(('b', {'now': [31]}), ('c', {'now': [31]}))
         self.assertEqual(self.close()[0], 0)
 
     @needs_proc
     def test_a_card_whose_session_id_changed_stays_with_the_session_on_its_branch(self):
         self.take()
         folder = self.second()
-        old = {'key': 'before-the-clear', 'who': 'Claude Code session before-the-clear', 'now': ['31'], 'branch': 'feat/5, feat/7-thing'}
+        old = {'session': 'before-the-clear', 'now': [31], 'branch': 'feat/7-thing'}
         self.cards((None, old))
         self.assertEqual(self.listed()[0]['issues'], ['31'])
         self.assertIn('1 of 3', self.run_main('status')[1])
-        self.refused('only its branch ties it')
+        self.refused('only its branch or a shared')
+        self.assertNotIn('is not among these', self.run_main('status')[1])
         self.procs['c'] = subprocess.Popen(['sleep', '60'])
         self.client('c', folder, status='busy')
         self.refused('#31')   # the same card is no proof that c took the issue
@@ -695,11 +692,63 @@ class ManagerTests(Base):
         self.assertEqual(self.listed()[0]['issues'], [])
         self.assertIn('before-the-clear is not among these sessions and has #31 (feat/other)', self.run_main('status')[1])
 
+    @needs_proc
+    def test_one_card_is_never_its_own_successor(self):
+        self.take()
+        folder = self.second()
+        self.procs['c'] = subprocess.Popen(['sleep', '60'])
+        self.client('c', folder, status='busy', sessionId='bbbbbbbb-1')   # one session resumed in two processes
+        self.cards(('b', {'session': 'bbbbbbbb-1', 'now': [31]}))
+        self.assertEqual(self.listed('c')[0]['issues'], [])
+        self.refused('#31')
+        self.cards((None, {'session': 'bbbbbbbb-1', 'now': [31]}))   # the id names neither of them
+        self.refused('#31')
+
+    @needs_proc
+    def test_a_card_with_only_the_session_id_proves_the_take_over(self):
+        self.take()
+        folder = self.second()
+        self.procs['c'] = subprocess.Popen(['sleep', '60'])
+        self.client('c', folder, status='busy')
+        self.cards((None, {'session': 'bbbbbbbb-1', 'now': [31]}), (None, {'session': 'cccccccc-1', 'now': [31]}))
+        self.assertEqual(self.close()[0], 0)
+
+    @needs_proc
+    def test_a_claim_of_the_pack_does_not_take_an_issue_over_from_the_register(self):
+        self.take()
+        folder = self.second()
+        self.procs['c'] = subprocess.Popen(['sleep', '60'])
+        self.client('c', folder, status='busy')
+        self.claim('c', folder, '31')
+        self.cards(('b', {'now': [31]}))
+        self.refused('#31')
+
+    def test_a_card_belongs_to_its_pid_its_session_or_its_exact_branch(self):
+        self.take()
+        self.second(branch='feat/7,x')
+        for card, issues in (({'pid': os.getpid(), 'branch': 'feat/7,x'}, []),   # another client on the branch
+                             ({'session': 'bbbbbbbb-1', 'branch': 'main'}, ['31']),
+                             ({'session': f"x pid {self.procs['b'].pid}"}, []),
+                             ({'session': 'old', 'branch': 'feat/7,x'}, ['31']),
+                             ({'session': 'old', 'branch': 'feat/7'}, []),
+                             ({'session': 'old'}, [])):
+            with self.subTest(card=card):
+                self.cards((None, {**card, 'now': [31], 'next': [33]}))
+                item = self.listed()[0]
+                self.assertEqual((item['issues'], item['next']), (issues, ['33'] if issues else []))
+
+    @needs_proc
+    def test_close_refuses_a_wrong_config(self):
+        self.take()
+        self.second()
+        with patch.object(manager, 'settings', side_effect=manager.Refused('unknown sessions key')):
+            self.refused('unknown sessions key')
+
     def test_status_shows_the_plans_of_the_register_and_its_limits(self):
         self.take()
         self.second()
         self.assertEqual(self.listed()[1]['notes'], [])
-        self.cards(('b', {'now': ['31'], 'next': ['31', '32']}))
+        self.cards(('b', {'now': [31], 'next': [31, 32, 32]}))
         self.assertEqual(self.listed()[0]['next'], ['32'])
         text = self.run_main('status')[1]
         self.assertIn('#32', text)
@@ -727,7 +776,16 @@ class ManagerTests(Base):
     def test_close_ends_a_session_whose_folder_was_removed(self):
         self.take()
         folder = self.second()
+        self.edit('b', self.side / 'one.py')
+        with sg.state(self.common) as data:
+            next(item for item in data['sessions'].values() if item['pid'] == self.procs['b'].pid)['branch'] = 'feat/7-thing'
+        (self.side / 'one.py').write_text('2\n')
         self.git('worktree', 'remove', str(folder))
+        self.refused(str(self.side))   # another folder it holds
+        self.git('checkout', '-q', '--', 'one.py', at=self.side)
+        self.cards((None, {'session': 'old', 'branch': 'feat/7-thing', 'now': [31]}))
+        self.refused('#31')   # its branch is known from its last change
+        self.cards()
         self.assertEqual(self.close()[0], 0)
 
     def test_status_says_when_running_work_was_not_checked(self):
@@ -742,7 +800,7 @@ class SettingsTests(unittest.TestCase):
     def test_a_missing_or_wrong_config_is_refused(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(sg, 'ROOT', Path(folder)):
             (Path(folder) / 'config').mkdir()
-            for text in (None, 'no json', '[]', '{"manager": {"max_sessions": 0}}'):
+            for text in (None, 'no json', '[]', '{"manager": {"max_sessions": 0}}', '{"sessions": {"card_command": "x"}}'):
                 if text is not None:
                     (Path(folder) / 'config/agent-pack.json').write_text(text)
                 with self.subTest(text=text), self.assertRaises(manager.Refused):

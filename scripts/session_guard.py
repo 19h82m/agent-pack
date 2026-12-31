@@ -964,8 +964,8 @@ def short(text: Any) -> str:
 
 
 def project_cards(command: str, top: Path, mine: dict[str, Any]) -> list[dict[str, Any]]:
-    """The cards of the other live sessions as sessions.cards_command prints them (docs/configuration.md has the format);
-    raises ValueError for any other output."""
+    """The cards of the other live sessions as sessions.cards_command prints them (docs/configuration.md has the format),
+    with texts shortened for display except key and full_branch; raises ValueError for any other output."""
     given = json.loads(command_output(command, top))
     if not isinstance(given, list) or not all(isinstance(item, dict) for item in given):
         raise ValueError('cards_command: not a list of objects')
@@ -996,7 +996,7 @@ def project_cards(command: str, top: Path, mine: dict[str, Any]) -> list[dict[st
             continue
         if pid is not None and (now := started(pid)) != (start or now) or pid is not None and now is None:
             continue   # it ended
-        card |= {'key': session or f'pid {pid}', 'branch': short(item.get('branch') or ''), 'at': item.get('at'), 'folders': [],
+        card |= {'key': session or f'pid {pid}', 'pid': pid, 'full_branch': item.get('branch') or '', 'branch': short(item.get('branch') or ''), 'at': item.get('at'), 'folders': [],
                  'who': ' '.join(filter(None, [short(item.get('client') or ''), f'pid {pid}' if pid else f'session {short(session)}']))}
         cards.append(card)
     return cards

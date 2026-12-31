@@ -61,6 +61,7 @@ class Refused(Exception):
 def settings() -> dict[str, Any]:
     try:
         config = json.loads((sg.ROOT / 'config/agent-pack.json').read_text(encoding='utf-8'))
+        sg.guard_settings(config)   # sg.settings() takes the defaults for a wrong one, so the project's register would not be asked
         return sg.manager_settings(config)
     except (OSError, ValueError, AttributeError) as error:
         raise Refused(f'config/agent-pack.json: {error}') from error
@@ -149,23 +150,25 @@ def survey(top: Path, common: Path) -> tuple[list[dict[str, Any]], dict[str, str
             problems.append(f'sessions.cards_command failed: {problem}')
     records = client_records(problems)
     # A card without a pid whose session is not found: of another client, or its session id changed with a /clear.
-    lost = [card for card in cards if not re.search(r'(^| )pid \d+$', card['who'])
-            and card['key'] not in {record.get('sessionId') for record in records}]
+    # Two processes may run one session id, and then the id names neither.
+    ids = [record.get('sessionId') for record in records]
+    lost = [card for card in cards if card['pid'] is None and ids.count(card['key']) != 1]
     sessions, placed = [], []
     for item in records:
         key, gone = sg.files_key(item), not Path(item['cwd']).is_dir()
         where = sg.repository(Path(item['cwd']))
         if gone and not where and key not in data['sessions']:
             problems.append(f"the folder of session pid {item['pid']} is gone ({item['cwd']}), so its repository is not known")
+        # A removed folder inside another repository counts as that one's.
         if (not where or where[1] != common) and not (gone and key in data['sessions']):
             continue
         folder = item['cwd'] if gone or not where else str(where[0])
-        branch = '' if gone else (sg.git(folder, 'branch', '--show-current') or '').strip()
         record = data['sessions'].get(key, {})
+        branch = str(record.get('branch') or '') if gone else (sg.git(folder, 'branch', '--show-current') or '').strip()
         held = [path for path, holder in data['folders'].items() if sg.files_key(holder) == key and Path(path).is_dir()]
-        own = [card for card in cards if card['key'] == item.get('sessionId') or f"pid {item['pid']}" in card['who'].split(', ')
-               or card['who'].endswith(f" pid {item['pid']}")]
-        maybe = [card for card in lost if branch and sg.short(branch) in re.split(r'[,\s]+', card['branch'])]
+        own = [card for card in cards if card not in lost
+               and (card['key'] == item.get('sessionId') if card['pid'] is None else card['pid'] == item['pid'])]
+        maybe = [card for card in lost if card['key'] == item.get('sessionId') or branch and card['full_branch'] == branch]
         placed += maybe
         register = {number for card in own for number in card['now']}
         unsure = {number for card in maybe for number in card['now']} - register
@@ -436,21 +439,25 @@ def obstacles(item: dict[str, Any], sessions: list[dict[str, Any]], place: tuple
         elif not (sg.git(folder, 'branch', '-r', '--contains', 'HEAD') or '').strip():
             found.append(f'the last commit in {folder} is not pushed (or run `git fetch`)')
     others = [other for other in sessions if other is not item]
+    # What the project's register gives to this session, only that register gives to another: the pack's claim may come from
+    # the branch name alone.
     left = [number for number in item['issues'] if not any(
-        sg.same(claims.get(number, {}), other) or number in other['register'] and number not in other['unsure'] for other in others)]
+        number in other['register'] and number not in other['unsure']
+        or number not in item['register'] and sg.same(claims.get(number, {}), other) for other in others)]
     if own := [number for number in left if number not in item['register']]:
         found.append(f"it still has {', '.join('#' + number for number in own)}: `session_guard.py done` or `unclaim` in its "
                      'folder, or its successor claims them on the same branch')
     if theirs := [number for number in left if number in item['register']]:
         found.append(f"it still has {', '.join('#' + number for number in theirs)} in the project's own register "
                      '(sessions.cards_command): end or give up the claim there, or let its successor claim them there'
-                     + ('; the card names a session that is not found, so only its branch ties it to this one'
+                     + ('; the card names a session that is not found, so only its branch or a shared session id ties it to this one'
                         if set(theirs) & set(item['unsure']) else ''))
     return found
 
 
 def close(top: Path, common: Path, wanted: str, dry_run: bool) -> int:
     now = as_manager(common)
+    settings()   # refuses a wrong config, with which the project's register would not be asked
 
     def checked(wanted: str) -> tuple[dict[str, Any], str, tuple[str, int]]:
         """(the session, what to call it, its tmux session); refuses while anything stands in the way."""
