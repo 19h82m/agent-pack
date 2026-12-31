@@ -114,7 +114,7 @@ session runs:
 
 | Field | Content |
 |-------|---------|
-| `session` | a text that stays the same while the session lives; needed when there is no `pid` |
+| `session` | a text that stays the same while the session lives; needed when there is no `pid`. A Claude Code session ID changes with `/clear`, so give the `pid` too |
 | `client`, `branch` | texts for the card, optional |
 | `pid`, `start` | optional: the process of the session and when it began, as field 22 of `/proc/PID/stat` or, without `/proc`, as `ps -o lstart=` prints it. A card whose process ended is left out; without a `pid` the command itself leaves out ended sessions |
 | `at` | optional: the time of the last change, in seconds since 1970 |

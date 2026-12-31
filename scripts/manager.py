@@ -132,9 +132,11 @@ def names_of(item: dict[str, Any]) -> list[str]:
     return [plain(name) for name in (tmux_target(item)[0], str(item.get('name') or '')) if name]
 
 
-def survey(top: Path, common: Path) -> tuple[list[dict[str, Any]], dict[str, str], list[str]]:
+def survey(top: Path, common: Path) -> tuple[list[dict[str, Any]], dict[str, str], list[str], list[str]]:
     """(the live sessions of this repository, {issue: branch} of the claims without a live session, why the picture may be
-    incomplete). `issues` holds what a session has claimed, `folders` what it holds and the folder it runs in."""
+    incomplete, what the project's own register leaves open). `issues` holds what a session has claimed, `register` those
+    that come from the project's cards, `unsure` those of a card that only its branch ties to the session, `folders` what
+    it holds and the folder it runs in."""
     found = sg.settings()
     sg.gave_up = False
     data, _, owners = sg.survey(top, common, found)
@@ -145,31 +147,50 @@ def survey(top: Path, common: Path) -> tuple[list[dict[str, Any]], dict[str, str
             cards = sg.project_cards(found['cards_command'], top, {'pid': -1, 'start': '', 'session': ''})
         except (OSError, ValueError, RecursionError, subprocess.SubprocessError) as problem:
             problems.append(f'sessions.cards_command failed: {problem}')
-    sessions = []
-    for item in client_records(problems):
+    records = client_records(problems)
+    # A card without a pid whose session is not found: of another client, or its session id changed with a /clear.
+    lost = [card for card in cards if not re.search(r'(^| )pid \d+$', card['who'])
+            and card['key'] not in {record.get('sessionId') for record in records}]
+    sessions, placed = [], []
+    for item in records:
+        key, gone = sg.files_key(item), not Path(item['cwd']).is_dir()
         where = sg.repository(Path(item['cwd']))
-        if not where or where[1] != common:
+        if gone and not where and key not in data['sessions']:
+            problems.append(f"the folder of session pid {item['pid']} is gone ({item['cwd']}), so its repository is not known")
+        if (not where or where[1] != common) and not (gone and key in data['sessions']):
             continue
-        key = sg.files_key(item)
+        folder = item['cwd'] if gone or not where else str(where[0])
+        branch = '' if gone else (sg.git(folder, 'branch', '--show-current') or '').strip()
         record = data['sessions'].get(key, {})
         held = [path for path, holder in data['folders'].items() if sg.files_key(holder) == key and Path(path).is_dir()]
         own = [card for card in cards if card['key'] == item.get('sessionId') or f"pid {item['pid']}" in card['who'].split(', ')
                or card['who'].endswith(f" pid {item['pid']}")]
-        issues = {number for number, owner in owners.items() if owner == key} | {n for card in own for n in card['now']}
+        maybe = [card for card in lost if branch and sg.short(branch) in re.split(r'[,\s]+', card['branch'])]
+        placed += maybe
+        register = {number for card in own for number in card['now']}
+        unsure = {number for card in maybe for number in card['now']} - register
+        issues = {number for number, owner in owners.items() if owner == key} | register | unsure
+        planned = [*record.get('plan', []), *(number for card in [*own, *maybe] for number in card['next'])]
         status = item.get('status')
         sessions.append({
             'pid': item['pid'], 'start': item['start'], 'session': str(item.get('sessionId') or ''),
             'name': next(iter(names_of(item)), ''), 'names': names_of(item), 'status': status if isinstance(status, str) else None,
-            'pane': tmux_target(item)[1], 'folder': str(where[0]), 'folders': sorted({*held, str(where[0])}),
-            'branch': (sg.git(where[0], 'branch', '--show-current') or '').strip(),
+            'pane': tmux_target(item)[1], 'folder': folder, 'folders': sorted({*held, *([] if gone else [folder])}),
+            'gone': gone, 'branch': branch,
             # An unknown start counts as a recent one: the session takes a slot.
             'young': not sg.finite(item.get('startedAt')) or time.time() - item['startedAt'] / 1000 < YOUNG,
-            'issues': sorted(issues, key=int), 'next': [n for n in record.get('plan', []) if n not in issues],
+            'issues': sorted(issues, key=int), 'next': [n for n in dict.fromkeys(planned) if n not in issues],
+            'register': sorted(register | unsure, key=int), 'unsure': sorted(unsure, key=int),
             'manager': bool(manager) and sg.same(manager or {}, item)})
     loose = {number: str(data['claims'][number].get('branch') or '') for number, owner in owners.items() if owner is None}
     if sg.gave_up:
         problems.append('Git did not answer in time')
-    return sessions, loose, problems
+    notes = ["sessions.cards_command shows live sessions only: look up the issues of a stopped one in the project's register"] \
+        if found['cards_command'] else []
+    notes += [f"{card['who']} is not among these sessions and has {', '.join('#' + number for number in card['now'])}"
+              f" ({card['branch'] or 'no branch'}): another client, or its session id changed" for card in lost
+              if card['now'] and card not in placed]
+    return sessions, loose, problems, notes
 
 
 def takes_slot(item: dict[str, Any]) -> bool:
@@ -280,7 +301,7 @@ def hand_over(top: Path, common: Path) -> int:
 
 def status(top: Path, common: Path, as_json: bool) -> int:
     limits = settings()
-    sessions, loose, problems = survey(top, common)
+    sessions, loose, problems, notes = survey(top, common)
     for item in sessions:
         place = tmux_of(item)
         running, keep = work_of(item, tmux_panes(place[0]) if place else None if item['pane'] else [])
@@ -289,7 +310,8 @@ def status(top: Path, common: Path, as_json: bool) -> int:
     usage = usage_verdict(limits)
     load = os.getloadavg()[0]
     facts = {'sessions': sessions, 'working': busy, 'max_sessions': limits['max_sessions'], 'free': max(0, limits['max_sessions'] - busy),
-             'issues_without_session': loose, 'problems': problems, 'usage': usage, 'load': round(load, 1), 'cpus': os.cpu_count()}
+             'issues_without_session': loose, 'problems': problems, 'notes': notes,
+             'usage': usage, 'load': round(load, 1), 'cpus': os.cpu_count()}
     if as_json:
         print(json.dumps(facts, indent=1))
         return 0
@@ -297,16 +319,20 @@ def status(top: Path, common: Path, as_json: bool) -> int:
     for item in sorted(sessions, key=lambda one: (not one['manager'], one['name'])):
         print(f"- {item['name'] or 'unnamed'}, pid {item['pid']}{', the manager' if item['manager'] else ''}, "
               f"{item['status'] or 'status unknown'}{'' if item['pane'] else ', not in tmux'}: "
-              f"{item['branch'] or 'no branch'} in {item['folder']}")
+              f"{item['branch'] or 'no branch'} in {item['folder']}{' (removed)' if item['gone'] else ''}")
         for label, numbers in (('now: ', item['issues']), ('next:', item['next'])):
             if numbers:
                 print(f'    {label} {sg.issues_line(numbers, titles)}')
         if item['running']:
             print(f"    runs: {'; '.join(item['running'])}")
+        if item['unchecked']:
+            print(f"    running work not checked: {item['unchecked']}")
     if problems:
         print(f"incomplete: {'; '.join(problems)}")
     if loose:
         print('no live session: ' + ', '.join(f"#{number} ({branch or 'no branch'})" for number, branch in loose.items()))
+    for text in notes:
+        print(f'note: {text}')
     print(f"{busy} of {limits['max_sessions']} working sessions, {facts['free']} free")
     print(f"usage: {MEANING[usage['verdict']]} ({'; '.join(usage['notes'])})")
     print(f'load: {load:.1f} on {os.cpu_count()} CPUs')
@@ -328,7 +354,7 @@ def start(top: Path, common: Path, args: argparse.Namespace) -> int:
     command, unnamed = launch_command(args.name)
     if not command:
         raise Refused(f'{ENV} is not set')
-    sessions, _, problems = survey(top, common)
+    sessions, _, problems, _ = survey(top, common)
     if problems:
         raise Refused(f"the sessions cannot be counted: {'; '.join(problems)}")
     if not any(sg.same(item, now) for item in sessions):
@@ -410,9 +436,16 @@ def obstacles(item: dict[str, Any], sessions: list[dict[str, Any]], place: tuple
         elif not (sg.git(folder, 'branch', '-r', '--contains', 'HEAD') or '').strip():
             found.append(f'the last commit in {folder} is not pushed (or run `git fetch`)')
     others = [other for other in sessions if other is not item]
-    if left := [number for number in item['issues'] if not any(sg.same(claims.get(number, {}), other) for other in others)]:
-        found.append(f"it still has {', '.join('#' + number for number in left)}: `session_guard.py done` or `unclaim` in its "
+    left = [number for number in item['issues'] if not any(
+        sg.same(claims.get(number, {}), other) or number in other['register'] and number not in other['unsure'] for other in others)]
+    if own := [number for number in left if number not in item['register']]:
+        found.append(f"it still has {', '.join('#' + number for number in own)}: `session_guard.py done` or `unclaim` in its "
                      'folder, or its successor claims them on the same branch')
+    if theirs := [number for number in left if number in item['register']]:
+        found.append(f"it still has {', '.join('#' + number for number in theirs)} in the project's own register "
+                     '(sessions.cards_command): end or give up the claim there, or let its successor claim them there'
+                     + ('; the card names a session that is not found, so only its branch ties it to this one'
+                        if set(theirs) & set(item['unsure']) else ''))
     return found
 
 
@@ -421,7 +454,7 @@ def close(top: Path, common: Path, wanted: str, dry_run: bool) -> int:
 
     def checked(wanted: str) -> tuple[dict[str, Any], str, tuple[str, int]]:
         """(the session, what to call it, its tmux session); refuses while anything stands in the way."""
-        sessions, _, problems = survey(top, common)
+        sessions, _, problems, _ = survey(top, common)
         item = the_one(sessions, wanted)
         if sg.same(item, now):
             raise Refused('this is the manager itself: it gives the role on with `manager.py hand-over`')

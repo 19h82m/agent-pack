@@ -648,6 +648,95 @@ class ManagerTests(Base):
         with patch.object(sg, 'project_cards', side_effect=ValueError('no list')):
             self.refused('cards_command')
 
+    # A register of the project's own (#366)
+
+    def cards(self, *given):
+        """sessions.cards_command prints these: (who, fields)."""
+        self.settings['cards_command'] = 'x'
+        listed = []
+        for who, more in given:
+            pid = self.procs[who].pid if who else None
+            listed.append({'key': f'pid {pid}', 'who': f'Claude Code pid {pid}', 'now': [], 'next': [], 'done': [], 'titles': {},
+                           'branch': '', 'at': None, **more})
+        mock = patch.object(sg, 'project_cards', lambda command, top, mine: listed)
+        mock.start()
+        self.addCleanup(mock.stop)
+
+    def listed(self, who='b'):
+        found = json.loads(self.run_main('status', '--json')[1])
+        return next((item for item in found['sessions'] if item['pid'] == self.procs[who].pid), None), found
+
+    @needs_proc
+    def test_close_waits_for_a_successor_in_the_projects_register(self):
+        self.take()
+        folder = self.second()
+        self.cards(('b', {'now': ['31']}))
+        self.refused("#31 in the project's own register")
+        self.assertNotIn('session_guard.py done', self.close()[1])
+        self.procs['c'] = subprocess.Popen(['sleep', '60'])
+        self.client('c', folder, status='busy')
+        self.refused('#31')
+        self.cards(('b', {'now': ['31']}), ('c', {'now': ['31']}))
+        self.assertEqual(self.close()[0], 0)
+
+    @needs_proc
+    def test_a_card_whose_session_id_changed_stays_with_the_session_on_its_branch(self):
+        self.take()
+        folder = self.second()
+        old = {'key': 'before-the-clear', 'who': 'Claude Code session before-the-clear', 'now': ['31'], 'branch': 'feat/5, feat/7-thing'}
+        self.cards((None, old))
+        self.assertEqual(self.listed()[0]['issues'], ['31'])
+        self.assertIn('1 of 3', self.run_main('status')[1])
+        self.refused('only its branch ties it')
+        self.procs['c'] = subprocess.Popen(['sleep', '60'])
+        self.client('c', folder, status='busy')
+        self.refused('#31')   # the same card is no proof that c took the issue
+        self.cards((None, {**old, 'branch': 'feat/other'}))
+        self.assertEqual(self.listed()[0]['issues'], [])
+        self.assertIn('before-the-clear is not among these sessions and has #31 (feat/other)', self.run_main('status')[1])
+
+    def test_status_shows_the_plans_of_the_register_and_its_limits(self):
+        self.take()
+        self.second()
+        self.assertEqual(self.listed()[1]['notes'], [])
+        self.cards(('b', {'now': ['31'], 'next': ['31', '32']}))
+        self.assertEqual(self.listed()[0]['next'], ['32'])
+        text = self.run_main('status')[1]
+        self.assertIn('#32', text)
+        self.assertIn('note: sessions.cards_command shows live sessions only', text)
+
+    def test_a_session_whose_folder_was_removed_is_counted_or_stops_the_start(self):
+        self.own = {**self.own, 'max_sessions': 1}
+        self.take()
+        folder = self.second(status='busy')
+        self.git('worktree', 'remove', '--force', str(folder))
+        away = self.home.with_name(self.home.name + '-gone')   # no repository above it
+        self.assertIsNone(sg.repository(away))
+        for place in (folder, away):
+            self.client('b', place, status='busy')
+            self.assertIn('no free slot', self.start()[1])
+            self.assertIn(f'{place} (removed)', self.run_main('status')[1])
+        self.procs['c'] = subprocess.Popen(['sleep', '60'])
+        self.end('b')
+        self.client('c', away)   # no hook of this repository has seen it
+        self.assertIn('its repository is not known', self.start()[1])
+        self.assertIn('incomplete', self.run_main('status')[1])
+        self.assertFalse(self.record.exists())
+
+    @needs_proc
+    def test_close_ends_a_session_whose_folder_was_removed(self):
+        self.take()
+        folder = self.second()
+        self.git('worktree', 'remove', str(folder))
+        self.assertEqual(self.close()[0], 0)
+
+    def test_status_says_when_running_work_was_not_checked(self):
+        self.take()
+        self.second()
+        self.assertNotIn('not checked', self.run_main('status')[1] if sg.PROC.is_dir() else '')
+        with patch.object(manager, 'work_of', lambda item, panes: ([], 'no records found')):
+            self.assertIn('running work not checked: no records found', self.run_main('status')[1])
+
 
 class SettingsTests(unittest.TestCase):
     def test_a_missing_or_wrong_config_is_refused(self):
