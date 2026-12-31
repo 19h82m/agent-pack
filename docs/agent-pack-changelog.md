@@ -4,6 +4,8 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+## [2.19.0] - 2026-12-31
+
 - `/ap-manager` makes one Claude Code session the manager of a repository (#361, user decisions 2026-12-31): it starts, follows, moves and closes the other sessions, brings their branches together, reports in one place and passes the role on when its context is full.
   - `scripts/manager.py take|status|start|close|hand-over` holds the facts and limits. `close` ends only an idle session in which nothing runs, whose folders are committed and pushed and whose issues are free or with a successor. The session cards and `session_guard.py status` name the manager.
   - `manager` in `config/agent-pack.json`: `max_sessions` (3), `stop_at_percent` (85 % of five hours, 95 % of the week) and `handoff_at_percent` (95 % and 98 %).
