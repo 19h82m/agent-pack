@@ -135,13 +135,14 @@ def names_of(item: dict[str, Any]) -> list[str]:
 
 def nested(records: list[dict[str, Any]]) -> dict[int, int]:
     """{pid: pid of the session it is work of}: a `claude -p` that a session runs has a record like a session of its own, but
-    its process descends from that session's and it names the same tmux pane. Without /proc (macOS) none is known."""
+    its process descends from that session's and it names the same tmux pane. Without /proc (macOS)
+    or outside tmux none is known."""
     parents = parent_map()
     if parents is None:
         return {}
     panes = {record['pid']: tmux_target(record)[1] for record in records}
     found = {}
-    for pid, pane in panes.items():
+    for pid, pane in ((pid, pane) for pid, pane in panes.items() if pane):
         above = [one for one in ancestors(parents, pid) - {pid} if one in panes and panes[one] == pane]
         if above:   # the outermost, so that a run inside a run belongs to the session too
             found[pid] = next(one for one in above if not (ancestors(parents, one) - {one}) & set(above))
@@ -192,10 +193,12 @@ def survey(top: Path, common: Path) -> tuple[list[dict[str, Any]], dict[str, str
         folder = item['cwd'] if gone or not where else str(where[0])
         record = data['sessions'].get(key, {})
         branch = str(record.get('branch') or '') if gone else (sg.git(folder, 'branch', '--show-current') or '').strip()
+        beside = {str(place[0]) for run in runs if (place := places[run['pid']]) and place[1] == common and Path(run['cwd']).is_dir()} - {folder}
+        branches = {branch, *((sg.git(one, 'branch', '--show-current') or '').strip() for one in beside)} - {''}
         held = [path for path, holder in data['folders'].items() if sg.files_key(holder) in keys and Path(path).is_dir()]
         own = [card for card in cards if card not in lost
                and (card['key'] in names if card['pid'] is None else card['pid'] in pids)]
-        maybe = [card for card in lost if card['key'] in names or branch and card['full_branch'] == branch]
+        maybe = [card for card in lost if card['key'] in names or card['full_branch'] in branches]
         placed += maybe
         register = {number for card in own for number in card['now']}
         unsure = {number for card in maybe for number in card['now']} - register
@@ -205,7 +208,7 @@ def survey(top: Path, common: Path) -> tuple[list[dict[str, Any]], dict[str, str
         sessions.append({
             'pid': item['pid'], 'start': item['start'], 'session': str(item.get('sessionId') or ''),
             'name': next(iter(names_of(item)), ''), 'names': names_of(item), 'status': status if isinstance(status, str) else None,
-            'pane': tmux_target(item)[1], 'folder': folder, 'folders': sorted({*held, *([] if gone else [folder])}),
+            'pane': tmux_target(item)[1], 'folder': folder, 'folders': sorted({*held, *beside, *([] if gone else [folder])}),
             'gone': gone, 'branch': branch, 'runs': sorted(pids - {item['pid']}),
             # An unknown start counts as a recent one: the session takes a slot.
             'young': not sg.finite(item.get('startedAt')) or time.time() - item['startedAt'] / 1000 < YOUNG,

@@ -833,6 +833,31 @@ class ManagerTests(Base):
             sg.main(['unclaim', '9'])
         self.assertEqual(self.listed()[1]['working'], 0)
 
+    def test_the_folder_and_branch_of_a_run_belong_to_its_session(self):
+        self.take()
+        folder = self.second()
+        self.child('c', 'b')   # in the worktree of the branch side, without an edit
+        self.cards((None, {'session': 'old', 'branch': 'side', 'now': [31]}))
+        item = self.listed()[0]
+        self.assertEqual((item['folders'], item['unsure']), (sorted([str(folder), str(self.side)]), ['31']))
+        self.cards(('a', {}), (None, {'session': 'aaaaaaaa-1', 'now': [32]}))
+        self.assertEqual((self.listed()[0]['issues'], self.listed('a')[0]['issues']), ([], ['32']))
+        self.child('d', 'b', sessionId='cccccccc-1')   # one session id in two runs names neither
+        self.cards((None, {'session': 'cccccccc-1', 'now': [33]}))
+        self.assertEqual(self.listed()[0]['unsure'], ['33'])
+
+    def test_no_run_is_known_outside_tmux_or_without_proc(self):
+        self.own = {**self.own, 'max_sessions': 1}
+        self.take()
+        self.child('c', 'a')
+        self.assertIsNone(self.listed('c')[0])
+        with patch.object(manager, 'parent_map', lambda: None):
+            self.assertEqual(self.listed('c')[1]['working'], 1)
+        for who, folder in (('a', self.repo), ('c', self.side)):
+            self.client(who, folder, status='busy', pane='')
+        self.assertEqual(self.listed('c')[1]['working'], 1)
+        self.assertIn('no free slot', self.start()[1])
+
     def test_a_run_of_a_session_elsewhere_or_in_another_pane_is_a_session(self):
         self.take()
         self.client('b', self.home, status='busy')   # a session of no repository
