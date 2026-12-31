@@ -720,15 +720,14 @@ class JournaledRuns:
             write_journal(self.root, self.journal)
 
 
-def build_journal(source: Path, root: Path, plan: list[tuple[str, str]], fresh: bool, mode: str) -> dict[str, Any]:
-    """Capture pre-change file snapshots and expected post-change hashes before any write."""
+def build_journal(source: Path, root: Path, plan: list[tuple[str, str]], mode: str) -> dict[str, Any]:
+    """Capture pre-change file snapshots and expected post-change hashes before any write. A fresh install has
+    none: killed in or after its first sync, it is finished by the same command run again (earlier, the README may miss)."""
     entries: dict[str, Any] = {}
     targets = [(rel, status) for status, rel in plan if status in ('new', 'add', 'update', 'delete')]
     targets.append((LOCK, 'lock'))
-    if fresh:
-        targets.append(('README.md', 'readme'))
     for rel, status in targets:
-        dest = check_parents(root, root / rel) if rel == 'README.md' else pack_destination(root, rel)
+        dest = pack_destination(root, rel)
         if dest.is_symlink():
             raw = str(dest.readlink()).encode('utf-8')
             before = {'existed': True, 'kind': 'link', 'mode': 0, 'before_sha256': local_hash(dest),
@@ -743,8 +742,6 @@ def build_journal(source: Path, root: Path, plan: list[tuple[str, str]], fresh: 
             expected = None
         elif status in ('new', 'add', 'update'):
             expected = pack_hash(source, rel)
-        elif status == 'readme':
-            expected = local_hash(source / 'templates/README.md')
         else:
             expected = None  # write_lock fills it in right before it writes the lock
         before['expected_after_sha256'] = expected
@@ -762,7 +759,7 @@ def inspect_journal(root: Path) -> dict[str, Any] | None:
     data = json.loads(path.read_text(encoding='utf-8'))
     restorable, kept_edits, clean = [], [], []
     for rel, entry in sorted(data.get('files', {}).items()):
-        dest = check_parents(root, root / rel) if rel == 'README.md' else pack_destination(root, rel)
+        dest = pack_destination(root, rel)
         current = local_hash(dest)
         if current == entry.get('before_sha256'):
             clean.append(rel)
@@ -821,7 +818,7 @@ def recover_journal(root: Path, preview: bool = False) -> int:
     files = report['raw'].get('files', {})
     for rel in report['restorable']:
         entry = files[rel]
-        dest = check_parents(root, root / rel) if rel == 'README.md' else pack_destination(root, rel)
+        dest = pack_destination(root, rel)
         if dest.is_symlink() or dest.is_file():
             dest.unlink()
         if entry['existed']:
@@ -925,7 +922,7 @@ def bootstrap(target: str | Path | None = None, preview: bool = False, upgrade: 
         saved = snapshot([pack_destination(root, rel) for rel in changed + [LOCK]]
                          + ([check_parents(root, root / "README.md")] if fresh else []))
         if not fresh:
-            journal = build_journal(ROOT, root, plan, fresh, 'upgrade' if upgrade else 'install')
+            journal = build_journal(ROOT, root, plan, 'upgrade' if upgrade else 'install')
             write_journal(root, journal)
         # Copy only pack paths; never whole client/config/docs directories.
         kept = {}
