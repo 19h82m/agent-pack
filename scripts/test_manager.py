@@ -796,6 +796,54 @@ class ManagerTests(Base):
         self.git('worktree', 'remove', str(folder))
         self.refused('#31')
 
+    def child(self, who, *outer, folder=None, pane=None, **more):
+        """A record of a claude process below those of outer (from the inside out), in the tmux pane of the last."""
+        self.procs[who] = subprocess.Popen(['sleep', '60'])
+        self.client(who, folder or self.side, status='busy', pane=f"%{self.procs[outer[-1]].pid}" if pane is None else pane, **more)
+        place = self.panes[f"%{self.procs[outer[-1]].pid}"]
+        self.panes[f"%{self.procs[outer[-1]].pid}"] = (f"${self.procs[outer[-1]].pid}", self.procs[outer[-1]].pid, place[2])
+        self.below = {**getattr(self, 'below', {}), self.procs[who].pid: self.procs[outer[0]].pid}
+        mock = patch.object(manager, 'parent_map', lambda: {**{proc.pid: 1 for proc in self.procs.values()}, **self.below})
+        mock.start()
+        self.addCleanup(mock.stop)
+
+    def test_a_headless_run_of_a_session_is_its_work(self):
+        self.own = {**self.own, 'max_sessions': 2}
+        self.take()
+        folder = self.second()
+        self.child('c', 'b')
+        self.child('d', 'c', 'b')   # a run inside the run
+        item, found = self.listed()
+        self.assertEqual((found['working'], len(found['sessions'])), (1, 2))
+        self.assertEqual(item['runs'], sorted(self.procs[who].pid for who in 'cd'))
+        self.assertIsNone(self.listed('c')[0])
+        self.assertEqual(self.start()[0], 0)
+        self.refused('a claude process of its own runs')
+        self.claim('d', folder, '9')
+        self.edit('d', self.side / 'one.py')
+        self.assertEqual(self.listed()[0]['issues'], ['9'])
+        self.assertIn(str(self.side), self.listed()[0]['folders'])
+        self.cards(('c', {'now': [31]}), (None, {'session': 'dddddddd-1', 'now': [32]}))
+        self.assertEqual(self.listed()[0]['register'], ['31', '32'])
+        self.end('d')
+        self.end('c')
+        self.cards()
+        self.assertEqual((self.listed()[0]['runs'], self.listed()[0]['issues']), ([], ['9']))   # claimed for the branch
+        with patch.object(manager.Path, 'cwd', lambda: folder), contextlib.redirect_stdout(io.StringIO()):
+            sg.main(['unclaim', '9'])
+        self.assertEqual(self.listed()[1]['working'], 0)
+
+    def test_a_run_of_a_session_elsewhere_or_in_another_pane_is_a_session(self):
+        self.take()
+        self.client('b', self.home, status='busy')   # a session of no repository
+        self.child('c', 'b')
+        self.assertEqual(self.listed('c')[1]['working'], 1)
+        self.second()
+        self.assertIsNone(self.listed('c')[0])
+        self.panes['%77'] = ('$77', self.procs['c'].pid, 'own')
+        self.client('c', self.side, status='busy', pane='%77')
+        self.assertEqual(self.listed('c')[0]['runs'], [])
+
     def test_status_says_when_running_work_was_not_checked(self):
         self.take()
         self.second()

@@ -133,11 +133,26 @@ def names_of(item: dict[str, Any]) -> list[str]:
     return [plain(name) for name in (tmux_target(item)[0], str(item.get('name') or '')) if name]
 
 
+def nested(records: list[dict[str, Any]]) -> dict[int, int]:
+    """{pid: pid of the session it is work of}: a `claude -p` that a session runs has a record like a session of its own, but
+    its process descends from that session's and it names the same tmux pane. Without /proc (macOS) none is known."""
+    parents = parent_map()
+    if parents is None:
+        return {}
+    panes = {record['pid']: tmux_target(record)[1] for record in records}
+    found = {}
+    for pid, pane in panes.items():
+        above = [one for one in ancestors(parents, pid) - {pid} if one in panes and panes[one] == pane]
+        if above:   # the outermost, so that a run inside a run belongs to the session too
+            found[pid] = next(one for one in above if not (ancestors(parents, one) - {one}) & set(above))
+    return found
+
+
 def survey(top: Path, common: Path) -> tuple[list[dict[str, Any]], dict[str, str], list[str], list[str]]:
     """(the live sessions of this repository, {issue: branch} of the claims without a live session, why the picture may be
     incomplete, what the project's own register leaves open). `issues` holds what a session has claimed, `register` those
     that come from the project's cards, `unsure` those of a card that only its branch ties to the session, `folders` what
-    it holds and the folder it runs in."""
+    it holds and the folder it runs in, `runs` the pids of its own headless runs, whose claims and folders are its own."""
     found = sg.settings()
     sg.gave_up = False
     data, _, owners = sg.survey(top, common, found)
@@ -154,32 +169,44 @@ def survey(top: Path, common: Path) -> tuple[list[dict[str, Any]], dict[str, str
     ids = [record.get('sessionId') for record in records]
     lost = [card for card in cards if card['pid'] is None and ids.count(card['key']) != 1]
     sessions, placed = [], []
+    places = {item['pid']: sg.repository(Path(item['cwd'])) for item in records}
+
+    def here(item: dict[str, Any]) -> bool:
+        where = places[item['pid']]
+        return where is not None and where[1] == common or not Path(item['cwd']).is_dir() and sg.files_key(item) in data['sessions']
+    ours = {item['pid'] for item in records if here(item)}
+    # A run of a session of another repository stays a session here: nothing else would show it.
+    inner = {pid: outer for pid, outer in nested(records).items() if outer in ours}
     for item in records:
-        key, gone = sg.files_key(item), not Path(item['cwd']).is_dir()
-        where = sg.repository(Path(item['cwd']))
+        if item['pid'] in inner:
+            continue
+        key, gone, where = sg.files_key(item), not Path(item['cwd']).is_dir(), places[item['pid']]
+        runs = [run for run in records if inner.get(run['pid']) == item['pid']]
+        keys, pids = {key, *map(sg.files_key, runs)}, {item['pid'], *(run['pid'] for run in runs)}
+        names = {one.get('sessionId') for one in [item, *runs]}
         if gone and not where and key not in data['sessions']:
             problems.append(f"the folder of session pid {item['pid']} is gone ({item['cwd']}), so its repository is not known")
         # A removed folder inside another repository counts as that one's.
-        if (not where or where[1] != common) and not (gone and key in data['sessions']):
+        if item['pid'] not in ours:
             continue
         folder = item['cwd'] if gone or not where else str(where[0])
         record = data['sessions'].get(key, {})
         branch = str(record.get('branch') or '') if gone else (sg.git(folder, 'branch', '--show-current') or '').strip()
-        held = [path for path, holder in data['folders'].items() if sg.files_key(holder) == key and Path(path).is_dir()]
+        held = [path for path, holder in data['folders'].items() if sg.files_key(holder) in keys and Path(path).is_dir()]
         own = [card for card in cards if card not in lost
-               and (card['key'] == item.get('sessionId') if card['pid'] is None else card['pid'] == item['pid'])]
-        maybe = [card for card in lost if card['key'] == item.get('sessionId') or branch and card['full_branch'] == branch]
+               and (card['key'] in names if card['pid'] is None else card['pid'] in pids)]
+        maybe = [card for card in lost if card['key'] in names or branch and card['full_branch'] == branch]
         placed += maybe
         register = {number for card in own for number in card['now']}
         unsure = {number for card in maybe for number in card['now']} - register
-        issues = {number for number, owner in owners.items() if owner == key} | register | unsure
+        issues = {number for number, owner in owners.items() if owner in keys} | register | unsure
         planned = [*record.get('plan', []), *(number for card in [*own, *maybe] for number in card['next'])]
         status = item.get('status')
         sessions.append({
             'pid': item['pid'], 'start': item['start'], 'session': str(item.get('sessionId') or ''),
             'name': next(iter(names_of(item)), ''), 'names': names_of(item), 'status': status if isinstance(status, str) else None,
             'pane': tmux_target(item)[1], 'folder': folder, 'folders': sorted({*held, *([] if gone else [folder])}),
-            'gone': gone, 'branch': branch,
+            'gone': gone, 'branch': branch, 'runs': sorted(pids - {item['pid']}),
             # An unknown start counts as a recent one: the session takes a slot.
             'young': not sg.finite(item.get('startedAt')) or time.time() - item['startedAt'] / 1000 < YOUNG,
             'issues': sorted(issues, key=int), 'next': [n for n in dict.fromkeys(planned) if n not in issues],
@@ -197,7 +224,7 @@ def survey(top: Path, common: Path) -> tuple[list[dict[str, Any]], dict[str, str
 
 
 def takes_slot(item: dict[str, Any]) -> bool:
-    return not item['manager'] and (item['status'] != 'idle' or bool(item['issues']) or item['young'])
+    return not item['manager'] and (item['status'] != 'idle' or bool(item['issues'] or item['runs']) or item['young'])
 
 
 def the_one(sessions: list[dict[str, Any]], wanted: str) -> dict[str, Any]:
@@ -427,6 +454,8 @@ def obstacles(item: dict[str, Any], sessions: list[dict[str, Any]], place: tuple
         found.append('its tmux session is not known, so only the user can close it')
     elif panes != [place[1]]:
         found.append('its tmux session has other panes, or they cannot be listed')
+    if item['runs']:
+        found.append(f"a claude process of its own runs: pid {', '.join(map(str, item['runs']))}")
     running, keep = work_of(item, panes)
     if running or keep:
         found.append('; '.join(running) or str(keep))

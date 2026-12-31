@@ -4,6 +4,8 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+- `manager.py` counts a headless run (`claude -p`) of a session as work of that session (#370). The client writes it a record like a session's, so one review took a slot of its own and `start` could refuse although one was free. `close` names the run and keeps its session open; without `/proc`, as on macOS, the run is still counted.
+
 ## [2.19.1] - 2026-12-31
 
 - `cross_check.py`: on a step of one agent `--pair A,B --fallback C` takes the agent that the pair replaced as a fallback (#359). It was refused as the step's second agent. A fallback that is one of the pair is left out, as on a step of two sides.

@@ -1013,7 +1013,7 @@ permissions stay as they are (user decision 2026-12-31). config/commands/ap-mana
 - `status [--json]` lists the live sessions with their issues and running work, the issues whose session ended, the free
   slots, the usage verdict and the load of the machine. The sessions come from the client's own records
   (~/.claude/sessions/<pid>.json), an internal file: when the manager does not find itself there, it starts nothing. A
-  session whose folder was removed still counts; when its repository is not known, nothing starts or closes.
+  headless run (`claude -p`) that a session started counts as its work, not as a session (needs /proc). A session whose folder was removed still counts; when its repository is not known, nothing starts or closes.
 - `start --name NAME --folder DIR --prompt-file FILE` runs AGENT_PACK_NEW_SESSION in the folder. It refuses without a free
   slot, from `stop_at_percent` on, and when the usage is unknown or a session cannot be read. `--replaces SESSION` leaves the session that is closed
   afterwards out of the count. `invocation.new_session` does not matter here, only for the hand-over.
