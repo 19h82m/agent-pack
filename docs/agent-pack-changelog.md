@@ -4,6 +4,8 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+## [2.19.1] - 2026-12-31
+
 - `cross_check.py`: on a step of one agent `--pair A,B --fallback C` takes the agent that the pair replaced as a fallback (#359). It was refused as the step's second agent. A fallback that is one of the pair is left out, as on a step of two sides.
 - `/ap-manager` works with a project's own claim register, `sessions.cards_command` (#366).
   - `manager.py close` accepts that the register gave an issue to another live session, and names the register in its refusal. It looked for the new holder only in the pack's claims, so a session with a successor could not be closed.

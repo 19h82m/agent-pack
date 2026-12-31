@@ -17,7 +17,7 @@ Add `docs/agent-memory/<topic>.md` and a row here.
 | [gh pr edit fails on this repository](gh-pr-edit-graphql.md) | `gh pr edit` hits a GraphQL "Projects (classic)" error; use `gh api -X PATCH .../pulls/N` | candidate | 2026-12-07 |
 | [Native history boundary](native-history-boundary.md) | Native client histories are read-only; the one local copy is the masked search index cache; no Cursor reader (Cursor dropped) | approved | 2026-12-30 |
 | [OpenCode 2 compatibility](opencode-2-compatibility.md) | Pack generates the native 2.x format (2.3.2+), no 1.x; sessions, probe and external_directory | approved | 2026-11-25 |
-| [Orchestration boundaries](orchestration-boundaries.md) | No orchestration runtime, the session coordinates and any two agents argue, split big files when touched | approved | 2026-12-30 |
+| [Orchestration boundaries](orchestration-boundaries.md) | No orchestration runtime, the session coordinates and any two agents argue, split big files when touched | approved | 2026-12-31 |
 | [Pack file ownership](pack-file-ownership.md) | Pack-managed vs project-owned files; lock as upgrade base | approved | 2026-12-30 |
 | [Review before merge](review-before-merge.md) | External review before the push by `review_before_merge`, checked again at the merge (no hook or worker), setting from the base, only the fixup after the first review | approved | 2026-12-30 |
 | [Review benchmark spread](review-benchmark-spread.md) | One benchmark run of a reviewer says little: the same reviewer differed by 3 to 7 real findings between runs | candidate | 2026-12-29 |
