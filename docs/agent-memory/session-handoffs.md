@@ -2,12 +2,13 @@
 
 Status: approved
 Created: 2026-10-26
-Updated: 2026-12-30
+Updated: 2026-12-31
 Source: User decision 2026-10-26 in the Claude Code session that added the handoff command (commit e5ab26a); see sessions/2026-10-26-session-sync-phase-1-handoff.md
 Paths: `config/commands/ap-handoff.md`
 
 ## Validation
 
+- 2026-12-31: Checked 10d0186 and 7b6f41b (#361) on config/commands/ap-handoff.md: step 5 lets only the manager session add the section of `config/commands/ap-handoff/manager.md`, and step 10 is skipped there, since `/ap-manager` step 7 starts its successor. The other section names stay; the decisions of this note hold.
 - 2026-12-30: Checked the commits after 4c572e1 on config/commands/ap-handoff.md (#340, #341): step 6 asks Next step to name the form of work when two or more tasks are open, and step 10 names `new_session.py --keep-old`, which leaves the old session open when the user wants a second one beside running work; without the option it closes as recorded below. The decisions still hold.
 - 2026-12-30: Checked the #333 change to config/commands/ap-handoff.md: step 10 is now skipped after a context reminder in Codex, OpenCode or Antigravity, whose reminders under `new_session` ask for the handoff's Resume text and name no launcher (user decision 2026-12-30). Step 9 arms a reset there only with `clear` and `auto_clear`. The decisions of this note hold.
 - 2026-12-27: User decided that handoffs move to the archive by age: the age is a setting with a default of 7 days and the newest 15 stay whatever their age (#319). The archiving sentence under Decisions names it. The move still needs the user's yes (`sessions.py archive --apply`, or the `archive-handoffs` step of `/ap-day end`); whether the age rule should move without it is open in #319.
