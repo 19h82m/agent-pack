@@ -45,7 +45,7 @@ import session_guard as sg  # noqa: E402 (after dont_write_bytecode)
 import usage_windows  # noqa: E402
 from new_session import ENV, launch, launch_command, session_mode, session_name  # noqa: E402
 from session_guard import issue_titles, uncommitted  # noqa: E402
-from session_work import ancestors, in_flight_work, parent_map, tmux_panes  # noqa: E402
+from session_work import agent_command, ancestors, argv_of, in_flight_work, parent_map, tmux_panes  # noqa: E402
 
 LOCK = 'agent-pack-manager.lock'
 LOCK_WAIT = 20.0     # seconds for another command of this script
@@ -142,7 +142,8 @@ def nested(records: list[dict[str, Any]]) -> dict[int, int]:
         return {}
     panes = {record['pid']: tmux_target(record)[1] for record in records}
     found = {}
-    for pid, pane in ((pid, pane) for pid, pane in panes.items() if pane):
+    for pid, pane in ((pid, pane) for pid, pane in panes.items()
+                      if pane and agent_command(argv_of(pid)) == 'claude -p'):
         above = [one for one in ancestors(parents, pid) - {pid} if one in panes and panes[one] == pane]
         if above:   # the outermost, so that a run inside a run belongs to the session too
             found[pid] = next(one for one in above if not (ancestors(parents, one) - {one}) & set(above))
@@ -203,7 +204,8 @@ def survey(top: Path, common: Path) -> tuple[list[dict[str, Any]], dict[str, str
         register = {number for card in own for number in card['now']}
         unsure = {number for card in maybe for number in card['now']} - register
         issues = {number for number, owner in owners.items() if owner in keys} | register | unsure
-        planned = [*record.get('plan', []), *(number for card in [*own, *maybe] for number in card['next'])]
+        plans = [*record.get('plan', []), *(number for one in sorted(keys - {key}) for number in data['sessions'].get(one, {}).get('plan', []))]
+        planned = [*plans, *(number for card in [*own, *maybe] for number in card['next'])]
         status = item.get('status')
         sessions.append({
             'pid': item['pid'], 'start': item['start'], 'session': str(item.get('sessionId') or ''),
@@ -457,6 +459,9 @@ def obstacles(item: dict[str, Any], sessions: list[dict[str, Any]], place: tuple
         found.append('its tmux session is not known, so only the user can close it')
     elif panes != [place[1]]:
         found.append('its tmux session has other panes, or they cannot be listed')
+    # A run whose shell ended has no parent left to tell whose it is, but it keeps the pane.
+    if shared := [other['pid'] for other in sessions if other is not item and item['pane'] and other['pane'] == item['pane']]:
+        found.append(f"another claude process names the same tmux pane: pid {', '.join(map(str, shared))}")
     if item['runs']:
         found.append(f"a claude process of its own runs: pid {', '.join(map(str, item['runs']))}")
     running, keep = work_of(item, panes)
