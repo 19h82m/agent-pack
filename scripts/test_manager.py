@@ -788,6 +788,14 @@ class ManagerTests(Base):
         self.cards()
         self.assertEqual(self.close()[0], 0)
 
+    @needs_proc
+    def test_the_branch_of_a_removed_folder_is_known_with_a_register_too(self):
+        self.take()
+        self.cards((None, {'session': 'old', 'branch': 'feat/7-thing', 'now': [31]}))
+        folder = self.second()   # its SessionStart hook runs with cards_command
+        self.git('worktree', 'remove', str(folder))
+        self.refused('#31')
+
     def test_status_says_when_running_work_was_not_checked(self):
         self.take()
         self.second()

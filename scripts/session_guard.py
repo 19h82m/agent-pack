@@ -1107,6 +1107,10 @@ def start_text(folder: Path, mine: dict[str, Any]) -> str | None:
     if not (where := repository(folder)):
         return None
     top, common = where
+    here = (git(top, 'branch', '--show-current') or '').strip()
+    with state(common) as data:
+        if mine.get('start') and not (record := register(data, mine)).get('branch'):
+            record['branch'] = here   # until its first change
     if found['cards_command']:
         failed = 0.0
         try:
@@ -1120,10 +1124,6 @@ def start_text(folder: Path, mine: dict[str, Any]) -> str | None:
             said.append('Issues that other branches have; do not start on them:\n' + claimed)
         remember(common, mine, cards_failed=failed, shown=None if failed else entries(cards, {}))
         return '\n\n'.join(filter(None, said)) or None
-    here = (git(top, 'branch', '--show-current') or '').strip()
-    with state(common) as data:
-        if mine.get('start') and not (record := register(data, mine)).get('branch'):
-            record['branch'] = here   # until its first change
     cards, loose, _ = own_cards(top, common, mine, found)
     said = [cards_text(cards, common)]
     if loose:
