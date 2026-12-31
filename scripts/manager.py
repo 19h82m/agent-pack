@@ -14,7 +14,7 @@ counts up: -1, -2. start, close and hand-over work only in the manager's session
 
 Sessions are those of Claude Code: the client's own records, <config dir>/sessions/<pid>.json, an internal file of the
 client that is read with care: what is missing or unknown there never allows a start or a close. A session that is idle and
-has no claimed issue takes no slot. Limits: `manager` of config/agent-pack.json (docs/configuration.md). The marks count the
+has no claimed issue takes no slot, except in its first minutes. Limits: `manager` of config/agent-pack.json (docs/configuration.md). The marks count the
 windows of the whole account; a window of one model is only named, since it does not say which model a session runs on.
 
 start runs AGENT_PACK_NEW_SESSION in DIR with the file's text as the prompt (see new_session.py). It refuses without a free
@@ -22,27 +22,35 @@ slot, from the first usage mark on and when the usage is unknown. --replaces cou
 
 close kills the tmux session, by its id, only when nothing would be lost: the session is idle, nothing runs in it
 (session_work.py), its tmux session has no other pane, every folder it works in is committed and pushed, and each of its
-issues is given free or belongs to the branch of another live session. Exit 1 names every reason that is left.
+issues is given free or claimed by another live session. Everything is checked twice, the second time right before the end.
+Exit 1 names every reason that is left. take, start, close and hand-over run one at a time (a lock beside the state file).
 Standard library only."""
 from __future__ import annotations
 
 import argparse
+import contextlib
+import fcntl
 import json
 import os
 import re
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 sys.dont_write_bytecode = True
 import session_guard as sg  # noqa: E402 (after dont_write_bytecode)
 import usage_windows  # noqa: E402
-from new_session import ENV, launch, launch_command, session_name  # noqa: E402
+from new_session import ENV, launch, launch_command, session_mode, session_name  # noqa: E402
 from session_guard import issue_titles, uncommitted  # noqa: E402
 from session_work import ancestors, in_flight_work, parent_map, tmux_panes  # noqa: E402
 
+LOCK = 'agent-pack-manager.lock'
+LOCK_WAIT = 20.0     # seconds for another command of this script
+YOUNG = 300          # seconds in which a new session takes a slot, also before it has claimed its issue
+VISIBLE_WAIT = 15.0  # seconds until a started session shows in the client's records
 MANAGER_NAME = re.compile(r'(.+)-Manager(?:-(\d+))?')
 
 
@@ -66,19 +74,39 @@ def tmux(*args: str) -> str | None:
     return done.stdout if done.returncode == 0 else None
 
 
+@contextlib.contextmanager
+def alone(common: Path) -> Iterator[None]:
+    """One take, start, close or hand-over at a time: the role, the slots and the checks hold until the command ended."""
+    with open(common / LOCK, 'a', encoding='utf-8') as lock:
+        end = time.monotonic() + LOCK_WAIT
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() > end:
+                    raise Refused('another manager.py command still runs; try again after it') from None
+                time.sleep(0.1)
+        yield
+
+
 # The sessions
 
-def client_records() -> list[dict[str, Any]]:
-    """The client's records of its live interactive sessions, of every repository."""
+def client_records(problems: list[str] | None = None) -> list[dict[str, Any]]:
+    """The client's records of its live interactive sessions, of every repository; problems gets those of a live process
+    that cannot be read."""
     found = []
     config = Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude')
     for path in sorted((config / 'sessions').glob('*.json')):
         try:
             item = json.loads(path.read_text(encoding='utf-8'))
         except (OSError, ValueError):
+            item = None
+        if not isinstance(item, dict) or type(item.get('pid')) is not int or not isinstance(item.get('cwd'), str):
+            if problems is not None and path.stem.isdigit() and sg.started(int(path.stem)) is not None:
+                problems.append(f'the client record {path.name} of a live process cannot be read')
             continue
-        if not isinstance(item, dict) or type(item.get('pid')) is not int or not isinstance(item.get('cwd'), str) \
-                or item.get('kind') not in (None, 'interactive'):
+        if item.get('kind') not in (None, 'interactive'):
             continue
         start = sg.started(item['pid'])
         # Without /proc the client may write the start of a process in another notation than ps gives.
@@ -104,31 +132,27 @@ def names_of(item: dict[str, Any]) -> list[str]:
     return [plain(name) for name in (tmux_target(item)[0], str(item.get('name') or '')) if name]
 
 
-def survey(top: Path, common: Path) -> tuple[list[dict[str, Any]], dict[str, str]]:
-    """(the live sessions of this repository, {issue: branch} of the claims without a live session). `issues` holds what a
-    session has claimed, `folders` what it holds and the folder it runs in; `register_error` says why the project's own
-    register (sessions.cards_command) gave no answer."""
+def survey(top: Path, common: Path) -> tuple[list[dict[str, Any]], dict[str, str], list[str]]:
+    """(the live sessions of this repository, {issue: branch} of the claims without a live session, why the picture may be
+    incomplete). `issues` holds what a session has claimed, `folders` what it holds and the folder it runs in."""
     found = sg.settings()
     sg.gave_up = False
     data, _, owners = sg.survey(top, common, found)
     manager = sg.live_manager(data)
-    cards, error = [], ''
+    cards, problems = [], []
     if found['cards_command']:
         try:
             cards = sg.project_cards(found['cards_command'], top, {'pid': -1, 'start': '', 'session': ''})
         except (OSError, ValueError, RecursionError, subprocess.SubprocessError) as problem:
-            error = f'sessions.cards_command failed: {problem}'
+            problems.append(f'sessions.cards_command failed: {problem}')
     sessions = []
-    for item in client_records():
+    for item in client_records(problems):
         where = sg.repository(Path(item['cwd']))
         if not where or where[1] != common:
             continue
         key = sg.files_key(item)
         record = data['sessions'].get(key, {})
         held = [path for path, holder in data['folders'].items() if sg.files_key(holder) == key and Path(path).is_dir()]
-        others = {path for path, holder in data['folders'].items() if sg.files_key(holder) != key and sg.alive(holder)}
-        folders = sorted({*held, *([] if str(where[0]) in others else [str(where[0])])})
-        here = (sg.git(where[0], 'branch', '--show-current') or '').strip()
         own = [card for card in cards if card['key'] == item.get('sessionId') or f"pid {item['pid']}" in card['who'].split(', ')
                or card['who'].endswith(f" pid {item['pid']}")]
         issues = {number for number, owner in owners.items() if owner == key} | {n for card in own for n in card['now']}
@@ -136,16 +160,19 @@ def survey(top: Path, common: Path) -> tuple[list[dict[str, Any]], dict[str, str
         sessions.append({
             'pid': item['pid'], 'start': item['start'], 'session': str(item.get('sessionId') or ''),
             'name': next(iter(names_of(item)), ''), 'names': names_of(item), 'status': status if isinstance(status, str) else None,
-            'pane': tmux_target(item)[1], 'folder': str(where[0]), 'folders': folders,
-            'branch': here, 'branches': sorted({here, str(record.get('branch') or '')} - {''}),
+            'pane': tmux_target(item)[1], 'folder': str(where[0]), 'folders': sorted({*held, str(where[0])}),
+            'branch': (sg.git(where[0], 'branch', '--show-current') or '').strip(),
+            'young': sg.finite(item.get('startedAt')) and time.time() - item['startedAt'] / 1000 < YOUNG,
             'issues': sorted(issues, key=int), 'next': [n for n in record.get('plan', []) if n not in issues],
-            'manager': bool(manager) and sg.same(manager or {}, item), 'register_error': error})
+            'manager': bool(manager) and sg.same(manager or {}, item)})
     loose = {number: str(data['claims'][number].get('branch') or '') for number, owner in owners.items() if owner is None}
-    return sessions, loose
+    if sg.gave_up:
+        problems.append('Git did not answer in time')
+    return sessions, loose, problems
 
 
 def takes_slot(item: dict[str, Any]) -> bool:
-    return not item['manager'] and (item['status'] != 'idle' or bool(item['issues']))
+    return not item['manager'] and (item['status'] != 'idle' or bool(item['issues']) or item['young'])
 
 
 def the_one(sessions: list[dict[str, Any]], wanted: str) -> dict[str, Any]:
@@ -231,17 +258,20 @@ def as_manager(common: Path) -> dict[str, Any]:
     return now
 
 
-def hand_over(common: Path) -> int:
+def hand_over(top: Path, common: Path) -> int:
     now = as_manager(common)
     if (usage := usage_verdict(settings()))['verdict'] == 'hand over':
         raise Refused(f"{'; '.join(usage['notes'])}: a new session has the same limit. Write the handoff and stop; the user "
                       'wakes this session after the reset')
+    mode, name = session_mode(top), next_name(now['name'])
     with sg.state(common) as data:
-        if (found := sg.manager_record(data)) and sg.same(found, now):
-            data['manager'] = {**found, 'handed_over': True}
-    print('the role is free for the next session. Start it with:\n'
-          f"  python3 -B scripts/new_session.py --handoff FILE --name {next_name(now['name'])}\n"
-          'If it does not start, run `manager.py take` to have the role back.')
+        data['manager'] = {**now, 'handed_over': True}
+    if mode == 'manual':
+        print(f'the role is free for the next session. invocation.new_session is manual: the user starts {name} from the Resume text')
+    else:   # the role is the user's yes that propose asks for
+        print('the role is free for the next session. Start it with:\n  python3 -B scripts/new_session.py --handoff FILE '
+              f"--name {name}{' --confirmed' if mode == 'propose' else ''}")
+    print('If it does not start, run `manager.py take` to have the role back.')
     return 0
 
 
@@ -249,15 +279,16 @@ def hand_over(common: Path) -> int:
 
 def status(top: Path, common: Path, as_json: bool) -> int:
     limits = settings()
-    sessions, loose = survey(top, common)
+    sessions, loose, problems = survey(top, common)
     for item in sessions:
-        running, keep = in_flight_work(work_env(item), tmux_panes_of(item), own_pid=item['pid'])
+        place = tmux_of(item)
+        running, keep = work_of(item, tmux_panes(place[0]) if place else None if item['pane'] else [])
         item['running'], item['unchecked'] = running, keep or ''
     busy = sum(map(takes_slot, sessions))
     usage = usage_verdict(limits)
     load = os.getloadavg()[0]
     facts = {'sessions': sessions, 'working': busy, 'max_sessions': limits['max_sessions'], 'free': max(0, limits['max_sessions'] - busy),
-             'issues_without_session': loose, 'usage': usage, 'load': round(load, 1), 'cpus': os.cpu_count()}
+             'issues_without_session': loose, 'problems': problems, 'usage': usage, 'load': round(load, 1), 'cpus': os.cpu_count()}
     if as_json:
         print(json.dumps(facts, indent=1))
         return 0
@@ -271,8 +302,8 @@ def status(top: Path, common: Path, as_json: bool) -> int:
                 print(f'    {label} {sg.issues_line(numbers, titles)}')
         if item['running']:
             print(f"    runs: {'; '.join(item['running'])}")
-    if errors := {item['register_error'] for item in sessions} - {''}:
-        print(f"issues may be missing: {'; '.join(errors)}")
+    if problems:
+        print(f"incomplete: {'; '.join(problems)}")
     if loose:
         print('no live session: ' + ', '.join(f"#{number} ({branch or 'no branch'})" for number, branch in loose.items()))
     print(f"{busy} of {limits['max_sessions']} working sessions, {facts['free']} free")
@@ -296,7 +327,9 @@ def start(top: Path, common: Path, args: argparse.Namespace) -> int:
     command, unnamed = launch_command(args.name)
     if not command:
         raise Refused(f'{ENV} is not set')
-    sessions, _ = survey(top, common)
+    sessions, _, problems = survey(top, common)
+    if problems:
+        raise Refused(f"the sessions cannot be counted: {'; '.join(problems)}")
     if not any(sg.same(item, now) for item in sessions):
         raise Refused("the client's session records do not show this session, so the sessions cannot be counted")
     replaced = the_one(sessions, args.replaces) if args.replaces else None
@@ -314,13 +347,32 @@ def start(top: Path, common: Path, args: argparse.Namespace) -> int:
     if failed := launch(command, text, folder):
         raise Refused(failed)
     print(f'started {args.name} in {folder}')
+    known, end = {item['pid'] for item in sessions}, time.monotonic() + VISIBLE_WAIT
+    while not (shown := any(item['pid'] not in known for item in survey(top, common)[0])) and time.monotonic() < end:
+        time.sleep(0.5)
+    if not shown:
+        print('it does not show in the client records yet: look at `status` before you start another one')
     return 0
 
 
-def work_env(item: dict[str, Any]) -> dict[str, str]:
-    """What session_work.py needs to know of another session."""
-    return {**{key: os.environ[key] for key in ('CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_TMPDIR') if key in os.environ},
-            'CLAUDE_CODE_SESSION_ID': item['session'] or 'unknown'}
+def work_of(item: dict[str, Any], panes: list[int] | None) -> tuple[list[str], str | None]:
+    """in_flight_work() of another session, in every temporary folder that its client may use: its own environment, which
+    may differ from this one's, and this one's, since the client's settings can set the variable after the start."""
+    try:
+        own = dict(part.partition('=')[::2] for part in (sg.PROC / str(item['pid']) / 'environ').read_bytes()
+                   .decode(errors='replace').split('\0') if '=' in part)
+    except OSError:
+        return [], 'its environment cannot be read'
+    base = {'CLAUDE_CODE_SESSION_ID': item['session'] or 'unknown'}
+    if config := os.environ.get('CLAUDE_CONFIG_DIR'):   # its record was found there
+        base['CLAUDE_CONFIG_DIR'] = config
+    running: list[str] = []
+    for tmp in dict.fromkeys((own.get('CLAUDE_CODE_TMPDIR') or '/tmp', os.environ.get('CLAUDE_CODE_TMPDIR') or '/tmp')):
+        found, keep = in_flight_work({**base, 'CLAUDE_CODE_TMPDIR': tmp}, panes, own_pid=item['pid'])
+        running += [work for work in found if work not in running]
+        if keep:
+            return running, keep
+    return running, None
 
 
 def tmux_of(item: dict[str, Any]) -> tuple[str, int] | None:
@@ -334,11 +386,6 @@ def tmux_of(item: dict[str, Any]) -> tuple[str, int] | None:
     return found[1], int(found[2])
 
 
-def tmux_panes_of(item: dict[str, Any]) -> list[int] | None:
-    found = tmux_of(item)
-    return tmux_panes(found[0]) if found else [] if not item['pane'] else None
-
-
 def obstacles(item: dict[str, Any], sessions: list[dict[str, Any]], place: tuple[str, int] | None,
               claims: dict[str, dict[str, Any]]) -> list[str]:
     """Everything that closing the session would lose or leave without an owner."""
@@ -350,7 +397,7 @@ def obstacles(item: dict[str, Any], sessions: list[dict[str, Any]], place: tuple
         found.append('its tmux session is not known, so only the user can close it')
     elif panes != [place[1]]:
         found.append('its tmux session has other panes, or they cannot be listed')
-    running, keep = in_flight_work(work_env(item), panes, own_pid=item['pid'])
+    running, keep = work_of(item, panes)
     if running or keep:
         found.append('; '.join(running) or str(keep))
     for name in item['folders']:
@@ -361,29 +408,36 @@ def obstacles(item: dict[str, Any], sessions: list[dict[str, Any]], place: tuple
             found.append(f'{len(changes)} uncommitted files in {folder}')
         elif not (sg.git(folder, 'branch', '-r', '--contains', 'HEAD') or '').strip():
             found.append(f'the last commit in {folder} is not pushed (or run `git fetch`)')
-    elsewhere = {branch for other in sessions if other is not item for branch in other['branches']}
-    if left := [number for number in item['issues'] if claims.get(number, {}).get('branch') not in elsewhere]:
+    others = [other for other in sessions if other is not item]
+    if left := [number for number in item['issues'] if not any(sg.same(claims.get(number, {}), other) for other in others)]:
         found.append(f"it still has {', '.join('#' + number for number in left)}: `session_guard.py done` or `unclaim` in its "
-                     'folder, or a successor on its branch')
-    if item['register_error']:
-        found.append(item['register_error'])
-    if sg.gave_up:
-        found.append('Git did not answer in time')
+                     'folder, or its successor claims them on the same branch')
     return found
 
 
 def close(top: Path, common: Path, wanted: str, dry_run: bool) -> int:
     now = as_manager(common)
-    sessions, _ = survey(top, common)
-    item = the_one(sessions, wanted)
-    if sg.same(item, now):
-        raise Refused('this is the manager itself: it gives the role on with `manager.py hand-over`')
-    label = f"{item['name'] or 'the session'} (pid {item['pid']})"
-    place = tmux_of(item)
-    if (reasons := obstacles(item, sessions, place, sg.read_state(common)[1]['claims'])) or not place:
-        raise Refused(f'{label} stays open:\n' + '\n'.join(f'- {reason}' for reason in reasons))
+
+    def checked(wanted: str) -> tuple[dict[str, Any], str, tuple[str, int]]:
+        """(the session, what to call it, its tmux session); refuses while anything stands in the way."""
+        sessions, _, problems = survey(top, common)
+        item = the_one(sessions, wanted)
+        if sg.same(item, now):
+            raise Refused('this is the manager itself: it gives the role on with `manager.py hand-over`')
+        label = f"{item['name'] or 'the session'} (pid {item['pid']})"
+        place = tmux_of(item)
+        reasons = obstacles(item, sessions, place, sg.read_state(common)[1]['claims']) + problems
+        if sg.gave_up and not problems:
+            reasons.append('Git did not answer in time')
+        if reasons or not place:
+            raise Refused(f'{label} stays open:\n' + '\n'.join(f'- {reason}' for reason in reasons))
+        return item, label, place
+
+    first = checked(wanted)
+    item, label, place = checked(str(first[0]['pid']))   # the first look took a while: all of it once more
     again = next((one for one in client_records() if sg.same(one, item)), {})
-    if again.get('status') != 'idle' or str(again.get('sessionId') or '') != item['session'] or tmux_of(item) != place:
+    if (first[0]['start'], first[0]['session'], first[2]) != (item['start'], item['session'], place) \
+            or again.get('status') != 'idle' or str(again.get('sessionId') or '') != item['session']:
         raise Refused(f'{label} stays open: it changed during the checks')
     if dry_run:
         print(f'would close {label}, tmux session {place[0]}')
@@ -413,15 +467,16 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if not (where := sg.repository(Path.cwd())):
             raise Refused('not a Git checkout')
-        if args.command == 'take':
-            return take(*where)
         if args.command == 'status':
             return status(*where, args.json)
-        if args.command == 'start':
-            return start(*where, args)
-        if args.command == 'close':
-            return close(*where, args.session, args.dry_run)
-        return hand_over(where[1])
+        with alone(where[1]):
+            if args.command == 'take':
+                return take(*where)
+            if args.command == 'start':
+                return start(*where, args)
+            if args.command == 'close':
+                return close(*where, args.session, args.dry_run)
+            return hand_over(*where)
     except Refused as why:
         print(f'manager: {why}', file=sys.stderr)
         return 1

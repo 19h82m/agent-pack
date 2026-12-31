@@ -1014,12 +1014,13 @@ permissions stay as they are (user decision 2026-12-31). config/commands/ap-mana
   slots, the usage verdict and the load of the machine. The sessions come from the client's own records
   (~/.claude/sessions/<pid>.json), an internal file: when the manager does not find itself there, it starts nothing.
 - `start --name NAME --folder DIR --prompt-file FILE` runs AGENT_PACK_NEW_SESSION in the folder. It refuses without a free
-  slot, from `stop_at_percent` on and when the usage is unknown. `--replaces SESSION` leaves the session that is closed
+  slot, from `stop_at_percent` on, and when the usage is unknown or a session cannot be read. `--replaces SESSION` leaves the session that is closed
   afterwards out of the count. `invocation.new_session` does not matter here, only for the hand-over.
 - `close SESSION` ends the tmux session of a finished session. It refuses, with every reason, unless the session is idle,
   nothing runs in it, its tmux session has no other pane, its folders are committed and pushed, and its issues are given
-  free or are on the branch of another live session. It needs /proc and tmux: elsewhere the user closes sessions.
-- `hand-over` frees the role and prints the `new_session.py --name` command for the successor. From `handoff_at_percent` on it
+  free or claimed by another live session. It looks twice, the second time right before the end. It needs /proc and tmux: elsewhere the user closes sessions.
+- `hand-over` frees the role and prints the `new_session.py --name` command for the successor (at `invocation.new_session: propose` with `--confirmed`,
+  at `manual` only the name). From `handoff_at_percent` on it
   refuses, since the next session has the same limit: the manager writes its handoff and stops until the user wakes it.
 
 Only windows of the whole account count for the marks; a full window of one model is named. Limits: `manager` in

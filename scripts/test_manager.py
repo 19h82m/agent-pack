@@ -42,6 +42,8 @@ class ManagerTests(Base):
         self.push()
         for mock in (patch.dict(os.environ, env),
                      patch.object(sg, 'claude_above', lambda: self.procs[self.caller].pid if self.caller else None),
+                     patch.object(manager, 'VISIBLE_WAIT', 0), patch.object(manager, 'LOCK_WAIT', 0.2),
+                     patch.object(manager, 'session_mode', lambda root: 'auto'),
                      patch.object(manager, 'settings', lambda: self.own),
                      patch.object(manager.usage_windows, 'read', lambda client: self.usage()),
                      patch.object(manager, 'tmux', self.tmux),
@@ -106,6 +108,11 @@ class ManagerTests(Base):
         with patch.object(sg, 'client_pid', lambda: self.procs['b'].pid):
             sg.hook({'hook_event_name': 'SessionStart', 'session_id': 'bbbbbbbb-1', 'cwd': str(folder)})
         return folder
+
+    def claim(self, who, folder, number='7'):
+        self.caller = who
+        with patch.object(manager.Path, 'cwd', lambda: folder), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(sg.main(['claim', number]), 0)
 
     # The role
 
@@ -218,8 +225,8 @@ class ManagerTests(Base):
         self.assertEqual(len(json.loads(self.run_main('status', '--json')[1])['sessions']), 1)
         self.client('b', self.repo, procStart='1')
         self.assertEqual(len(json.loads(self.run_main('status', '--json')[1])['sessions']), 1)
-        (self.home / 'sessions/1.json').write_text('not json')
-        (self.home / 'sessions/2.json').write_text('[]')
+        (self.home / 'sessions/x.json').write_text('not json')
+        (self.home / 'sessions/y.json').write_text('[]')
         self.assertEqual(self.run_main('status')[0], 0)
 
     def test_an_idle_session_without_an_issue_takes_no_slot(self):
@@ -280,9 +287,42 @@ class ManagerTests(Base):
             self.assertEqual(self.start()[0], 1, used)
         self.assertFalse(self.record.exists())
 
+    def test_start_refuses_an_incomplete_picture(self):
+        self.take()
+        path = self.home / f"sessions/{self.procs['b'].pid}.json"
+        for text in ('not json', '{}'):
+            path.write_text(text)
+            code, said = self.start()
+            self.assertEqual(code, 1)
+            self.assertIn(path.name, said)
+            self.assertIn('incomplete', self.run_main('status')[1])
+        path.unlink()
+        self.settings['cards_command'] = 'x'
+        with patch.object(sg, 'project_cards', side_effect=ValueError('no list')):
+            self.assertIn('cards_command', self.start()[1])
+        self.assertFalse(self.record.exists())
+
+    def test_a_session_just_started_takes_a_slot_before_it_works(self):
+        self.own = {**self.own, 'max_sessions': 1}
+        self.take()
+        self.client('b', self.side, startedAt=(time.time() - 10) * 1000)
+        self.assertIn('no free slot', self.start()[1])
+        self.client('b', self.side, startedAt=(time.time() - 3600) * 1000)
+        self.assertEqual(self.start()[0], 0)
+
+    def test_the_successors_start_follows_the_projects_mode(self):
+        self.take()
+        for mode, said, unsaid in (('auto', '--name remote-Manager-1\n', '--confirmed'), ('propose', '--confirmed', 'manual'),
+                                   ('manual', 'the user starts remote-Manager-1', 'new_session.py')):
+            with patch.object(manager, 'session_mode', lambda root, mode=mode: mode):
+                text = self.run_main('hand-over')[1]
+            self.assertIn(said, text)
+            self.assertNotIn(unsaid, text)
+            self.take()
+
     def test_start_refuses_when_the_client_records_cannot_be_read(self):
         self.take()
-        (self.home / f"sessions/{self.procs['a'].pid}.json").write_text('{}')   # not even this session is found
+        (self.home / f"sessions/{self.procs['a'].pid}.json").unlink()   # not even this session is found
         code, text = self.start()
         self.assertEqual(code, 1)
         self.assertIn('session records', text)
@@ -379,7 +419,70 @@ class ManagerTests(Base):
         self.refused('#7')
         self.procs['c'] = subprocess.Popen(['sleep', '60'])
         self.client('c', folder, status='busy')
-        self.assertEqual(self.close()[0], 0)   # the successor works on the same branch
+        self.refused('#7')   # on the same branch, but it has not claimed the issue
+        self.claim('c', folder)
+        self.assertEqual(self.close()[0], 0)
+
+    def test_close_checks_a_folder_that_another_session_holds(self):
+        self.take()
+        folder = self.second()
+        self.procs['c'] = subprocess.Popen(['sleep', '60'])
+        self.client('c', folder, status='busy')
+        self.edit('c', folder / 'one.py')
+        (folder / 'new.py').write_text('1\n')
+        self.refused('uncommitted')
+
+    def test_close_looks_again_right_before_the_end(self):
+        self.take()
+        folder = self.second()
+        self.procs['c'] = subprocess.Popen(['sleep', '60'])
+        self.client('c', folder, status='busy')
+        self.claim('b', folder)
+        self.claim('c', folder)
+        ident = f"${self.procs['b'].pid}"
+        for change, reason in ((lambda: self.panes.update({'%9': (ident, 1, 'x')}), 'other panes'),
+                               (lambda: self.end('c'), '#7')):
+            calls: list[int] = []
+            self.panes.pop('%9', None)
+
+            def later(env, panes, own_pid, change=change, calls=calls):
+                calls.append(1)
+                if len(calls) == 1:
+                    change()
+                return [], None
+            with patch.object(manager, 'in_flight_work', later):
+                self.refused(reason)
+
+    def test_close_reads_the_temporary_folder_of_the_session_itself(self):
+        self.take()
+        folder = self.second()
+        self.end('b')
+        self.procs['b'] = subprocess.Popen(['sleep', '60'], env={**os.environ, 'CLAUDE_CODE_TMPDIR': '/its/own'})
+        self.client('b', folder)
+        with patch.object(manager, 'in_flight_work',
+                          lambda env, panes, own_pid: (['a shell'] if env['CLAUDE_CODE_TMPDIR'] == '/its/own' else [], None)):
+            self.refused('a shell')
+
+    def test_close_refuses_a_name_that_two_sessions_have(self):
+        self.take()
+        folder = self.second(name='same')
+        self.procs['c'] = subprocess.Popen(['sleep', '60'])
+        self.client('c', folder, name='same')
+        self.assertIn('2 live sessions', self.run_main('close', 'same')[1])
+        self.assertEqual(self.killed, [])
+
+    def test_one_command_at_a_time(self):
+        self.take()
+        self.second()
+        with manager.alone(self.common):
+            for args in (['take'], ['hand-over'], ['close', self.procs['b'].pid]):
+                code, text = self.run_main(*args)
+                self.assertEqual(code, 1)
+                self.assertIn('still runs', text)
+            self.assertEqual(self.start()[0], 1)
+            self.assertEqual(self.run_main('status')[0], 0)
+        self.assertEqual(self.killed, [])
+        self.assertFalse(self.record.exists())
 
     def test_close_refuses_itself_and_a_session_it_cannot_end(self):
         self.take()
@@ -400,11 +503,17 @@ class ManagerTests(Base):
         self.take()
         folder = self.second()
 
-        def woke(env, panes, own_pid):
-            self.client('b', folder, status='busy')
-            return [], None
-        with patch.object(manager, 'in_flight_work', woke):
-            self.refused('changed')
+        for nth, reason in ((1, 'not idle'), (2, 'changed')):   # during the first look and during the second
+            calls: list[int] = []
+            self.client('b', folder)
+
+            def woke(env, panes, own_pid, nth=nth, calls=calls):
+                calls.append(1)
+                if len(calls) == nth:
+                    self.client('b', folder, status='busy')
+                return [], None
+            with patch.object(manager, 'in_flight_work', woke):
+                self.refused(reason)
 
     def test_a_projects_own_register_counts_too(self):
         self.take()
