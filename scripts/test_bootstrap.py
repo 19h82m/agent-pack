@@ -1427,6 +1427,16 @@ class ExistingProjectTests(unittest.TestCase):
                 sa.sync_pack(self.project, check=True)
         self.assertEqual(list(temp.iterdir()), [])
 
+    def test_a_killed_fresh_install_is_finished_by_the_same_command(self):
+        target = self.project.parent / 'fresh'
+        with patch.object(bootstrap, 'ROOT', self.source), contextlib.redirect_stdout(io.StringIO()):
+            with patch.object(bootstrap, 'sync_pack', side_effect=KeyboardInterrupt('killed')), self.assertRaises(KeyboardInterrupt):
+                bootstrap.bootstrap(target)
+            self.assertFalse((target / bootstrap.LOCK).exists())
+            self.assertEqual(bootstrap.bootstrap(target), 0)
+        self.assertTrue((target / bootstrap.LOCK).is_file())
+        self.assertTrue((target / 'README.md').is_file())
+
     def test_failed_fresh_install_leaves_no_pack_files(self):
         target = self.project.parent / 'fresh'
         with patch.object(bootstrap, 'ROOT', self.source), patch.object(bootstrap, 'sync_pack', side_effect=ValueError('sync broke')):

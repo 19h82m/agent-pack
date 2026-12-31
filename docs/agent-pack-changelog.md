@@ -4,6 +4,8 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+- Small findings of a code scan of 2.19.1 (#371). A cross-check whose one side fails stops the other side at once; it ran to its end, or waited out a usage limit, and the paid answer was dropped. `review --with-changes` leaves no scratch folder with a partial patch when `git diff` fails. A review asks Antigravity for its version once, not twice. Three docstrings say what the code does.
+
 ## [2.19.1] - 2026-12-31
 
 - `cross_check.py`: on a step of one agent `--pair A,B --fallback C` takes the agent that the pair replaced as a fallback (#359). It was refused as the step's second agent. A fallback that is one of the pair is left out, as on a step of two sides.

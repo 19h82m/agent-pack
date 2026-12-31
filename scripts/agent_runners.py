@@ -333,7 +333,7 @@ def error_message(error: object) -> str:
 
 
 def opencode_actions(event: dict[str, Any]) -> list[dict[str, str]]:
-    """The steps in one line of OpenCode's --format json: its tool calls, what it says, the end of a step, an error."""
+    """The steps in one line of OpenCode's --format json: its tool calls, what it says, an error."""
     part: dict[str, Any] = dict_of(event.get('part'))
     kind = event.get('type')
     if kind == 'error':
