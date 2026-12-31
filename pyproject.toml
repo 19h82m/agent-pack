@@ -41,6 +41,7 @@ py-modules = [
   "doctor",
   "irreversible_guard",
   "local_ci",
+  "manager",
   "new_session",
   "note_context",
   "notify",

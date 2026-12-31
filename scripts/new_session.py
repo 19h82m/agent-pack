@@ -7,7 +7,9 @@ one line and runs this script with --confirmed only after the user's yes) or aut
 once the task is finished). AGENT_PACK_NEW_SESSION holds the command that starts a session; this
 script runs it in the current folder with the handoff's Resume text as its last argument, without a
 shell, for example AGENT_PACK_NEW_SESSION="ap-launch --" for a launcher that passes the arguments
-after `--` to `claude`. Unset, the script stops with exit 2 and nothing happens.
+after `--` to `claude`. Unset, the script stops with exit 2 and nothing happens. --name fills the placeholder {name} in
+that command (AGENT_PACK_NEW_SESSION="ap-launch -n {name} --"); without --name the argument that holds it, and an option
+before it, are left out. A command without {name} starts the session unnamed and the output says so.
 
 The command must exit 0 only once the new session has started (ap-launch exits 1 when claude
 stops at once): exit 0 is the only signal this script trusts. It refuses a handoff whose "Work in
@@ -22,7 +24,8 @@ a Claude Code session is closed, since only its records cover subagents and back
 (session_work.py); --keep-old leaves it running.
 
 Usage:
-  python3 -B scripts/new_session.py [--handoff FILE] [--confirmed] [--close-after SECONDS] [--keep-old] [--dry-run]
+  python3 -B scripts/new_session.py [--handoff FILE] [--confirmed] [--close-after SECONDS] [--keep-old] [--name NAME]
+                                    [--dry-run]
 """
 from __future__ import annotations
 
@@ -43,6 +46,40 @@ from sessions import MEMORY, resume_text  # noqa: E402
 ENV = "AGENT_PACK_NEW_SESSION"
 CLOSE_AFTER = 90
 LAUNCH_TIMEOUT = 180
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")   # nothing that a launcher or tmux could read as more than a name
+
+
+def session_name(text: str) -> str:
+    """--name of the command line."""
+    if not NAME.fullmatch(text):
+        raise argparse.ArgumentTypeError("a name of letters, digits, '.', '_' and '-' that starts with a letter or digit")
+    return text
+
+
+def launch_command(name: str | None = None) -> tuple[list[str], str | None]:
+    """(the command of AGENT_PACK_NEW_SESSION with its {name} filled or left out, why it starts without the name)."""
+    command: list[str] = []
+    filled = False
+    for part in shlex.split(os.environ.get(ENV, "")):
+        if "{name}" not in part:
+            command.append(part)
+        elif name:
+            command.append(part.replace("{name}", name))
+            filled = True
+        elif not part.startswith("-") and command and re.match(r"--?[^-]", command[-1]):
+            command.pop()   # the option whose value it was
+    return command, None if filled or not name else f"without the name {name}: {ENV} has no {{name}}"
+
+
+def launch(command: list[str], text: str, folder: Path) -> str | None:
+    """Run the launcher in folder with text as its last argument; None once the session started, else what went wrong."""
+    try:
+        done = subprocess.run([*command, redact(text)], cwd=folder, capture_output=True, text=True, timeout=LAUNCH_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return f"{command[0]} failed: {error}"
+    sys.stdout.write(done.stdout)
+    sys.stderr.write(done.stderr)
+    return f"{command[0]} exited {done.returncode}" if done.returncode != 0 else None
 
 
 def session_mode(root: Path) -> str:
@@ -103,6 +140,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--close-after", type=int, default=CLOSE_AFTER, metavar="SECONDS",
                         help=f"seconds before this tmux session is closed (default {CLOSE_AFTER})")
     parser.add_argument("--keep-old", action="store_true", help="leave this session running")
+    parser.add_argument("--name", type=session_name, help=f"name of the new session, for {{name}} in {ENV}")
     parser.add_argument("--dry-run", action="store_true", help="print the command and stop")
     args = parser.parse_args(argv)
     if args.close_after < 0:
@@ -117,7 +155,7 @@ def main(argv: list[str] | None = None) -> int:
         print("new_session: invocation.new_session is propose: ask the user first and rerun with --confirmed after "
               "their yes; nothing started", file=sys.stderr)
         return 2
-    command = shlex.split(os.environ.get(ENV, ""))
+    command, unnamed = launch_command(args.name)
     if not command:
         print(f"new_session: {ENV} is not set; nothing started", file=sys.stderr)
         return 2
@@ -148,21 +186,15 @@ def main(argv: list[str] | None = None) -> int:
         else "this session stays open (close it yourself)"
     if running:   # only with --keep-old
         stays += f"; work still running in it: {'; '.join(running)}"
+    if unnamed:
+        print(f"new_session: the session starts {unnamed}")
     if args.dry_run:
         print(shlex.join([*command, "<Resume text of " + detail + ">"]))
         print(f"would close tmux session {old[1]} ({old[0]}) after {args.close_after} s unless renamed or work runs then" if old
               else f"would start; {stays}")
         return 0
-    try:
-        done = subprocess.run([*command, redact(text)], cwd=root, capture_output=True, text=True,
-                              timeout=LAUNCH_TIMEOUT)
-    except (OSError, subprocess.TimeoutExpired) as error:
-        print(f"new_session: {command[0]} failed: {error}", file=sys.stderr)
-        return 1
-    sys.stdout.write(done.stdout)
-    sys.stderr.write(done.stderr)
-    if done.returncode != 0:
-        print(f"new_session: {command[0]} exited {done.returncode}; this session stays", file=sys.stderr)
+    if failed := launch(command, text, root):
+        print(f"new_session: {failed}; this session stays", file=sys.stderr)
         return 1
     if old:
         schedule_close(old[0], old[1], args.close_after)

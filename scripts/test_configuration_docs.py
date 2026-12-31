@@ -13,6 +13,7 @@ DOC = ROOT / 'docs/configuration.md'
 AGENT_PACK_KEYS = ('mcpServers', 'agents', 'clients', 'context', 'always_on_warn_percent', 'window_tokens', 'handoff_at_percent',
                    'subagent_handoff_at_tokens', 'transition', 'description', 'prompt',
                    'sessions', 'same_folder', 'same_file', 'idle_minutes', 'recent_days', 'ignore_paths',
+                   'manager', 'max_sessions', 'stop_at_percent',
                    'prompt_file', 'readonly', 'models', 'model', 'effort')
 
 

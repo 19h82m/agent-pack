@@ -65,6 +65,21 @@ class CardTests(Base):
         self.assertNotIn('Issues that other branches have', text)   # not named a second time
         self.assertRegex(self.start('a', one), r'^Other live sessions in this repository:\n- main, pid \d+, no change yet$')
 
+    def test_the_card_and_status_name_the_manager(self):
+        self.start('a')
+        common = sg.repository(self.repo)[1]
+        pid = self.procs['a'].pid
+        with sg.state(common) as data:
+            data['manager'] = {'pid': pid, 'start': sg.started(pid), 'name': 'app-Manager'}
+        self.assertIn(f'- main, pid {pid}, manager session app-Manager, no change yet', self.start('b'))
+        self.assertIn(f'Manager session: app-Manager, pid {pid}', self.cli('b', self.repo, 'status')[1])
+        for broken in ({'handed_over': True}, {'name': 5}, {'start': 'x'}, {'pid': '1'}):
+            with self.subTest(broken=broken):
+                with sg.state(common) as data:
+                    data['manager'] = {'pid': pid, 'start': sg.started(pid), 'name': 'app-Manager', **broken}
+                self.assertNotIn('app-Manager', self.start('b'))
+                self.assertNotIn('app-Manager', self.cli('b', self.repo, 'status')[1])
+
     def test_no_other_session_gives_no_output(self):
         one = self.worktree('feat/123-title')
         self.start('a', one)
