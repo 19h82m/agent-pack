@@ -21,7 +21,7 @@ Add `docs/agent-memory/<topic>.md` and a row here.
 | [Pack file ownership](pack-file-ownership.md) | Pack-managed vs project-owned files; lock as upgrade base | approved | 2026-12-30 |
 | [Review before merge](review-before-merge.md) | External review before the push by `review_before_merge`, checked again at the merge (no hook or worker), setting from the base, only the fixup after the first review | approved | 2026-12-30 |
 | [Review benchmark spread](review-benchmark-spread.md) | One benchmark run of a reviewer says little: the same reviewer differed by 3 to 7 real findings between runs | candidate | 2026-12-29 |
-| [Session handoffs](session-handoffs.md) | Handoffs in Git (not in this public pack), written by the explicit ap-handoff command; long-lived items go to issues; `context.transition` decides how the next session starts | approved | 2026-12-30 |
+| [Session handoffs](session-handoffs.md) | Handoffs in Git (not in this public pack), written by the explicit ap-handoff command; long-lived items go to issues; `context.transition` decides how the next session starts | approved | 2026-12-31 |
 
 ## Session handoffs
 
