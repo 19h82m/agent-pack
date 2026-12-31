@@ -1427,7 +1427,7 @@ class ExistingProjectTests(unittest.TestCase):
                 sa.sync_pack(self.project, check=True)
         self.assertEqual(list(temp.iterdir()), [])
 
-    def test_a_killed_fresh_install_is_finished_by_the_same_command(self):
+    def test_a_fresh_install_killed_in_its_sync_is_finished_by_the_same_command(self):
         target = self.project.parent / 'fresh'
         with patch.object(bootstrap, 'ROOT', self.source), contextlib.redirect_stdout(io.StringIO()):
             with patch.object(bootstrap, 'sync_pack', side_effect=KeyboardInterrupt('killed')), self.assertRaises(KeyboardInterrupt):

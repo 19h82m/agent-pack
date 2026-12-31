@@ -722,7 +722,7 @@ class JournaledRuns:
 
 def build_journal(source: Path, root: Path, plan: list[tuple[str, str]], mode: str) -> dict[str, Any]:
     """Capture pre-change file snapshots and expected post-change hashes before any write. A fresh install has
-    none: the same command run again finishes it."""
+    none: killed in or after its first sync, it is finished by the same command run again (earlier, the README may miss)."""
     entries: dict[str, Any] = {}
     targets = [(rel, status) for status, rel in plan if status in ('new', 'add', 'update', 'delete')]
     targets.append((LOCK, 'lock'))
