@@ -3934,6 +3934,15 @@ class SidesTests(CrossCheckTestCase):
                                              {'agent': 'codex', 'fallbacks': ['antigravity', 'opencode']}])
         self.assertEqual(sides(step='old', pair=['opencode', 'codex']),
                          [{'agent': 'opencode', 'fallbacks': []}, {'agent': 'codex', 'fallbacks': ['antigravity']}])
+        # --fallback stands beside the pair, not beside the agent that the pair replaced (#359); a side's own agent is left out.
+        for given, left in (('codex', ['codex']), ('opencode', ['opencode']), ('antigravity', []), ('none', []),
+                            ('antigravity,codex', ['codex'])):
+            self.assertEqual(sides(step='old', pair=['claude', 'antigravity'], fallback=given),
+                             [{'agent': 'claude', 'fallbacks': []}, {'agent': 'antigravity', 'fallbacks': left}], given)
+        for options in ({'fallback': 'codex'}, {'pair': ['claude', 'antigravity'], 'fallback': 'codex,codex'},
+                        {'pair': ['claude', 'antigravity'], 'fallback': 'claude'}):
+            with self.assertRaisesRegex(cc.RunError, '--fallback: fallback is'):
+                cc.load_config(self.repo, step='old', **options)
         with self.assertRaisesRegex(cc.RunError, '--second and --pair'):
             cc.load_config(self.repo, 'antigravity', step='old', pair=['claude', 'opencode'])
         for wrong in ('codex', 'codex,codex', 'codex,cursor', 'a,b,c'):
