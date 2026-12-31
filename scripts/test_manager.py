@@ -7,7 +7,9 @@ import os
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
+import unittest
 from pathlib import Path
 from unittest.mock import patch
 
@@ -168,10 +170,12 @@ class ManagerTests(Base):
         self.second()
         prompt = self.home / 'prompt.md'
         prompt.write_text('Do it.')
-        for args in (['hand-over'], ['close', self.procs['b'].pid], ['start', '--name', 'x', '--folder', self.side, '--prompt-file', prompt]):
-            code, text = self.run_main(*args)
-            self.assertEqual(code, 1)
-            self.assertIn('not the manager', text)
+        for caller in ('a', 'b'):   # nobody is the manager, then another session is
+            for args in (['hand-over'], ['close', self.procs['b'].pid], ['start', '--name', 'x', '--folder', self.side, '--prompt-file', prompt]):
+                code, text = self.run_main(*args, caller=caller)
+                self.assertEqual(code, 1)
+                self.assertIn('not the manager', text)
+            self.take()
         self.assertFalse(self.record.exists())
         self.assertEqual(self.killed, [])
 
@@ -331,6 +335,8 @@ class ManagerTests(Base):
         self.take()
         self.assertEqual(self.start(folder=self.home)[0], 1)
         self.assertEqual(self.start(folder=self.home / 'missing')[0], 1)
+        self.assertIn('cannot be read', self.run_main('start', '--name', 'x', '--folder', self.side, '--prompt-file', self.home / 'no.md')[1])
+        self.assertIn('not a Git checkout', self.run_main('status', at=self.home)[1])
         empty = self.home / 'empty.md'
         empty.write_text(' \n')
         self.assertEqual(self.run_main('start', '--name', 'x', '--folder', self.side, '--prompt-file', empty)[0], 1)
@@ -409,6 +415,41 @@ class ManagerTests(Base):
         self.second()
         with patch.object(manager, 'uncommitted', lambda top: None):
             self.refused('cannot be read')
+
+    def test_close_refuses_when_git_was_late_anywhere(self):
+        self.take()
+        self.second()
+        real = sg.survey
+
+        def late(*args):
+            found = real(*args)
+            sg.gave_up = True
+            return found
+        with patch.object(sg, 'survey', late):
+            self.refused('Git did not answer in time')
+            self.assertEqual(self.start()[0], 1)
+        self.assertFalse(self.record.exists())
+
+    def test_close_refuses_when_the_id_or_tmux_changed_and_reports_a_failed_kill(self):
+        self.take()
+        folder = self.second()
+        pane = f"%{self.procs['b'].pid}"
+        place = self.panes[pane]
+        for change in (lambda: self.client('b', folder, sessionId='another'),
+                       lambda: self.panes.update({pane: ('$999', *place[1:])})):
+            calls: list[int] = []
+            self.client('b', folder)
+
+            def later(env, panes, own_pid, change=change, calls=calls):
+                calls.append(1)
+                if len(calls) == 2:
+                    change()
+                return [], None
+            with patch.object(manager, 'in_flight_work', later):
+                self.refused('changed')
+        self.client('b', folder)
+        with patch.object(manager, 'tmux', lambda *args: None if args[0] == 'kill-session' else self.tmux(*args)):
+            self.refused('could not end')
 
     def test_close_waits_until_a_successor_has_the_issue(self):
         self.take()
@@ -525,6 +566,19 @@ class ManagerTests(Base):
             self.refused('#31')
         with patch.object(sg, 'project_cards', side_effect=ValueError('no list')):
             self.refused('cards_command')
+
+
+class SettingsTests(unittest.TestCase):
+    def test_a_missing_or_wrong_config_is_refused(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(sg, 'ROOT', Path(folder)):
+            (Path(folder) / 'config').mkdir()
+            for text in (None, 'no json', '[]', '{"manager": {"max_sessions": 0}}'):
+                if text is not None:
+                    (Path(folder) / 'config/agent-pack.json').write_text(text)
+                with self.subTest(text=text), self.assertRaises(manager.Refused):
+                    manager.settings()
+            (Path(folder) / 'config/agent-pack.json').write_text('{}')
+            self.assertEqual(manager.settings(), sg.MANAGER)
 
 
 for inherited in [name for name in dir(Base) if name.startswith('test_')]:   # only the helpers are wanted here

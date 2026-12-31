@@ -437,7 +437,8 @@ def close(top: Path, common: Path, wanted: str, dry_run: bool) -> int:
     item, label, place = checked(str(first[0]['pid']))   # the first look took a while: all of it once more
     again = next((one for one in client_records() if sg.same(one, item)), {})
     if (first[0]['start'], first[0]['session'], first[2]) != (item['start'], item['session'], place) \
-            or again.get('status') != 'idle' or str(again.get('sessionId') or '') != item['session']:
+            or again.get('status') != 'idle' or str(again.get('sessionId') or '') != item['session'] \
+            or tmux_of(item) != place:
         raise Refused(f'{label} stays open: it changed during the checks')
     if dry_run:
         print(f'would close {label}, tmux session {place[0]}')
