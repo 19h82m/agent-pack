@@ -2,13 +2,14 @@
 
 Status: approved
 Created: 2026-10-27
-Updated: 2026-12-30
+Updated: 2026-12-31
 Source: Commits f9fc88d and e1c7ff7 (scripts/bootstrap.py PROJECT_OWNED, inventory, upgrade_plan); user asked for this candidate note 2026-10-27, see sessions/2026-10-27-codex-review-improvements.md
 Paths: `scripts/bootstrap.py`
 Review after: 2027-01-31
 
 ## Validation
 
+- 2026-12-31: Checked be516c4 and 924fcfa (#371) on scripts/bootstrap.py: `build_journal` lost the branch for a fresh install, which never ran, so the journal still covers installs into an existing project and upgrades only. PROJECT_OWNED is unchanged and the lock is still written last. The decisions still hold.
 - 2026-12-30: Checked the four commits f7b7fa1..6dc11f3 on scripts/bootstrap.py (#346): PROJECT_OWNED still equals the 16 files listed below and the lock is still written last. `--accept-review` records the copy that was pending, a plain install keeps `pending_reviews`, and a pack in a project's `.venv` no longer asks the project's Git what is ignored. The decisions still hold. The last decision said "only a killed process falls back to Git", but `--recover` restores the safe files from the upgrade journal after one; the wording was corrected the same day (user decision 2026-12-30).
 - 2026-12-27: Branch for #313 (the `/ap-preflight` command removed, commit ba42d3d and the review fixup after it): `config/commands/ap-preflight.md` leaves PACK_TREES `config/commands`, so an upgrade deletes an unchanged copy like any removed pack file. `config/agent-pack.json` stays project-owned and the upgrade does not edit it: when its `invocation.auto_commands` still names the removed command, `sync_agents.auto_commands` passes over the name (`REMOVED_COMMANDS`) and bootstrap prints a note asking to delete it (`removed_auto_commands`; only when the plan deletes the command file or the project has none), the same flag-only handling as for the other project-owned files. PROJECT_OWNED still equals the 16 files listed below. Tested in scripts/test_bootstrap.py (test_an_upgrade_that_removes_a_command_passes_while_auto_commands_still_names_it, test_a_command_of_the_project_with_a_removed_name_gets_no_note_to_delete_it). Not verified: no installed project was upgraded with this pack. The decisions are unchanged.
 - 2026-12-25: Branch for #290 (review benchmark): `config/review-benchmark.json` joins PACK_FILES and PROJECT_OWNED (template `templates/review-benchmark.json`), so an upgrade adds it to a project without one; PROJECT_OWNED is now the 16 files listed below. `scripts/review_bench.py` and `templates/review-benchmark/` ship through PACK_TREES and `docs/review-benchmark.md` through PACK_FILES (added by the review fixup: the shipped `docs/configuration.md` and the folder's README link it), all pack-owned; the project's copies that `review_bench.py init` writes into its benchmark folder are the project's. The other decisions are unchanged.
