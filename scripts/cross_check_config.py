@@ -387,10 +387,12 @@ def agent_errors(config: dict[str, Any]) -> list[str]:
 
 
 def fallback_errors(config: dict[str, Any]) -> list[str]:
-    """What is wrong with the second agent's fallbacks."""
-    fallbacks = fallbacks_of(config)
+    """What is wrong with the second agent's fallbacks. Those beside a --pair that replaced it may name it; apart() has
+    left the pair's own agents out."""
+    fallbacks, second = fallbacks_of(config), config.get('second') or 'codex'
+    replaced = bool(config.get('sides')) and pair(config) != ('claude', second)
     if (any(name not in SECONDS for name in fallbacks) or len(set(fallbacks)) != len(fallbacks)
-            or (config.get('second') or 'codex') in fallbacks):
+            or second in fallbacks and not replaced):
         return [f'fallback is {", ".join(SECONDS)} other than the second agent, each once, or none']
     return []
 
