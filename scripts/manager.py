@@ -141,12 +141,14 @@ def nested(records: list[dict[str, Any]]) -> dict[int, int]:
     if parents is None:
         return {}
     panes = {record['pid']: tmux_target(record)[1] for record in records}
+    runs = [pid for pid, pane in panes.items() if pane and agent_command(argv_of(pid)) == 'claude -p']
     found = {}
-    for pid, pane in ((pid, pane) for pid, pane in panes.items()
-                      if pane and agent_command(argv_of(pid)) == 'claude -p'):
-        above = [one for one in ancestors(parents, pid) - {pid} if one in panes and panes[one] == pane]
-        if above:   # the outermost, so that a run inside a run belongs to the session too
-            found[pid] = next(one for one in above if not (ancestors(parents, one) - {one}) & set(above))
+    for pid in runs:
+        # From the inside out. A run inside a run belongs to the session too; without a session, to the outermost run.
+        above = sorted((one for one in ancestors(parents, pid) - {pid} if panes.get(one) == panes[pid]),
+                       key=lambda one: -len(ancestors(parents, one)))
+        if above:
+            found[pid] = next((one for one in above if one not in runs), above[-1])
     return found
 
 

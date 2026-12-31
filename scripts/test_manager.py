@@ -873,6 +873,29 @@ class ManagerTests(Base):
         self.assertIsNotNone(self.listed('c')[0])
         self.refused('names the same tmux pane')
 
+    def test_a_run_belongs_to_the_nearest_session_above_it(self):
+        self.take()
+        self.second()
+        self.child('c', 'b')
+        self.child('d', 'c', 'b')
+        self.child('e', 'd', 'c', 'b')
+        pid = {who: self.procs[who].pid for who in 'bcde'}
+        records = [{'pid': one, 'tmux': 'x:@1.%7'} for one in pid.values()]
+        for headless, expected in (('de', {'d': 'c', 'e': 'c'}), ('cde', {'c': 'b', 'd': 'b', 'e': 'b'}),
+                                   ('bcde', {'c': 'b', 'd': 'b', 'e': 'b'})):
+            with patch.object(manager, 'argv_of', lambda one, names=headless: ['claude', *(['-p'] if one in [pid[n] for n in names] else [])]):
+                self.assertEqual(manager.nested(records), {pid[run]: pid[owner] for run, owner in expected.items()}, headless)
+
+    @needs_proc
+    def test_sessions_outside_tmux_share_no_pane(self):
+        self.take()
+        folder = self.second()
+        for who, place in (('b', folder), ('a', self.repo)):
+            self.client(who, place, pane='')
+        item, data = self.listed()
+        self.assertEqual(item['pane'], '')
+        self.assertNotIn('same tmux pane', ' '.join(manager.obstacles(item, data['sessions'], None, {})))
+
     def test_no_run_is_known_outside_tmux_or_without_proc(self):
         self.own = {**self.own, 'max_sessions': 1}
         self.take()
