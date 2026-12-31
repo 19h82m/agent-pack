@@ -17,6 +17,9 @@ import manager
 import session_guard as sg
 from test_session_guard import GuardTests as Base
 
+# close reads the processes and the environment of the other session; without /proc (macOS) it always refuses.
+needs_proc = unittest.skipUnless(sg.PROC.is_dir(), 'manager.py close needs /proc')
+
 
 class ManagerTests(Base):
     def setUp(self):
@@ -137,6 +140,7 @@ class ManagerTests(Base):
         self.assertIn('app-Manager-4', self.take())
         self.assertIn('--name app-Manager-5', self.run_main('hand-over')[1])
 
+    @needs_proc
     def test_the_launchers_name_counts_when_the_client_has_one_of_its_own(self):
         self.client('a', self.repo, status='busy', name='app-Manager-2', title='some topic')
         self.assertIn('app-Manager-2', self.take())
@@ -228,8 +232,9 @@ class ManagerTests(Base):
         self.assertEqual([item['name'] for item in json.loads(self.run_main('status', '--json')[1])['sessions']], ['app-10-00'])
         self.client('b', self.repo, kind='print')
         self.assertEqual(len(json.loads(self.run_main('status', '--json')[1])['sessions']), 1)
-        self.client('b', self.repo, procStart='1')
-        self.assertEqual(len(json.loads(self.run_main('status', '--json')[1])['sessions']), 1)
+        if sg.PROC.is_dir():   # without /proc a start in another notation is not compared
+            self.client('b', self.repo, procStart='1')
+            self.assertEqual(len(json.loads(self.run_main('status', '--json')[1])['sessions']), 1)
         (self.home / 'sessions/x.json').write_text('not json')
         (self.home / 'sessions/y.json').write_text('[]')
         self.assertEqual(self.run_main('status')[0], 0)
@@ -378,6 +383,7 @@ class ManagerTests(Base):
         self.assertIn(reason, text)
         self.assertEqual(self.killed, [])
 
+    @needs_proc
     def test_close_ends_a_finished_session(self):
         self.take()
         self.second()
@@ -387,6 +393,13 @@ class ManagerTests(Base):
         self.assertEqual(self.close()[0], 0)
         self.assertEqual(self.killed, [f"${self.procs['b'].pid}"])
 
+    def test_close_refuses_without_proc(self):
+        self.take()
+        self.second()
+        with patch.object(manager, 'parent_map', lambda: None):   # as on macOS
+            self.refused('only the user can close it')
+
+    @needs_proc
     def test_close_finds_a_session_by_name(self):
         self.take()
         self.second(name='app-7-thing--0123abc')
@@ -401,6 +414,7 @@ class ManagerTests(Base):
             self.client('b', folder, status=status)
             self.refused('not idle')
 
+    @needs_proc
     def test_close_refuses_running_work(self):
         self.take()
         self.second()
@@ -409,6 +423,7 @@ class ManagerTests(Base):
         self.work = ([], "the claude session's records were not found")
         self.refused('records were not found')
 
+    @needs_proc
     def test_close_refuses_uncommitted_and_unpushed_work(self):
         self.take()
         folder = self.second()
@@ -470,6 +485,7 @@ class ManagerTests(Base):
         with patch.object(Path, 'read_bytes', closed):
             self.refused('environment cannot be read')
 
+    @needs_proc
     def test_close_refuses_another_id_or_tmux_between_the_two_looks(self):
         self.take()
         folder = self.second()
@@ -489,6 +505,7 @@ class ManagerTests(Base):
             with patch.object(sg, 'survey', second_look):
                 self.refused('changed')
 
+    @needs_proc
     def test_close_refuses_when_the_id_or_tmux_changed_and_reports_a_failed_kill(self):
         self.take()
         folder = self.second()
@@ -510,6 +527,7 @@ class ManagerTests(Base):
         with patch.object(manager, 'tmux', lambda *args: None if args[0] == 'kill-session' else self.tmux(*args)):
             self.refused('could not end')
 
+    @needs_proc
     def test_close_waits_until_a_successor_has_the_issue(self):
         self.take()
         folder = self.second()
@@ -532,6 +550,7 @@ class ManagerTests(Base):
         (folder / 'new.py').write_text('1\n')
         self.refused('uncommitted')
 
+    @needs_proc
     def test_close_looks_again_right_before_the_end(self):
         self.take()
         folder = self.second()
@@ -553,6 +572,7 @@ class ManagerTests(Base):
             with patch.object(manager, 'in_flight_work', later):
                 self.refused(reason)
 
+    @needs_proc
     def test_close_reads_the_temporary_folder_of_the_session_itself(self):
         self.take()
         folder = self.second()
@@ -584,6 +604,7 @@ class ManagerTests(Base):
         self.assertEqual(self.killed, [])
         self.assertFalse(self.record.exists())
 
+    @needs_proc
     def test_close_refuses_itself_and_a_session_it_cannot_end(self):
         self.take()
         self.refused('hand-over', who='a')
@@ -599,6 +620,7 @@ class ManagerTests(Base):
         self.panes['%9'] = (ident, 1, name)
         self.refused('other panes')
 
+    @needs_proc
     def test_close_refuses_a_session_that_woke_up_during_the_checks(self):
         self.take()
         folder = self.second()

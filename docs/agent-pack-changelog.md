@@ -11,6 +11,7 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
   - `manager` in `config/agent-pack.json`: `max_sessions` (3), `stop_at_percent` (85 % of five hours, 95 % of the week) and `handoff_at_percent` (95 % and 98 %).
   - `scripts/new_session.py --name NAME` fills `{name}` in `AGENT_PACK_NEW_SESSION`. Change that variable to, for example, `ap-launch -n {name} --`; without the placeholder sessions start as before, and a named one says that its name was left out. A `new_session.py` of an older pack version passes `{name}` as it stands: when the variable is set for several projects, upgrade them first or let the launcher treat a literal `{name}` as no name.
   - `/ap-handoff` has a section for the manager's handoff (`config/commands/ap-handoff/manager.md`).
+- The tests of `manager.py close` are skipped without `/proc`, as on macOS, where `close` always refuses.
 
 ## [2.18.0] - 2026-12-30
 
