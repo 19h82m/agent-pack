@@ -25,4 +25,4 @@ Promises to other sessions:
 - <who was told what; or None.>
 ```
 
-The Resume text begins with: `Run /ap-manager first: you are the next manager session of <project>.` Then what step 4 asks for.
+The Resume text begins with: `You are the next manager session of <project>: first read config/commands/ap-manager.md and follow it.` (An agent cannot start `/ap-manager` itself: the command is explicit-only.) Then what step 4 asks for.

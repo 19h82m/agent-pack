@@ -4,6 +4,13 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+- `/ap-manager` works with a project's own claim register, `sessions.cards_command` (#366).
+  - `manager.py close` accepts that the register gave an issue to another live session, and names the register in its refusal. It looked for the new holder only in the pack's claims, so a session with a successor could not be closed.
+  - `status` shows the `next` of the cards, notes that the issues of stopped sessions are not in them, and names cards of sessions it cannot find. A card whose session ID changed with `/clear` stays with the session on its branch, which `close` then keeps open.
+  - A live session whose folder was removed is listed and counted. It was left out without a word, so `start` could pass `max_sessions`; when its repository is not known, `start` and `close` refuse.
+  - `status` says when the running work of a session could not be checked; only `--json` had it.
+  - The successor of a manager is told to read `config/commands/ap-manager.md`: an agent cannot start the explicit-only `/ap-manager`.
+
 ## [2.19.0] - 2026-12-31
 
 - `/ap-manager` makes one Claude Code session the manager of a repository (#361, user decisions 2026-12-31): it starts, follows, moves and closes the other sessions, brings their branches together, reports in one place and passes the role on when its context is full.

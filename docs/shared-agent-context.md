@@ -1012,7 +1012,8 @@ permissions stay as they are (user decision 2026-12-31). config/commands/ap-mana
   `<project>-Manager`, a successor counts up from the name of the one before: `-1`, `-2`.
 - `status [--json]` lists the live sessions with their issues and running work, the issues whose session ended, the free
   slots, the usage verdict and the load of the machine. The sessions come from the client's own records
-  (~/.claude/sessions/<pid>.json), an internal file: when the manager does not find itself there, it starts nothing.
+  (~/.claude/sessions/<pid>.json), an internal file: when the manager does not find itself there, it starts nothing. A
+  session whose folder was removed still counts; when its repository is not known, nothing starts or closes.
 - `start --name NAME --folder DIR --prompt-file FILE` runs AGENT_PACK_NEW_SESSION in the folder. It refuses without a free
   slot, from `stop_at_percent` on, and when the usage is unknown or a session cannot be read. `--replaces SESSION` leaves the session that is closed
   afterwards out of the count. `invocation.new_session` does not matter here, only for the hand-over.
@@ -1025,6 +1026,13 @@ permissions stay as they are (user decision 2026-12-31). config/commands/ap-mana
 
 Only windows of the whole account count for the marks; a full window of one model is named. Limits: `manager` in
 config/agent-pack.json ([configuration](configuration.md#configagent-packjson)).
+
+With a register of the project's own (`sessions.cards_command`) the `now` and `next` of its cards count as the issues and
+plans of the session with that `pid` or Claude Code session ID. `close` then waits until the register gives the issue to
+another live session or to none. The cards show live sessions only, so `status` notes that the issues of a stopped one are
+to be looked up in the register. A card with a `pid` belongs to that process only. One without a `pid` whose session is not found
+belongs to the session on its branch (the ID changes with `/clear`): it keeps that session open and is no proof that
+another one took the issue over. Without a branch either, `status` only names it, so give the `pid`.
 
 ## Official format references
 
