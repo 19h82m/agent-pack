@@ -335,11 +335,6 @@ def review_check(repo: Path, config: dict[str, Any]) -> tuple[list[str], bool]:
             lines.append(f"review uses the {entry.replace(':', ' ')}: no external agent before it is ready")
             return lines, True
         problems = client_problems(repo, entry)
-        if not problems and entry == 'antigravity':
-            try:
-                antigravity_version(repo, (entry,))
-            except RunError as error:
-                problems = [str(error)]
         if not problems:
             lines.append(f"review uses {entry} ({NAMES[entry]}), model {config[entry]['model']}")
             return lines, True
@@ -474,17 +469,19 @@ def write_findings(output: Path, answer: str, worktree: Path) -> Path | None:
     return path
 
 
-def review_start(repo: Path, ref: str | None = None, base: str | None = None, since: str | None = None) -> str | None:
-    """Where the reviewed range of the PR comment line starts: `origin/<base> <merge base>` with base, the commit of
-    since (a fixup's reviewed head) with since, else None (the head alone). Resolved before the review runs, so a
+def review_start(repo: Path, ref: str | None = None, base: str | None = None, since: str | None = None) -> tuple[str, str]:
+    """Where the reviewed range starts, as (what the PR comment line calls it, the commit): (`origin/<base> <merge base>`,
+    <merge base>) with base, twice the commit of since (a fixup's reviewed head) with since, else ('', '') (the head alone). Resolved before the review runs, so a
     missing ref fails before an agent is paid for."""
     if base and since:
         raise RunError('--base and --since name the same thing; give one')
     if since:
-        return git(repo, 'rev-parse', '--verify', f'{since}^{{commit}}')
+        commit = git(repo, 'rev-parse', '--verify', f'{since}^{{commit}}')
+        return commit, commit
     if base:
-        return f'origin/{base} {git(repo, "merge-base", f"origin/{base}", ref or "HEAD")}'
-    return None
+        commit = git(repo, 'merge-base', f'origin/{base}', ref or 'HEAD')
+        return f'origin/{base} {commit}', commit
+    return '', ''
 
 
 FINDING_SECTION = re.compile(r'^#{1,6}\s*(?:\d+[.)]\s*)?\**(blocking|fix before deploy|low)\b', re.I)
@@ -826,20 +823,15 @@ def review(repo: Path, config: dict[str, Any], brief: str, output: str | Path, r
     name = review_name(now)
     scratch = Path(tempfile.mkdtemp(prefix='cross-check-review-'))
     patch = None
-    if with_changes:
-        patch = scratch / 'changes.patch'
-        patch.write_bytes(uncommitted(repo, sha) if changes is None else changes)
     try:
+        if with_changes:
+            patch = scratch / 'changes.patch'
+            patch.write_bytes(uncommitted(repo, sha) if changes is None else changes)
         for entry, went in [*([(earlier['agent'], earlier)] if earlier else []), *((name, None) for name in config['chain'])]:
             if SESSION_RUN.fullmatch(entry):
                 kind, _, own = entry.partition(':')
                 return {'agent': own, 'kind': kind, 'answered': False, 'tried': tried, 'usage': None}
             problems = client_problems(repo, entry)
-            if not problems and entry == 'antigravity':
-                try:
-                    antigravity_version(repo, (entry,))
-                except RunError as error:
-                    problems = [str(error)]
             if problems:
                 tried.append(f"{entry}: not ready: {'; '.join(problems)}")
                 if 'not_ready' not in triggers and not went:
@@ -955,7 +947,7 @@ def print_next(args: argparse.Namespace, plan: dict[str, Any]) -> None:
 
 def review_command(repo: Path, args: argparse.Namespace, plan: dict[str, Any] | None = None, brief: str | None = None,
                    chain: list[str] | None = None,
-                   pinned: tuple[str, str | None, bytes | None] | None = None) -> tuple[int, dict[str, Any]]:
+                   pinned: tuple[str, tuple[str, str], bytes | None] | None = None) -> tuple[int, dict[str, Any]]:
     """review for one step: the exit code and what review() found. plan, brief and chain are the tier's (tier_review):
     its plan in place of the level's, the brief read once for every review of the tier, and the entries of the step's
     chain that may give this review (tier_chain). pinned: the head, the start (review_start) and the patch of the
@@ -967,21 +959,21 @@ def review_command(repo: Path, args: argparse.Namespace, plan: dict[str, Any] | 
     if brief is None:
         brief = Path(args.task_file).read_text() if args.task_file else sys.stdin.read()
     if pinned:
-        head, review_from, changes = pinned
+        head, (shown_from, since), changes = pinned
     else:
         head = git(repo, 'rev-parse', '--verify', f'{args.ref or "HEAD"}^{{commit}}')   # one head for both
-        review_from, changes = review_start(repo, head, args.base, args.since), None
+        (shown_from, since), changes = review_start(repo, head, args.base, args.since), None
     earlier = saved_review(args.continues) if args.continues and plan['keep'] else None
     if args.continues and not earlier:
         print('note: no session to continue: ' + (f'{args.continues} saved none' if plan['keep'] else
                                                   'fixup.same_reviewer is false') + '; a new one starts')
-    if earlier and earlier['sha'] != review_from:
-        print(f"note: the session of {args.continues} reviewed {earlier['sha']}, not {review_from} of --since; "
+    if earlier and earlier['sha'] != since:
+        print(f"note: the session of {args.continues} reviewed {earlier['sha']}, not {since or None} of --since; "
               'a new one starts')
         earlier = None
     try:
         found = review(repo, config, brief, args.output, args.ref, args.with_changes, head=head,
-                       author=args.author, start=(review_from or '').rpartition(' ')[2], check=check_fields(args),
+                       author=args.author, start=since, check=check_fields(args),
                        keep=plan.get('keep', False), earlier=earlier, guards=plan.get('guards', False), changes=changes)
     except RunError as error:
         if not plan or plan.get('tier'):   # a tier names the subagent in its own lines
@@ -991,7 +983,6 @@ def review_command(repo: Path, args: argparse.Namespace, plan: dict[str, Any] | 
     print('\n'.join(f'skipped {line}' for line in found['tried']))
     if not found['answered']:
         effort, own = plan.get('effort'), f"the {found['kind']} {found['agent']}"
-        since = (review_from or '').rpartition(' ')[2]   # a Git range: without the base's name
         span = reviewed_range(head, since, args.with_changes)
         print(f"review: no external agent of step {config['step']} answered; run {own}"
               + (f" {on_model(plan['model'])}" if plan and found['kind'] == 'subagent' else '')
@@ -1034,7 +1025,7 @@ def review_command(repo: Path, args: argparse.Namespace, plan: dict[str, Any] | 
             then = f"findings {found['record']} --file {shlex.quote(str(file))}"
         print(f"usage record: {found['record']}; {checked}: python3 -B scripts/run_usage.py {then}")
         print(f"usage record id: {found['record']}")
-    print('pr-comment: ' + comment_line(found, review_from, args.author, args.with_changes))
+    print('pr-comment: ' + comment_line(found, shown_from, args.author, args.with_changes))
     print_next(args, plan)
     return 0, found
 
@@ -1111,9 +1102,8 @@ def tier_review(repo: Path, args: argparse.Namespace) -> int:
     if args.with_changes and args.ref:
         raise RunError('--with-changes applies to HEAD only, not to --ref')
     head = git(repo, 'rev-parse', '--verify', f'{args.ref or "HEAD"}^{{commit}}')
-    review_from = review_start(repo, head, args.base, args.since)
-    since = (review_from or '').rpartition(' ')[2]
-    span = reviewed_range(head, since, args.with_changes)
+    begins = review_start(repo, head, args.base, args.since)
+    span = reviewed_range(head, begins[1], args.with_changes)
     changes = uncommitted(repo, head) if args.with_changes else None
     first_output = Path(args.output).resolve()
     used: list[str] = []            # the external agents that reviewed this range
@@ -1130,7 +1120,7 @@ def tier_review(repo: Path, args: argparse.Namespace) -> int:
             chain = tier_chain(repo, step, own, used, number)
             if not chain:
                 raise RunError(f'no agent of step {step} is left that has not reviewed it or failed')
-            found = review_command(repo, this, {**plan, 'step': step}, brief, chain, (head, review_from, changes))[1]
+            found = review_command(repo, this, {**plan, 'step': step}, brief, chain, (head, begins, changes))[1]
         except RunError as error:
             found = {'answered': False, 'kind': 'subagent', 'agent': TIER_SUBAGENT, 'why': str(error)}
         if found['answered']:
@@ -1153,7 +1143,7 @@ def tier_review(repo: Path, args: argparse.Namespace) -> int:
         if found['kind'] == 'skill':
             todo.append(f"next: run the skill {found['agent']} in this session, never through a subagent: "
                         f"/{found['agent']} {effort + ' ' if effort else ''}"
-                        + (span if since and not args.with_changes else '<the range of the brief>')
+                        + (span if begins[1] and not args.with_changes else '<the range of the brief>')
                         + " (never --fix or --comment); check the brief's acceptance criteria beside it and write the "
                           f'findings to {output} under a line with the skill, its effort, the range'
                         + (' and not independent' if mark else '') + guard)

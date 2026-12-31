@@ -474,6 +474,14 @@ class RoundTests(CrossCheckTestCase):
         self.assertFalse(cc.reports_dir(self.repo, self.config).exists())
         self.assertEqual(self.calls(), [])
 
+    def test_a_side_that_fails_stops_the_other(self):
+        self.behave(claude=['sleep'], codex=['fail'])
+        begun = datetime.now()
+        status = self.start(max_rounds=0)
+        self.assertLess((datetime.now() - begun).total_seconds(), 20)   # claude sleeps for 30 seconds
+        self.assertEqual(status['status'], 'failed')
+        self.assertIn('codex, round 0', status['error'])
+
     def test_refused_model_fails_without_fallback_and_resume_continues(self):
         self.behave(claude=['ok', 'model', 'ok'], codex=['ok'])
         status = self.start(efforts={'claude': 'xhigh', 'codex': 'xhigh'})
@@ -2482,6 +2490,25 @@ class ReviewTests(CrossCheckTestCase):
     def agents(self):
         (self.repo / cc.AGENTS_CONFIG).write_text((cc.ROOT / 'templates/agents.json').read_text())
 
+    def test_a_failed_diff_leaves_no_scratch_folder(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(tempfile, 'tempdir', folder), \
+                patch.object(cc, 'uncommitted', side_effect=cc.RunError('git diff failed')):
+            with self.assertRaisesRegex(cc.RunError, 'git diff failed'):
+                cc.review(self.repo, cc.load_config(self.repo, review=True), 'Review it', self.output, with_changes=True)
+            self.assertEqual(os.listdir(folder), [])
+
+    def test_a_review_asks_antigravity_for_its_version_once(self):
+        import check_clients
+        config = {**cc.load_config(self.repo, review=True), 'chain': ['antigravity']}
+        with patch.object(check_clients, 'client_version', wraps=check_clients.client_version) as asked:
+            self.assertTrue(cc.review_check(self.repo, config)[1])
+            self.assertEqual(asked.call_count, 1)
+            asked.reset_mock()
+            cc.review(self.repo, config, 'Review it', self.output)
+            self.assertEqual(asked.call_count, 1)
+        with patch.object(check_clients, 'client_version', return_value='0.0.1'):
+            self.assertFalse(cc.review_check(self.repo, config)[1])   # an old one is still refused
+
     def test_the_first_ready_agent_answers_read_only(self):
         self.agents()
         code, out = self.main('--ref', 'HEAD')
@@ -3201,13 +3228,15 @@ class ReviewTests(CrossCheckTestCase):
         with patch.object(cc, 'git', return_value='b' * 40) as git:
             start = cc.review_start(Path('.'), 'abc', base='main')
         git.assert_called_once_with(Path('.'), 'merge-base', 'origin/main', 'abc')
-        line = cc.comment_line({'agent': 'codex', 'sha': 'a' * 40, 'counts': (0, 1, 3)}, start)
+        self.assertEqual(start[1], 'b' * 40)
+        line = cc.comment_line({'agent': 'codex', 'sha': 'a' * 40, 'counts': (0, 1, 3)}, start[0])
         self.assertEqual(line, f"Review: codex, origin/main {'b' * 40}..{'a' * 40}, 0 blocking, 1 fix before deploy, 3 low")
         # A fixup's review starts after the reviewed head; uncommitted changes are named.
         with patch.object(cc, 'git', return_value='c' * 40):
             start = cc.review_start(Path('.'), since='HEAD~1')
         self.assertIn(f"{'c' * 40}..{'a' * 40} with uncommitted changes,",
-                      cc.comment_line({'agent': 'codex', 'sha': 'a' * 40, 'counts': None}, start, with_changes=True))
+                      cc.comment_line({'agent': 'codex', 'sha': 'a' * 40, 'counts': None}, start[0], with_changes=True))
+        self.assertEqual(cc.review_start(Path('.')), ('', ''))
         with self.assertRaises(cc.RunError):
             cc.review_start(Path('.'), base='main', since='HEAD~1')
         # A missing base fails before any agent runs.

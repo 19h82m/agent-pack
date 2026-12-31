@@ -8,7 +8,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
@@ -360,7 +360,9 @@ def rounds(repo: Path, folder: Path, config: dict[str, Any], status: dict[str, A
             with ThreadPoolExecutor(max_workers=len(sides)) as pool:
                 futures = [pool.submit(runner.run, side, round_no, worktree) for side in sides]
                 try:
-                    answers = [future.result() for future in futures]
+                    # A side that failed fails the round: the other is stopped, not paid for to its end.
+                    done = wait(futures, return_when=FIRST_EXCEPTION).done
+                    answers = [future.result() for future in futures if future in done]
                 except BaseException:
                     runner.stop()
                     raise

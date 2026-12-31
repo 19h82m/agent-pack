@@ -21,7 +21,8 @@ A hook event inside a Claude Code subagent (agent_id in the input) is checked on
 context.subagent_handoff_at_tokens (default 200000) the subagent is told to
 finish the step in progress without committing, and end with STATUS: PARTIAL and a handoff so the parent can
 start a fresh subagent on the uncommitted edits. Named once per subagent (a marker keyed by session and agent,
-created with O_EXCL so overlapping hooks warn once), apart from the main session's levels.
+created with O_EXCL so overlapping hooks warn once), apart from the main session's levels; OpenCode has no marker, so
+its subagents are told on every call from there on.
 Codex, OpenCode and Antigravity use the same subagent handling and use the main thresholds with the clear
 and new_session transitions. Codex reads its rollout, OpenCode passes latest assistant usage from its plugin, and Antigravity reads
 the transcript during PreInvocation. A short user continuation phrase identifies the exact handoff in a

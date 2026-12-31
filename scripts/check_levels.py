@@ -170,7 +170,7 @@ def at_effort(effort: str | None) -> str:
 
 
 def check_text(level: dict[str, Any]) -> str:
-    """What a level runs, in words: `two reviews: a, then b by another agent`."""
+    """What a level runs, in words: `review on a, and by another agent on b (subagent with model m)`."""
     if level['check'] == 'none':
         return 'none'
     if level['check'] == 'cross-check':
