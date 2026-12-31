@@ -2,12 +2,13 @@
 
 Status: approved
 Created: 2026-12-06
-Updated: 2026-12-30
+Updated: 2026-12-31
 Source: User decision 2026-12-06 on items 7-9 of the external analyses triage (sessions/2026-12-06-external-analyses.md); docs/cross-check.md (first role, issue 5); user decision 2026-12-08 on the cross-check pair (any two agents, default Antigravity + Codex, the session checks every task; branch feat/cross-check-any-pair)
 Paths: `config/commands/ap-parallel.md`, `config/commands/ap-parallel/**`, `scripts/queue_state.py`, `scripts/cross_check*.py`, `plugins/fleet-board/hooks/register.tsx`
 
 ## Validation
 
+- 2026-12-31: Checked 3eca56c (#359), the only commit since that changed these paths: `fallback_errors()` no longer compares `--fallback` with a second agent that `--pair` replaced. The sides, their defaults and who coordinates are unchanged; the decisions still hold.
 - 2026-12-30: Checked the commits 7d3cf9f..c2595df on these paths (#340, #346, #352) and the `--fallback` message after them: `cross_check*.py` got fixes of results, waits, worktree removal and messages, and the two command files now take the thresholds of the queue mode from `.agents/rules/parallel-work.md`, so the judgment stays in text. No runtime, daemon, `claude -p` worker or sandbox profile was added; the default sides in templates/agents.json are still Antigravity and Codex, each with OpenCode, then Claude Code. The decisions still hold. `scripts/cross_check.py` has 1396 lines (1066 on 2026-12-23); no further split was made.
 - 2026-12-10: User decided not to build a durable worker (a background process that takes queue tasks without an open session) and not to add sandbox profiles (named read-only / worktree-write / no-network profiles per step, translated to each client's flags); see Decisions.
 - 2026-12-09: Checked the commits since 2b3dbb2 (#117-#126) and the `merge-check` addition: deterministic post-task, stale-task, pre-merge dry-run and wave integration checks live in `queue_state.py` (`verify`, `summary [stale]`, `merge-check`, `wave-check`), cross-check records reported models, marks a review by the work's author `not independent`, needs a review's end line and masks quoted credentials; judgment (what to do on a failure or conflict) stays in ap-parallel.md and queue.md. The first real `/ap-parallel` run (#123) used `verify`, `wave-check` and `review --author` as scripts with the coordinator deciding on failures; no runtime was needed. The decisions still hold.
