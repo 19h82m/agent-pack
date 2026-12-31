@@ -85,7 +85,8 @@ class ManagerTests(Base):
             self.panes[pane] = (f'${pid}', pid, name)
         (self.home / f'sessions/{pid}.json').write_text(json.dumps({
             'pid': pid, 'procStart': sg.started(pid), 'sessionId': f'{who * 8}-1', 'cwd': str(folder), 'kind': 'interactive',
-            'name': more.pop('title', name), 'status': status, 'tmux': f'{name}:@1.{pane}' if pane else None, **more}))
+            'name': more.pop('title', name), 'status': status, 'tmux': f'{name}:@1.{pane}' if pane else None,
+            'startedAt': (time.time() - 3600) * 1000, **more}))
 
     def run_main(self, *args, caller='a', at=None):
         self.caller = caller
@@ -311,8 +312,25 @@ class ManagerTests(Base):
         self.take()
         self.client('b', self.side, startedAt=(time.time() - 10) * 1000)
         self.assertIn('no free slot', self.start()[1])
-        self.client('b', self.side, startedAt=(time.time() - 3600) * 1000)
+        for unknown in (None, 'yesterday', True):
+            self.client('b', self.side, startedAt=unknown)
+            self.assertIn('no free slot', self.start()[1], unknown)
+        self.client('b', self.side, startedAt=(time.time() - manager.YOUNG + 60) * 1000)
+        self.assertIn('no free slot', self.start()[1])
+        self.assertFalse(self.record.exists())
+        self.client('b', self.side, startedAt=(time.time() - manager.YOUNG - 1) * 1000)
         self.assertEqual(self.start()[0], 0)
+
+    def test_start_says_when_the_new_session_does_not_show(self):
+        self.take()
+        self.assertIn('does not show in the client records', self.start()[1])
+
+        def launched(*args):
+            self.client('b', self.side)
+        with patch.object(manager, 'launch', launched):
+            code, text = self.start()
+        self.assertEqual(code, 0, text)
+        self.assertNotIn('does not show', text)
 
     def test_the_successors_start_follows_the_projects_mode(self):
         self.take()
@@ -429,6 +447,47 @@ class ManagerTests(Base):
             self.refused('Git did not answer in time')
             self.assertEqual(self.start()[0], 1)
         self.assertFalse(self.record.exists())
+
+    def test_close_refuses_when_git_was_late_after_the_survey(self):
+        self.take()
+        self.second()
+
+        def late(top):
+            sg.gave_up = True
+            return []
+        with patch.object(manager, 'uncommitted', late):
+            self.refused('Git did not answer in time')
+
+    def test_close_refuses_when_the_environment_cannot_be_read(self):
+        self.take()
+        self.second()
+        real = Path.read_bytes
+
+        def closed(path):
+            if path.name == 'environ':
+                raise PermissionError(path)
+            return real(path)
+        with patch.object(Path, 'read_bytes', closed):
+            self.refused('environment cannot be read')
+
+    def test_close_refuses_another_id_or_tmux_between_the_two_looks(self):
+        self.take()
+        folder = self.second()
+        pane = f"%{self.procs['b'].pid}"
+        place = self.panes[pane]
+        real = sg.survey
+        for change in (lambda: self.client('b', folder, sessionId='another'),
+                       lambda: self.panes.update({pane: ('$999', *place[1:])})):
+            calls: list[int] = []
+            self.client('b', folder)
+
+            def second_look(*args, change=change, calls=calls):
+                calls.append(1)
+                if len(calls) == 2:
+                    change()
+                return real(*args)
+            with patch.object(sg, 'survey', second_look):
+                self.refused('changed')
 
     def test_close_refuses_when_the_id_or_tmux_changed_and_reports_a_failed_kill(self):
         self.take()

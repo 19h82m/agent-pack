@@ -162,7 +162,8 @@ def survey(top: Path, common: Path) -> tuple[list[dict[str, Any]], dict[str, str
             'name': next(iter(names_of(item)), ''), 'names': names_of(item), 'status': status if isinstance(status, str) else None,
             'pane': tmux_target(item)[1], 'folder': str(where[0]), 'folders': sorted({*held, str(where[0])}),
             'branch': (sg.git(where[0], 'branch', '--show-current') or '').strip(),
-            'young': sg.finite(item.get('startedAt')) and time.time() - item['startedAt'] / 1000 < YOUNG,
+            # An unknown start counts as a recent one: the session takes a slot.
+            'young': not sg.finite(item.get('startedAt')) or time.time() - item['startedAt'] / 1000 < YOUNG,
             'issues': sorted(issues, key=int), 'next': [n for n in record.get('plan', []) if n not in issues],
             'manager': bool(manager) and sg.same(manager or {}, item)})
     loose = {number: str(data['claims'][number].get('branch') or '') for number, owner in owners.items() if owner is None}
