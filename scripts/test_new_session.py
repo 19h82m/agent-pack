@@ -213,6 +213,36 @@ class NewSessionTests(unittest.TestCase):
         self.assertIn("work in flight", err)
         self.assertFalse(self.record.exists())
 
+    def test_a_name_fills_the_placeholder_and_without_one_the_option_is_left_out(self):
+        self.handoff()
+        base = os.environ["AGENT_PACK_NEW_SESSION"].removesuffix(" --")
+        for setting, argv, given in (
+                ("-n {name} --", ["--name", "app-Manager-1"], ["-n", "app-Manager-1", "--"]),
+                ("--name={name} --", ["--name", "app-Manager-1"], ["--name=app-Manager-1", "--"]),
+                ("-n {name} --", [], ["--"]), ("--name={name} --", [], ["--"]), ("-v {name} --", [], ["--"]),
+                ("{name} --", [], ["--"]), ("-- {name}", [], ["--"])):
+            with self.subTest(setting=setting, argv=argv):
+                os.environ["AGENT_PACK_NEW_SESSION"] = f"{base} {setting}"
+                code, out, _ = self.run_main(*argv)
+                self.assertEqual(code, 0)
+                self.assertEqual(json.loads(self.record.read_text())["argv"][:-1], given)
+                self.assertNotIn("without the name", out)
+
+    def test_a_command_without_the_placeholder_starts_unnamed_and_says_so(self):
+        self.handoff()
+        for argv in (["--name", "app-Manager-1", "--dry-run"], ["--name", "app-Manager-1"]):
+            code, out, _ = self.run_main(*argv)
+            self.assertEqual(code, 0)
+            self.assertIn("without the name app-Manager-1: AGENT_PACK_NEW_SESSION has no {name}", out)
+        self.assertEqual(json.loads(self.record.read_text())["argv"][:-1], ["--"])
+
+    def test_a_name_that_is_no_plain_word_is_refused(self):
+        self.handoff()
+        for name in ("", "-x", "a b", "a;b", "a$b", "a\nb"):
+            with self.subTest(name=name), self.assertRaises(SystemExit):
+                self.run_main(f"--name={name}")
+        self.assertFalse(self.record.exists())
+
     def test_tmux_session_reads_id_and_name(self):
         patch.stopall()
         done = new_session.subprocess.CompletedProcess([], 0, stdout="$3 agent-pack 2026\n")

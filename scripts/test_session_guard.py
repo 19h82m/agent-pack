@@ -1048,6 +1048,17 @@ class GuardTests(unittest.TestCase):
             with self.subTest(own=own), self.assertRaisesRegex(ValueError, 'sessions'):
                 sg.guard_settings({'sessions': own})
 
+    def test_invalid_manager_settings_are_named(self):
+        self.assertEqual(sg.manager_settings({}), {'max_sessions': 3, 'stop_at_percent': {'5h': 85, '7d': 95},
+                                                   'handoff_at_percent': {'5h': 95, '7d': 98}})
+        self.assertEqual(sg.manager_settings({'manager': {'stop_at_percent': {'5h': 70}}})['stop_at_percent'], {'5h': 70, '7d': 95})
+        for own in (1, {'on': True}, {'max_sessions': 0}, {'max_sessions': True}, {'max_sessions': 2.5},
+                    {'stop_at_percent': 85}, {'stop_at_percent': {'1d': 5}}, {'stop_at_percent': {'5h': 0}},
+                    {'handoff_at_percent': {'7d': 101}}, {'handoff_at_percent': {'7d': True}},
+                    {'stop_at_percent': {'5h': 96}}):
+            with self.subTest(own=own), self.assertRaisesRegex(ValueError, 'manager'):
+                sg.manager_settings({'manager': own})
+
 
 if __name__ == '__main__':
     unittest.main()

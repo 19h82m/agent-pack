@@ -265,6 +265,7 @@ Defined in `config/commands/*.md` and invoked as `/NAME` in Claude Code, OpenCod
 |---------|-----------|
 | `/ap-cross-check` | Run two independent agents in adversarial rounds on a task or plan, then verify every point into `final-result.md` |
 | `/ap-parallel` | Execute a plan in parallel Git worktrees (wave mode) or an unattended task queue (`--queue <source>`) with per-commit reviews |
+| `/ap-manager` | Make this Claude Code session the manager of the project: it starts, follows, moves and closes the other sessions within the limits of `manager` in `config/agent-pack.json`, brings their branches together and reports in one place ([details](docs/shared-agent-context.md#the-manager-session)) |
 | `/ap-handoff` | Write a structured session handoff to `docs/agent-memory/sessions/` before `/clear` or switching clients/models |
 | `/ap-whats-left` | Reconcile open items from handoffs and GitHub/GitLab issues against recent commits and closed issues |
 | `/ap-day` | Start or end the day with one status line per configured step (`scripts/day.py start|end`, `day` in `config/tracker.json`): sync, whats-left, duplicate and stale scans, worktrees, outbox, archive, handoff check; steps that remove things ask first. `/ap-whats-left` stays the read-only report |
@@ -401,6 +402,7 @@ python3 -B scripts/session_guard.py status
 python3 -B scripts/session_guard.py claim 42
 python3 -B scripts/session_guard.py unclaim 42
 python3 -B scripts/session_guard.py plan 43 44
+python3 -B scripts/manager.py status
 python3 -B scripts/worktrees.py
 python3 -B scripts/tidy.py
 ```

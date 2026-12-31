@@ -22,7 +22,7 @@ sys.dont_write_bytecode = True
 # Imported after dont_write_bytecode so that they leave no __pycache__.
 from check_memory import scoped_notes  # noqa: E402
 from context_watch import context_settings  # noqa: E402
-from session_guard import guard_automatic_sync, guard_settings  # noqa: E402
+from session_guard import guard_automatic_sync, guard_settings, manager_settings  # noqa: E402
 from skill_shell_guard import COMMAND_SKILL_LEAD, PACK_ALLOWED, findings as skill_shell_findings  # noqa: E402
 from sync_backups import (  # noqa: E402
     BACKUPS,
@@ -475,11 +475,12 @@ def desired(root: Path, pack: Path | None = None, kept: Iterable[str] = ()) -> d
     if not isinstance(config, dict):
         raise ValueError("Agent-pack configuration must be an object")
     if not all(isinstance(config.get(key, {}), dict) for key in ("mcpServers", "agents", "clients", "context",
-                                                                 "invocation", "sessions", "skills")):
-        raise ValueError("mcpServers, agents, clients, context, invocation, sessions and skills must be objects")
-    if set(config) - {"mcpServers", "agents", "clients", "context", "invocation", "sessions", "skills"}:
+                                                                 "invocation", "manager", "sessions", "skills")):
+        raise ValueError("mcpServers, agents, clients, context, invocation, manager, sessions and skills must be objects")
+    if set(config) - {"mcpServers", "agents", "clients", "context", "invocation", "manager", "sessions", "skills"}:
         raise ValueError("Unknown agent-pack configuration keys")
     guard_settings(config)
+    manager_settings(config)
     context_warn_percent(config)
     clients = config.get("clients", {})
     if set(clients) - {"codex", "opencode"} or not all(isinstance(v, dict) for v in clients.values()):

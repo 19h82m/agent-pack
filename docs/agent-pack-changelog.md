@@ -4,6 +4,12 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+- `/ap-manager` makes one Claude Code session the manager of a repository (#361, user decisions 2026-12-31): it starts, follows, moves and closes the other sessions, brings their branches together, reports in one place and passes the role on when its context is full.
+  - `scripts/manager.py take|status|start|close|hand-over` holds the facts and limits. `close` ends only an idle session in which nothing runs, whose folders are committed and pushed and whose issues are free or with a successor. The session cards and `session_guard.py status` name the manager.
+  - `manager` in `config/agent-pack.json`: `max_sessions` (3), `stop_at_percent` (85 % of five hours, 95 % of the week) and `handoff_at_percent` (95 % and 98 %).
+  - `scripts/new_session.py --name NAME` fills `{name}` in `AGENT_PACK_NEW_SESSION`. Change that variable to, for example, `ap-launch -n {name} --`; without the placeholder sessions start as before, and a named one says that its name was left out.
+  - `/ap-handoff` has a section for the manager's handoff (`config/commands/ap-handoff/manager.md`).
+
 ## [2.18.0] - 2026-12-30
 
 - Two tests of `bootstrap.py --recover` pass where the temporary folder lies behind a link, as on macOS; the command itself was right.

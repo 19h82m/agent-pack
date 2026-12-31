@@ -262,7 +262,7 @@ panes. With --keep-old the old session does not close, so running work does not 
 it; a handoff whose Work in flight is not None. is still refused, since the new session could take that work for its
 own, and the message says to set it to None. and keep that work out of the Resume text. It runs the command in the
 current folder with the handoff's Resume text as
-its last argument (no shell; for a personal launcher such as ap-launch -- that starts claude --remote-control in tmux;
+its last argument and --name in place of {name} (no shell; for a personal launcher such as ap-launch -- that starts claude --remote-control in tmux;
 the command must exit 0 only once the new session started, the one signal the script trusts) and, after exit 0 inside
 tmux (TMUX, TMUX_PANE), kills this tmux session by its session id (only while it keeps its name and python3 -B scripts/session_work.py --tmux
 <id> still finds no running work just before the kill; work started in the instant between that check and the kill
@@ -779,7 +779,8 @@ exit 2 and never count as free. Use it before a large batch of agent runs instea
 
 Which form fits several tasks (one session, subagents, a second session, `/ap-parallel` or its `--queue`) is decided by the
 always-on rule `.agents/rules/parallel-work.md`, the only place with the table of forms. The session proposes the form
-unasked; a second session and both modes of `/ap-parallel` start only after the user's yes.
+unasked; a second session and both modes of `/ap-parallel` start only after the user's yes (a [manager session](#the-manager-session)
+has it for sessions).
 
 Queue mode records the approved project policy at initialization (`--policy-root`, `--pr-base`), then uses `next-actions` for read-only claim advice, `verify --record` for immutable task Git facts and applicable checks (its `next` list is the remaining commands of that task with their values filled in), `record-check` and `question` for evidence, `report` for the end-page facts, and `publication` for conservative local eligibility. The coordinator still dispatches native agents, checks shared resources, evaluates semantic findings and obtains required decisions. Review coverage is tracked by `review_coverage.py record/report`, which verifies base and commit ancestry; `suggest` proposes a minimum check level from changed paths and configured risky patterns. These scripts never publish or merge.
 
@@ -997,6 +998,32 @@ experimental, teammates share one checkout without worktrees, a resumed session 
 teams are enabled every named subagent starts as a teammate. Checked against the Claude Code docs (sub-agents,
 worktrees, agents, agent-view, agent-teams, commands) on 2026-11-18 with Claude Code 2.1.327;
 reports/cross-check/2026-11-18-2106-parallel-orchestrator/final-result.md has the comparison.
+
+### The manager session
+
+`/ap-manager` gives one Claude Code session the role of the manager: it hands out the work of the project, follows it,
+brings the branches together and reports in one place, and writes no product code unless the user asks. Giving the role is
+the permission to start, move and close every Claude Code session of the repository, also those the user started; other
+permissions stay as they are (user decision 2026-12-31). config/commands/ap-manager.md says how it works, this section what
+`scripts/manager.py` checks. Sessions of other clients are neither listed nor counted.
+
+- `take` marks the session as the manager in agent-pack-sessions.json, one per repository; the session cards and
+  `session_guard.py status` name it. While another live session has the role, `take` refuses. The first manager is
+  `<project>-Manager`, a successor counts up from the name of the one before: `-1`, `-2`.
+- `status [--json]` lists the live sessions with their issues and running work, the issues whose session ended, the free
+  slots, the usage verdict and the load of the machine. The sessions come from the client's own records
+  (~/.claude/sessions/<pid>.json), an internal file: when the manager does not find itself there, it starts nothing.
+- `start --name NAME --folder DIR --prompt-file FILE` runs AGENT_PACK_NEW_SESSION in the folder. It refuses without a free
+  slot, from `stop_at_percent` on and when the usage is unknown. `--replaces SESSION` leaves the session that is closed
+  afterwards out of the count. `invocation.new_session` does not matter here, only for the hand-over.
+- `close SESSION` ends the tmux session of a finished session. It refuses, with every reason, unless the session is idle,
+  nothing runs in it, its tmux session has no other pane, its folders are committed and pushed, and its issues are given
+  free or are on the branch of another live session. It needs /proc and tmux: elsewhere the user closes sessions.
+- `hand-over` frees the role and prints the `new_session.py --name` command for the successor. From `handoff_at_percent` on it
+  refuses, since the next session has the same limit: the manager writes its handoff and stops until the user wakes it.
+
+Only windows of the whole account count for the marks; a full window of one model is named. Limits: `manager` in
+config/agent-pack.json ([configuration](configuration.md#configagent-packjson)).
 
 ## Official format references
 

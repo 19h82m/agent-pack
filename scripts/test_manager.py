@@ -1,0 +1,423 @@
+"""scripts/manager.py: one manager session per repository, free slots and usage marks, and what keeps a session open.
+No test reads the client's real records or talks to the real tmux: the records are files of the test, tmux is a stub."""
+import contextlib
+import io
+import json
+import os
+import shlex
+import subprocess
+import sys
+import time
+from pathlib import Path
+from unittest.mock import patch
+
+import manager
+import session_guard as sg
+from test_session_guard import GuardTests as Base
+
+
+class ManagerTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.home = Path(self.tmp.name).resolve() / 'client'
+        (self.home / 'sessions').mkdir(parents=True)
+        self.record = self.home / 'launched.json'
+        fake = self.home / 'launch.py'
+        fake.write_text('import json, os, sys\n'
+                        f"json.dump({{'argv': sys.argv[1:], 'cwd': os.getcwd()}}, open({str(self.record)!r}, 'w'))\n"
+                        "sys.exit(int(os.environ.get('FAKE_EXIT', '0')))\n")
+        env = {'CLAUDE_CONFIG_DIR': str(self.home),
+               'AGENT_PACK_NEW_SESSION': f'{shlex.quote(sys.executable)} {shlex.quote(str(fake))} -n {{name}} --'}
+        self.own = dict(sg.MANAGER)
+        self.used = {'5h': 10, '7d': 10}
+        self.scoped = []
+        self.panes = {}     # pane id: (tmux session id, pid of the pane, tmux name)
+        self.killed = []
+        self.work = ([], None)
+        self.caller = 'a'
+        # A remote that has everything, so that a clean folder counts as pushed.
+        self.remote = self.home / 'remote.git'
+        subprocess.run(['git', 'init', '-q', '--bare', str(self.remote)], check=True)
+        self.git('remote', 'add', 'origin', str(self.remote))
+        self.push()
+        for mock in (patch.dict(os.environ, env),
+                     patch.object(sg, 'claude_above', lambda: self.procs[self.caller].pid if self.caller else None),
+                     patch.object(manager, 'settings', lambda: self.own),
+                     patch.object(manager.usage_windows, 'read', lambda client: self.usage()),
+                     patch.object(manager, 'tmux', self.tmux),
+                     patch.object(manager, 'tmux_panes', lambda ident: [pid for one, pid, _ in self.panes.values() if one == ident] or None),
+                     patch.object(manager, 'in_flight_work', lambda env, panes, own_pid: self.work),
+                     patch.object(manager, 'issue_titles', lambda common, numbers: {})):
+            mock.start()
+            self.addCleanup(mock.stop)
+        os.environ.pop('FAKE_EXIT', None)
+        self.client('a', self.repo, status='busy', name='app-10-00')
+        self.common = sg.repository(self.repo)[1]
+
+    def push(self):
+        self.git('push', '-q', 'origin', 'main', 'side')
+        self.git('fetch', '-q', 'origin')
+
+    def usage(self):
+        if self.used is None:
+            return {'client': 'claude', 'windows': [], 'error': 'no answer'}
+        rows = [{'window': name, 'scope': '', 'used_percent': used, 'resets_at': None} for name, used in self.used.items()]
+        return {'client': 'claude', 'windows': rows + self.scoped, 'error': None}
+
+    def tmux(self, *args):
+        if args[0] == 'kill-session':
+            self.killed.append(args[-1])
+            return ''
+        self.assertEqual(args[0], 'display-message')
+        found = self.panes.get(args[args.index('-t') + 1])
+        return f'{found[0]} {found[1]} {found[2]}\n' if found else None
+
+    def client(self, who, folder, *, status='idle', name=None, pane=None, **more):
+        """The client's own record of a session, in a tmux session of its own unless pane is ''."""
+        pid = self.procs[who].pid
+        name = name or f'app-{who}'
+        pane = f'%{pid}' if pane is None else pane
+        if pane:
+            self.panes[pane] = (f'${pid}', pid, name)
+        (self.home / f'sessions/{pid}.json').write_text(json.dumps({
+            'pid': pid, 'procStart': sg.started(pid), 'sessionId': f'{who * 8}-1', 'cwd': str(folder), 'kind': 'interactive',
+            'name': more.pop('title', name), 'status': status, 'tmux': f'{name}:@1.{pane}' if pane else None, **more}))
+
+    def run_main(self, *args, caller='a', at=None):
+        self.caller = caller
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(manager.Path, 'cwd', lambda: at or self.repo), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            code = manager.main([str(arg) for arg in args])
+        return code, out.getvalue() + err.getvalue()
+
+    def take(self):
+        code, text = self.run_main('take')
+        self.assertEqual(code, 0, text)
+        return text
+
+    def second(self, branch='feat/7-thing', **more):
+        """Session b with a clean, pushed worktree and issue 7."""
+        folder = self.repo.with_name(branch.replace('/', '-'))
+        self.git('worktree', 'add', '-q', '-b', branch, str(folder))
+        self.git('push', '-q', 'origin', branch)
+        self.git('fetch', '-q', 'origin')
+        self.client('b', folder, **more)
+        with patch.object(sg, 'client_pid', lambda: self.procs['b'].pid):
+            sg.hook({'hook_event_name': 'SessionStart', 'session_id': 'bbbbbbbb-1', 'cwd': str(folder)})
+        return folder
+
+    # The role
+
+    def test_the_first_manager_and_its_successors_are_counted(self):
+        self.assertIn('remote-Manager', self.take())   # named after the repository of origin
+        code, text = self.run_main('hand-over')
+        self.assertEqual(code, 0)
+        self.assertIn('--name remote-Manager-1', text)
+        self.client('b', self.repo)
+        code, text = self.run_main('take', caller='b')
+        self.assertEqual(code, 0)
+        self.assertIn('remote-Manager-1', text)
+        self.run_main('hand-over', caller='b')
+        self.end('b')
+        self.assertIn('remote-Manager-2', self.take())
+
+    def test_a_session_that_has_a_managers_name_keeps_its_number(self):
+        self.client('a', self.repo, status='busy', name='app-Manager-4--0123abc')
+        self.assertIn('app-Manager-4', self.take())
+        self.assertIn('--name app-Manager-5', self.run_main('hand-over')[1])
+
+    def test_the_launchers_name_counts_when_the_client_has_one_of_its_own(self):
+        self.client('a', self.repo, status='busy', name='app-Manager-2', title='some topic')
+        self.assertIn('app-Manager-2', self.take())
+        self.second(name='app-7-thing', title='other-topic')
+        for given in ('app-7-thing', 'other-topic'):
+            self.assertEqual(self.run_main('close', given, '--dry-run')[0], 0)
+
+    def test_a_second_manager_is_refused_until_the_first_handed_over_or_ended(self):
+        self.take()
+        self.client('b', self.repo)
+        code, text = self.run_main('take', caller='b')
+        self.assertEqual(code, 1)
+        self.assertIn('remote-Manager', text)
+        self.assertEqual(sg.live_manager(sg.read_state(self.common)[1])['pid'], self.procs['a'].pid)
+        self.end('a')
+        self.assertEqual(self.run_main('take', caller='b')[0], 0)
+
+    def test_the_same_session_may_take_the_role_again(self):
+        self.take()
+        self.run_main('hand-over')
+        self.assertIsNone(sg.live_manager(sg.read_state(self.common)[1]))
+        text = self.take()   # the successor did not start
+        self.assertNotIn('Manager-1', text)
+        self.assertTrue(sg.live_manager(sg.read_state(self.common)[1]))
+
+    def test_the_role_needs_claude_code(self):
+        code, text = self.run_main('take', caller=None)
+        self.assertEqual(code, 1)
+        self.assertIn('Claude Code', text)
+
+    def test_only_the_manager_starts_closes_and_hands_over(self):
+        self.second()
+        prompt = self.home / 'prompt.md'
+        prompt.write_text('Do it.')
+        for args in (['hand-over'], ['close', self.procs['b'].pid], ['start', '--name', 'x', '--folder', self.side, '--prompt-file', prompt]):
+            code, text = self.run_main(*args)
+            self.assertEqual(code, 1)
+            self.assertIn('not the manager', text)
+        self.assertFalse(self.record.exists())
+        self.assertEqual(self.killed, [])
+
+    def test_no_successor_past_the_last_usage_mark(self):
+        self.take()
+        self.used = {'5h': 95, '7d': 10}
+        code, text = self.run_main('hand-over')
+        self.assertEqual(code, 1)
+        self.assertIn('5h is 95% used', text)
+        self.assertTrue(sg.live_manager(sg.read_state(self.common)[1]))
+        self.used = {'5h': 90, '7d': 10}
+        self.assertEqual(self.run_main('hand-over')[0], 0)
+
+    # Status
+
+    def test_status_names_sessions_slots_and_usage(self):
+        self.take()
+        self.second()
+        with patch.object(manager.Path, 'cwd', lambda: self.repo.with_name('feat-7-thing')):
+            self.caller = 'b'
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(sg.main(['claim', '7']), 0)
+        code, text = self.run_main('status')
+        self.assertEqual(code, 0)
+        self.assertIn('app-b', text)
+        self.assertIn('#7', text)
+        self.assertIn('feat/7-thing', text)
+        self.assertIn('1 of 3 working sessions, 2 free', text)
+        self.assertIn('usage: new work may start', text)
+        found = json.loads(self.run_main('status', '--json')[1])
+        self.assertEqual((found['free'], found['usage']['verdict']), (2, 'go'))
+        by_pid = {item['pid']: item for item in found['sessions']}
+        self.assertTrue(by_pid[self.procs['a'].pid]['manager'])
+        self.assertEqual(by_pid[self.procs['b'].pid]['issues'], ['7'])
+
+    def test_an_issue_whose_session_stopped_is_named(self):
+        self.take()
+        folder = self.second()
+        self.caller = 'b'
+        with patch.object(manager.Path, 'cwd', lambda: folder), contextlib.redirect_stdout(io.StringIO()):
+            sg.main(['claim', '7'])
+        self.end('b')
+        text = self.run_main('status')[1]
+        self.assertIn('no live session: #7 (feat/7-thing)', text)
+        self.assertIn('0 of 3', text)
+
+    def test_sessions_of_other_repositories_ended_ones_and_print_runs_are_left_out(self):
+        self.client('b', self.home)
+        self.assertEqual([item['name'] for item in json.loads(self.run_main('status', '--json')[1])['sessions']], ['app-10-00'])
+        self.client('b', self.repo, kind='print')
+        self.assertEqual(len(json.loads(self.run_main('status', '--json')[1])['sessions']), 1)
+        self.client('b', self.repo, procStart='1')
+        self.assertEqual(len(json.loads(self.run_main('status', '--json')[1])['sessions']), 1)
+        (self.home / 'sessions/1.json').write_text('not json')
+        (self.home / 'sessions/2.json').write_text('[]')
+        self.assertEqual(self.run_main('status')[0], 0)
+
+    def test_an_idle_session_without_an_issue_takes_no_slot(self):
+        self.take()
+        self.client('b', self.side)
+        self.assertIn('0 of 3', self.run_main('status')[1])
+        for status in ('busy', 'shell', None, 'new'):
+            self.client('b', self.side, status=status)
+            self.assertIn('1 of 3', self.run_main('status')[1], status)
+
+    def test_usage_verdicts(self):
+        for used, verdict in (({'5h': 84, '7d': 94}, 'go'), ({'5h': 85, '7d': 1}, 'stop'), ({'5h': 1, '7d': 95}, 'stop'),
+                              ({'5h': 95, '7d': 1}, 'hand over'), ({'5h': 1, '7d': 98}, 'hand over'), (None, 'unknown'),
+                              ({'5h': 1}, 'unknown')):
+            with self.subTest(used=used):
+                self.used = used
+                self.assertEqual(manager.usage_verdict(self.own)['verdict'], verdict)
+
+    def test_a_window_of_one_model_is_named_and_decides_nothing(self):
+        self.scoped = [{'window': '7d', 'scope': 'Opus', 'used_percent': 100, 'resets_at': None}]
+        found = manager.usage_verdict(self.own)
+        self.assertEqual(found['verdict'], 'go')
+        self.assertIn('7d (Opus) is 100% used', ' '.join(found['notes']))
+
+    # Start
+
+    def start(self, *more, name='app-7-thing', folder=None):
+        prompt = self.home / 'prompt.md'
+        prompt.write_text('Do issue 7.\n')
+        return self.run_main('start', '--name', name, '--folder', folder or self.side, '--prompt-file', prompt, *more)
+
+    def test_start_gives_the_launcher_name_folder_and_prompt(self):
+        self.take()
+        code, text = self.start('--dry-run')
+        self.assertEqual(code, 0, text)
+        self.assertFalse(self.record.exists())
+        code, text = self.start()
+        self.assertEqual(code, 0, text)
+        seen = json.loads(self.record.read_text())
+        self.assertEqual(seen['argv'], ['-n', 'app-7-thing', '--', 'Do issue 7.'])
+        self.assertEqual(Path(seen['cwd']).resolve(), self.side)
+
+    def test_start_refuses_without_a_slot_and_counts_the_replaced_session_out(self):
+        self.own = {**self.own, 'max_sessions': 1}
+        self.take()
+        self.client('b', self.side, status='busy')
+        code, text = self.start()
+        self.assertEqual(code, 1)
+        self.assertIn('no free slot', text)
+        self.assertFalse(self.record.exists())
+        self.assertEqual(self.start('--replaces', self.procs['b'].pid)[0], 0)
+        self.assertEqual(self.start('--replaces', 'nobody')[0], 1)
+
+    def test_start_refuses_past_a_usage_mark_or_when_usage_is_unknown(self):
+        self.take()
+        for used in ({'5h': 85, '7d': 1}, {'5h': 1, '7d': 99}, None):
+            self.used = used
+            self.assertEqual(self.start()[0], 1, used)
+        self.assertFalse(self.record.exists())
+
+    def test_start_refuses_when_the_client_records_cannot_be_read(self):
+        self.take()
+        (self.home / f"sessions/{self.procs['a'].pid}.json").write_text('{}')   # not even this session is found
+        code, text = self.start()
+        self.assertEqual(code, 1)
+        self.assertIn('session records', text)
+
+    def test_start_refuses_a_wrong_folder_prompt_name_or_launcher(self):
+        self.take()
+        self.assertEqual(self.start(folder=self.home)[0], 1)
+        self.assertEqual(self.start(folder=self.home / 'missing')[0], 1)
+        empty = self.home / 'empty.md'
+        empty.write_text(' \n')
+        self.assertEqual(self.run_main('start', '--name', 'x', '--folder', self.side, '--prompt-file', empty)[0], 1)
+        with self.assertRaises(SystemExit):
+            self.start(name='a b')
+        os.environ['FAKE_EXIT'] = '3'
+        code, text = self.start()
+        self.assertEqual(code, 1)
+        self.assertIn('exited 3', text)
+        os.environ['AGENT_PACK_NEW_SESSION'] = ''
+        self.assertEqual(self.start()[0], 1)
+
+    # Close
+
+    def close(self, *more, who='b'):
+        return self.run_main('close', self.procs[who].pid, *more)
+
+    def refused(self, reason, **more):
+        code, text = self.close(**more)
+        self.assertEqual(code, 1, text)
+        self.assertIn(reason, text)
+        self.assertEqual(self.killed, [])
+
+    def test_close_ends_a_finished_session(self):
+        self.take()
+        self.second()
+        code, text = self.close('--dry-run')
+        self.assertEqual((code, self.killed), (0, []))
+        self.assertIn('would close', text)
+        self.assertEqual(self.close()[0], 0)
+        self.assertEqual(self.killed, [f"${self.procs['b'].pid}"])
+
+    def test_close_finds_a_session_by_name(self):
+        self.take()
+        self.second(name='app-7-thing--0123abc')
+        self.assertEqual(self.run_main('close', 'app-7')[0], 1)
+        self.assertEqual(self.run_main('close', 'app-7-thing')[0], 0)
+        self.assertEqual(len(self.killed), 1)
+
+    def test_close_refuses_any_state_but_idle(self):
+        self.take()
+        folder = self.second()
+        for status in ('busy', 'shell', 'waiting', None, 5):
+            self.client('b', folder, status=status)
+            self.refused('not idle')
+
+    def test_close_refuses_running_work(self):
+        self.take()
+        self.second()
+        self.work = (['Claude Code background agent a1'], None)
+        self.refused('background agent a1')
+        self.work = ([], "the claude session's records were not found")
+        self.refused('records were not found')
+
+    def test_close_refuses_uncommitted_and_unpushed_work(self):
+        self.take()
+        folder = self.second()
+        (folder / 'new.py').write_text('1\n')
+        self.refused('uncommitted')
+        self.git('add', '-A', at=folder)
+        self.git('commit', '-q', '-m', 'x', at=folder)
+        self.refused('not pushed')
+        self.git('push', '-q', 'origin', 'feat/7-thing', at=folder)
+        self.git('fetch', '-q', 'origin')
+        self.assertEqual(self.close()[0], 0)
+
+    def test_close_looks_into_every_folder_the_session_holds(self):
+        self.take()
+        self.second()
+        self.edit('b', self.side / 'one.py')
+        (self.side / 'one.py').write_text('2\n')
+        self.refused(str(self.side))
+
+    def test_close_refuses_when_git_does_not_answer(self):
+        self.take()
+        self.second()
+        with patch.object(manager, 'uncommitted', lambda top: None):
+            self.refused('cannot be read')
+
+    def test_close_waits_until_a_successor_has_the_issue(self):
+        self.take()
+        folder = self.second()
+        self.caller = 'b'
+        with patch.object(manager.Path, 'cwd', lambda: folder), contextlib.redirect_stdout(io.StringIO()):
+            sg.main(['claim', '7'])
+        self.refused('#7')
+        self.procs['c'] = subprocess.Popen(['sleep', '60'])
+        self.client('c', folder, status='busy')
+        self.assertEqual(self.close()[0], 0)   # the successor works on the same branch
+
+    def test_close_refuses_itself_and_a_session_it_cannot_end(self):
+        self.take()
+        self.refused('hand-over', who='a')
+        folder = self.second()
+        self.client('b', folder, pane='')
+        self.refused('tmux')
+        self.client('b', folder)
+        pane = f"%{self.procs['b'].pid}"
+        ident, pid, name = self.panes[pane]
+        self.panes[pane] = (ident, self.procs['a'].pid, name)   # a restarted tmux server gave the pane to another process
+        self.refused('tmux')
+        self.panes[pane] = (ident, pid, name)
+        self.panes['%9'] = (ident, 1, name)
+        self.refused('other panes')
+
+    def test_close_refuses_a_session_that_woke_up_during_the_checks(self):
+        self.take()
+        folder = self.second()
+
+        def woke(env, panes, own_pid):
+            self.client('b', folder, status='busy')
+            return [], None
+        with patch.object(manager, 'in_flight_work', woke):
+            self.refused('changed')
+
+    def test_a_projects_own_register_counts_too(self):
+        self.take()
+        self.second()
+        self.settings['cards_command'] = 'x'
+        pid = self.procs['b'].pid
+        card = {'key': 'bbbbbbbb-1', 'who': f'pid {pid}', 'now': ['31'], 'next': [], 'done': [], 'titles': {}, 'branch': '', 'at': time.time()}
+        with patch.object(sg, 'project_cards', lambda command, top, mine: [card]):
+            self.refused('#31')
+        with patch.object(sg, 'project_cards', side_effect=ValueError('no list')):
+            self.refused('cards_command')
+
+
+for inherited in [name for name in dir(Base) if name.startswith('test_')]:   # only the helpers are wanted here
+    setattr(ManagerTests, inherited, None)
+del Base

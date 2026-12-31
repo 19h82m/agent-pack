@@ -71,6 +71,8 @@ STATE = 'agent-pack-sessions.json'
 DEFAULTS: dict[str, Any] = {'same_folder': 'block', 'same_file': 'warn', 'idle_minutes': 30, 'recent_days': 3,
                             'ignore_paths': [], 'claim_from_branch': True, 'claim_hours': 24, 'transfer_answer_minutes': 30,
                             'cards_command': ''}
+# `manager` of config/agent-pack.json: the marks are used percent of Claude Code's five-hour and weekly window.
+MANAGER: dict[str, Any] = {'max_sessions': 3, 'stop_at_percent': {'5h': 85, '7d': 95}, 'handoff_at_percent': {'5h': 95, '7d': 98}}
 MODES = {'same_folder': ('block', 'warn', 'off'), 'same_file': ('warn', 'off')}
 EDITS = ('Edit', 'Write', 'MultiEdit', 'NotebookEdit')
 # git commands that change the files, the index or the branch of the folder they run in.
@@ -119,6 +121,26 @@ def guard_settings(config: dict[str, Any]) -> dict[str, Any]:
         raise ValueError('sessions.ignore_paths is a list of globs')
     if not isinstance(found['cards_command'], str):
         raise ValueError('sessions.cards_command is a shell command (a string)')
+    return found
+
+
+def manager_settings(config: dict[str, Any]) -> dict[str, Any]:
+    """`manager` of config/agent-pack.json over the defaults (scripts/manager.py uses it); raises ValueError."""
+    own = config.get('manager', {})
+    if not isinstance(own, dict):
+        raise ValueError('manager must be an object')
+    if unknown := sorted(set(own) - set(MANAGER)):
+        raise ValueError(f"unknown manager key {', '.join(unknown)}; known: {', '.join(MANAGER)}")
+    found = {**MANAGER, **own}
+    if type(found['max_sessions']) is not int or found['max_sessions'] < 1:
+        raise ValueError('manager.max_sessions is a whole number above 0')
+    for key in ('stop_at_percent', 'handoff_at_percent'):
+        if not isinstance(found[key], dict) or set(found[key]) - set(MANAGER[key]) \
+                or not all(finite(value) and 0 < value <= 100 for value in found[key].values()):
+            raise ValueError(f'manager.{key} gives 5h and 7d a percent above 0, up to 100')
+        found[key] = {**MANAGER[key], **found[key]}
+    if any(found['stop_at_percent'][name] > found['handoff_at_percent'][name] for name in MANAGER['stop_at_percent']):
+        raise ValueError('manager.stop_at_percent is not above manager.handoff_at_percent')
     return found
 
 
@@ -834,6 +856,18 @@ def live_sessions(data: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return found
 
 
+def manager_record(data: dict[str, Any]) -> dict[str, Any] | None:
+    """The newest manager session of the repository, also when it ended or handed over (scripts/manager.py writes it)."""
+    found = data.get('manager')
+    return found if isinstance(found, dict) and type(found.get('pid')) is int and isinstance(found.get('start'), str) \
+        and isinstance(found.get('name'), str) and found['name'] else None
+
+
+def live_manager(data: dict[str, Any]) -> dict[str, Any] | None:
+    found = manager_record(data)
+    return found if found and not found.get('handed_over') and alive(found) else None
+
+
 def owner_of(claim_: dict[str, Any], live: dict[str, dict[str, Any]], data: dict[str, Any]) -> str | None:
     """The one live session that works on a claim: the holder of a folder of its branch, else the session that claimed it,
     else the one that was on the branch last."""
@@ -893,7 +927,7 @@ def own_cards(top: Path, common: Path, mine: dict[str, Any], found: dict[str, An
     own = {number for number, owner in owners.items()
            if owner == key or owner is None and claims_it(data['claims'][number], here, mine)}   # another's stay on its card
     held = {} if found['same_folder'] == 'off' else data['folders']
-    cards = []
+    cards, manager = [], live_manager(data)
     for name, item in live.items():
         if name == key:
             continue
@@ -903,7 +937,7 @@ def own_cards(top: Path, common: Path, mine: dict[str, Any], found: dict[str, An
                                   and Path(path).is_dir() and not idle_and_clean(Path(path), holder, found)],
                       'now': now, 'next': [number for number in item['plan'] if number not in now],
                       'done': [number for number in sorted(item['done'], key=lambda n: -item['done'][n]) if number not in now],
-                      'titles': {}})
+                      'titles': {}, 'manager': manager['name'] if manager and files_key(manager) == name else ''})
     loose = {number: str(data['claims'][number].get('branch') or '') for number, owner in owners.items()
              if owner is None and number not in own}
     return cards, loose, own
@@ -1004,7 +1038,8 @@ def cards_text(cards: list[dict[str, Any]], common: Path) -> str | None:
     titles = issue_titles(common, [number for card in cards for number in card['now'] if number not in card['titles']])
     left = len(cards)
     for card in cards:
-        head = ', '.join([*filter(None, [card['branch'], card['who']]), *(f'in {path}' for path in card['folders'][:3])])
+        head = ', '.join([*filter(None, [card['branch'], card['who'], card.get('manager') and f"manager session {card['manager']}"]),
+                          *(f'in {path}' for path in card['folders'][:3])])
         change = f"last change {ago(float(card['at']))}" if card['at'] else 'no change yet' if card['at'] is not None else ''
         block = [f"- {', '.join(filter(None, [head, change]))}"]
         for label, key in (('now: ', 'now'), ('next:', 'next'), ('done:', 'done')):
@@ -1613,6 +1648,8 @@ def main(argv: list[str] | None = None) -> int:
     if args == ['status']:
         print(others_text(Path.cwd(), None) or 'No live session holds a folder of this repository.')
         print(f'Claimed issues:\n{claimed}' if (claimed := claims_text(Path.cwd(), True)) else 'No issue is claimed.')
+        if (where := repository(Path.cwd())) and (manager := live_manager(read_state(where[1])[1])):
+            print(f"Manager session: {manager['name']}, {named(manager)}")
         if planned := plans_status(Path.cwd()):
             print(f'Planned issues:\n{planned}')
         if asked := transfers_status(Path.cwd()):
