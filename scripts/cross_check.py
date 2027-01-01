@@ -940,9 +940,11 @@ def review(repo: Path, config: dict[str, Any], brief: str, output: str | Path, r
         shutil.rmtree(scratch, ignore_errors=True)
 
 
-def print_next(args: argparse.Namespace, plan: dict[str, Any]) -> None:
-    """What the level still asks for after this review."""
+def print_next(args: argparse.Namespace, plan: dict[str, Any], agent: str | None = None) -> None:
+    """What the level still asks for after this review, which agent gave (None: the session's subagent or skill)."""
     for options in plan.get('next', ()):
+        if agent and '--second' not in options:   # the further step would ask the same agent when it starts at it
+            options += f' (when it starts at {agent} too: --second <an agent other than {agent}> --fallback none)'
         print(f'level {args.level}: also a review of the same range by another agent: --level {args.level} {options}')
     if 'left' in plan:
         print(f"fixup reviews: at most {plan['left']} per change, then the user decides")
@@ -971,7 +973,8 @@ def review_command(repo: Path, args: argparse.Namespace, plan: dict[str, Any] | 
     uncommitted changes (with --with-changes) the tier read once, so that all its reviews cover the same code."""
     plan = level_plan(repo, args) if plan is None else plan
     config = load_config(repo, args.second, args.fallback, plan.get('step', args.step), review=True)
-    config['chain'] = author_chain(repo, config['chain'], args.author) if chain is None else chain
+    config['chain'] = chain or (config['chain'] if args.fallback else
+                                author_chain(repo, config['chain'], args.author))
     config = with_effort(config, [a for a in config['chain'] if a in AGENTS], plan.get('effort'))
     if brief is None:
         brief = Path(args.task_file).read_text() if args.task_file else sys.stdin.read()
@@ -1044,7 +1047,7 @@ def review_command(repo: Path, args: argparse.Namespace, plan: dict[str, Any] | 
         print(f"usage record: {found['record']}; {checked}: python3 -B scripts/run_usage.py {then}")
         print(f"usage record id: {found['record']}")
     print('pr-comment: ' + comment_line(found, shown_from, args.author, args.with_changes))
-    print_next(args, plan)
+    print_next(args, plan, found['agent'])
     return 0, found
 
 

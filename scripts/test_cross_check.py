@@ -3455,6 +3455,9 @@ class ReviewTests(CrossCheckTestCase):
         self.assertIn('review: step queue.task-review names no external agent before it; run the subagent ap-reviewer', out)
         code, out = self.main('--level', '2', '--author', 'codex')
         self.assertEqual((code, self.reviewer(self.output)), (0, 'antigravity'), out)
+        self.assertEqual(self.main('--level', '2', '--author', 'codex', '--fallback', 'none')[0], cc.USE_SUBAGENT)
+        code, out = self.main('--level', '3', '--author', 'opencode')
+        self.assertIn('--step parallel.review-2 (when it starts at codex too: --second <an agent other than codex>', out)
         code, out = self.main('--fixup', '--since', 'HEAD', '--author', 'claude')
         self.assertEqual((code, self.run_records()[-1]['step']), (0, 'parallel.review-fixup'), out)
 
