@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Review benchmark: which code review finds the most real defects, at what time and price. Started by hand only
-(docs/review-benchmark.md); no command, hook or check level calls it, and only `run` calls a model.
+(docs/review-benchmark.md); no command, hook or check level calls it, and only `run` calls a model. cross_check.py takes
+make_copy and claude_argv from here for its `code-review` agent, so that it runs what the benchmark measures.
 
   review_bench.py init                                  the benchmark's files into its folder, when missing
   review_bench.py run KIND BASE COMMIT EFFORT OUT       one review of BASE..COMMIT in a copy without later history
                       [--current LABEL]                 with the reviewer's definition as it is here now, not the commit's
+                      [--model MODEL]                   the model of code-review (else the client's own default)
                       [--over-cap]                      also when the client's usage window is over usage_cap_percent
   review_bench.py blind OUT JUDGE [--seed N]            letters for the reviews, the known defects, the judges' rules
   review_bench.py merge ANSWERS KEY RUN [--write]       the judges' lines into verdicts.txt; RUN (a date) marks who
@@ -166,7 +168,7 @@ def parse_kind(kind: str) -> tuple[str, str]:
     return found[1], found[2]
 
 
-def claude_argv(kind: str, name: str, effort: str, base: str) -> list[str]:
+def claude_argv(kind: str, name: str, effort: str, base: str, model: str | None = None) -> list[str]:
     if kind == 'code-review':
         prompt = f'/code-review {effort} --include-nits --include-pre-existing --max-findings all {base}..HEAD'
         start = ['claude', '-p', prompt]
@@ -174,7 +176,7 @@ def claude_argv(kind: str, name: str, effort: str, base: str) -> list[str]:
     else:
         start = ['claude', '-p', '--agent', name, '--effort', effort]
         tools = list(TOOLS)
-    return [*start, '--output-format', 'json', '--permission-mode', 'dontAsk', '--allowedTools', *tools]
+    return [*start, *(['--model', model] if model else []), '--output-format', 'json', '--permission-mode', 'dontAsk', '--allowedTools', *tools]
 
 
 def codex_argv(copy: Path, output: Path, model: str | None, effort: str, instructions: str) -> list[str]:
@@ -269,10 +271,11 @@ def write_record(folder: Path, stem: str, record: dict[str, Any]) -> None:
 
 
 def run_review(root: Path, kind: str, base: str, commit: str, effort: str, out: Path,
-               current: str | None = None, over_cap: bool = False) -> int:
+               current: str | None = None, over_cap: bool = False, model: str | None = None) -> int:
     """One review; writes OUT/<commit>/<kind>-<effort>.md (only for an answered run) and its log, prints one line.
     Every attempt that started a client, also a failed one, leaves a record beside them (run_record).
     With current (a label), the reviewer's definition is the one root holds now and the file ends in -<label>.md.
+    model: of code-review only, whose file then ends in -<model>.md; the other kinds name theirs in a file.
     A client over usage_cap_percent, or whose usage windows cannot be read, starts no review unless over_cap."""
     config = load_config(root)
     client_kind, name = parse_kind(kind)
@@ -280,6 +283,11 @@ def run_review(root: Path, kind: str, base: str, commit: str, effort: str, out: 
     if effort not in ar.EFFORTS[client]:
         raise ValueError(f"effort {effort}: {client} takes {', '.join(ar.EFFORTS[client])}")
     definition = {'subagent': f'.claude/agents/{name}.md', 'codex': f'.codex/agents/{name}.toml'}.get(client_kind, '')
+    if model is not None:
+        if client_kind != 'code-review':
+            raise ValueError('--model is for code-review; a subagent\'s definition and codex_model name the others\'')
+        if not re.fullmatch(r'\w[\w.-]*', model):   # it ends the review's file name
+            raise ValueError(f'--model takes a name of letters, digits, ".", "-" and "_": {model}')
     if current is not None:
         if not definition:
             raise ValueError('--current: code-review is a command of Claude Code, with no definition in the repository')
@@ -311,7 +319,7 @@ def run_review(root: Path, kind: str, base: str, commit: str, effort: str, out: 
     work = Path(tempfile.mkdtemp(prefix='review-bench-'))
     copy = make_copy(root, base, commit, work, config['integration_branch'])
     folder.mkdir(parents=True, exist_ok=True)
-    stem = f"{kind.replace(':', '-')}-{effort}" + (f'-{current}' if current else '')
+    stem = f"{kind.replace(':', '-')}-{effort}" + (f'-{current}' if current else '') + (f'-{model}' if model else '')
     review = folder / f'{stem}.md'
     used_definition = b''
     stdin = None if client_kind == 'code-review' else brief_text(copy, base, commit, config['project'])
@@ -330,11 +338,11 @@ def run_review(root: Path, kind: str, base: str, commit: str, effort: str, out: 
             use_current(copy, root / definition, definition)
         elif client_kind == 'subagent' and not (copy / definition).is_file():
             raise ValueError(f'the change has no {definition}')
-        argv = claude_argv(client_kind, name, effort, base)
+        argv = claude_argv(client_kind, name, effort, base, model)
         if definition:
             used_definition = (copy / definition).read_bytes()
         found = re.search(rb'\A---\n(?:(?!---).*\n)*?model:[ \t]*["\']?([\w.\[\]-]+)', used_definition)
-        model = found[1].decode() if found else None
+        model = found[1].decode() if found else model
     review.unlink(missing_ok=True)  # the folder shows this run, not an earlier one
     # Before the run: HEAD may move while the client works.
     version, checkout = client_version(client, copy), commit_of(root, 'HEAD')
@@ -364,7 +372,7 @@ def run_review(root: Path, kind: str, base: str, commit: str, effort: str, out: 
                  'model_asked': model, 'seconds': seconds, 'error': error, 'review_characters': len(text),
                  'definition_sha256': hashlib.sha256(used_definition).hexdigest() if used_definition else None}
         write_record(folder, stem, run_record(result, asked, windows_read, allowlist, version))
-    print(f"{kind} {commit[:SHORT]} {effort}{f' current {current}' if current else ''}: exit {result.code}, "
+    print(f"{kind} {commit[:SHORT]} {effort}{f' current {current}' if current else ''}{f' model {model}' if kind == 'code-review' and model else ''}: exit {result.code}, "
           f'{seconds} s, {price}, {len(text)} characters, copy {copy}')
     if not text:
         print(f"review_bench: no review: {result.summary() if result.error else 'empty or failed answer'}; "
@@ -593,6 +601,7 @@ def parser() -> argparse.ArgumentParser:
         command.add_argument(name)
     command.add_argument('out', type=Path)
     command.add_argument('--current', metavar='LABEL')
+    command.add_argument('--model')
     command.add_argument('--over-cap', action='store_true')
     command = commands.add_parser('blind')
     command.add_argument('out', type=Path)
@@ -620,7 +629,7 @@ def main(argv: list[str] | None = None, root: Path = ROOT) -> int:
             init(root)
         elif args.command == 'run':
             return run_review(root, args.kind, args.base, args.commit, args.effort, args.out, args.current,
-                              args.over_cap)
+                              args.over_cap, args.model)
         elif args.command == 'blind':
             if args.judge.exists():
                 raise ValueError(f'{args.judge} exists already')

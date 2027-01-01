@@ -70,7 +70,7 @@ reviewers (user decision 2027-01-01, #335). It is Claude Code's own, so its revi
 Code wrote the code, and it uses Claude's quota. A project that wants another vendor first names it in the step:
 `{"agent": "codex", "fallbacks": ["antigravity", "subagent:ap-reviewer"]}`, the chain until
 2.19.2. Work that another client wrote (`--author codex`, say) is reviewed first by the external agents of
-`parallel.review-2` that did not write it, since there the subagent would be the author's own.
+`parallel.review-2` that did not write it, with its model and effort of that step, since there the subagent would be the author's own.
 
 Why another client gives the second review: a model from another vendor tends to miss other things than the one that wrote the code.
 A fallback takes over when the agent before it fails on a reason in `fallback_on` (a usage limit, not installed or not
@@ -160,7 +160,7 @@ The watch uses the last recorded request's fresh input, cache reads, cache write
 | `clients` | Claude `opus`, Codex `gpt-6.2-sol`, Antigravity `gemini-4-neon`, all `medium`; OpenCode `auto-free` | `model` and `effort` of each client when the pack starts it as an external agent (cross-check, reviews) |
 | `fallback_on` | `limit`, `not_ready`, `auth`, `model`, `timeout` | which failures of an agent hand its side (or a review) to the next fallback; any other error stops the run |
 | `weak` | `opencode:auto-free` (also when the key is missing) | `client` or `client:model` entries whose review is marked `weak fallback` in its output file, on stdout and in the PR comment line; it still counts. `[]` marks none |
-| `steps` | the seven steps above | `{"sides": [{"agent": A, "fallbacks": [B]}, {"agent": C, "fallbacks": [D]}]}` (a cross-check of any two different agents of `claude`, `codex`, `antigravity`, `opencode`, each side with its own fallbacks; `review` refuses it), `{"agent": A, "fallbacks": [B, C]}` (A against Claude Code, or one review agent) or `{"inherit": "other step"}`; `subagent:NAME` or `skill:NAME` (a skill the session runs itself, such as `skill:code-review`; [how](cross-check.md#a-skill-at-the-end-of-a-chain)) may end a review chain; no default step names a skill. A step of the first two forms may add `"clients": {CLIENT: {"model", "effort"}}`, which overrides the top-level `clients` for that step only (the template does it for `parallel.review-fixup` and `parallel.review-2`) |
+| `steps` | the seven steps above | `{"sides": [{"agent": A, "fallbacks": [B]}, {"agent": C, "fallbacks": [D]}]}` (a cross-check of any two different agents of `claude`, `codex`, `antigravity`, `opencode`, each side with its own fallbacks; `review` refuses it), `{"agent": A, "fallbacks": [B, C]}` (A against Claude Code, or one review agent; a step that `review` runs also takes `code-review`, Claude Code's `/code-review` started headless, whose `clients` section must name a model and an effort; [how](cross-check.md#code-review-as-an-agent)) or `{"inherit": "other step"}`; `subagent:NAME` or `skill:NAME` (a skill the session runs itself, such as `skill:code-review`; [how](cross-check.md#a-skill-at-the-end-of-a-chain)) may end a review chain; no default step names a skill. A step of the first two forms may add `"clients": {CLIENT: {"model", "effort"}}`, which overrides the top-level `clients` for that step only (the template does it for `parallel.review-fixup` and `parallel.review-2`) |
 
 Without this file the steps use `second` and `fallback` of `config/cross-check.json`.
 

@@ -166,6 +166,12 @@ class Result:
         return f"{self.argv[0]} exited {self.code}: {(activity(self.argv[0], 'stdout', tail[0]) or tail[0])[:300]}"
 
 
+# The token counts of a Claude Code result: their names in `usage` and in each model of `modelUsage`.
+CLAUDE_MODEL_USAGE = {'input_tokens': 'inputTokens', 'output_tokens': 'outputTokens',
+                      'cache_read_input_tokens': 'cacheReadInputTokens',
+                      'cache_creation_input_tokens': 'cacheCreationInputTokens'}
+
+
 def claude_result(stdout: str) -> dict[str, Any] | None:
     """Claude Code's result object: its whole JSON output, or with stream-json the last line of type "result"."""
     try:
@@ -181,6 +187,18 @@ def claude_result(stdout: str) -> dict[str, Any] | None:
         if isinstance(data, dict) and data.get('type') == 'result':
             return data
     return None
+
+
+def claude_usage(data: dict[str, Any]) -> dict[str, int]:
+    """The tokens of a Claude Code result by the names of its `usage`. A headless /code-review works in a subagent and
+    reports zeros there (and no turns): its counts are then the sums of modelUsage."""
+    usage = dict_of(data.get('usage'))
+    found = {key: usage[key] for key in CLAUDE_MODEL_USAGE if isinstance(usage.get(key), int)}
+    if any(found.values()):
+        return found
+    models = [dict_of(model) for model in dict_of(data.get('modelUsage')).values()]
+    summed = {key: sum(model.get(name) or 0 for model in models) for key, name in CLAUDE_MODEL_USAGE.items()}
+    return summed if any(summed.values()) else found
 
 
 def session_id(cli: str, stdout: str) -> str | None:
@@ -431,9 +449,7 @@ def usage(result: Result) -> dict[str, Any] | None:
         data = claude_result(result.stdout)
         if not isinstance(data, dict) or not isinstance(data.get('usage'), dict):
             return None
-        tokens = sum(data['usage'].get(key) or 0 for key in ('input_tokens', 'output_tokens', 'cache_read_input_tokens',
-                                                            'cache_creation_input_tokens'))
-        return {'cost_usd': data.get('total_cost_usd'), 'tokens': tokens}
+        return {'cost_usd': data.get('total_cost_usd'), 'tokens': sum(claude_usage(data).values())}
     if result.argv[0] == 'agy':
         counts = antigravity_result(result.stdout).get('usage')
         # total_tokens leaves out what was read from the cache (seen in a real run).

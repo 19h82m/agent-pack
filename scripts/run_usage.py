@@ -353,6 +353,10 @@ def streamed(client: str, stdout: str, since: datetime | None) -> tuple[list[int
     elif saved:
         transcript = claude_transcript(saved, since)
         contexts, calls = transcript['contexts'], transcript['calls']
+        if not contexts:   # a headless /code-review: the session itself asks no model, its subagents do all the work
+            for path in sorted((saved.with_suffix('') / 'subagents').glob('agent-*.jsonl')):
+                transcript = claude_transcript(path, since)
+                contexts, calls = contexts + transcript['contexts'], calls + transcript['calls']
     return contexts, calls
 
 

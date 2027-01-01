@@ -56,7 +56,7 @@ repository.
 
    | KIND | What runs | Effort |
    |---|---|---|
-   | `code-review` | Claude Code's `/code-review` on the range | Claude Code's |
+   | `code-review` | Claude Code's `/code-review` on the range, on the client's default model or `--model MODEL` | Claude Code's |
    | `subagent:NAME` | the subagent `.claude/agents/NAME.md` in Claude Code | Claude Code's |
    | `codex:NAME` | the instructions of `.codex/agents/NAME.toml` in Codex | Codex's |
 
@@ -64,7 +64,8 @@ repository.
    the one this checkout holds now, uncommitted edits included (`.claude/agents/NAME.md` or `.codex/agents/NAME.toml`;
    in the copy `git status` and `git diff` do not show it), and the review goes to `<kind>-<effort>-LABEL.md`, beside the
    one without it. `LABEL` has letters, digits, `.` and `_` and is not the name of an effort, so the file name cannot
-   be another review's. `code-review` is Claude Code's own command and takes no `--current`; a subagent's definition
+   be another review's. `--model` is for `code-review` only and ends its file name (`code-review-xhigh-opus.md`).
+   `code-review` is Claude Code's own command and takes no `--current`; a subagent's definition
    that is a link in the reviewed commit (the file or a folder above it), or that the commit's `.gitignore` keeps
    visible in `git status`, is refused, since it would be written elsewhere or shown to the reviewer as a change. See
    [Instructions that grow from misses](#instructions-that-grow-from-misses).

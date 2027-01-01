@@ -94,6 +94,17 @@ class RunUsageTests(unittest.TestCase):
         self.assertEqual(ru.request_count('claude', '{"num_turns": 5}', steps=5), 5)
         self.assertEqual(ru.request_count('claude', ''), 1)
 
+    def test_a_session_whose_subagent_did_all_the_work_counts_the_subagent(self):
+        # A headless /code-review: the session's own file names no model request.
+        folder = self.root / 'projects/p'
+        (folder / 's-1/subagents').mkdir(parents=True)
+        (folder / 's-1.jsonl').write_text(lines({'type': 'user', 'message': {'content': '/code-review'}}))
+        (folder / 's-1/subagents/agent-a.jsonl').write_text(lines(*TRANSCRIPT))
+        with mock.patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': str(self.root)}):
+            found = ru.run_details('claude', '{"session_id": "s-1"}', self.config, repo=self.root)
+            self.assertEqual(ru.request_count('claude', '{"session_id": "s-1"}'), 2)
+        self.assertEqual((found['requests'], found['requests_estimated'], found['max_context']), (2, False, 202))
+
     def test_codex_has_calls_but_no_contexts(self):
         out = lines({'type': 'thread.started', 'thread_id': 'none-saved'}, command('git diff a..b', 'd' * 25000),
                     command('sed -n 1,9p src/x.py', 'c' * 10), command('cat /tmp/review-1/src/x.py', 'c' * 10))

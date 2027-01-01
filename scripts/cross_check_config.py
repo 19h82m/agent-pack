@@ -14,6 +14,7 @@ from cross_check_common import (
     AGENTS,
     AGENTS_CONFIG,
     APART,
+    CODE_REVIEW,
     CONFIG,
     DEFAULT_STEP,
     DEFAULT_WEAK,
@@ -22,12 +23,14 @@ from cross_check_common import (
     MAX_LIMIT_WAIT,
     REVIEW_STEP,
     REVIEW_STEPS,
+    REVIEWERS,
     SECONDS,
     SESSION_RUN,
     STEP_NAME,
     TRIGGERS,
     WHEN,
     RunError,
+    client_of,
 )
 from review_package import settings_error as package_error
 
@@ -143,17 +146,17 @@ def agents_errors(agents: Any) -> list[str]:
         return ['it is a JSON object']
     errors = []
     clients = agents.get('clients', {})
-    if not isinstance(clients, dict) or any(name not in AGENTS or not isinstance(section, dict)
+    if not isinstance(clients, dict) or any(name not in (*AGENTS, CODE_REVIEW) or not isinstance(section, dict)
                                             for name, section in clients.items()):
-        errors.append(f'clients maps {", ".join(AGENTS)} to their model and effort')
+        errors.append(f'clients maps {", ".join((*AGENTS, CODE_REVIEW))} to their model and effort')
     triggers = agents.get('fallback_on', list(TRIGGERS))
     if not isinstance(triggers, list) or any(t not in TRIGGERS for t in triggers):
         errors.append(f'fallback_on is a list of {", ".join(TRIGGERS)}')
     weak = agents.get('weak', list(DEFAULT_WEAK))
-    if not isinstance(weak, list) or not all(isinstance(entry, str) and entry.partition(':')[0] in AGENTS
+    if not isinstance(weak, list) or not all(isinstance(entry, str) and entry.partition(':')[0] in (*AGENTS, CODE_REVIEW)
                                              and (':' not in entry or entry.partition(':')[2].strip() == entry.partition(':')[2] != '')
                                              for entry in weak):
-        errors.append(f'weak is a list of client or client:model, the client one of {", ".join(AGENTS)}')
+        errors.append(f'weak is a list of client or client:model, the client one of {", ".join((*AGENTS, CODE_REVIEW))}')
     steps = agents.get('steps')
     if not isinstance(steps, dict) or not steps:
         return [*errors, 'steps maps a step name to {"agent", "fallbacks"}, {"sides"} or {"inherit"}']
@@ -173,8 +176,8 @@ def agents_errors(agents: Any) -> list[str]:
         else:
             chain = [step.get('agent'), *(step.get('fallbacks') or [])]
             errors += step_clients_errors(name, step)
-            if any(entry not in SECONDS and not (isinstance(entry, str) and SESSION_RUN.fullmatch(entry)) for entry in chain):
-                errors.append(f'steps.{name}: each agent is {", ".join(SECONDS)}, subagent:NAME or skill:NAME')
+            if any(entry not in REVIEWERS and not (isinstance(entry, str) and SESSION_RUN.fullmatch(entry)) for entry in chain):
+                errors.append(f'steps.{name}: each agent is {", ".join(REVIEWERS)}, subagent:NAME or skill:NAME')
             elif len(set(chain)) != len(chain):
                 errors.append(f'steps.{name}: an agent comes once')
             elif any(SESSION_RUN.fullmatch(entry) for entry in chain[:-1]):
@@ -196,9 +199,9 @@ def agents_errors(agents: Any) -> list[str]:
 def step_clients_errors(name: str, step: dict[str, Any]) -> list[str]:
     """What is wrong with the `clients` of a step: a client's model and effort for this step only."""
     clients = step.get('clients', {})
-    if not isinstance(clients, dict) or any(client not in AGENTS or not isinstance(section, dict)
+    if not isinstance(clients, dict) or any(client not in (*AGENTS, CODE_REVIEW) or not isinstance(section, dict)
                                             or set(section) - {'model', 'effort'} for client, section in clients.items()):
-        return [f'steps.{name}.clients maps {", ".join(AGENTS)} to their model and effort']
+        return [f'steps.{name}.clients maps {", ".join((*AGENTS, CODE_REVIEW))} to their model and effort']
     return []
 
 
@@ -324,7 +327,8 @@ def load_config(repo: Path, second: str | None = None, fallback: str | None = No
     if fallback:
         chain = [*chain[:1], *([] if fallback == 'none' else [f.strip() for f in fallback.split(',') if f.strip()])]
     chain += own
-    external = [entry for entry in chain if entry in SECONDS or not (isinstance(entry, str) and SESSION_RUN.fullmatch(entry))]
+    external = [entry for entry in chain if not (isinstance(entry, str) and SESSION_RUN.fullmatch(entry)
+                                                 or entry == CODE_REVIEW and not review)]
     if not review and len(external) < len(chain):
         raise RunError(f'{source}: step {step} names {", ".join(sorted(set(chain) - set(external)))}; a cross-check '
                        f'run takes {", ".join(SECONDS)} only')
@@ -375,7 +379,7 @@ def agent_errors(config: dict[str, Any]) -> list[str]:
     """What is wrong with the agents of the settings: the sides (or the second agent and its fallbacks) and when
     fallbacks take over."""
     errors = []
-    if config.get('second') not in (None, *SECONDS):
+    if config.get('second') not in (None, *REVIEWERS):
         errors.append(f'second is {" or ".join(SECONDS)}')
     errors += fallback_errors(config)
     if not isinstance(config.get('fallback_on', []), list) or any(t not in TRIGGERS for t in config.get('fallback_on', [])):
@@ -391,7 +395,7 @@ def fallback_errors(config: dict[str, Any]) -> list[str]:
     left the pair's own agents out."""
     fallbacks, second = fallbacks_of(config), config.get('second') or 'codex'
     replaced = bool(config.get('sides')) and pair(config) != ('claude', second)
-    if (any(name not in SECONDS for name in fallbacks) or len(set(fallbacks)) != len(fallbacks)
+    if (any(name not in REVIEWERS for name in fallbacks) or len(set(fallbacks)) != len(fallbacks)
             or second in fallbacks and not replaced):
         return [f'fallback is {", ".join(SECONDS)} other than the second agent, each once, or none']
     return []
@@ -403,12 +407,14 @@ def client_errors(config: dict[str, Any], review: bool = False) -> list[tuple[st
     errors = []
     taking_part = (run_agents(config) if not review else [*pair(config), *fallbacks_of(config)] if config.get('second')
                    else ['claude'])
-    for name in (n for n in taking_part if n in AGENTS):
+    for name in (n for n in taking_part if n in (*AGENTS, CODE_REVIEW)):
         section = config.get(name)
         if not isinstance(section, dict) or not isinstance(section.get('model'), str) or not section['model'].strip():
             errors.append((name, 'model', f'{name}.model must name one model (no list, no default)'))
             continue
-        if (why := ar.effort_error(name, section['model'], section.get('effort'))):
+        if name == CODE_REVIEW and section.get('effort') is None:
+            errors.append((name, 'effort', f'{name}.effort must name the effort /code-review runs at'))
+        elif (why := ar.effort_error(client_of(name), section['model'], section.get('effort'))):
             errors.append((name, 'effort', f'{name}.effort: {why}'))
     return errors
 
@@ -460,7 +466,7 @@ def with_effort(config: dict[str, Any], agents: Iterable[str], effort: str | Non
         model = config[name]['model']
         if name == 'opencode' and model == ar.AUTO_FREE:
             print(f"note: OpenCode's {model} takes no effort; the level's {effort} does not apply to it", flush=True)
-        elif why := ar.effort_error(name, model, effort):
+        elif why := ar.effort_error(client_of(name), model, effort):
             errors.append(f"{name}: the level's effort {effort}: {why}")
         else:
             found[name] = {**config[name], 'effort': effort}
@@ -485,6 +491,7 @@ def client_problems(repo: Path, name: str) -> list[str]:
     """Why a client cannot run here (not installed, not logged in, too old), or [] when it can; what check asks.
     OpenCode's free models need no login, so a missing credential does not count for it."""
     import check_clients
+    name = client_of(name)
     found = check_clients.readiness(name, repo)
     if not found['installed']:
         return [f'{name} is not installed or not on PATH']

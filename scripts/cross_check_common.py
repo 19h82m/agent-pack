@@ -15,10 +15,14 @@ TEMPLATES = ROOT / 'templates/cross-check'
 AGENTS = ('claude', 'codex', 'antigravity', 'opencode')
 # The external agents: the agent of a step of one agent (against Claude Code), its fallbacks and review's chain.
 SECONDS = AGENTS[1:]
+# Claude Code's /code-review as an agent of a step that `review` runs, with a model and an effort of its own.
+CODE_REVIEW = 'code-review'
+REVIEWERS = (*SECONDS, CODE_REVIEW)
 # The agents started in an empty folder outside the worktree, which they read by absolute paths.
 APART = ('antigravity', 'opencode')
 PREFIX = {'claude': 'C', 'codex': 'X', 'antigravity': 'A', 'opencode': 'O'}
-NAMES = {'claude': 'Claude Code', 'codex': 'Codex', 'antigravity': 'Antigravity', 'opencode': 'OpenCode'}
+NAMES = {'claude': 'Claude Code', 'codex': 'Codex', 'antigravity': 'Antigravity', 'opencode': 'OpenCode',
+         CODE_REVIEW: "Claude Code's /code-review"}
 # Why a side may pass to its next fallback: a usage limit, a client that cannot run here (not installed, not
 # logged in, too old), a sign-in error, a model the account does not offer, a timeout. Without config/agents.json only
 # the first two, as before it existed.
@@ -93,6 +97,11 @@ def git(repo: str | Path, *args: str, check: bool = True) -> str:
 
 
 # Names
+
+
+def client_of(agent: str) -> str:
+    """The client an agent runs in: its sign-in, efforts, usage and, as an author, its independence."""
+    return 'claude' if agent == CODE_REVIEW else agent
 
 
 def slug(text: str, limit: int = 40) -> str:
