@@ -1019,12 +1019,14 @@ SECOND_STEP = 'parallel.review-2'
 
 
 def author_chain(repo: Path, chain: list[str], author: str | None) -> list[str]:
-    """chain, or for the work of another client than Claude Code whose chain names TIER_SUBAGENT alone: first the
-    external agents of SECOND_STEP that did not write it, since in that client the subagent is the author's own."""
-    if author in (None, 'claude') or chain != [f'subagent:{TIER_SUBAGENT}'] or lacks_step(repo, SECOND_STEP):
+    """chain, or for the work of another client than Claude Code whose chain names TIER_SUBAGENT alone or after
+    CODE_REVIEW: before that subagent the external agents of SECOND_STEP that did not write it, since in that client the
+    subagent is the author's own."""
+    own = f'subagent:{TIER_SUBAGENT}'
+    if author in (None, 'claude') or chain not in ([own], [CODE_REVIEW, own]) or lacks_step(repo, SECOND_STEP):
         return chain
     others = load_config(repo, None, None, SECOND_STEP, review=True)['chain']
-    return [entry for entry in others if entry != author and not SESSION_RUN.fullmatch(entry)] + chain
+    return [*chain[:-1], *(entry for entry in others if entry not in (author, *chain) and not SESSION_RUN.fullmatch(entry)), own]
 
 
 def review_command(repo: Path, args: argparse.Namespace, plan: dict[str, Any] | None = None, brief: str | None = None,

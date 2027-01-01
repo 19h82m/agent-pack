@@ -58,18 +58,20 @@ generates it for every client, and upgrades keep it.
 | Step (`config/agents.json`) | Used by | Template chain |
 |---|---|---|
 | `cross-check.second` (the name is historical) | `/ap-cross-check`, the two sides | Antigravity, then OpenCode, then Claude Code, against Codex, then OpenCode, then Claude Code |
-| `parallel.review` | `/ap-parallel`, review of normal and high tier groups | the `ap-reviewer` subagent |
+| `parallel.review` | `/ap-parallel`, review of normal and high tier groups | Claude Code's [`/code-review`](cross-check.md#code-review-as-an-agent) (Sonnet, effort xhigh), then the `ap-reviewer` subagent |
 | `parallel.review-low` | `/ap-parallel` and `/ap-parallel --queue`, review of low tier groups and tasks; the normal tier's step (`parallel.review`, in queue mode `queue.task-review`) takes over when the file lacks the step, and a project without the file gets the `ap-reviewer` subagent in queue mode | the `ap-reviewer` subagent |
 | `parallel.review-fixup` | the review of a fixup (`review --fixup`), on cheaper models (`gpt-6.1-terra`, `gemini-4-hydrogen`); a file without it: `parallel.review-low`, then `queue.task-review` | Codex, then Antigravity, then OpenCode |
 | `parallel.review-2` | `/ap-parallel`, second review of the high tier | Codex (`gpt-6.3-astra`, effort high), then Antigravity, then OpenCode |
-| `queue.task-review` | `/ap-parallel --queue`, review of each normal or high task | the `ap-reviewer` subagent |
+| `parallel.review-deep` | the first review of check level 4 | `/code-review` (Opus, effort xhigh), then the `ap-reviewer` subagent |
+| `queue.task-review` | `/ap-parallel --queue`, review of each normal or high task; check levels 2 and 3 | as `parallel.review` |
 | `queue.held-review` | the cross-check the end page offers for a held branch | as `cross-check.second` |
 
-Why the subagent reviews first: on the maintainer's review benchmark it found more real defects than the external
-reviewers (user decision 2027-01-01, #335). It is Claude Code's own, so its review is marked not independent when Claude
-Code wrote the code, and it uses Claude's quota. A project that wants another vendor first names it in the step:
+Why Claude Code reviews first: on the maintainer's review benchmark `/code-review` found the most real defects, and the
+subagent, which costs less and is wrong less often, more than the external reviewers (user decisions 2027-01-01, #335).
+Both are Claude Code's own, so their reviews are marked not independent when Claude Code wrote the code, and they use
+Claude's quota. `/code-review` also brings more wrong findings, so check each one against the code. A project that wants another vendor first names it in the step:
 `{"agent": "codex", "fallbacks": ["antigravity", "subagent:ap-reviewer"]}`, the chain until
-2.19.2. Work that another client wrote (`--author codex`, say) is reviewed first by the external agents of
+2.19.2. Work that another client wrote (`--author codex`, say) goes, before the subagent, to the external agents of
 `parallel.review-2` that did not write it, with its model and effort of that step, since there the subagent would be the author's own.
 
 Why another client gives the second review: a model from another vendor tends to miss other things than the one that wrote the code.
@@ -160,7 +162,7 @@ The watch uses the last recorded request's fresh input, cache reads, cache write
 | `clients` | Claude `opus`, Codex `gpt-6.2-sol`, Antigravity `gemini-4-neon`, all `medium`; OpenCode `auto-free` | `model` and `effort` of each client when the pack starts it as an external agent (cross-check, reviews) |
 | `fallback_on` | `limit`, `not_ready`, `auth`, `model`, `timeout` | which failures of an agent hand its side (or a review) to the next fallback; any other error stops the run |
 | `weak` | `opencode:auto-free` (also when the key is missing) | `client` or `client:model` entries whose review is marked `weak fallback` in its output file, on stdout and in the PR comment line; it still counts. `[]` marks none |
-| `steps` | the seven steps above | `{"sides": [{"agent": A, "fallbacks": [B]}, {"agent": C, "fallbacks": [D]}]}` (a cross-check of any two different agents of `claude`, `codex`, `antigravity`, `opencode`, each side with its own fallbacks; `review` refuses it), `{"agent": A, "fallbacks": [B, C]}` (A against Claude Code, or one review agent; a step that `review` runs also takes `code-review`, Claude Code's `/code-review` started headless, whose `clients` section must name a model and an effort; [how](cross-check.md#code-review-as-an-agent)) or `{"inherit": "other step"}`; `subagent:NAME` or `skill:NAME` (a skill the session runs itself, such as `skill:code-review`; [how](cross-check.md#a-skill-at-the-end-of-a-chain)) may end a review chain; no default step names a skill. A step of the first two forms may add `"clients": {CLIENT: {"model", "effort"}}`, which overrides the top-level `clients` for that step only (the template does it for `parallel.review-fixup` and `parallel.review-2`) |
+| `steps` | the eight steps above | `{"sides": [{"agent": A, "fallbacks": [B]}, {"agent": C, "fallbacks": [D]}]}` (a cross-check of any two different agents of `claude`, `codex`, `antigravity`, `opencode`, each side with its own fallbacks; `review` refuses it), `{"agent": A, "fallbacks": [B, C]}` (A against Claude Code, or one review agent; a step that `review` runs also takes `code-review`, Claude Code's `/code-review` started headless, whose `clients` section must name a model and an effort; [how](cross-check.md#code-review-as-an-agent)) or `{"inherit": "other step"}`; `subagent:NAME` or `skill:NAME` (a skill the session runs itself, such as `skill:code-review`; [how](cross-check.md#a-skill-at-the-end-of-a-chain)) may end a review chain; no default step names a skill. A step of the first two forms may add `"clients": {CLIENT: {"model", "effort"}}`, which overrides the top-level `clients` for that step only (the template does it for `parallel.review-fixup` and `parallel.review-2`) |
 
 Without this file the steps use `second` and `fallback` of `config/cross-check.json`.
 
@@ -357,13 +359,13 @@ it changes; a level whose `check` it changes takes no other run settings (`steps
 | Key | Default | Meaning |
 |---|---|---|
 | `wait_minutes` | 30 | how long an agent waits for the answer on a level the user decides, before it takes level 4 |
-| `levels` | `0` none; `1`, `2`, `3` review; `4`, `5` cross-check | the six levels by number; no others |
+| `levels` | `0` none; `1` to `4` review; `5` cross-check | the six levels by number; no others |
 | `check` | | `none`, `review` (`cross_check.py review --level N`) or `cross-check` (`cross_check.py start --level N`) |
 | `for` | | which changes take the level, in words, for the agent that chooses |
-| `steps` | `1` `parallel.review-low`; `2` `queue.task-review`; `3` `queue.task-review` and `parallel.review-2`; `4`, `5` `cross-check.second` | steps of `config/agents.json`: a review runs each, by different agents; a cross-check takes one |
-| `subagent_model` | `1` `sonnet`, else null | the model of the `ap-reviewer` subagent when no external agent answers; null: its own |
+| `steps` | `1` `parallel.review-low`; `2` `queue.task-review`; `3` `queue.task-review` and `parallel.review-2`; `4` `parallel.review-deep` and `parallel.review-2`; `5` `cross-check.second` | steps of `config/agents.json`: a review runs each, by different agents; a cross-check takes one |
+| `subagent_model` | `1` `sonnet`, `4` `opus`, else null | the model of the `ap-reviewer` subagent when no external agent answers; null: its own |
 | `effort` | null | `low`, `medium`, `high` or `xhigh`: the effort of the step's clients for a run with this level (`review --level N`, `start --level N`; `--effort` of `start` wins, for a named OpenCode model too), in place of the one in `config/agents.json`, and of the subagent or skill that reviews when none answers; null: as configured. OpenCode's `auto-free` takes none (a note says so); a usage record carries the effort that ran, but a review by a skill of the session has no record |
-| `rounds` | `4` 0, `5` 2 | cross-check rounds after round 0 |
+| `rounds` | `5` 2, else 0 | cross-check rounds after round 0 |
 | `needs_reason` | `4` true, else false | the command refuses the level without `--reason`; an `/ap-parallel` review whose tier names such a level, or one whose `check` is no review, then runs on its step without the level |
 | `guard_mutation` | `3`, `4`, `5` true, else false | true: the review prompt (`review --level N`) and every round prompt of a cross-check (`start --level N`) and a fixup's review with an explicit level (`review --fixup --level N`, also a continued session) ask the reviewer to list each guard the diff adds and name the test that would fail without it, by reading only; a guard with no such test is a finding with a proposed test |
 | `decides` | `5` `user`, else `agent` | who chooses the level |

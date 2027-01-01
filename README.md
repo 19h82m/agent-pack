@@ -589,7 +589,7 @@ Automatic sync defers writes when another live session holds the destination che
 | `docs/agent-memory/` | Shared decisions and working agreements: [index](docs/agent-memory/README.md) and [contract](docs/agent-memory/CONTRACT.md) |
 | `docs/agent-memory/sessions/` | Session handoffs written by `/ap-handoff` |
 | `config/tracker.json` | Issue tracker for `/ap-whats-left`, `/ap-handoff` and `/ap-one-by-one`: `kind` (`auto`, `github`, `gitlab`, `none`) and `create` (`ask`, `never`), and optional `projects`, `queue_label`, `stale_days`, `claims_command` and the other keys of `docs/configuration.md` |
-| `config/check-levels.json` | Check levels 0-5 of a change: none, one or two reviews, a light or a full cross-check; `scripts/check_levels.py` prints them |
+| `config/check-levels.json` | Check levels 0-5 of a change: none, one or two reviews, a cross-check; `scripts/check_levels.py` prints them |
 | `llm-wiki/` | Optional source-backed knowledge base, created on first ingest |
 
 ```bash

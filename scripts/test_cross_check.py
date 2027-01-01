@@ -1524,6 +1524,12 @@ class LevelStartTests(CrossCheckTestCase):
         (self.repo / 'config').mkdir()
         (self.repo / cc.CONFIG).write_text(json.dumps(self.config))
         (self.repo / cc.AGENTS_CONFIG).write_text(json.dumps(external_agents()))
+        self.light()
+
+    def light(self, step='cross-check.second', **more):
+        """A project whose level 4 is a light cross-check, the default until 2.19.2."""
+        (self.repo / 'config/check-levels.json').write_text(json.dumps({'levels': {'4': {
+            'check': 'cross-check', 'steps': [step], 'needs_reason': True, **more}}}))
 
     def main(self, *args, command='start'):
         out, err = io.StringIO(), io.StringIO()
@@ -1537,7 +1543,7 @@ class LevelStartTests(CrossCheckTestCase):
         data = json.loads(path.read_text())
         data['steps']['own.check'] = data['steps']['cross-check.second']
         path.write_text(json.dumps(data))
-        (self.repo / 'config/check-levels.json').write_text('{"levels": {"4": {"steps": ["own.check"]}}}')
+        self.light('own.check')
         for level, rounds, step in (('4', 0, 'own.check'), ('5', 2, 'cross-check.second')):
             with self.subTest(level=level):
                 code, out = self.main('--level', level, command='check')   # no reason needed to ask
@@ -1592,7 +1598,7 @@ class LevelStartTests(CrossCheckTestCase):
 
     def test_the_level_s_effort_reaches_both_sides_and_an_option_wins(self):
         self.assertEqual(self.efforts()[0], {'codex': 'medium', 'antigravity': 'medium'})
-        (self.repo / 'config/check-levels.json').write_text('{"levels": {"4": {"effort": "xhigh"}}}')
+        self.light(effort='xhigh')
         found, out = self.efforts()
         self.assertEqual(found, {'codex': 'xhigh', 'antigravity': 'xhigh'})
         self.assertIn("note: OpenCode's auto-free takes no effort; the level's xhigh does not apply to it", out)
@@ -1616,8 +1622,7 @@ class LevelStartTests(CrossCheckTestCase):
                 self.assertEqual(self.main('--level', '4', '--reason', 'a contract', *args)[0], 1)
             return seen[-1]
 
-        levels = self.repo / 'config/check-levels.json'
-        levels.write_text('{"levels": {"4": {"effort": "high"}}}')
+        self.light(effort='high')
         self.assertEqual(run('--effort', 'low'), (None, None))   # auto-free takes none
         agents = json.loads((self.repo / cc.AGENTS_CONFIG).read_text())
         agents['clients']['opencode'] = {'model': 'opencode/paid', 'effort': None}
@@ -1626,7 +1631,7 @@ class LevelStartTests(CrossCheckTestCase):
         self.assertEqual(run('--effort', 'low'), (None, 'low'))
         self.assertEqual(run('--effort', 'low', '--opencode-effort', 'max'), (None, 'max'))
         self.assertEqual(run('--codex-effort', 'low'), ('high', None))
-        levels.unlink()   # no level's effort: --effort leaves OpenCode out, as before
+        self.light()   # no level's effort: --effort leaves OpenCode out, as before
         self.assertEqual(run('--effort', 'low'), (None, None))
 
     def test_a_review_level_and_a_missing_reason_are_refused(self):
@@ -1635,6 +1640,8 @@ class LevelStartTests(CrossCheckTestCase):
             code, out = self.main(*args)
             self.assertEqual(code, 1)
             self.assertIn(message, out)
+        (self.repo / 'config/check-levels.json').unlink()
+        self.assertIn('level 4 is a review: use review --level 4', self.main('--level', '4', '--reason', 'x')[1])
         self.assertEqual(self.calls(), [])
 
 
@@ -1802,9 +1809,10 @@ class AgentsConfigTests(CrossCheckTestCase):
         self.assertEqual(template['fallback_on'], list(cc.TRIGGERS))
         self.assertEqual(template['weak'], list(cc.DEFAULT_WEAK))
         self.assertEqual(cc.step_of(template, 'queue.held-review'), template['steps'][cc.DEFAULT_STEP])
-        # The reviewer subagent gives the first review of every level and tier (user decision 2027-01-01, #335).
-        for step in (cc.REVIEW_STEP, 'parallel.review', 'parallel.review-low'):
-            self.assertEqual(cc.step_chain(template, step), ['subagent:ap-reviewer'])
+        # Claude Code gives the first review of every level and tier (user decisions 2027-01-01, #335).
+        self.assertEqual(cc.step_chain(template, 'parallel.review-low'), ['subagent:ap-reviewer'])
+        for step in (cc.REVIEW_STEP, 'parallel.review', 'parallel.review-deep'):
+            self.assertEqual(cc.step_chain(template, step), ['code-review', 'subagent:ap-reviewer'])
         # The second review of a high tier is another vendor's; a fixup's review stays on the cheaper external models.
         self.assertEqual(cc.step_chain(template, 'parallel.review-2'), ['codex', 'antigravity', 'opencode'])
         self.assertEqual(cc.step_chain(template, 'parallel.review-fixup'), ['codex', 'antigravity', 'opencode'])
@@ -1812,6 +1820,8 @@ class AgentsConfigTests(CrossCheckTestCase):
         for step, codex in (('parallel.review-2', {'model': 'gpt-6.3-astra', 'effort': 'high'}),
                             ('parallel.review-fixup', {'model': 'gpt-6.1-terra', 'effort': 'medium'})):
             self.assertEqual(cc.load_config(self.repo, step=step, review=True)['codex'], codex)
+        for step, model in ((cc.REVIEW_STEP, 'sonnet'), ('parallel.review', 'sonnet'), ('parallel.review-deep', 'opus')):
+            self.assertEqual(cc.load_config(self.repo, step=step, review=True)['code-review'], {'model': model, 'effort': 'xhigh'})
 
     def test_a_project_without_the_fixup_step_keeps_its_light_one(self):
         args = argparse.Namespace(command='review', fixup=True, since='HEAD', level=None, step=None, second=None)
@@ -3037,7 +3047,8 @@ class ReviewTests(CrossCheckTestCase):
     def test_a_level_that_is_no_review_is_refused(self):
         self.agents()
         self.assertIn('level 0 is no check', self.refused('--level', '0'))
-        self.assertIn('level 4 is a cross-check: use start --level 4', self.refused('--level', '4', '--reason', 'x'))
+        self.assertIn('level 5 is a cross-check: use start --level 5', self.refused('--level', '5'))
+        self.assertIn('level 4 needs --reason', self.refused('--level', '4'))
         self.assertEqual(self.calls(), [])
         (self.repo / 'config/check-levels.json').write_text('{"levels": {"2": {"needs_reason": true}}}')
         self.assertIn('level 2 needs --reason', self.refused('--level', '2', '--reason', ' '))
@@ -3622,7 +3633,8 @@ class ReviewTests(CrossCheckTestCase):
                 self.assertIn(f'result 2: codex reviewed in {self.second_output()}, not independent\n', out)
         code, out = self.main('--level', '2', '--author', 'claude')
         self.assertEqual(code, cc.USE_SUBAGENT, out)
-        self.assertIn('review: step queue.task-review names no external agent before it; run the subagent ap-reviewer', out)
+        self.assertIn('skipped code-review: not ready', out)   # no --base or --since
+        self.assertIn('review: no external agent of step queue.task-review answered; run the subagent ap-reviewer', out)
         code, out = self.main('--level', '2', '--author', 'codex')
         self.assertEqual((code, self.reviewer(self.output)), (0, 'antigravity'), out)
         self.assertEqual(self.main('--level', '2', '--author', 'codex', '--fallback', 'none')[0], cc.USE_SUBAGENT)
@@ -3630,6 +3642,23 @@ class ReviewTests(CrossCheckTestCase):
         self.assertIn('--step parallel.review-2 (when it starts at codex too: --second <an agent other than codex>', out)
         code, out = self.main('--fixup', '--since', 'HEAD', '--author', 'claude')
         self.assertEqual((code, self.run_records()[-1]['step']), (0, 'parallel.review-fixup'), out)
+
+    def test_the_shipped_levels_start_at_code_review(self):
+        (self.repo / cc.AGENTS_CONFIG).write_text((cc.ROOT / 'templates/agents.json').read_text())
+        git(self.repo, 'commit', '-q', '--allow-empty', '-m', 'work')
+        clean = 'answer:```json\n[]\n```'
+        for level, model, author in (('2', 'sonnet', 'claude'), ('3', 'sonnet', 'claude'), ('4', 'opus', 'claude'), ('2', 'sonnet', 'codex')):
+            with self.subTest(level=level, author=author):
+                self.behave(claude=[clean])
+                code, out = self.main('--level', level, '--reason', 'a contract', '--since', self.sha, '--author', author)
+                self.assertEqual(code, 0, out)
+                self.assertIn(f'review by code-review, model {model}, reported unknown, effort xhigh', self.output.read_text())
+                self.assertEqual('review: not independent' in out, author == 'claude', out)
+                self.assertEqual('--step parallel.review-2' in out, level in '34', out)
+        # Codex wrote it and /code-review gives no answer: another vendor comes before the author's own subagent.
+        self.behave(claude=['ok'])
+        code, out = self.main('--level', '2', '--since', self.sha, '--author', 'codex')
+        self.assertEqual((code, self.reviewer(self.output)), (0, 'antigravity'), out)
 
     def test_both_reviews_of_a_tier_cover_the_commit_of_its_start(self):
         self.agents()

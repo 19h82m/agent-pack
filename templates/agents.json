@@ -27,7 +27,11 @@
       ]
     },
     "parallel.review": {
-      "agent": "subagent:ap-reviewer"
+      "agent": "code-review",
+      "fallbacks": ["subagent:ap-reviewer"],
+      "clients": {
+        "code-review": {"model": "sonnet", "effort": "xhigh"}
+      }
     },
     "parallel.review-low": {
       "agent": "subagent:ap-reviewer"
@@ -50,8 +54,19 @@
         "codex": {"model": "gpt-6.3-astra", "effort": "high"}
       }
     },
+    "parallel.review-deep": {
+      "agent": "code-review",
+      "fallbacks": ["subagent:ap-reviewer"],
+      "clients": {
+        "code-review": {"model": "opus", "effort": "xhigh"}
+      }
+    },
     "queue.task-review": {
-      "agent": "subagent:ap-reviewer"
+      "agent": "code-review",
+      "fallbacks": ["subagent:ap-reviewer"],
+      "clients": {
+        "code-review": {"model": "sonnet", "effort": "xhigh"}
+      }
     }
   }
 }
