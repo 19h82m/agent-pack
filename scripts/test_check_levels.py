@@ -42,7 +42,7 @@ class CheckLevelsTests(unittest.TestCase):
     def test_a_project_changes_single_keys(self):
         found = self.load(wait_minutes=5, levels={'2': {'subagent_model': 'haiku'}}, fixup={'max_rounds': 1})
         self.assertEqual((found['wait_minutes'], found['fixup']['max_rounds']), (5, 1))
-        self.assertEqual(found['fixup']['step'], 'parallel.review-low')
+        self.assertEqual(found['fixup']['step'], 'parallel.review-fixup')
         self.assertEqual((found['levels']['2']['subagent_model'], found['levels']['2']['steps']),
                          ('haiku', ['queue.task-review']))
 

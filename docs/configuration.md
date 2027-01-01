@@ -36,7 +36,7 @@ for a second opinion and are set in `config/agents.json`.
 | `ap-explorer` | find where or how something works; read-only | Haiku | lookups and search need little reasoning, so the cheapest model |
 | `ap-docs-sync` | list the docs a diff leaves stale; read-only | Sonnet | mechanical comparison with clear criteria |
 | `ap-test-runner` | run tests, find the root cause of a failure | Sonnet | checks and small fixes with a clear pass/fail |
-| `ap-reviewer` | review a diff for bugs and weak tests; read-only | Opus | a missed bug costs more than the tokens |
+| `ap-reviewer` | review a diff for bugs and weak tests; read-only | Sonnet, effort high | found more real defects than Opus at medium on the maintainer's benchmark, at a lower price |
 | `ap-security-reviewer` | security review of a diff that touches auth, input, secrets, migrations or dependencies; read-only | Opus | a missed hole costs more than the tokens; run only on such changes |
 | `ap-task-implementer` | implement one queue task as one commit | Opus | changes code without a person watching each step |
 
@@ -58,13 +58,21 @@ generates it for every client, and upgrades keep it.
 | Step (`config/agents.json`) | Used by | Template chain |
 |---|---|---|
 | `cross-check.second` (the name is historical) | `/ap-cross-check`, the two sides | Antigravity, then OpenCode, then Claude Code, against Codex, then OpenCode, then Claude Code |
-| `parallel.review` | `/ap-parallel`, review of normal and high tier groups | Codex, then Antigravity, then OpenCode |
-| `parallel.review-low` | `/ap-parallel` and `/ap-parallel --queue`, review of low tier groups and tasks, on cheaper models (`gpt-6.1-terra`, `gemini-4-hydrogen`); the normal tier's step (`parallel.review`, in queue mode `queue.task-review`) takes over when the file lacks the step, and a project without the file gets the `ap-reviewer` subagent in queue mode | Codex, then Antigravity, then OpenCode |
-| `parallel.review-2` | `/ap-parallel`, second review of the high tier | Antigravity, then OpenCode |
-| `queue.task-review` | `/ap-parallel --queue`, review of each normal or high task | Codex, Antigravity, then the `ap-reviewer` subagent |
+| `parallel.review` | `/ap-parallel`, review of normal and high tier groups | the `ap-reviewer` subagent |
+| `parallel.review-low` | `/ap-parallel` and `/ap-parallel --queue`, review of low tier groups and tasks; the normal tier's step (`parallel.review`, in queue mode `queue.task-review`) takes over when the file lacks the step, and a project without the file gets the `ap-reviewer` subagent in queue mode | the `ap-reviewer` subagent |
+| `parallel.review-fixup` | the review of a fixup (`review --fixup`), on cheaper models (`gpt-6.1-terra`, `gemini-4-hydrogen`); a file without it: `parallel.review-low`, then `queue.task-review` | Codex, then Antigravity, then OpenCode |
+| `parallel.review-2` | `/ap-parallel`, second review of the high tier | Codex (`gpt-6.3-astra`, effort high), then Antigravity, then OpenCode |
+| `queue.task-review` | `/ap-parallel --queue`, review of each normal or high task | the `ap-reviewer` subagent |
 | `queue.held-review` | the cross-check the end page offers for a held branch | as `cross-check.second` |
 
-Why another client reviews: a model from another vendor tends to miss other things than the one that wrote the code.
+Why the subagent reviews first: on the maintainer's review benchmark it found more real defects than the external
+reviewers (user decision 2027-01-01, #335). It is Claude Code's own, so its review is marked not independent when Claude
+Code wrote the code, and it uses Claude's quota. A project that wants another vendor first names it in the step:
+`{"agent": "codex", "fallbacks": ["antigravity", "subagent:ap-reviewer"]}`, the chain until
+2.19.2. Work that another client wrote (`--author codex`, say) is reviewed first by the external agents of
+`parallel.review-2` that did not write it, since there the subagent would be the author's own.
+
+Why another client gives the second review: a model from another vendor tends to miss other things than the one that wrote the code.
 A fallback takes over when the agent before it fails on a reason in `fallback_on` (a usage limit, not installed or not
 logged in); OpenCode runs on free models (`auto-free`), so the chain ends with an agent that needs no paid plan. Change
 the order or drop an agent in `steps`.
@@ -152,7 +160,7 @@ The watch uses the last recorded request's fresh input, cache reads, cache write
 | `clients` | Claude `opus`, Codex `gpt-6.2-sol`, Antigravity `gemini-4-neon`, all `medium`; OpenCode `auto-free` | `model` and `effort` of each client when the pack starts it as an external agent (cross-check, reviews) |
 | `fallback_on` | `limit`, `not_ready`, `auth`, `model`, `timeout` | which failures of an agent hand its side (or a review) to the next fallback; any other error stops the run |
 | `weak` | `opencode:auto-free` (also when the key is missing) | `client` or `client:model` entries whose review is marked `weak fallback` in its output file, on stdout and in the PR comment line; it still counts. `[]` marks none |
-| `steps` | the six steps above | `{"sides": [{"agent": A, "fallbacks": [B]}, {"agent": C, "fallbacks": [D]}]}` (a cross-check of any two different agents of `claude`, `codex`, `antigravity`, `opencode`, each side with its own fallbacks; `review` refuses it), `{"agent": A, "fallbacks": [B, C]}` (A against Claude Code, or one review agent) or `{"inherit": "other step"}`; `subagent:NAME` or `skill:NAME` (a skill the session runs itself, such as `skill:code-review`; [how](cross-check.md#a-skill-at-the-end-of-a-chain)) may end a review chain; no default step names a skill. A step of the first two forms may add `"clients": {CLIENT: {"model", "effort"}}`, which overrides the top-level `clients` for that step only (the template does it for `parallel.review-low`) |
+| `steps` | the seven steps above | `{"sides": [{"agent": A, "fallbacks": [B]}, {"agent": C, "fallbacks": [D]}]}` (a cross-check of any two different agents of `claude`, `codex`, `antigravity`, `opencode`, each side with its own fallbacks; `review` refuses it), `{"agent": A, "fallbacks": [B, C]}` (A against Claude Code, or one review agent) or `{"inherit": "other step"}`; `subagent:NAME` or `skill:NAME` (a skill the session runs itself, such as `skill:code-review`; [how](cross-check.md#a-skill-at-the-end-of-a-chain)) may end a review chain; no default step names a skill. A step of the first two forms may add `"clients": {CLIENT: {"model", "effort"}}`, which overrides the top-level `clients` for that step only (the template does it for `parallel.review-fixup` and `parallel.review-2`) |
 
 Without this file the steps use `second` and `fallback` of `config/cross-check.json`.
 
@@ -360,7 +368,7 @@ it changes; a level whose `check` it changes takes no other run settings (`steps
 | `guard_mutation` | `3`, `4`, `5` true, else false | true: the review prompt (`review --level N`) and every round prompt of a cross-check (`start --level N`) and a fixup's review with an explicit level (`review --fixup --level N`, also a continued session) ask the reviewer to list each guard the diff adds and name the test that would fail without it, by reading only; a guard with no such test is a finding with a proposed test |
 | `decides` | `5` `user`, else `agent` | who chooses the level |
 | `merge` | `5` `user`, else `project` | `user`: the merge always waits for the user; `project`: the project's rules |
-| `fixup` | `step` `parallel.review-low`, `subagent_model` `sonnet`, `effort` null, `max_rounds` 2, `same_reviewer` false | the review of a fixup's own diff (`review --fixup --since <reviewed head>`) at every level, at its own `effort` (as above; never the level's); after `max_rounds` of them per change the user decides |
+| `fixup` | `step` `parallel.review-fixup`, `subagent_model` `sonnet`, `effort` null, `max_rounds` 2, `same_reviewer` false | the review of a fixup's own diff (`review --fixup --since <reviewed head>`) at every level, at its own `effort` (as above; never the level's); after `max_rounds` of them per change the user decides |
 | `same_reviewer` | false | true: reviews with `--level` or `--fixup` save the reviewer's session, and `--continue <the earlier --output>` reviews the fixup in it, with that review's model and effort; it knows the change already, but each step carries its whole earlier context. A session that cannot go on gives way to a new one on the fixup's step |
 
 ## config/review-benchmark.json

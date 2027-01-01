@@ -27,10 +27,12 @@
       ]
     },
     "parallel.review": {
-      "agent": "codex",
-      "fallbacks": ["antigravity", "opencode"]
+      "agent": "subagent:ap-reviewer"
     },
     "parallel.review-low": {
+      "agent": "subagent:ap-reviewer"
+    },
+    "parallel.review-fixup": {
       "agent": "codex",
       "fallbacks": ["antigravity", "opencode"],
       "clients": {
@@ -42,12 +44,14 @@
       "inherit": "cross-check.second"
     },
     "parallel.review-2": {
-      "agent": "antigravity",
-      "fallbacks": ["opencode"]
+      "agent": "codex",
+      "fallbacks": ["antigravity", "opencode"],
+      "clients": {
+        "codex": {"model": "gpt-6.3-astra", "effort": "high"}
+      }
     },
     "queue.task-review": {
-      "agent": "codex",
-      "fallbacks": ["antigravity", "subagent:ap-reviewer"]
+      "agent": "subagent:ap-reviewer"
     }
   }
 }

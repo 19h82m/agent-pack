@@ -37,9 +37,10 @@ WHEN = {'limit': 'hits its usage limit', 'not_ready': 'cannot run', 'auth': 'is 
 # take only external agents, review also ends in a subagent or a skill of the session.
 DEFAULT_STEP = 'cross-check.second'
 REVIEW_STEP = 'queue.task-review'
+LOW_STEP = 'parallel.review-low'
 STEPS = (DEFAULT_STEP, 'parallel.review', 'queue.held-review', REVIEW_STEP)
 # The steps the pack's commands run `review` on.
-REVIEW_STEPS = ('parallel.review', 'parallel.review-2', 'parallel.review-low', REVIEW_STEP)
+REVIEW_STEPS = ('parallel.review', 'parallel.review-2', LOW_STEP, 'parallel.review-fixup', REVIEW_STEP)
 # The entry a review chain may end in, which the session runs itself: one of its subagents or its skills.
 SESSION_RUN = re.compile(r'(subagent|skill):[a-z0-9][a-z0-9-]*')
 STEP_NAME = re.compile(r'[a-z0-9][a-z0-9.-]*')

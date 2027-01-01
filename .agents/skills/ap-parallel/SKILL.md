@@ -46,17 +46,17 @@ Check, and stop with the reason when one fails:
 - The base is current: run `git fetch origin`; when the current branch is behind its upstream (`git rev-list --count HEAD..@{u}` above 0), stop and say so, so the person can fast-forward it (`git pull --ff-only`) or name another base. Worktrees made from a stale base start without the work merged since.
 - Record the base: `git rev-parse HEAD` and the branch.
 
-Then say what the run costs: each worker is a separate session; at most `max_groups_per_wave` groups of a wave run at once (`config/parallel.json`, default 3; the other groups of the wave start as running ones end); their permission prompts appear in this session. Reviews (section 5) follow each group's tier: low one external agent on cheaper models, normal one external agent, high two in parallel; each adds a few minutes, and none starts another Claude process unless a chain falls back to the `ap-reviewer` subagent.
+Then say what the run costs: each worker is a separate session; at most `max_groups_per_wave` groups of a wave run at once (`config/parallel.json`, default 3; the other groups of the wave start as running ones end); their permission prompts appear in this session. Reviews (section 5) follow each group's tier: low and normal one review, high two; each adds a few minutes, and a review by the `ap-reviewer` subagent uses Claude's quota.
 
 ## 4. Approve the waves
 
 Show the waves in the user's language, in detail; length is fine. Per item: what will be done in plain words, why it is needed and where it comes from, the files it changes, what it needs, what can go wrong, and how it will be checked. Per group: its name (such as `g2-t4-t5`), item IDs, write set, shared resources, why it is independent of the other groups in its wave, and a proposed review tier with the reason from its risk:
 
-- **low:** one external agent on cheaper models, step `parallel.review-low` of `config/agents.json` (Codex, then Antigravity and OpenCode), plus the coordinator's check (section 5);
-- **normal:** one external agent, step `parallel.review` of `config/agents.json` (Codex, then its fallbacks);
-- **high** (any risk of section 2: an upgrade or migration, CI or deployment, security, permissions or secrets, a public API or contract, a large diff, code the tests hardly cover): two external reviews in parallel, steps `parallel.review` and `parallel.review-2` (Antigravity, then OpenCode), always by two different agents.
+- **low:** one review, step `parallel.review-low` of `config/agents.json` (the template: the `ap-reviewer` subagent), plus the coordinator's check (section 5);
+- **normal:** one review, step `parallel.review` of `config/agents.json` (the template: the `ap-reviewer` subagent);
+- **high** (any risk of section 2: an upgrade or migration, CI or deployment, security, permissions or secrets, a public API or contract, a large diff, code the tests hardly cover): two reviews, steps `parallel.review` and `parallel.review-2` (the template: Codex, then Antigravity and OpenCode), always by two different agents.
 
-Then let the user change the tiers. Claude Code: AskUserQuestion with one question per group ("Review tier for <group>?", options low, normal and high, the proposed one marked "(Recommended)" with its risk as the description) and one question "Review the whole wave after the merge?" (normal tier); other clients: ask the same in text. Run `python3 -B scripts/cross_check.py check --review --tier <tier> --mode group` once per tier chosen; it names who would give each review of that tier (the steps are `review_tiers` of `config/parallel.json`), with the replacements the review then uses. Exit 1: a review of the tier has no ready external agent, so the `ap-reviewer` subagent would give it (not independent), or the call failed: say why and ask whether to go on with a lower tier.
+Then let the user change the tiers. Claude Code: AskUserQuestion with one question per group ("Review tier for <group>?", options low, normal and high, the proposed one marked "(Recommended)" with its risk as the description) and one question "Review the whole wave after the merge?" (normal tier); other clients: ask the same in text. Run `python3 -B scripts/cross_check.py check --review --tier <tier> --mode group` once per tier chosen; it names who would give each review of that tier (the steps are `review_tiers` of `config/parallel.json`), with the replacements the review then uses. Exit 1: a review of the tier has no ready external agent and its step names no subagent, so the `ap-reviewer` subagent would give it (not independent), or the call failed: say why and ask whether to go on with a lower tier.
 
 Ask for approval once, with the chosen tiers in it. Claude Code: enter plan mode, put the waves and reviews in the plan and call ExitPlanMode. Other clients: show them and wait for a yes. The approval allows each worker to commit locally on its own worktree branch and the chosen reviews to run; nothing is merged, pushed or published without a later yes.
 
@@ -64,7 +64,7 @@ Progress: after the approval run `P start --kind parallel --project <repository 
 
 ## 5. Run the waves
 
-**Claude Code.** For each group of the wave, up to `max_groups_per_wave` at once (section 3), call the Agent tool in the background with `name` set to the group name and `isolation: "worktree"` on the call itself, and as `model` the one `tier_models` of `config/parallel.json` gives the group's tier (default: `sonnet` for low and normal, `opus` for high; a normal group gets an external review, which catches what the cheaper model misses) (a general-purpose agent always names its model). Its prompt is the brief:
+**Claude Code.** For each group of the wave, up to `max_groups_per_wave` at once (section 3), call the Agent tool in the background with `name` set to the group name and `isolation: "worktree"` on the call itself, and as `model` the one `tier_models` of `config/parallel.json` gives the group's tier (default: `sonnet` for low and normal, `opus` for high; a normal group gets a review in a context of its own, which catches what the cheaper model misses) (a general-purpose agent always names its model). Its prompt is the brief:
 
 - **Group and tasks:** the group name and the item IDs with their text.
 - **Goal:** the result to reach.
