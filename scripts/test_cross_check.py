@@ -35,7 +35,7 @@ atexit.register(shutil.rmtree, os.environ['FLEET_HOME'], ignore_errors=True)
 
 def external_agents():
     """The shipped config/agents.json with review steps that start at external agents, which these tests run on fakes;
-    the shipped ones go to the ap-reviewer subagent first (AgentsConfigTests checks them)."""
+    the shipped ones start at Claude Code (AgentsConfigTests checks them)."""
     agents = json.loads((cc.ROOT / 'templates/agents.json').read_text())
     steps = agents['steps']
     steps['parallel.review'] = {'agent': 'codex', 'fallbacks': ['antigravity', 'opencode']}
@@ -3617,7 +3617,7 @@ class ReviewTests(CrossCheckTestCase):
         self.assertEqual((self.reviewer(self.output), self.reviewer(self.second_output())), ('antigravity', 'opencode'))
         self.assertIn(f'result 2: opencode reviewed in {self.second_output()}, weak fallback\n', out)
 
-    def test_the_shipped_steps_give_the_subagent_first_and_another_vendor_second(self):
+    def test_the_shipped_steps_fall_back_to_the_subagent_and_another_vendor_second(self):
         (self.repo / cc.AGENTS_CONFIG).write_text((cc.ROOT / 'templates/agents.json').read_text())
         for mode in ('queue', 'group'):
             with self.subTest(mode=mode):
@@ -3654,11 +3654,36 @@ class ReviewTests(CrossCheckTestCase):
                 self.assertEqual(code, 0, out)
                 self.assertIn(f'review by code-review, model {model}, reported unknown, effort xhigh', self.output.read_text())
                 self.assertEqual('review: not independent' in out, author == 'claude', out)
-                self.assertEqual('--step parallel.review-2' in out, level in '34', out)
+                self.assertEqual(f"--level {level} --reason 'a contract' --step parallel.review-2" in out, level in '34', out)
+        for tier, mode in (('normal', 'group'), ('normal', 'queue'), ('high', 'group'), ('high', 'queue')):
+            with self.subTest(tier=tier, mode=mode):
+                self.behave(claude=[clean])
+                code, out = self.main('--tier', tier, '--mode', mode, '--since', self.sha, '--author', 'claude')
+                self.assertEqual(code, cc.USE_SUBAGENT, out)   # the brief's criteria are left to the session
+                self.assertIn(f'result 1: code-review reviewed in {self.output}, not independent\n', out)
+                self.assertIn('review by code-review, model sonnet, reported unknown, effort xhigh', self.output.read_text())
+                self.assertEqual(f'result 2: codex reviewed in {self.second_output()}\n' in out, tier == 'high', out)
+        # /code-review gives no answer: the subagent on its own model, also where the project lacks the step of level 4.
+        agents = json.loads((self.repo / cc.AGENTS_CONFIG).read_text())
+        for lacks in (False, True):
+            if lacks:
+                del agents['steps']['parallel.review-deep']
+                (self.repo / cc.AGENTS_CONFIG).write_text(json.dumps(agents))
+            self.behave(claude=['ok'])
+            code, out = self.main('--level', '4', '--reason', 'a contract', '--since', self.sha, '--author', 'claude')
+            self.assertEqual(code, cc.USE_SUBAGENT, out)
+            self.assertIn('run the subagent ap-reviewer on its own model', out)
         # Codex wrote it and /code-review gives no answer: another vendor comes before the author's own subagent.
         self.behave(claude=['ok'])
         code, out = self.main('--level', '2', '--since', self.sha, '--author', 'codex')
         self.assertEqual((code, self.reviewer(self.output)), (0, 'antigravity'), out)
+
+    def test_author_chain_borrows_no_agent_the_chain_has(self):
+        agents = json.loads((cc.ROOT / 'templates/agents.json').read_text())
+        agents['steps'][cc.SECOND_STEP] = {**agents['steps'][cc.REVIEW_STEP], 'fallbacks': ['antigravity']}
+        (self.repo / cc.AGENTS_CONFIG).write_text(json.dumps(agents))
+        self.assertEqual(cc.author_chain(self.repo, ['code-review', 'subagent:ap-reviewer'], 'codex'),
+                         ['code-review', 'antigravity', 'subagent:ap-reviewer'])
 
     def test_both_reviews_of_a_tier_cover_the_commit_of_its_start(self):
         self.agents()

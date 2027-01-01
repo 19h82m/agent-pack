@@ -1008,7 +1008,8 @@ def print_next(args: argparse.Namespace, plan: dict[str, Any], agent: str | None
     for options in plan.get('next', ()):
         if agent and '--second' not in options:   # the further step would ask the same agent when it starts at it
             options += f' (when it starts at {agent} too: --second <an agent other than {agent}> --fallback none)'
-        print(f'level {args.level}: also a review of the same range by another agent: --level {args.level} {options}')
+        why = f' --reason {shlex.quote(args.reason)}' if (args.reason or '').strip() else ''   # a level may refuse without it
+        print(f'level {args.level}: also a review of the same range by another agent: --level {args.level}{why} {options}')
     if 'left' in plan:
         print(f"fixup reviews: at most {plan['left']} per change, then the user decides")
 

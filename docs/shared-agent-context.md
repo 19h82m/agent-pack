@@ -799,7 +799,7 @@ code the tests hardly cover). At the approval the session explains every item in
 tier per group: low (one review on the step `parallel.review-low` of `config/agents.json`),
 normal (the step `parallel.review`; the template: the ap-reviewer subagent for low, Claude Code's /code-review for normal) or high (also
 `parallel.review-2`, by another agent); the user picks them, and the whole wave after the merge can be picked too.
-A review runs `scripts/cross_check.py review --tier <tier> --mode group --ref <branch> --output <file>`, which picks the steps and the check level from `review_tiers` of config/parallel.json, before the merge question
+A review runs `scripts/cross_check.py review --tier <tier> --mode group --ref <branch> --since <base> --author claude --output <file>`, which picks the steps and the check level from `review_tiers` of config/parallel.json, before the merge question
 (config/commands/ap-parallel/review.md). Every question to the user, from
 a worker or before a merge, stands on its own: context, what blocks, the options with their consequences and a
 recommendation. It never pushes. Codex, OpenCode and Antigravity run the groups one after another with the same brief
