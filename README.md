@@ -229,7 +229,7 @@ Defined once in `config/agent-pack.json` with pack-owned prompts in `config/suba
 | Subagent | Access | Default Tier (Claude / Codex) | Role |
 |----------|--------|-------------------------------|------|
 | `ap-explorer` | Read-only | Haiku / `gpt-6.1-terra` | Locate where and how code works without pulling large files into the parent's context; returns conclusions with `file:line`. |
-| `ap-reviewer` | Read-only | Sonnet (high) / `gpt-6.2-sol` | Review a commit, range or diff for bugs, regressions, boundary edge cases, weak tests, rule violations and diff-only lean issues (`low`); respects `shortcut:` comments and `Already decided` lists; reports severity, `file:line`, smallest fix and "what happens if skipped". |
+| `ap-reviewer` | Read-only | Sonnet (high) / `gpt-6.3-astra` | Review a commit, range or diff for bugs, regressions, boundary edge cases, weak tests, rule violations and diff-only lean issues (`low`); respects `shortcut:` comments and `Already decided` lists; reports severity, `file:line`, smallest fix and "what happens if skipped". |
 | `ap-security-reviewer` | Read-only | Opus / `gpt-6.2-sol` | Focused security review (short threat model + ranked findings) when changes touch auth, authorization, user input, secrets, migrations or dependencies. |
 | `ap-docs-sync` | Read-only | Sonnet / `gpt-6.1-terra` | Find docs, rules, skills, indexes and changelog entries made stale by a diff and return exact edits. |
 | `ap-test-runner` | Worktree | Sonnet / `gpt-6.1-terra` | Run tests, diagnose root causes of failures and propose the smallest fix. |
@@ -589,7 +589,7 @@ Automatic sync defers writes when another live session holds the destination che
 | `docs/agent-memory/` | Shared decisions and working agreements: [index](docs/agent-memory/README.md) and [contract](docs/agent-memory/CONTRACT.md) |
 | `docs/agent-memory/sessions/` | Session handoffs written by `/ap-handoff` |
 | `config/tracker.json` | Issue tracker for `/ap-whats-left`, `/ap-handoff` and `/ap-one-by-one`: `kind` (`auto`, `github`, `gitlab`, `none`) and `create` (`ask`, `never`), and optional `projects`, `queue_label`, `stale_days`, `claims_command` and the other keys of `docs/configuration.md` |
-| `config/check-levels.json` | Check levels 0-5 of a change: none, one or two reviews, a light or a full cross-check; `scripts/check_levels.py` prints them |
+| `config/check-levels.json` | Check levels 0-5 of a change: none, one or two reviews, a cross-check; `scripts/check_levels.py` prints them |
 | `llm-wiki/` | Optional source-backed knowledge base, created on first ingest |
 
 ```bash

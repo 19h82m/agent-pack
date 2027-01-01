@@ -30,9 +30,10 @@ class CheckLevelsTests(unittest.TestCase):
         found = cl.load_levels(self.root)  # a project without the file
         levels = found['levels']
         self.assertEqual([levels[n]['check'] for n in cl.LEVELS],
-                         ['none', 'review', 'review', 'review', 'cross-check', 'cross-check'])
+                         ['none', 'review', 'review', 'review', 'review', 'cross-check'])
         self.assertEqual([len(levels[n]['steps']) for n in '123'], [1, 1, 2])
-        self.assertEqual((levels['4']['rounds'], levels['5']['rounds']), (0, 2))
+        self.assertEqual(levels['4']['steps'], ['parallel.review-deep', 'parallel.review-2'])
+        self.assertEqual(levels['5']['rounds'], 2)
         self.assertEqual([n for n in cl.LEVELS if levels[n]['needs_reason']], ['4'])
         self.assertEqual([n for n in cl.LEVELS if levels[n]['guard_mutation']], ['3', '4', '5'])
         self.assertEqual([n for n in cl.LEVELS if 'user' in (levels[n]['decides'], levels[n]['merge'])], ['5'])
@@ -54,8 +55,8 @@ class CheckLevelsTests(unittest.TestCase):
     def test_another_check_takes_no_steps_or_rounds_from_the_template(self):
         with self.assertRaisesRegex(ValueError, r'levels\.5: a review needs steps'):
             self.load(levels={'5': {'check': 'review'}})
-        level = self.load(levels={'4': {'check': 'review', 'steps': ['parallel.review']}})['levels']['4']
-        self.assertEqual((level['steps'], level['needs_reason']), (['parallel.review'], False))
+        level = self.load(levels={'4': {'check': 'cross-check', 'steps': ['cross-check.second']}})['levels']['4']
+        self.assertEqual((level['steps'], level['needs_reason']), (['cross-check.second'], False))
 
     def test_invalid_settings_are_refused(self):
         for values, message in (
@@ -64,7 +65,7 @@ class CheckLevelsTests(unittest.TestCase):
                 ({'levels': []}, 'levels must be a JSON object'), ({'levels': {'1': {'model': 'x'}}}, 'unknown key model'),
                 ({'levels': {'1': {'check': 'all'}}}, 'check must be one of'),
                 ({'levels': {'1': {'steps': 'parallel.review'}}}, 'steps must be a list'),
-                ({'levels': {'4': {'steps': ['a', 'b']}}}, 'exactly one step'),
+                ({'levels': {'5': {'steps': ['a', 'b']}}}, 'exactly one step'),
                 ({'levels': {'4': {'rounds': '0'}}}, 'rounds must be'),
                 ({'levels': {'4': {'needs_reason': 1}}}, 'needs_reason must be'),
                 ({'levels': {'3': {'guard_mutation': 'yes'}}}, 'guard_mutation must be'),

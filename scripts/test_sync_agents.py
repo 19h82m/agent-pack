@@ -754,7 +754,8 @@ class PackTests(unittest.TestCase):
                             'ap-test-runner': 'sonnet'}.get(name, 'opus')
             effort = 'high' if name == 'ap-reviewer' else 'medium'
             self.assertIn(f'\nmodel: "{claude_model}"\neffort: "{effort}"\n', claude, name)
-            codex_model = 'gpt-6.1-terra' if name in ('ap-explorer', 'ap-docs-sync', 'ap-test-runner') else 'gpt-6.2-sol'
+            codex_model = ('gpt-6.3-astra' if name == 'ap-reviewer' else
+                           'gpt-6.1-terra' if name in ('ap-explorer', 'ap-docs-sync', 'ap-test-runner') else 'gpt-6.2-sol')
             self.assertEqual((codex['model'], codex['model_reasoning_effort']), (codex_model, 'medium'), name)
             self.assertNotIn('model:', opencode + antigravity)
         # The security reviewer has a checklist of its own (user decision 2026-12-08), not the general review's.
