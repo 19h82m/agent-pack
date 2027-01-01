@@ -267,6 +267,11 @@ class RunUsageTests(unittest.TestCase):
         self.assertEqual(result['total']['metrics']['seconds'], {'known': 0, 'sum': None})
         self.assertEqual(len(result['same_range_comparisons']), 1)
         self.assertEqual(len(result['same_range_comparisons'][0]['runs']), 2)
+        rows[0]['role'] = 'code-review'   # /code-review and the second review of a level read the same range
+        self.assertEqual(len(ru.baseline(rows)['same_range_comparisons']), 1)
+        rows[0]['role'] = 'fixup'
+        self.assertEqual(ru.baseline(rows)['same_range_comparisons'], [])
+        rows[0]['role'] = 'review'
         rows[0]['package_chars'] = 0
         rows[1].update(client='codex', model='one', package_chars=1000)
         self.assertEqual(len(ru.baseline(rows)['same_range_comparisons']), 1)
