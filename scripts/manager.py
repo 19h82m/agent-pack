@@ -149,7 +149,8 @@ def nested(records: list[dict[str, Any]]) -> dict[int, int]:
                        key=lambda one: -len(ancestors(parents, one)))
         if above:
             found[pid] = next((one for one in above if one not in runs), above[-1])
-    return found
+    # An owner is no run of another; a process list read while a pid was reused can say so, and would hide both.
+    return {pid: owner for pid, owner in found.items() if owner not in found}
 
 
 def survey(top: Path, common: Path) -> tuple[list[dict[str, Any]], dict[str, str], list[str], list[str]]:

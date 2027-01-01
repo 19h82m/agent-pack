@@ -885,6 +885,8 @@ class ManagerTests(Base):
                                    ('bcde', {'c': 'b', 'd': 'b', 'e': 'b'})):
             with patch.object(manager, 'argv_of', lambda one, names=headless: ['claude', *(['-p'] if one in [pid[n] for n in names] else [])]):
                 self.assertEqual(manager.nested(records), {pid[run]: pid[owner] for run, owner in expected.items()}, headless)
+        with patch.object(manager, 'parent_map', lambda: {pid['d']: pid['e'], pid['e']: pid['d']}):   # a pid reused meanwhile
+            self.assertEqual(manager.nested(records), {})
 
     @needs_proc
     def test_sessions_outside_tmux_share_no_pane(self):
