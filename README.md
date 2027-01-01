@@ -23,7 +23,7 @@ When you work across multiple AI coding agents — **Claude Code**, **Codex**, *
 **Agent Pack** solves this by keeping **one canonical source in Git** and generating every client's native adapter files safely, while adding the missing engineering workflow layer on top:
 
 - **One Source, Four Clients** — Edit rules, skills, commands, subagents and MCP config once; `scripts/sync_agents.py` synchronizes Claude Code, Codex, OpenCode and Antigravity with previews, backups, conflict protection and rollback.
-- **Multi-Agent Orchestration & Independent Cross-Check** — Run two different agents in adversarial rounds (`/ap-cross-check`), split plans into parallel Git worktrees (`/ap-parallel` and `--queue`), and require an independent external review before pushing or merging.
+- **Multi-Agent Orchestration & Independent Cross-Check** — Run two different agents in adversarial rounds (`/ap-cross-check`), split plans into parallel Git worktrees (`/ap-parallel` and `--queue`), and require a review before pushing or merging.
 - **Lean Engineering & Deterministic Gates** — Enforce Karpathy behavioral rules, Decision Ladder, `shortcut:` debt markers, diff-only lean reviews, `Already decided` repeat-review tracking, Git-tree test freshness (`preflight.py --status`), recorded review coverage and local CI mirroring (`local_ci.py`). Deterministic Python helpers calculate task readiness and publication eligibility; the coordinating agent makes semantic decisions.
 - **Shared Memory & Cost Observability** — Carry decisions and handoffs in Git across clients and models (`/ap-handoff`, `/ap-whats-left`, `/ap-one-by-one`), monitor live sessions in Fleet Board (`plugins/fleet-board/`), and track estimated list-price spend, token counts, rework share and `/ap-parallel` first-pass rates (`/ap-usage`). Compare token usage, tool reads and adjudicated findings across matching review ranges before changing model or context policies.
 
@@ -360,9 +360,9 @@ A script, not a command: the `ap-docs-sync-before-push` skill calls it before a 
 | Level | Default check | Intended scope |
 |---|---|---|
 | 0 | No external review | Documentation and text changes, subject to the base branch policy. |
-| 1 | One cheaper external review | Small changes, layout, release ranges. |
-| 2 | One normal external review | Ordinary application logic. |
-| 3 | Two configured external review steps | Security-sensitive logic, permissions, financial formulas and optimizers. |
+| 1 | One review by the `ap-reviewer` subagent, on Sonnet | Small changes, layout, release ranges. |
+| 2 | One review by the `ap-reviewer` subagent, on its own model | Ordinary application logic. |
+| 3 | That review and a second one by another vendor (Codex) | Security-sensitive logic, permissions, financial formulas and optimizers. |
 | 4 | Cross-check with zero follow-up rounds by default | Difficult-to-test errors, multi-part contracts and conflicting reviews. |
 | 5 | Cross-check with two follow-up rounds by default | Hard-to-reverse changes and disputed designs, with user decisions. |
 
@@ -381,7 +381,7 @@ Before every push or pull request, the pack's gate skill ([ap-docs-sync-before-p
 1. **Docs & adapter sync** — Update affected docs/changelog, run `scripts/sync_agents.py` and verify `scripts/sync_agents.py --check`.
 2. **Local CI parity** — Run `scripts/local_ci.py` (clean checkout of `HEAD`, Python 3.11 full test suite, `ruff`, `mypy`, Fleet Board `tsc`, `doctor`, `check_memory`, changelog check).
 3. **Conflict & base check** — Run `scripts/preflight.py --conflicts` against `origin/<pr_base>` and all other open PRs.
-4. **Independent review before push (step 7a)** — When `review_before_merge` in `config/ci-checks.json` requires it (`code` or `all`, read from the base branch), `cross_check.py review` runs an independent external agent on the range *before* pushing so fixups do not re-trigger CI.
+4. **Review before push (step 7a)** — When `review_before_merge` in `config/ci-checks.json` requires it (`code` or `all`, read from the base branch), `cross_check.py review` names or runs the reviewer of the range (the `ap-reviewer` subagent by default) *before* pushing so fixups do not re-trigger CI.
    - Subsequent rounds review **only the fixup** (`--since <reviewed head>`), pass an **`Already decided`** list of previously rejected/deferred findings so reviewers only reopen them on code changes or new concrete evidence, and exempt tiny test-covered fixups.
    - Once the PR is open, the review summary (including low and rejected/deferred findings) is posted as a PR comment and `preflight.py --check-pr --wait` verifies GitHub checks.
 

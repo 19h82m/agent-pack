@@ -3436,6 +3436,28 @@ class ReviewTests(CrossCheckTestCase):
         self.assertEqual((self.reviewer(self.output), self.reviewer(self.second_output())), ('antigravity', 'opencode'))
         self.assertIn(f'result 2: opencode reviewed in {self.second_output()}, weak fallback\n', out)
 
+    def test_the_shipped_steps_give_the_subagent_first_and_another_vendor_second(self):
+        (self.repo / cc.AGENTS_CONFIG).write_text((cc.ROOT / 'templates/agents.json').read_text())
+        for mode in ('queue', 'group'):
+            with self.subTest(mode=mode):
+                code, out = self.main('--tier', 'high', '--mode', mode, '--since', 'HEAD', '--author', 'claude')
+                self.assertEqual(code, cc.USE_SUBAGENT, out)
+                self.assertIn('result 1: the subagent ap-reviewer reviews', out)
+                self.assertIn(f'result 2: codex reviewed in {self.second_output()}\n', out)
+                self.assertIn('model gpt-6.3-astra', self.second_output().read_text())
+                # Codex wrote it: its own subagent is no second vendor, so an external agent gives the first review.
+                code, out = self.main('--tier', 'high', '--mode', mode, '--since', 'HEAD', '--author', 'codex')
+                self.assertEqual(code, 0, out)
+                self.assertIn(f'result 1: antigravity reviewed in {self.output}\n', out)
+                self.assertIn(f'result 2: codex reviewed in {self.second_output()}, not independent\n', out)
+        code, out = self.main('--level', '2', '--author', 'claude')
+        self.assertEqual(code, cc.USE_SUBAGENT, out)
+        self.assertIn('review: step queue.task-review names no external agent before it; run the subagent ap-reviewer', out)
+        code, out = self.main('--level', '2', '--author', 'codex')
+        self.assertEqual((code, self.reviewer(self.output)), (0, 'antigravity'), out)
+        code, out = self.main('--fixup', '--since', 'HEAD', '--author', 'claude')
+        self.assertEqual((code, self.run_records()[-1]['step']), (0, 'parallel.review-fixup'), out)
+
     def test_both_reviews_of_a_tier_cover_the_commit_of_its_start(self):
         self.agents()
         real, real_worktree = cc.review_command, cc.add_worktree

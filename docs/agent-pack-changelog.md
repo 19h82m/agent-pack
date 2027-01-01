@@ -7,7 +7,8 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 - The `ap-reviewer` subagent reviews first (#335, user decision 2027-01-01): check levels 1 to 3 and every tier of `/ap-parallel` start at `subagent:ap-reviewer` in `templates/agents.json`, and in Claude Code it runs on Sonnet at effort high instead of Opus at medium. On the maintainer's review benchmark it found more real defects than the external reviewers and cost less than before. Such a review is marked not independent when Claude Code wrote the code, and it uses Claude's quota instead of Codex's.
   - The second review of level 3 and of the high tier (`parallel.review-2`) is Codex on `gpt-6.3-astra` at high, then Antigravity, then OpenCode.
   - A fixup's review has a step of its own, `parallel.review-fixup`, with the chain and cheaper models `parallel.review-low` had; a project without that step keeps its fixups on `parallel.review-low`.
-  - `config/agents.json` belongs to the project, so an upgrade does not change its steps: to take the new order, copy the steps from `templates/agents.json`. `docs/configuration.md` has the earlier chain for a project that wants another vendor first.
+  - Work that another client wrote (`review --author codex`, `antigravity` or `opencode`) still goes to an external agent first when its step names the subagent alone: one of `parallel.review-2` that did not write it.
+  - An upgrade changes none of this in a project, whose `config/` files are its own. To take the new order, copy all three: the `steps` of `templates/agents.json`, `"step": "parallel.review-fixup"` under `fixup` in `config/check-levels.json` (without it fixups go to the subagent too), and `models.claude` of `ap-reviewer` in the pack's `config/agent-pack.json`. `docs/configuration.md` has the earlier chain for a project that wants another vendor first.
 
 ## [2.19.2] - 2027-01-01
 

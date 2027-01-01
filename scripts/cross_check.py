@@ -948,6 +948,20 @@ def print_next(args: argparse.Namespace, plan: dict[str, Any]) -> None:
         print(f"fixup reviews: at most {plan['left']} per change, then the user decides")
 
 
+# The subagent that reviews when no external agent of a tier's step does and the step names none itself.
+TIER_SUBAGENT = 'ap-reviewer'
+SECOND_STEP = 'parallel.review-2'
+
+
+def author_chain(repo: Path, chain: list[str], author: str | None) -> list[str]:
+    """chain, or for the work of another client than Claude Code whose chain names TIER_SUBAGENT alone: first the
+    external agents of SECOND_STEP that did not write it, since in that client the subagent is the author's own."""
+    if author in (None, 'claude') or chain != [f'subagent:{TIER_SUBAGENT}'] or lacks_step(repo, SECOND_STEP):
+        return chain
+    others = load_config(repo, None, None, SECOND_STEP, review=True)['chain']
+    return [entry for entry in others if entry != author and not SESSION_RUN.fullmatch(entry)] + chain
+
+
 def review_command(repo: Path, args: argparse.Namespace, plan: dict[str, Any] | None = None, brief: str | None = None,
                    chain: list[str] | None = None,
                    pinned: tuple[str, tuple[str, str], bytes | None] | None = None) -> tuple[int, dict[str, Any]]:
@@ -957,7 +971,7 @@ def review_command(repo: Path, args: argparse.Namespace, plan: dict[str, Any] | 
     uncommitted changes (with --with-changes) the tier read once, so that all its reviews cover the same code."""
     plan = level_plan(repo, args) if plan is None else plan
     config = load_config(repo, args.second, args.fallback, plan.get('step', args.step), review=True)
-    config['chain'] = config['chain'] if chain is None else chain
+    config['chain'] = author_chain(repo, config['chain'], args.author) if chain is None else chain
     config = with_effort(config, [a for a in config['chain'] if a in AGENTS], plan.get('effort'))
     if brief is None:
         brief = Path(args.task_file).read_text() if args.task_file else sys.stdin.read()
@@ -987,7 +1001,8 @@ def review_command(repo: Path, args: argparse.Namespace, plan: dict[str, Any] | 
     if not found['answered']:
         effort, own = plan.get('effort'), f"the {found['kind']} {found['agent']}"
         span = reviewed_range(head, since, args.with_changes)
-        print(f"review: no external agent of step {config['step']} answered; run {own}"
+        asked = 'no external agent of step {} answered' if found['tried'] else 'step {} names no external agent before it'
+        print(f"review: {asked.format(config['step'])}; run {own}"
               + (f" {on_model(plan['model'])}" if plan and found['kind'] == 'subagent' else '')
               + at_effort(effort) + f' on {span}')
         if found['kind'] == 'skill':
@@ -1031,10 +1046,6 @@ def review_command(repo: Path, args: argparse.Namespace, plan: dict[str, Any] | 
     print('pr-comment: ' + comment_line(found, shown_from, args.author, args.with_changes))
     print_next(args, plan)
     return 0, found
-
-
-# The subagent that reviews when no external agent of a tier's step does and the step names none itself.
-TIER_SUBAGENT = 'ap-reviewer'
 
 
 def tier_plan(repo: Path, args: argparse.Namespace) -> tuple[dict[str, Any], list[tuple[str, bool]]]:
@@ -1081,13 +1092,14 @@ def tier_plan(repo: Path, args: argparse.Namespace) -> tuple[dict[str, Any], lis
     return {**plan, 'model': row['subagent_model'], 'next': [], 'tier': True, 'level': leveled.level}, steps
 
 
-def tier_chain(repo: Path, step: str, own: bool, used: list[str], number: int) -> list[str]:
-    """The entries of step's chain that review number of a tier may ask. The first review: all of them. A further one:
+def tier_chain(repo: Path, step: str, own: bool, used: list[str], number: int,
+               author: str | None = None) -> list[str]:
+    """The entries of step's chain that review number of a tier may ask. The first review: all of them (author_chain). A further one:
     no agent that reviewed the range already (used) and no subagent or skill of the session, which TIER_SUBAGENT stands
     in for; on the first review's step again (own False) also none of those asked before the one that answered."""
     chain: list[str] = load_config(repo, None, None, step, review=True)['chain']
     if number == 1:
-        return chain
+        return author_chain(repo, chain, author)
     if not own:
         chain = chain[chain.index(used[0]) + 1:] if used and used[0] in chain else []
     return [entry for entry in chain if entry not in used and not SESSION_RUN.fullmatch(entry)]
@@ -1120,7 +1132,7 @@ def tier_review(repo: Path, args: argparse.Namespace) -> int:
         print(f'review {number} of {len(steps)}: step {step}, output {output}', flush=True)
         this = argparse.Namespace(**{**vars(args), 'level': plan['level'], 'step': step, 'output': str(output)})
         try:
-            chain = tier_chain(repo, step, own, used, number)
+            chain = tier_chain(repo, step, own, used, number, args.author)
             if not chain:
                 raise RunError(f'no agent of step {step} is left that has not reviewed it or failed')
             found = review_command(repo, this, {**plan, 'step': step}, brief, chain, (head, begins, changes))[1]

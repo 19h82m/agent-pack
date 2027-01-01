@@ -68,7 +68,9 @@ generates it for every client, and upgrades keep it.
 Why the subagent reviews first: on the maintainer's review benchmark it found more real defects than the external
 reviewers (user decision 2027-01-01, #335). It is Claude Code's own, so its review is marked not independent when Claude
 Code wrote the code, and it uses Claude's quota. A project that wants another vendor first names it in the step:
-`{"agent": "codex", "fallbacks": ["antigravity", "subagent:ap-reviewer"]}`, the chain until 2.19.2.
+`{"agent": "codex", "fallbacks": ["antigravity", "subagent:ap-reviewer"]}`, the chain until
+2.19.2. Work that another client wrote (`--author codex`, say) is reviewed first by the external agents of
+`parallel.review-2` that did not write it, since there the subagent would be the author's own.
 
 Why another client gives the second review: a model from another vendor tends to miss other things than the one that wrote the code.
 A fallback takes over when the agent before it fails on a reason in `fallback_on` (a usage limit, not installed or not
