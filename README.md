@@ -84,9 +84,9 @@ The pack runs locally within a repository and uses the installed coding clients.
 Run directly with `uvx` (no clone required), pinned to a release tag (use the newest one):
 
 ```bash
-uvx --from git+https://github.com/19h82m/agent-pack@v2.19.2 agent-pack init /absolute/path/to/new-project
-uvx --from git+https://github.com/19h82m/agent-pack@v2.19.2 agent-pack upgrade /absolute/path/to/project --preview
-uvx --from git+https://github.com/19h82m/agent-pack@v2.19.2 agent-pack doctor --root /absolute/path/to/project
+uvx --from git+https://github.com/19h82m/agent-pack@v2.20.0 agent-pack init /absolute/path/to/new-project
+uvx --from git+https://github.com/19h82m/agent-pack@v2.20.0 agent-pack upgrade /absolute/path/to/project --preview
+uvx --from git+https://github.com/19h82m/agent-pack@v2.20.0 agent-pack doctor --root /absolute/path/to/project
 ```
 
 ### CLI Subcommands (`agent-pack <command>`)
@@ -361,9 +361,9 @@ A script, not a command: the `ap-docs-sync-before-push` skill calls it before a 
 |---|---|---|
 | 0 | No external review | Documentation and text changes, subject to the base branch policy. |
 | 1 | One review by the `ap-reviewer` subagent, on Sonnet | Small changes, layout, release ranges. |
-| 2 | One review by the `ap-reviewer` subagent, on its own model | Ordinary application logic. |
+| 2 | One review by Claude Code's `/code-review` (Sonnet, effort xhigh); the `ap-reviewer` subagent when it cannot run | Ordinary application logic. |
 | 3 | That review and a second one by another vendor (Codex) | Security-sensitive logic, permissions, financial formulas and optimizers. |
-| 4 | Cross-check with zero follow-up rounds by default | Difficult-to-test errors, multi-part contracts and conflicting reviews. |
+| 4 | Two reviews: `/code-review` (Opus, effort xhigh) and one by another vendor (Codex) | Difficult-to-test errors, multi-part contracts and conflicting reviews. |
 | 5 | Cross-check with two follow-up rounds by default | Hard-to-reverse changes and disputed designs, with user decisions. |
 
 Projects can adjust the check definitions in `config/check-levels.json`. The base branch's review policy determines when review is required. The coordinator verifies evidence and findings, including fallback independence. If no external reviewer is available, the documented fallback is recorded with its limitations.
@@ -381,7 +381,7 @@ Before every push or pull request, the pack's gate skill ([ap-docs-sync-before-p
 1. **Docs & adapter sync** — Update affected docs/changelog, run `scripts/sync_agents.py` and verify `scripts/sync_agents.py --check`.
 2. **Local CI parity** — Run `scripts/local_ci.py` (clean checkout of `HEAD`, Python 3.11 full test suite, `ruff`, `mypy`, Fleet Board `tsc`, `doctor`, `check_memory`, changelog check).
 3. **Conflict & base check** — Run `scripts/preflight.py --conflicts` against `origin/<pr_base>` and all other open PRs.
-4. **Review before push (step 7a)** — When `review_before_merge` in `config/ci-checks.json` requires it (`code` or `all`, read from the base branch), `cross_check.py review` names or runs the reviewer of the range (the `ap-reviewer` subagent by default) *before* pushing so fixups do not re-trigger CI.
+4. **Review before push (step 7a)** — When `review_before_merge` in `config/ci-checks.json` requires it (`code` or `all`, read from the base branch), `cross_check.py review` names or runs the reviewer of the range (by default the `ap-reviewer` subagent at level 1, `/code-review` from level 2) *before* pushing so fixups do not re-trigger CI.
    - Subsequent rounds review **only the fixup** (`--since <reviewed head>`), pass an **`Already decided`** list of previously rejected/deferred findings so reviewers only reopen them on code changes or new concrete evidence, and exempt tiny test-covered fixups.
    - Once the PR is open, the review summary (including low and rejected/deferred findings) is posted as a PR comment and `preflight.py --check-pr --wait` verifies GitHub checks.
 

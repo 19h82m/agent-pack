@@ -604,7 +604,8 @@ def baseline(rows: list[dict[str, Any]], since: datetime | None = None) -> dict[
     for row in rows:
         groups[tuple(row.get(key) for key in keys)].append(row)
         if row.get('start') and row.get('sha') and row.get('level') is not None:
-            comparisons[(row['start'], row['sha'], row['level'], row.get('role'))].append(row)
+            role = 'review' if row.get('role') == 'code-review' else row.get('role')   # both review the range once
+            comparisons[(row['start'], row['sha'], row['level'], role)].append(row)
 
     def metrics(sample: list[dict[str, Any]]) -> dict[str, Any]:
         sources = sorted({name for row in sample for name in (row.get('input_sources') or {})})

@@ -3639,7 +3639,8 @@ class ReviewTests(CrossCheckTestCase):
         self.assertEqual((code, self.reviewer(self.output)), (0, 'antigravity'), out)
         self.assertEqual(self.main('--level', '2', '--author', 'codex', '--fallback', 'none')[0], cc.USE_SUBAGENT)
         code, out = self.main('--level', '3', '--author', 'opencode')
-        self.assertIn('--step parallel.review-2 (when it starts at codex too: --second <an agent other than codex>', out)
+        self.assertIn(f'--step parallel.review-2 --output {self.second_output()} (when it starts at codex too: '
+                      '--second <an agent other than codex>', out)
         code, out = self.main('--fixup', '--since', 'HEAD', '--author', 'claude')
         self.assertEqual((code, self.run_records()[-1]['step']), (0, 'parallel.review-fixup'), out)
 
@@ -3655,6 +3656,8 @@ class ReviewTests(CrossCheckTestCase):
                 self.assertIn(f'review by code-review, model {model}, reported unknown, effort xhigh', self.output.read_text())
                 self.assertEqual('review: not independent' in out, author == 'claude', out)
                 self.assertEqual(f"--level {level} --reason 'a contract' --step parallel.review-2" in out, level in '34', out)
+                self.assertEqual(f'--output {self.second_output()}' in out, level in '34', out)
+                self.assertNotIn('when it starts at', out)   # no second step starts at /code-review
         for tier, mode in (('normal', 'group'), ('normal', 'queue'), ('high', 'group'), ('high', 'queue')):
             with self.subTest(tier=tier, mode=mode):
                 self.behave(claude=[clean])
@@ -3677,6 +3680,20 @@ class ReviewTests(CrossCheckTestCase):
         self.behave(claude=['ok'])
         code, out = self.main('--level', '2', '--since', self.sha, '--author', 'codex')
         self.assertEqual((code, self.reviewer(self.output)), (0, 'antigravity'), out)
+
+    def test_a_failed_code_review_hands_over_whatever_the_reason(self):
+        self.code_review('subagent:ap-reviewer')
+        path = self.repo / cc.AGENTS_CONFIG
+        agents = json.loads(path.read_text())
+        agents['fallback_on'] = ['limit', 'not_ready']
+        path.write_text(json.dumps(agents))
+        for step, why in (('budget', 'reached max_budget_usd ($'), ('fail', 'skipped code-review: ')):
+            with self.subTest(step=step):
+                self.behave(claude=[step])
+                code, out = self.main('--level', '3', '--since', self.sha)
+                self.assertEqual(code, cc.USE_SUBAGENT, out)
+                self.assertIn(why, out)
+                self.assertIn('--step parallel.review-2', out)   # the second review is still named
 
     def test_author_chain_borrows_no_agent_the_chain_has(self):
         agents = json.loads((cc.ROOT / 'templates/agents.json').read_text())

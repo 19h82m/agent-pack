@@ -969,8 +969,11 @@ def review(repo: Path, config: dict[str, Any], brief: str, output: str | Path, r
                 assert body is not None   # an empty or missing body continued above
                 answer = body
             if result.error:
-                tried.append(f'{entry}: {result.summary()} (log {log})')
-                if went or TRIGGER_OF.get(result.error) in triggers:
+                spent = entry == CODE_REVIEW and over_budget(result.stdout)
+                tried.append(f'{entry}: ' + (f"reached max_budget_usd (${config['max_budget_usd']}) of {CONFIG}" if spent
+                                             else result.summary()) + f' (log {log})')
+                # /code-review stands before the session's own reviewer: any failure of it hands over.
+                if went or entry == CODE_REVIEW or TRIGGER_OF.get(result.error) in triggers:
                     continue
                 raise RunError('; '.join(tried))
             model = f"{section['model']}, reported {ar.reported_text(used)}"
@@ -1005,8 +1008,10 @@ def review(repo: Path, config: dict[str, Any], brief: str, output: str | Path, r
 
 def print_next(args: argparse.Namespace, plan: dict[str, Any], agent: str | None = None) -> None:
     """What the level still asks for after this review, which agent gave (None: the session's subagent or skill)."""
-    for options in plan.get('next', ()):
-        if agent and '--second' not in options:   # the further step would ask the same agent when it starts at it
+    first = Path(args.output)
+    for number, options in enumerate(plan.get('next', ()), 2):   # an output of its own: the same one would replace this report
+        options += f" --output {shlex.quote(str(first.with_name(f'{first.stem}-{number}{first.suffix}')))}"
+        if agent not in (None, CODE_REVIEW) and '--second' not in options:   # the further step may start at the same agent
             options += f' (when it starts at {agent} too: --second <an agent other than {agent}> --fallback none)'
         why = f' --reason {shlex.quote(args.reason)}' if (args.reason or '').strip() else ''   # a level may refuse without it
         print(f'level {args.level}: also a review of the same range by another agent: --level {args.level}{why} {options}')
