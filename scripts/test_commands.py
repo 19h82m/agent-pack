@@ -116,7 +116,7 @@ class CommandTests(unittest.TestCase):
         self.assertIn('cross_check.py check --review --tier <tier> --mode group` once per tier chosen', command)
         for text in (queue, command):
             self.assertNotIn('check --review --step', text)
-            self.assertIn('Exit 1: a review of the tier has no ready external agent, so the `ap-reviewer` subagent would give '
+            self.assertIn('Exit 1: a review of the tier has no ready external agent and its step names no subagent, so the `ap-reviewer` subagent would give '
                           'it (not independent), or the call failed', text)
 
     def test_the_texts_that_check_findings_record_them_one_by_one(self):
@@ -179,9 +179,9 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(queue.count('<run folder>/<ID>-changelog.md'), 4)   # both briefs, publication and the integration step
         self.assertIn('the handoff names the files', queue)
 
-    def test_queue_mode_reviews_low_tasks_on_the_cheap_step(self):
+    def test_queue_mode_reviews_low_tasks_on_their_own_step(self):
         queue = (ROOT / 'config/commands/ap-parallel/queue.md').read_text(encoding='utf-8')
-        self.assertIn('one review on `parallel.review-low` (cheaper models; the normal tier\'s step when the project\'s `config/agents.json` lacks that one;', queue)
+        self.assertIn('one review on `parallel.review-low` (the normal tier\'s step when the project\'s `config/agents.json` lacks that one;', queue)
         self.assertIn('Unless `review_each_task` is false, review the range', queue)
         # Other clients have no subagent: they read the diff where the command hands a review to one.
         self.assertIn('give each review a `next:` line hands to a subagent or a skill (exit 3) by reading the diff yourself', queue)

@@ -33,6 +33,18 @@ import run_usage
 os.environ['FLEET_HOME'] = tempfile.mkdtemp(prefix='fleet-')
 atexit.register(shutil.rmtree, os.environ['FLEET_HOME'], ignore_errors=True)
 
+def external_agents():
+    """The shipped config/agents.json with review steps that start at external agents, which these tests run on fakes;
+    the shipped ones go to the ap-reviewer subagent first (AgentsConfigTests checks them)."""
+    agents = json.loads((cc.ROOT / 'templates/agents.json').read_text())
+    steps = agents['steps']
+    steps['parallel.review'] = {'agent': 'codex', 'fallbacks': ['antigravity', 'opencode']}
+    steps['parallel.review-low'] = steps.pop('parallel.review-fixup')
+    steps['parallel.review-2'] = {'agent': 'antigravity', 'fallbacks': ['opencode']}
+    steps[cc.REVIEW_STEP] = {'agent': 'codex', 'fallbacks': ['antigravity', 'subagent:ap-reviewer']}
+    return agents
+
+
 FAKE = r'''#!PYTHON
 import json, sys
 from pathlib import Path
@@ -1511,7 +1523,7 @@ class LevelStartTests(CrossCheckTestCase):
         super().setUp()
         (self.repo / 'config').mkdir()
         (self.repo / cc.CONFIG).write_text(json.dumps(self.config))
-        (self.repo / cc.AGENTS_CONFIG).write_text((cc.ROOT / 'templates/agents.json').read_text())
+        (self.repo / cc.AGENTS_CONFIG).write_text(json.dumps(external_agents()))
 
     def main(self, *args, command='start'):
         out, err = io.StringIO(), io.StringIO()
@@ -1777,25 +1789,37 @@ class AgentsConfigTests(CrossCheckTestCase):
         super().setUp()
         (self.repo / 'config').mkdir()
         (self.repo / cc.CONFIG).write_text(json.dumps(self.config))
-        self.template = json.loads((cc.ROOT / 'templates/agents.json').read_text())
+        self.template = external_agents()
 
     def write(self, agents):
         (self.repo / cc.AGENTS_CONFIG).write_text(json.dumps(agents))
 
     def test_template_is_valid_and_the_pack_uses_it(self):
-        self.assertEqual(cc.agents_errors(self.template), [])
-        self.assertEqual(json.loads((cc.ROOT / cc.AGENTS_CONFIG).read_text()), self.template)
-        self.assertEqual(set(self.template['steps']), {*cc.STEPS, 'parallel.review-2', 'parallel.review-low'})
-        self.assertEqual(self.template['fallback_on'], list(cc.TRIGGERS))
-        self.assertEqual(cc.step_of(self.template, 'queue.held-review'), self.template['steps'][cc.DEFAULT_STEP])
-        # Decision 3 of issue 5: an external agent reviews each queue task, the reviewer subagent only when none can.
-        # OpenCode's free models are weaker than the reviewer subagent, so the chain leaves them out (#289).
-        self.assertEqual(cc.step_chain(self.template, cc.REVIEW_STEP), ['codex', 'antigravity', 'subagent:ap-reviewer'])
-        self.assertEqual(self.template['weak'], list(cc.DEFAULT_WEAK))
-        # /ap-parallel's high tier: a second review by other external agents than the first one's agent.
-        self.assertEqual(cc.step_chain(self.template, 'parallel.review-2'), ['antigravity', 'opencode'])
-        self.assertNotIn(cc.step_chain(self.template, 'parallel.review')[0],
-                         cc.step_chain(self.template, 'parallel.review-2'))
+        template = json.loads((cc.ROOT / 'templates/agents.json').read_text())
+        self.assertEqual(cc.agents_errors(template), [])
+        self.assertEqual(json.loads((cc.ROOT / cc.AGENTS_CONFIG).read_text()), template)
+        self.assertEqual(set(template['steps']), {*cc.STEPS, *cc.REVIEW_STEPS})
+        self.assertEqual(template['fallback_on'], list(cc.TRIGGERS))
+        self.assertEqual(template['weak'], list(cc.DEFAULT_WEAK))
+        self.assertEqual(cc.step_of(template, 'queue.held-review'), template['steps'][cc.DEFAULT_STEP])
+        # The reviewer subagent gives the first review of every level and tier (user decision 2027-01-01, #335).
+        for step in (cc.REVIEW_STEP, 'parallel.review', 'parallel.review-low'):
+            self.assertEqual(cc.step_chain(template, step), ['subagent:ap-reviewer'])
+        # The second review of a high tier is another vendor's; a fixup's review stays on the cheaper external models.
+        self.assertEqual(cc.step_chain(template, 'parallel.review-2'), ['codex', 'antigravity', 'opencode'])
+        self.assertEqual(cc.step_chain(template, 'parallel.review-fixup'), ['codex', 'antigravity', 'opencode'])
+        self.write(template)
+        for step, codex in (('parallel.review-2', {'model': 'gpt-6.3-astra', 'effort': 'high'}),
+                            ('parallel.review-fixup', {'model': 'gpt-6.1-terra', 'effort': 'medium'})):
+            self.assertEqual(cc.load_config(self.repo, step=step, review=True)['codex'], codex)
+
+    def test_a_project_without_the_fixup_step_keeps_its_light_one(self):
+        args = argparse.Namespace(command='review', fixup=True, since='HEAD', level=None, step=None, second=None)
+        self.write(self.template)
+        self.assertEqual(cc.level_plan(self.repo, args)['step'], 'parallel.review-low')
+        del self.template['steps']['parallel.review-low']
+        self.write(self.template)
+        self.assertEqual(cc.level_plan(self.repo, args)['step'], cc.REVIEW_STEP)
 
     def test_a_step_may_override_the_clients_for_itself_only(self):
         self.write(self.template)
@@ -2459,7 +2483,7 @@ class FreeModelTests(CrossCheckTestCase):
     def test_check_prints_the_free_list(self):
         (self.repo / 'config').mkdir()
         (self.repo / cc.CONFIG).write_text(json.dumps(self.config))
-        (self.repo / cc.AGENTS_CONFIG).write_text((cc.ROOT / 'templates/agents.json').read_text())
+        (self.repo / cc.AGENTS_CONFIG).write_text(json.dumps(external_agents()))
         for listing, expected in (('opencode/big-pickle\nopencode/paid\nopencode/x-free\n',
                                    '  free models, in this order: opencode/big-pickle, opencode/x-free'),
                                   ('opencode/paid\n', f'  {cc.NO_FREE_MODEL}')):
@@ -2488,7 +2512,7 @@ class ReviewTests(CrossCheckTestCase):
         return code, out.getvalue()
 
     def agents(self):
-        (self.repo / cc.AGENTS_CONFIG).write_text((cc.ROOT / 'templates/agents.json').read_text())
+        (self.repo / cc.AGENTS_CONFIG).write_text(json.dumps(external_agents()))
 
     def test_a_failed_diff_leaves_no_scratch_folder(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(tempfile, 'tempdir', folder), \
@@ -3078,7 +3102,7 @@ class ReviewTests(CrossCheckTestCase):
         self.assertIs(cc.with_effort(config, ['opencode'], None), config)
 
     def test_a_chain_that_ends_in_a_skill_names_it_with_the_range_and_the_effort(self):
-        agents = json.loads((cc.ROOT / 'templates/agents.json').read_text())
+        agents = external_agents()
         agents['steps'][cc.REVIEW_STEP]['fallbacks'] = ['skill:code-review']
         (self.repo / cc.AGENTS_CONFIG).write_text(json.dumps(agents))
         self.levels(levels={'2': {'effort': 'xhigh'}})
@@ -3191,7 +3215,7 @@ class ReviewTests(CrossCheckTestCase):
 
     def test_it_falls_back_along_the_chain_and_ends_in_the_subagent(self):
         # A project's own chain with OpenCode before the subagent; the template's leaves it out.
-        agents = json.loads((cc.ROOT / 'templates/agents.json').read_text())
+        agents = external_agents()
         agents['steps'][cc.REVIEW_STEP]['fallbacks'] = ['antigravity', 'opencode', 'subagent:ap-reviewer']
         (self.repo / cc.AGENTS_CONFIG).write_text(json.dumps(agents))
         self.behave(codex=['limit'], agy=['auth'])
@@ -3524,7 +3548,7 @@ class ReviewTests(CrossCheckTestCase):
                          [('queue.task-review', None), ('parallel.review-2', None)])
 
     def test_a_tier_whose_chain_ends_in_a_skill_names_the_command_and_the_report(self):
-        agents = json.loads((cc.ROOT / 'templates/agents.json').read_text())
+        agents = external_agents()
         agents['steps'][cc.REVIEW_STEP]['fallbacks'] = ['skill:code-review']
         (self.repo / cc.AGENTS_CONFIG).write_text(json.dumps(agents))
         self.levels(levels={'2': {'effort': 'xhigh'}})
@@ -3546,7 +3570,7 @@ class ReviewTests(CrossCheckTestCase):
         self.assertNotIn('guard check', self.main('--tier', 'normal', '--mode', 'group', '--since', 'HEAD')[1])
 
     def test_a_step_the_project_lacks_takes_another_of_the_tier(self):
-        agents = json.loads((cc.ROOT / 'templates/agents.json').read_text())
+        agents = external_agents()
         del agents['steps']['parallel.review-low'], agents['steps']['parallel.review-2']
         (self.repo / cc.AGENTS_CONFIG).write_text(json.dumps(agents))
         code, out = self.main('--tier', 'low', '--mode', 'group', '--since', 'HEAD')
@@ -3591,7 +3615,7 @@ class ReviewTests(CrossCheckTestCase):
         self.assertIn('the brief is empty', err.getvalue())
 
     def test_wrong_settings_stop_a_tier_instead_of_becoming_the_subagent_s_review(self):
-        template = json.loads((cc.ROOT / 'templates/agents.json').read_text())
+        template = external_agents()
         two_sides = {**template, 'steps': {**template['steps'], 'parallel.review-2': template['steps']['cross-check.second']}}
         for agents, tiers, tier, said in (
                 ('{broken', {}, 'normal', 'config/agents.json: '),
@@ -3715,7 +3739,7 @@ class SidesTests(CrossCheckTestCase):
         super().setUp()
         (self.repo / 'config').mkdir()
         (self.repo / cc.CONFIG).write_text(json.dumps(self.config))
-        self.template = json.loads((cc.ROOT / 'templates/agents.json').read_text())
+        self.template = external_agents()
         self.write(self.template)
 
     def write(self, agents):

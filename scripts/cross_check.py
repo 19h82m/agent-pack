@@ -74,6 +74,7 @@ from cross_check_common import (  # noqa: F401 - re-exported for `import cross_c
     INVALID,
     LEGACY_TRIGGERS,
     LIMIT_WAITS,
+    LOW_STEP,
     MAX_LIMIT_WAIT,
     NAMES,
     NO_FREE_MODEL,
@@ -610,7 +611,9 @@ def level_plan(repo: Path, args: argparse.Namespace) -> dict[str, Any]:
             raise RunError('fixup.max_rounds is 0: the user decides about a fixup; on their yes review it without --fixup')
         # An explicit level keeps its guard check on the fixup's review too (docs/configuration.md, guard_mutation).
         guards = args.level is not None and levels['levels'][args.level]['guard_mutation']
-        return {'step': args.step or step_or(repo, found['step'], REVIEW_STEP), 'model': found['subagent_model'],
+        # A project from before parallel.review-fixup keeps its fixups on the step they had.
+        default = REVIEW_STEP if lacks_step(repo, LOW_STEP) else LOW_STEP
+        return {'step': args.step or step_or(repo, found['step'], default), 'model': found['subagent_model'],
                 'effort': found['effort'], 'next': [], 'left': found['max_rounds'], 'keep': found['same_reviewer'], 'guards': guards}
     level = levels['levels'][args.level]
     wanted = 'review' if args.command == 'review' or getattr(args, 'review', False) else 'cross-check'

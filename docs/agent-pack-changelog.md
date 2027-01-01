@@ -4,6 +4,11 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+- The `ap-reviewer` subagent reviews first (#335, user decision 2027-01-01): check levels 1 to 3 and every tier of `/ap-parallel` start at `subagent:ap-reviewer` in `templates/agents.json`, and in Claude Code it runs on Sonnet at effort high instead of Opus at medium. On the maintainer's review benchmark it found more real defects than the external reviewers and cost less than before. Such a review is marked not independent when Claude Code wrote the code, and it uses Claude's quota instead of Codex's.
+  - The second review of level 3 and of the high tier (`parallel.review-2`) is Codex on `gpt-6.3-astra` at high, then Antigravity, then OpenCode.
+  - A fixup's review has a step of its own, `parallel.review-fixup`, with the chain and cheaper models `parallel.review-low` had; a project without that step keeps its fixups on `parallel.review-low`.
+  - `config/agents.json` belongs to the project, so an upgrade does not change its steps: to take the new order, copy the steps from `templates/agents.json`. `docs/configuration.md` has the earlier chain for a project that wants another vendor first.
+
 ## [2.19.2] - 2027-01-01
 
 - `manager.py` counts a headless run (`claude -p`) of a session as work of that session (#370). The client writes it a record like a session's, so one review took a slot of its own and `start` could refuse although one was free. `close` names the run and keeps its session open; without `/proc` (macOS), outside tmux or after its shell ended the run is still counted. `close` also refuses while another listed session names the same tmux pane.
