@@ -184,6 +184,7 @@ from cross_check_status import (  # noqa: F401 - re-exported for `import cross_c
     write_status,
 )
 from cross_check_worktree import (  # noqa: F401 - re-exported for `import cross_check as cc`
+    PROJECT_SETTINGS,
     add_copy,
     add_worktree,
     clean,
@@ -342,7 +343,8 @@ def review_check(repo: Path, config: dict[str, Any]) -> tuple[list[str], bool]:
             return lines, True
         problems = client_problems(repo, entry)
         if not problems:
-            lines.append(f"review uses {entry} ({NAMES[entry]}), model {config[entry]['model']}")
+            lines.append(f"review uses {entry} ({NAMES[entry]}), model {config[entry]['model']}"
+                         + ('; only with --base or --since and without --with-changes' if entry == CODE_REVIEW else ''))
             return lines, True
         lines.append(f"{entry}: not ready: {'; '.join(problems)}")
         if 'not_ready' not in triggers:
@@ -436,20 +438,28 @@ def from_code_review(answer: str) -> str:
     """An answer of /code-review, prose around one JSON list, in the form templates/cross-check/review.md asks of the
     other reviewers: ranked sections, the JSON block, the Findings line and the end line. An answer without a list that
     can be read comes back as it is; without the end line it counts as cut off."""
-    blocks = list(FINDING_BLOCK.finditer(answer))
+    lists = []
+    for found in FINDING_BLOCK.finditer(answer):
+        with contextlib.suppress(ValueError, RecursionError):
+            if isinstance(items := json.loads(found[1]), list):
+                lists.append((found, items))
+    if not lists:
+        return answer
+    block, items = next((entry for entry in reversed(lists) if entry[1]), lists[-1])   # an empty list may be an example
     sections: dict[str, list[str]] = {rank: [] for rank in RANK_WEIGHTS}
     data = []
     try:
-        for number, item in enumerate(json.loads(blocks[-1][1]), 1):
-            rank, line = CODE_REVIEW_RANKS[item['severity']], item.get('line')
+        for number, item in enumerate(items, 1):
+            # an unknown severity ranks high: a paid finding is not lost over a word
+            rank, line = CODE_REVIEW_RANKS.get(str(item.get('severity')).lower(), 'fix before deploy'), item.get('line')
             title = ' '.join(item['summary'].split())
             data.append({'rank': rank, 'file': item['file'], 'line': line, 'title': title})
             place = f"{item['file']}:{line}" if line else item['file']
-            sections[rank].append(f"{number}. `{place}`{' (pre-existing)' if item['severity'] == 'pre_existing' else ''} {title}"
+            sections[rank].append(f"{number}. `{place}`{' (pre-existing)' if item.get('severity') == 'pre_existing' else ''} {title}"
                                   f"\n   Fails when: {' '.join(str(item.get('failure_scenario') or '-').split())}")
-    except (IndexError, KeyError, TypeError, AttributeError, ValueError, RecursionError):
+    except (KeyError, TypeError, AttributeError):
         return answer
-    rest = (answer[:blocks[-1].start()] + answer[blocks[-1].end():]).strip()
+    rest = (answer[:block.start()] + answer[block.end():]).strip()
     counts = ', '.join(f'{len(found)} {rank}' for rank, found in sections.items())
     return '\n\n'.join([*([rest] if rest else []),
                         *(f'## {rank}\n\n' + '\n'.join(found) for rank, found in sections.items() if found),
@@ -876,7 +886,7 @@ def review(repo: Path, config: dict[str, Any], brief: str, output: str | Path, r
                     raise RunError('; '.join(tried))
                 continue
             if entry == CODE_REVIEW:
-                copy = add_copy(repo, base, name, cast(str, start), sha)
+                copy = add_copy(repo, base, name, sha)
             elif worktree is None:
                 worktree = add_worktree(repo, base, name, sha, patch)
                 package = review_package(config, worktree, start, sha) if start and not with_changes else ''
@@ -933,7 +943,8 @@ def review(repo: Path, config: dict[str, Any], brief: str, output: str | Path, r
             record = record_runs(repo, settings, entry, result, used, status,
                                  role=CODE_REVIEW if entry == CODE_REVIEW else 'review', step=config.get('step'),
                                  sha=sha, start=None if with_changes else start, author=author,
-                                 findings=findings_counts(body or ''), package_chars=len(package),
+                                 findings=findings_counts(body or ''),
+                                 package_chars=0 if entry == CODE_REVIEW else len(package),
                                  **({'resumed': True} if went else {}),
                                  **(check or {}))
             if changed:
@@ -1019,6 +1030,8 @@ def review_command(repo: Path, args: argparse.Namespace, plan: dict[str, Any] | 
     config = load_config(repo, args.second, args.fallback, plan.get('step', args.step), review=True)
     config['chain'] = chain or (config['chain'] if args.fallback else
                                 author_chain(repo, config['chain'], args.author))
+    if CODE_REVIEW in config['chain'] and CODE_REVIEW not in config:   # author_chain took it from SECOND_STEP
+        config[CODE_REVIEW] = load_config(repo, None, None, SECOND_STEP, review=True)[CODE_REVIEW]
     config = with_effort(config, [a for a in config['chain'] if not SESSION_RUN.fullmatch(a)], plan.get('effort'))
     if brief is None:
         brief = Path(args.task_file).read_text() if args.task_file else sys.stdin.read()
@@ -1079,6 +1092,8 @@ def review_command(repo: Path, args: argparse.Namespace, plan: dict[str, Any] | 
     if found['agent'] == CODE_REVIEW:
         print('review: /code-review read the range, not the brief: check its acceptance criteria and its Already decided '
               'list yourself; a finding that must hold the merge is yours to rank blocking')
+        if args.fixup:
+            print('review: /code-review does not know the findings the fixup answers: check yourself that each is fixed')
         if plan.get('guards'):
             print(f'review: the level asks for the guard check, which /code-review does not make; make it: {GUARD_MUTATION}')
     if client_of(found['agent']) == args.author:
@@ -1195,6 +1210,9 @@ def tier_review(repo: Path, args: argparse.Namespace) -> int:
             results.append(f"result {number}: {found['agent']} reviewed in {output}"
                            + (', not independent' if client_of(found['agent']) == args.author else '')
                            + (', weak fallback' if found['weak'] else ''))
+            if found['agent'] == CODE_REVIEW:
+                todo.append("next: check yourself what /code-review did not read: the brief's acceptance criteria and its "
+                            'Already decided list' + (f'; and make the guard check: {GUARD_MUTATION}' if plan.get('guards') else ''))
             continue
         why = found.get('why') or f'no external agent of step {step} answered'
         if (found['kind'], found['agent']) == ('subagent', TIER_SUBAGENT):

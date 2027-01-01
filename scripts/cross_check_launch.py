@@ -43,7 +43,8 @@ def command(repo: Path, config: dict[str, Any], agent: str, worktree: Path, outp
     budget = config.get('max_budget_usd')
     capped = ['--max-budget-usd', str(budget)] if budget is not None else []
     if agent == CODE_REVIEW:
-        return claude_argv('code-review', '', section['effort'], section['start'], section['model']) + capped
+        return (claude_argv('code-review', '', section['effort'], section['start'], section['model'])
+                + ['--strict-mcp-config'] + capped)
     if agent == 'claude':
         extra: list[str] = []
         for item in config.get('extra_read_dirs') or []:
@@ -253,8 +254,8 @@ def run_usage(result: ar.Result, seconds: float) -> dict[str, Any]:
     kinds: dict[str, int] = {}
     if result.argv[0] == 'claude':
         data: Any = ar.claude_result(result.stdout) or {}
-        steps = data.get('num_turns')
-        counts = data.get('usage') if isinstance(data.get('usage'), dict) else {}
+        steps = data.get('num_turns') or None   # 0: the work was a subagent's (/code-review), whose turns it does not count
+        counts = ar.claude_usage(data)
         kinds = {kind: counts[key] for kind, key in TOKEN_KINDS.items() if isinstance(counts.get(key), int)}
     elif result.argv[0] == 'agy':
         updates = [ar.json_event(line).get('step_update') for line in result.stdout.splitlines()]

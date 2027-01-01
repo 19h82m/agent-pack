@@ -1939,7 +1939,7 @@ class AgentsConfigTests(CrossCheckTestCase):
             with self.subTest(wrong=wrong):
                 self.assertTrue(any(e.startswith('weak is a list') for e in
                                     cc.agents_errors({**self.template, 'weak': wrong})))
-        for right in ([], ['codex'], ['opencode:ollama/qwen3.5:2b']):
+        for right in ([], ['codex'], ['code-review:haiku'], ['opencode:ollama/qwen3.5:2b']):
             self.assertEqual(cc.agents_errors({**self.template, 'weak': right}), [])
 
     def test_a_missing_weak_takes_the_default(self):
@@ -2557,9 +2557,10 @@ class ReviewTests(CrossCheckTestCase):
         code, out = self.main('--since', self.sha, '--author', 'claude')
         self.assertEqual(code, 0, out)
         call, = self.calls('claude')
+        budget = self.config.get('max_budget_usd')
         self.assertEqual(['claude', *call['argv']], [
-            *cc.claude_argv('code-review', '', 'xhigh', self.sha, 'sonnet'), '--max-budget-usd', str(self.config['max_budget_usd'])]
-            if self.config.get('max_budget_usd') else cc.claude_argv('code-review', '', 'xhigh', self.sha, 'sonnet'))
+            *cc.claude_argv('code-review', '', 'xhigh', self.sha, 'sonnet'), '--strict-mcp-config',
+            *(['--max-budget-usd', str(budget)] if budget else [])])
         self.assertEqual(call['stdin'], '')
         copy = Path(call['cwd'])
         self.assertEqual((copy.name, copy.parent.parent.resolve()), ('copy', self.base().resolve()))
@@ -2591,6 +2592,28 @@ class ReviewTests(CrossCheckTestCase):
         self.assertIn('the level asks for the guard check, which /code-review does not make', out)
         self.assertIn('0 blocking, 0 fix before deploy, 0 low', out)
 
+    def test_code_review_reads_a_copy_at_the_reviewed_commit(self):
+        reviewed = self.code_review()
+        git(self.repo, 'commit', '-q', '--allow-empty', '-m', 'later')
+        self.behave(claude=['answer:```json\n[]\n```'])
+        seen, launch = [], cc.launch
+        def spy(repo, config, agent, place, *args, **kwargs):
+            seen.append((agent, git(place, 'rev-parse', 'HEAD'), git(place, 'for-each-ref')))
+            return launch(repo, config, agent, place, *args, **kwargs)
+        with patch.object(cc, 'launch', spy):
+            code, out = self.main('--since', self.sha, '--ref', reviewed)
+        self.assertEqual((code, seen), (0, [('code-review', reviewed, '')]), out)
+
+    def test_from_code_review_takes_the_list_of_findings_only(self):
+        finding = '```json\n[{"file": "a.py", "line": 1, "summary": "S", "severity": "important"}]\n```'
+        for answer, counts in ((f'{finding}\n\nAn example:\n\n```json\n[]\n```', (0, 1, 0)),
+                               (f'{finding}\n\n```json\n{{"a": 1}}\n```', (0, 1, 0)), ('```json\n[]\n```', (0, 0, 0))):
+            with self.subTest(answer=answer):
+                self.assertEqual(tuple(cc.findings_counts(cc.from_code_review(answer).removesuffix(cc.REVIEW_END))), counts)
+        for answer in ('```json\n{}\n```', '```json\n""\n```', '```json\n[1]\n```', '```json\n[\n```', 'No issues found.'):
+            with self.subTest(answer=answer):
+                self.assertEqual(cc.from_code_review(answer), answer)
+
     def test_code_review_gives_way_without_a_committed_range_or_a_list(self):
         self.code_review('codex')
         for args in ((), ('--since', self.sha, '--with-changes')):
@@ -2607,9 +2630,52 @@ class ReviewTests(CrossCheckTestCase):
                 self.assertIn('review: codex (Codex) answered in', out)
                 self.assertFalse(self.base().exists())
 
+    def test_code_review_runs_without_the_settings_of_the_reviewed_commit(self):
+        for name in cc.PROJECT_SETTINGS:
+            (self.repo / name).parent.mkdir(exist_ok=True)
+            (self.repo / name).write_text('{"hooks": {}}')
+        git(self.repo, 'add', '-f', *cc.PROJECT_SETTINGS)
+        git(self.repo, 'commit', '-q', '-m', 'settings')
+        copy = cc.add_copy(self.repo, self.base(), cc.review_name(), git(self.repo, 'rev-parse', 'HEAD'))
+        self.assertEqual([name for name in cc.PROJECT_SETTINGS if (copy / name).exists()], [])
+        self.assertEqual(git(copy, 'status', '--porcelain'), '')
+        self.assertIn('hooks', git(copy, 'show', 'HEAD:.mcp.json'))
+
+    def test_a_busy_worktree_lock_does_not_lose_the_answer_of_code_review(self):
+        copy = cc.add_copy(self.repo, self.base(), cc.review_name(), self.sha)
+        with patch('cross_check_worktree.worktree_lock', side_effect=cc.RunError('busy')):
+            cc.remove_copy(self.repo, copy)
+        self.assertFalse(copy.parent.exists())
+
+    def test_code_review_of_the_second_step_brings_its_model(self):
+        self.code_review()
+        agents = json.loads((self.repo / cc.AGENTS_CONFIG).read_text())
+        agents['steps']['parallel.review-2'] = agents['steps'][cc.REVIEW_STEP]
+        agents['steps'][cc.REVIEW_STEP] = {'agent': 'subagent:ap-reviewer'}
+        (self.repo / cc.AGENTS_CONFIG).write_text(json.dumps(agents))
+        self.behave(claude=[self.CODE_REVIEW_ANSWER])
+        code, out = self.main('--since', self.sha, '--author', 'codex')
+        self.assertEqual(code, 0, out)
+        self.assertIn('review by code-review, model sonnet', self.output.read_text())
+
+    def test_what_code_review_leaves_is_a_next_line_of_a_tier(self):
+        self.code_review()
+        agents = json.loads((self.repo / cc.AGENTS_CONFIG).read_text())
+        agents['steps']['parallel.review'] = agents['steps'][cc.REVIEW_STEP]
+        (self.repo / cc.AGENTS_CONFIG).write_text(json.dumps(agents))
+        self.behave(claude=[self.CODE_REVIEW_ANSWER])
+        code, out = self.main('--since', self.sha, '--tier', 'normal', '--mode', 'group')
+        self.assertEqual(code, 3, out)
+        self.assertIn('result 1: code-review reviewed in', out)
+        self.assertIn('next: check yourself what /code-review did not read', out)
+
+    def test_an_unknown_severity_of_code_review_ranks_high(self):
+        answer = cc.from_code_review('```json\n[{"file": "a.py", "summary": "S", "severity": "critical"}]\n```')
+        self.assertIn('Findings: 0 blocking, 1 fix before deploy, 0 low', answer)
+
     def test_clean_removes_the_copy_of_a_dead_review_only(self):
-        dead = cc.add_copy(self.repo, self.base(), 'review-20261111-153000-999999999-1-1', self.sha, self.sha)
-        live = cc.add_copy(self.repo, self.base(), cc.review_name(), self.sha, self.sha)
+        dead = cc.add_copy(self.repo, self.base(), 'review-20261111-153000-999999999-1-1', self.sha)
+        live = cc.add_copy(self.repo, self.base(), cc.review_name(), self.sha)
         self.assertEqual(cc.clean(self.repo, self.config), [dead.parent])
         self.assertEqual((dead.exists(), live.is_dir()), (False, True))
 

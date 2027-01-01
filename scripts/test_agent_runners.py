@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import agent_runners as ar
+from cross_check_launch import run_usage
 
 # One script serves as claude and codex; behavior.txt next to it says what the call does.
 FAKE = r'''#!PYTHON
@@ -453,6 +454,19 @@ class OutputTests(unittest.TestCase):
         stdout = '\n'.join(['{"type": "system"}', json.dumps({'type': 'result', 'total_cost_usd': 0.01, 'usage': {
             'input_tokens': 5, 'output_tokens': 7}})])
         self.assertEqual(ar.usage(ar.Result(['claude'], 0, None, stdout, '')), {'cost_usd': 0.01, 'tokens': 12})
+
+    def test_a_headless_code_review_reports_its_tokens_per_model_only(self):
+        # Claude Code's answer to `claude -p "/code-review ..."`: no turns, zeros in usage, the counts in modelUsage.
+        zero = dict.fromkeys(ar.CLAUDE_MODEL_USAGE, 0)
+        model = {'inputTokens': 1, 'outputTokens': 20, 'cacheReadInputTokens': 300, 'cacheCreationInputTokens': 4000}
+        result = ar.Result(['claude'], 0, None, json.dumps({'type': 'result', 'num_turns': 0, 'total_cost_usd': 2.5, 'usage': zero,
+                                                            'modelUsage': {'a': model, 'b': {'outputTokens': 5}}}), '')
+        self.assertEqual(ar.usage(result), {'cost_usd': 2.5, 'tokens': 4326})
+        used = run_usage(result, 1)
+        self.assertEqual({key: used[key] for key in ('tokens', 'steps', 'input_tokens', 'output_tokens', 'cache_read_tokens',
+                                                     'cache_write_tokens')},
+                         {'tokens': 4326, 'steps': None, 'input_tokens': 1, 'output_tokens': 25, 'cache_read_tokens': 300,
+                          'cache_write_tokens': 4000})
 
     def test_a_client_that_could_not_start_has_no_exit_code_in_its_summary(self):
         with patch.object(ar.shutil, 'which', return_value='/bin/opencode'), \

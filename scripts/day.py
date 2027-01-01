@@ -245,7 +245,7 @@ class Day:
 
     def models(self) -> Result:
         pinned = self.pinned_models()
-        claude = [(where, model) for where, client, model in pinned if client == "claude"]
+        claude = [(where, model) for where, client, model in pinned if client in ("claude", "code-review")]
         pins = [(where, model) for where, model in claude if CLAUDE_ID.match(model)]
         behind: list[str] = []
         unknown: list[str] = []

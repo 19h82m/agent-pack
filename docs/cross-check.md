@@ -81,10 +81,11 @@ The agent `code-review` of a step that `review` runs is Claude Code's `/code-rev
 ```
 
 - It runs in a copy of the repository without later history, in `worktrees_dir`, removed afterwards (`clean` removes one a killed review left). It may use `Read`, `Grep`, `Glob`, subagents and the Git commands of [What a review may use](review-benchmark.md#what-a-review-may-use); `timeout_seconds` and `max_budget_usd` apply.
-- It reviews a committed range, so it needs `--base` or `--since`; without one, or with `--with-changes`, it counts as not ready and the chain goes on.
-- It reads the range, not the brief, and makes no guard check: the output says so, and the session checks the acceptance criteria, the `Already decided` list and the guards itself.
-- Its answer is brought into the form of the other reviews: `important` becomes fix before deploy, `nit` and `pre_existing` low. It names nothing blocking; the coordinator raises a finding that must hold the merge. It answers in the language of the user's Claude Code settings; `language` does not reach it.
-- It runs in Claude Code, so a review of Claude Code's work is marked `not independent`. Its usage record has the client `claude` and the role `code-review`. Its session is never continued for a fixup.
+- The copy leaves out the reviewed commit's `.claude/settings.json`, `.claude/settings.local.json` and `.mcp.json`, so its hooks and allow rules do not run, and no MCP server starts. It is still not a sandbox: your own settings and allow rules apply, and `git diff --output=FILE` writes a file. Do not use it on a change you do not trust, such as a stranger's pull request.
+- It reviews a committed range, so it needs `--base` or `--since`; without one, or with `--with-changes`, it counts as `not_ready` and the chain goes on (when `fallback_on` has `not_ready`, as in the template).
+- It reads the range, not the brief, and makes no guard check: the output says so, and the session checks the acceptance criteria, the `Already decided` list, the guards and, for a fixup, that the earlier findings are fixed (with `--tier` a `next:` line, exit 3).
+- Its answer is brought into the form of the other reviews: `important` and a severity it does not know become fix before deploy, `nit` and `pre_existing` low. It names nothing blocking; the coordinator raises a finding that must hold the merge. It answers in the language of the user's Claude Code settings; `language` does not reach it.
+- It runs in Claude Code, so a review of Claude Code's work is marked `not independent`. Its usage record has the client `claude` and the role `code-review`. Its session is never continued for a fixup. `weak` may name it (`code-review` or `code-review:MODEL`); `--second` and `--fallback` do not take it.
 
 ### A skill at the end of a chain
 

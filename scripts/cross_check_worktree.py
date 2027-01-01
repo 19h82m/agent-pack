@@ -100,17 +100,23 @@ def unlocked_add_worktree(repo: str | Path, base: Path, run: str, sha: str, patc
 
 
 COPY = '-copy'
+# What Claude Code would apply of the reviewed, perhaps unmerged commit: hooks, allow rules and MCP servers.
+PROJECT_SETTINGS = ('.claude/settings.json', '.claude/settings.local.json', '.mcp.json')
 
 
-def add_copy(repo: Path, base: Path, name: str, start: str, sha: str) -> Path:
+def add_copy(repo: Path, base: Path, name: str, sha: str) -> Path:
     """A copy of the repository at sha without later history (review_bench.make_copy), for /code-review, which needs Git
-    commands. Its folder is in base, as the worktrees are, so usage_ledger.py counts the run as this project's."""
+    commands; without the commit's PROJECT_SETTINGS, which its diff still shows. Its folder is in base, as the worktrees are, so usage_ledger.py counts the run as this project's."""
     work = base / f'{name}{COPY}'
     with worktree_lock(repo):   # remove_worktree of another run removes an empty base
         work.mkdir(parents=True)
     try:
-        return make_copy(repo, start, sha, work)
-    except (OSError, ValueError) as error:
+        copy = make_copy(repo, sha, sha, work)
+        for name in git(copy, 'ls-files', '--', *PROJECT_SETTINGS).splitlines():
+            git(copy, 'update-index', '--skip-worktree', '--', name)   # git status does not show it as deleted
+            (copy / name).unlink()
+        return copy
+    except (OSError, ValueError, RunError) as error:
         remove_copy(repo, work / 'copy')
         raise RunError(f'no copy of the repository for {sha}: {error}') from None
 
@@ -118,7 +124,7 @@ def add_copy(repo: Path, base: Path, name: str, start: str, sha: str) -> Path:
 def remove_copy(repo: Path, copy: Path) -> None:
     """Remove a folder add_copy made, and base when nothing else is in it."""
     shutil.rmtree(copy.parent, ignore_errors=True)
-    with worktree_lock(repo), contextlib.suppress(OSError):
+    with contextlib.suppress(OSError, RunError), worktree_lock(repo):   # a busy lock must not lose a paid review
         copy.parent.parent.rmdir()
 
 
