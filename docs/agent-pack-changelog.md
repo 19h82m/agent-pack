@@ -4,6 +4,8 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+## [2.19.2] - 2027-01-01
+
 - `manager.py` counts a headless run (`claude -p`) of a session as work of that session (#370). The client writes it a record like a session's, so one review took a slot of its own and `start` could refuse although one was free. `close` names the run and keeps its session open; without `/proc` (macOS), outside tmux or after its shell ended the run is still counted. `close` also refuses while another listed session names the same tmux pane.
 - Small findings of a code scan of 2.19.1 (#371). A cross-check whose one side fails stops the other side at once; it ran to its end, or waited out a usage limit, and the paid answer was dropped. `review --with-changes` leaves no scratch folder with a partial patch when `git diff` fails. A review asks Antigravity for its version once, not twice. Three docstrings say what the code does.
 
