@@ -229,7 +229,7 @@ Defined once in `config/agent-pack.json` with pack-owned prompts in `config/suba
 | Subagent | Access | Default Tier (Claude / Codex) | Role |
 |----------|--------|-------------------------------|------|
 | `ap-explorer` | Read-only | Haiku / `gpt-6.1-terra` | Locate where and how code works without pulling large files into the parent's context; returns conclusions with `file:line`. |
-| `ap-reviewer` | Read-only | Sonnet (high) / `gpt-6.2-sol` | Review a commit, range or diff for bugs, regressions, boundary edge cases, weak tests, rule violations and diff-only lean issues (`low`); respects `shortcut:` comments and `Already decided` lists; reports severity, `file:line`, smallest fix and "what happens if skipped". |
+| `ap-reviewer` | Read-only | Sonnet (high) / `gpt-6.3-astra` | Review a commit, range or diff for bugs, regressions, boundary edge cases, weak tests, rule violations and diff-only lean issues (`low`); respects `shortcut:` comments and `Already decided` lists; reports severity, `file:line`, smallest fix and "what happens if skipped". |
 | `ap-security-reviewer` | Read-only | Opus / `gpt-6.2-sol` | Focused security review (short threat model + ranked findings) when changes touch auth, authorization, user input, secrets, migrations or dependencies. |
 | `ap-docs-sync` | Read-only | Sonnet / `gpt-6.1-terra` | Find docs, rules, skills, indexes and changelog entries made stale by a diff and return exact edits. |
 | `ap-test-runner` | Worktree | Sonnet / `gpt-6.1-terra` | Run tests, diagnose root causes of failures and propose the smallest fix. |

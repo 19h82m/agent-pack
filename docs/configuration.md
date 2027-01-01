@@ -41,7 +41,7 @@ for a second opinion and are set in `config/agents.json`.
 | `ap-task-implementer` | implement one queue task as one commit | Opus | changes code without a person watching each step |
 
 The rule behind the choice is `.agents/rules/subagent-models.md`: the cheapest model that fits. Codex gets the cheaper
-`gpt-6.1-terra` for the simple ones (`ap-explorer`, `ap-docs-sync`, `ap-test-runner`) and `gpt-6.2-sol` for the others. A session may pass a weaker `model` to a typed subagent, never a stronger one unless you
+`gpt-6.1-terra` for the simple ones (`ap-explorer`, `ap-docs-sync`, `ap-test-runner`), `gpt-6.3-astra` for `ap-reviewer` and `gpt-6.2-sol` for the others. A session may pass a weaker `model` to a typed subagent, never a stronger one unless you
 asked; `scripts/agent_model_guard.py` enforces this in Claude Code (`AGENT_PACK_MODEL_GUARD=0` turns it off).
 
 Claude models are family aliases (`opus`, `sonnet`, `haiku`), not pinned IDs: Claude Code resolves each to the newest

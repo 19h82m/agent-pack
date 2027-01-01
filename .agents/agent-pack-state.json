@@ -7,7 +7,7 @@
   ".claude/agents/ap-reviewer.md": "06632f50264256346d3029013c0c698f63d3eb67e883ae846eab3dbb21dba681",
   ".opencode/agents/ap-reviewer.md": "24bcce1db10b7a55886dee0b18667daeffb6c76947b0a3a3b197fa291dd2196e",
   ".agents/agents/ap-reviewer.md": "30a96c734a53114e62e2c9f2a2ca81556f545f2c2eaceaa95802887cb71385ab",
-  ".codex/agents/ap-reviewer.toml": "2fadc1dc0aeb190185985f741b8f459971d61441027cacbb8b6810d54f807ac7",
+  ".codex/agents/ap-reviewer.toml": "b94b2dd5af0b326978d0a393b635cb23dd4dbadeefd64e9c69b38a758a7ef68b",
   ".claude/agents/ap-security-reviewer.md": "047758bf0a6a752a5415ab412e3627bd66c2d6dd5763935ab0bf099cbec0c931",
   ".opencode/agents/ap-security-reviewer.md": "79e2b36041d044d7f7905a489260f6cd0325e1cf65314c6ee334858354b8bf74",
   ".agents/agents/ap-security-reviewer.md": "35e450db7aade5e5a11d7221c2ff711b6f97985f528558b5713fb34555dbfa01",
