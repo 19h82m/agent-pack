@@ -28,7 +28,7 @@ has no fallback left, a usage limit waits for the reset and any other error fail
 
 review runs the brief on stdin as one read-only answer of the first ready agent of a step (queue.task-review by default),
 falling back along its chain; a `subagent:NAME` or `skill:NAME` entry ends the chain with exit 3, for the session to run that
-subagent or skill.
+subagent or skill. The agent `code-review` is Claude Code's /code-review, started headless in a copy of the repository.
 review --tier T --mode group|queue runs every review of an /ap-parallel review tier (review_tiers of
 config/parallel.json: the level, the steps and the subagent's model), one after the other, and ends with a `result N:`
 line per review and `next:` lines for what the session still runs (exit 3), or `next: nothing to run` (exit 0).
@@ -66,6 +66,7 @@ from cross_check_common import (  # noqa: F401 - re-exported for `import cross_c
     AGENTS_CONFIG,
     APART,
     CLAUDE_TOOLS,
+    CODE_REVIEW,
     CONFIG,
     CUMULATIVE,
     DEFAULT_STEP,
@@ -98,6 +99,7 @@ from cross_check_common import (  # noqa: F401 - re-exported for `import cross_c
     WHY,
     WORKTREE_LOCK_WAIT,
     RunError,
+    client_of,
     git,
     run_id,
     slug,
@@ -182,10 +184,12 @@ from cross_check_status import (  # noqa: F401 - re-exported for `import cross_c
     write_status,
 )
 from cross_check_worktree import (  # noqa: F401 - re-exported for `import cross_check as cc`
+    add_copy,
     add_worktree,
     clean,
     discard_worktree,
     listed_worktrees,
+    remove_copy,
     remove_worktree,
     review_name,
     unlocked_add_worktree,
@@ -193,6 +197,7 @@ from cross_check_worktree import (  # noqa: F401 - re-exported for `import cross
     worktree_lock,
 )
 from redact import redact
+from review_bench import claude_argv  # noqa: F401 - re-exported for `import cross_check as cc`
 from review_package import DEFAULTS as PACKAGE_DEFAULTS, section as package_section
 from run_usage import request_count
 from sync_backups import atomic_bytes
@@ -423,6 +428,34 @@ def finding_list(answer: str) -> tuple[list[dict[str, str]], str]:
     return found, answer[:blocks[-1].start()] + answer[blocks[-1].end():]
 
 
+# /code-review's severities as ranks. None is blocking: whether a finding holds the merge is the coordinator's to say.
+CODE_REVIEW_RANKS = {'important': 'fix before deploy', 'nit': 'low', 'pre_existing': 'low'}
+
+
+def from_code_review(answer: str) -> str:
+    """An answer of /code-review, prose around one JSON list, in the form templates/cross-check/review.md asks of the
+    other reviewers: ranked sections, the JSON block, the Findings line and the end line. An answer without a list that
+    can be read comes back as it is; without the end line it counts as cut off."""
+    blocks = list(FINDING_BLOCK.finditer(answer))
+    sections: dict[str, list[str]] = {rank: [] for rank in RANK_WEIGHTS}
+    data = []
+    try:
+        for number, item in enumerate(json.loads(blocks[-1][1]), 1):
+            rank, line = CODE_REVIEW_RANKS[item['severity']], item.get('line')
+            title = ' '.join(item['summary'].split())
+            data.append({'rank': rank, 'file': item['file'], 'line': line, 'title': title})
+            place = f"{item['file']}:{line}" if line else item['file']
+            sections[rank].append(f"{number}. `{place}`{' (pre-existing)' if item['severity'] == 'pre_existing' else ''} {title}"
+                                  f"\n   Fails when: {' '.join(str(item.get('failure_scenario') or '-').split())}")
+    except (IndexError, KeyError, TypeError, AttributeError, ValueError, RecursionError):
+        return answer
+    rest = (answer[:blocks[-1].start()] + answer[blocks[-1].end():]).strip()
+    counts = ', '.join(f'{len(found)} {rank}' for rank, found in sections.items())
+    return '\n\n'.join([*([rest] if rest else []),
+                        *(f'## {rank}\n\n' + '\n'.join(found) for rank, found in sections.items() if found),
+                        f'```json\n{json.dumps(data, ensure_ascii=False)}\n```', f'Findings: {counts}', REVIEW_END])
+
+
 def keep_filled(path: Path) -> None:
     """Move an older findings file aside, to the first free <stem>.N.json, unless it is a review's untouched list
     (every verdict and status the empty text it was written with): verdicts not yet recorded, or a file by hand, are
@@ -646,7 +679,7 @@ def comment_line(found: dict[str, Any], start: str | None = None, author: str | 
     counts = found.get('counts')
     ranks = (f'{counts[0]} blocking, {counts[1]} fix before deploy, {counts[2]} low' if counts
              else 'counts unknown (no Findings line in the answer)')
-    mark = ', not independent' if found['agent'] == author else ''
+    mark = ', not independent' if client_of(found['agent']) == author else ''
     mark += ', weak fallback' if found.get('weak') else ''
     return f"Review: {found['agent']}{mark}, {span}, {ranks}"
 
@@ -808,7 +841,8 @@ def review(repo: Path, config: dict[str, Any], brief: str, output: str | Path, r
     continues that session with its model; when it gives no answer, the chain reviews in a new session. guards: add the
     guard-mutation instruction to the prompt. head: the commit the caller already resolved ref to, so that a commit made
     meanwhile does not move the review; the uncommitted changes are then those since head. changes: their patch
-    (uncommitted) when the caller read it already, for with_changes."""
+    (uncommitted) when the caller read it already, for with_changes. The agent CODE_REVIEW reads a committed range (start) in a
+    copy of its own and never the brief, and its answer is brought into the form of the others (from_code_review)."""
     if not brief.strip():
         raise RunError('the brief is empty')
     if with_changes and ref:
@@ -822,7 +856,7 @@ def review(repo: Path, config: dict[str, Any], brief: str, output: str | Path, r
     if destination_session.parent.is_dir() and (not earlier or earlier['file'] != destination_session):
         with review_session_lock(destination_session):
             destination_session.unlink(missing_ok=True)  # of an older review with this output
-    base, worktree = worktrees_dir(repo, config), None
+    base, worktree, copy = worktrees_dir(repo, config), None, None
     name = review_name(now)
     scratch = Path(tempfile.mkdtemp(prefix='cross-check-review-'))
     patch = None
@@ -834,39 +868,46 @@ def review(repo: Path, config: dict[str, Any], brief: str, output: str | Path, r
             if SESSION_RUN.fullmatch(entry):
                 kind, _, own = entry.partition(':')
                 return {'agent': own, 'kind': kind, 'answered': False, 'tried': tried, 'usage': None}
-            problems = client_problems(repo, entry)
+            problems = (['it reviews a committed range: name its start with --base or --since, without --with-changes']
+                        if entry == CODE_REVIEW and (with_changes or not start) else client_problems(repo, entry))
             if problems:
                 tried.append(f"{entry}: not ready: {'; '.join(problems)}")
                 if 'not_ready' not in triggers and not went:
                     raise RunError('; '.join(tried))
                 continue
-            if worktree is None:
+            if entry == CODE_REVIEW:
+                copy = add_copy(repo, base, name, cast(str, start), sha)
+            elif worktree is None:
                 worktree = add_worktree(repo, base, name, sha, patch)
                 package = review_package(config, worktree, start, sha) if start and not with_changes else ''
             if went and not claim_saved_review(went):
                 tried.append(f'{entry}: its earlier session was already claimed or replaced')
                 continue
-            going, home = session_start(config, went, worktree) if went else (False, None)
+            place = cast(Path, copy if entry == CODE_REVIEW else worktree)
+            going, home = session_start(config, went, place) if went else (False, None)
             if went and not going:
                 tried.append(f'{entry}: its earlier session cannot be continued')
                 continue
-            settings = {**config, entry: went['section']} if went else config
+            settings = ({**config, entry: went['section']} if went else
+                        {**config, entry: {**config[entry], 'start': start}} if entry == CODE_REVIEW else config)
             values = {'AGENT': NAMES[entry], 'SHA': sha, 'LANGUAGE': config.get('language') or 'English',
-                      'FOLDER': f'The folder {worktree}' if entry in APART else 'Your working folder',
-                      'ACCESS': access(worktree, entry) if entry in APART else '', 'TASK': brief.rstrip(),
+                      'FOLDER': f'The folder {place}' if entry in APART else 'Your working folder',
+                      'ACCESS': access(place, entry) if entry in APART else '', 'TASK': brief.rstrip(),
                       'CHANGES': 'with the uncommitted changes of tracked files applied' if with_changes else 'as committed'}
             if went:
                 values['SINCE'] = went['sha']
             values['PACKAGE'] = package
             values['GUARDS'] = f'\n\n{GUARD_MUTATION}' if guards else ''
             log = logs / f"{entry}{'-continued' if went else ''}.log"
-            result, answer, used, changed = launch(repo, settings, entry, worktree, fill(
+            result, answer, used, changed = launch(repo, settings, entry, place, fill(
                 (TEMPLATES / ('review-fixup.md' if went else 'review.md')).read_text(), values), log,
                 session=went['session'] if went else None, keep=keep, start=home)
+            if entry == CODE_REVIEW and not result.error:
+                answer = from_code_review(answer)
             # A continued session reports some counts as its totals so far.
             used, totals = Runner.own_usage(entry, used, went.get('totals') if went else None,
                                             not result.error and not changed)
-            session = ar.session_id(result.argv[0], result.stdout) if keep else None
+            session = ar.session_id(result.argv[0], result.stdout) if keep and entry != CODE_REVIEW else None
             log = Path(result.log or log)
             section = settings[entry]
             reported = (used or {}).get('model')
@@ -879,17 +920,18 @@ def review(repo: Path, config: dict[str, Any], brief: str, output: str | Path, r
                 if len(attempts) == 1:
                     attempt_used = used  # the cumulative session baseline has already been subtracted
                 ledger_session = None
-                if keep or entry == 'opencode':
+                if keep or entry in ('opencode', CODE_REVIEW):   # these save their session in any case
                     ledger_session = (getattr(attempt, 'session_id', None)
                                       or ar.session_id(attempt.argv[0], attempt.stdout)
                                       or (went['session'] if went else None))
                 model = (getattr(attempt, 'model', None) or ar.reported_model(attempt)
                          or (reported if attempt is result else None) or section.get('model') or '?')
-                record_review_usage(repo, entry, model, sha, config.get('step') or '', attempt_used, now=now,
+                record_review_usage(repo, client_of(entry), model, sha, config.get('step') or '', attempt_used, now=now,
                                     status=status if attempt is result else attempt.error or 'answered', session=ledger_session,
-                                    requests=request_count(entry, attempt.stdout, getattr(attempt, 'began', None),
+                                    requests=request_count(client_of(entry), attempt.stdout, getattr(attempt, 'began', None),
                                                            (attempt_used or {}).get('steps')))
-            record = record_runs(repo, settings, entry, result, used, status, role='review', step=config.get('step'),
+            record = record_runs(repo, settings, entry, result, used, status,
+                                 role=CODE_REVIEW if entry == CODE_REVIEW else 'review', step=config.get('step'),
                                  sha=sha, start=None if with_changes else start, author=author,
                                  findings=findings_counts(body or ''), package_chars=len(package),
                                  **({'resumed': True} if went else {}),
@@ -919,10 +961,10 @@ def review(repo: Path, config: dict[str, Any], brief: str, output: str | Path, r
             atomic_bytes(output, (f"<!-- review by {entry}, model {model}, effort "
                                   f"{section.get('effort') or 'default'}, commit {sha}"
                                   f"{', with uncommitted changes' if with_changes else ''}"
-                                  f"{f', not independent: the author is also {entry}' if entry == author else ''}"
+                                  f"{f', not independent: the author is also {client_of(entry)}' if client_of(entry) == author else ''}"
                                   f"{', weak fallback' if weak else ''} -->\n\n"
-                                  + redact(relative_paths(answer.strip(), worktree)) + '\n').encode(), 0o644)
-            listed = write_findings(output, answer, worktree)
+                                  + redact(relative_paths(answer.strip(), place)) + '\n').encode(), 0o644)
+            listed = write_findings(output, answer, place)
             if session:
                 with review_session_lock(destination_session):
                     atomic_bytes(logs / SESSION_FILE, (json.dumps({
@@ -934,6 +976,8 @@ def review(repo: Path, config: dict[str, Any], brief: str, output: str | Path, r
                     'counts': findings_counts(answer), 'weak': weak, 'warning': ar.model_mismatch(section['model'], reported)}
         raise RunError(f"no agent of step {config.get('step')} answered: " + ('; '.join(tried) or 'none is named'))
     finally:
+        if copy is not None:
+            remove_copy(repo, copy)
         if worktree is not None:
             if left := discard_worktree(repo, base, worktree):
                 print(f'warning: {left}', file=sys.stderr)
@@ -975,7 +1019,7 @@ def review_command(repo: Path, args: argparse.Namespace, plan: dict[str, Any] | 
     config = load_config(repo, args.second, args.fallback, plan.get('step', args.step), review=True)
     config['chain'] = chain or (config['chain'] if args.fallback else
                                 author_chain(repo, config['chain'], args.author))
-    config = with_effort(config, [a for a in config['chain'] if a in AGENTS], plan.get('effort'))
+    config = with_effort(config, [a for a in config['chain'] if not SESSION_RUN.fullmatch(a)], plan.get('effort'))
     if brief is None:
         brief = Path(args.task_file).read_text() if args.task_file else sys.stdin.read()
     if pinned:
@@ -1032,8 +1076,13 @@ def review_command(repo: Path, args: argparse.Namespace, plan: dict[str, Any] | 
               f'{Path(args.output).resolve()}')
     if found.get('warning'):
         print(f"warning: {found['agent']} {found['warning']}")
-    if found['agent'] == args.author:
-        print(f"review: not independent: {NAMES[args.author]} reviewed work written by {NAMES[args.author]}; "
+    if found['agent'] == CODE_REVIEW:
+        print('review: /code-review read the range, not the brief: check its acceptance criteria and its Already decided '
+              'list yourself; a finding that must hold the merge is yours to rank blocking')
+        if plan.get('guards'):
+            print(f'review: the level asks for the guard check, which /code-review does not make; make it: {GUARD_MUTATION}')
+    if client_of(found['agent']) == args.author:
+        print(f"review: not independent: {NAMES[found['agent']]} reviewed work written by {NAMES[args.author]}; "
               'say so with its findings')
     if found['weak']:
         print(f"review: weak fallback: {NAMES[found['agent']]} is listed in weak of {AGENTS_CONFIG}; "
@@ -1144,7 +1193,7 @@ def tier_review(repo: Path, args: argparse.Namespace) -> int:
         if found['answered']:
             used.append(found['agent'])
             results.append(f"result {number}: {found['agent']} reviewed in {output}"
-                           + (', not independent' if found['agent'] == args.author else '')
+                           + (', not independent' if client_of(found['agent']) == args.author else '')
                            + (', weak fallback' if found['weak'] else ''))
             continue
         why = found.get('why') or f'no external agent of step {step} answered'
@@ -1186,7 +1235,7 @@ def tier_check(repo: Path, args: argparse.Namespace) -> int:
     for number, (step, own) in enumerate(steps, 1):
         config = load_config(repo, None, None, step, review=True)
         config['chain'] = tier_chain(repo, step, own, used, number)
-        config = with_effort(config, [a for a in config['chain'] if a in AGENTS], plan.get('effort'))
+        config = with_effort(config, [a for a in config['chain'] if not SESSION_RUN.fullmatch(a)], plan.get('effort'))
         lines, usable = review_check(repo, config)
         print(f"step {step}: {', then '.join(config['chain']) or 'no agent is left'}", *lines, sep='\n')
         ready = [entry for entry in config['chain'] if lines[-1].startswith(f'review uses {entry} ')]
@@ -1309,7 +1358,7 @@ def main(argv: list[str] | None = None) -> int:
             args.step = plan.get('step', args.step)
         if args.command == 'check' and args.review:
             config = load_config(repo, args.second, args.fallback, args.step, review=True, pair=args.pair)
-            config = with_effort(config, [a for a in config['chain'] if a in AGENTS], plan.get('effort'))
+            config = with_effort(config, [a for a in config['chain'] if not SESSION_RUN.fullmatch(a)], plan.get('effort'))
             lines, usable = review_check(repo, config)
             print(f"step {config['step']}: {', then '.join(config['chain'])}", *lines, sep='\n')
             return 0 if usable else 1

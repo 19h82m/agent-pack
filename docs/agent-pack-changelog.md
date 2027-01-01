@@ -9,6 +9,8 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
   - A fixup's review has a step of its own, `parallel.review-fixup`, with the chain and cheaper models `parallel.review-low` had; a project without that step keeps its fixups on `parallel.review-low`.
   - Work that another client wrote (`review --author codex`, `antigravity` or `opencode`) still goes to an external agent first when its step names the subagent alone: one of `parallel.review-2` that did not write it.
   - An upgrade changes none of this in a project, whose `config/` files are its own. To take the new order, copy all three: the `steps` of `templates/agents.json`, `"step": "parallel.review-fixup"` under `fixup` in `config/check-levels.json` (without it fixups go to the subagent too), and `models.claude` of `ap-reviewer` in the pack's `config/agent-pack.json`. `docs/configuration.md` has the earlier chain for a project that wants another vendor first.
+- `cross_check.py review` runs Claude Code's `/code-review` itself (#335): the agent `code-review` of a review step, with a model and an effort of its own in `clients`, in a copy of the repository without later history, as the review benchmark measures it. Its findings get the pack's ranks, findings file and usage record. No shipped step or level names it yet; see `docs/cross-check.md`, Code review as an agent.
+- `review_bench.py run code-review ... --model MODEL` reviews on that model instead of the client's default; the model ends the review's file name.
 
 ## [2.19.2] - 2027-01-01
 

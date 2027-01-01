@@ -3,6 +3,7 @@ the name of a review's worktree, and clean, which removes those no live process 
 import contextlib
 import fcntl
 import os
+import shutil
 import sys
 import threading
 import time
@@ -14,6 +15,7 @@ from typing import Any
 from cross_check_common import REVIEW_NAME, WORKTREE_LOCK_WAIT, RunError, git
 from cross_check_config import reports_dir, worktrees_dir
 from cross_check_status import alive, process_started, read_status
+from review_bench import make_copy
 
 # Worktrees
 
@@ -97,6 +99,29 @@ def unlocked_add_worktree(repo: str | Path, base: Path, run: str, sha: str, patc
     return path
 
 
+COPY = '-copy'
+
+
+def add_copy(repo: Path, base: Path, name: str, start: str, sha: str) -> Path:
+    """A copy of the repository at sha without later history (review_bench.make_copy), for /code-review, which needs Git
+    commands. Its folder is in base, as the worktrees are, so usage_ledger.py counts the run as this project's."""
+    work = base / f'{name}{COPY}'
+    with worktree_lock(repo):   # remove_worktree of another run removes an empty base
+        work.mkdir(parents=True)
+    try:
+        return make_copy(repo, start, sha, work)
+    except (OSError, ValueError) as error:
+        remove_copy(repo, work / 'copy')
+        raise RunError(f'no copy of the repository for {sha}: {error}') from None
+
+
+def remove_copy(repo: Path, copy: Path) -> None:
+    """Remove a folder add_copy made, and base when nothing else is in it."""
+    shutil.rmtree(copy.parent, ignore_errors=True)
+    with worktree_lock(repo), contextlib.suppress(OSError):
+        copy.parent.parent.rmdir()
+
+
 def review_name(now: datetime | None = None) -> str:
     """The worktree name of one review: its time, the pid and start time of the process that runs it (so that clean
     leaves the worktree of a live review, as of a live run) and the thread."""
@@ -110,6 +135,11 @@ def clean(repo: Path, config: dict[str, Any]) -> list[Path]:
     whose status.json cannot say whether it lives. What stays for such a reason is a line on stderr."""
     base, reports = worktrees_dir(repo, config), reports_dir(repo, config)
     removed: list[Path] = []
+    for work in sorted(base.glob(f'review-*{COPY}')):
+        found = REVIEW_NAME.fullmatch(work.name.removesuffix(COPY))
+        if found and not alive({'status': 'running', 'pid': int(found[1]), 'pid_started': int(found[2]) or None}):
+            remove_copy(repo, work / 'copy')
+            removed.append(work)
     for path in listed_worktrees(repo):
         if path.parent.resolve() == base.resolve():
             status_file = reports / path.name / 'status.json'

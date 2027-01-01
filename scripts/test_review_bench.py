@@ -143,6 +143,22 @@ class CopyTests(Base):
             code, said = self.main('run', kind, self.commits[0], self.commits[1], effort, out, *extra)
         return code, said, out / self.commits[1][:9]
 
+    def test_code_review_takes_a_model_which_names_its_file_and_record(self):
+        code, said, folder = self.review('code-review', extra=('--model', 'claude-opus-5-6'))
+        self.assertEqual(code, 0, said)
+        argv = self.calls[-1][0]
+        self.assertEqual(argv[argv.index('--model') + 1], 'claude-opus-5-6')
+        self.assertTrue((folder / 'code-review-high-claude-opus-5-6.md').is_file())
+        record = json.loads((folder / 'code-review-high-claude-opus-5-6.json').read_text())
+        self.assertEqual(record['model_asked'], 'claude-opus-5-6')
+        self.assertNotIn('model_asked', record['unknown'])
+        for kind, model in (('subagent:ap-reviewer', 'opus'), ('codex:ap-reviewer', 'x'), ('code-review', '../x')):
+            with self.subTest(kind=kind, model=model):
+                before = len(self.calls)
+                code, said, _ = self.review(kind, extra=('--model', model))
+                self.assertEqual((code, len(self.calls)), (2, before), said)
+                self.assertIn('--model', said)
+
     def test_each_kind_gets_its_argument_list_and_review_file(self):
         (self.root / 'config/agents.json').write_text('{"clients": {"codex": {"model": "model-c"}}}')
         base = self.commits[0]

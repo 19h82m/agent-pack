@@ -13,9 +13,19 @@ from pathlib import Path
 from typing import Any, cast
 
 import agent_runners as ar
-from cross_check_common import APART, CLAUDE_TOOLS, NO_FREE_MODEL, TOKEN_KINDS, TRIGGER_OF, RunError
+from cross_check_common import (
+    APART,
+    CLAUDE_TOOLS,
+    CODE_REVIEW,
+    NO_FREE_MODEL,
+    TOKEN_KINDS,
+    TRIGGER_OF,
+    RunError,
+    client_of,
+)
 from cross_check_status import combine
 from redact import redact
+from review_bench import claude_argv
 from run_usage import record_external
 from sync_backups import atomic_bytes
 
@@ -27,8 +37,13 @@ def command(repo: Path, config: dict[str, Any], agent: str, worktree: Path, outp
             session: str | None = None, keep: bool = False, model: str | None = None) -> list[str]:
     """The argument list of one read-only run of agent on worktree; session: continue that session of the agent, with
     the same restrictions; keep: save a new session, so later rounds can continue it (Codex's --ephemeral otherwise);
-    model: in place of the settings' one (the free model OpenCode's auto-free tries)."""
+    model: in place of the settings' one (the free model OpenCode's auto-free tries). /code-review runs as review_bench.py
+    measures it, on the range from `start` of its section to HEAD of worktree, a copy of its own (add_copy)."""
     section = {**config[agent], **({'model': model} if model else {})}
+    budget = config.get('max_budget_usd')
+    capped = ['--max-budget-usd', str(budget)] if budget is not None else []
+    if agent == CODE_REVIEW:
+        return claude_argv('code-review', '', section['effort'], section['start'], section['model']) + capped
     if agent == 'claude':
         extra: list[str] = []
         for item in config.get('extra_read_dirs') or []:
@@ -36,9 +51,8 @@ def command(repo: Path, config: dict[str, Any], agent: str, worktree: Path, outp
             path = path if path.is_absolute() else repo / path
             if path.is_dir():
                 extra += ['--add-dir', str(path.resolve())]
-        budget = config.get('max_budget_usd')
         return (ar.claude_intake(section['model'], section.get('effort'), output='json', session=session) + extra
-                + ['--tools', CLAUDE_TOOLS, '--strict-mcp-config'] + (['--max-budget-usd', str(budget)] if budget is not None else []))
+                + ['--tools', CLAUDE_TOOLS, '--strict-mcp-config'] + capped)
     if agent == 'antigravity':
         return ar.antigravity_exec(worktree, model=section['model'], effort=section.get('effort'), session=session)
     if agent == 'opencode':
@@ -77,7 +91,7 @@ def launch(repo: Path, config: dict[str, Any], agent: str, worktree: Path, text:
         scratch = Path(tempfile.mkdtemp(prefix='cross-check-'))
         output = scratch / 'final.md'
         cwd, extra, prompt_file = worktree, None, None
-        stdin: str | None = text
+        stdin: str | None = None if agent == CODE_REVIEW else text   # its command line has the whole request
         used: dict[str, Any] | None = None
         if agent in APART:
             cwd = home = home or Path(tempfile.mkdtemp(prefix=START_PREFIX))
@@ -186,7 +200,7 @@ def record_runs(repo: Path, config: dict[str, Any], agent: str, result: ar.Resul
     for index, (attempt, used) in enumerate(attempts):
         used = spent if len(attempts) == 1 and attempt is result else used
         session_id = getattr(attempt, 'session_id', None) or ar.session_id(attempt.argv[0], attempt.stdout)
-        run = record_external(repo, agent, attempt.stdout, used,
+        run = record_external(repo, client_of(agent), attempt.stdout, used,
                               status=cast(str, status) if attempt is result else attempt.error or 'answered', since=attempt.began,
                               model=attempt.model or ar.reported_model(attempt) or config[agent].get('model'),
                               effort=config[agent].get('effort'), session=session_id, retry_attempt=int(index > 0), **fields)
