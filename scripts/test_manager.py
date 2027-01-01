@@ -796,6 +796,131 @@ class ManagerTests(Base):
         self.git('worktree', 'remove', str(folder))
         self.refused('#31')
 
+    def child(self, who, *outer, folder=None, pane=None, **more):
+        """A record of a claude process below those of outer (from the inside out), in the tmux pane of the last."""
+        self.procs[who] = subprocess.Popen(['sleep', '60'])
+        self.client(who, folder or self.side, status='busy', pane=f"%{self.procs[outer[-1]].pid}" if pane is None else pane, **more)
+        place = self.panes[f"%{self.procs[outer[-1]].pid}"]
+        self.panes[f"%{self.procs[outer[-1]].pid}"] = (f"${self.procs[outer[-1]].pid}", self.procs[outer[-1]].pid, place[2])
+        self.below = {**getattr(self, 'below', {}), self.procs[who].pid: self.procs[outer[0]].pid}
+        for name, value in (('parent_map', lambda: {**{proc.pid: 1 for proc in self.procs.values()}, **self.below}),
+                            ('argv_of', lambda pid: ['/bin/claude', '-p', 'x'] if pid in self.below else ['claude'])):
+            mock = patch.object(manager, name, value)
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def test_a_headless_run_of_a_session_is_its_work(self):
+        self.own = {**self.own, 'max_sessions': 2}
+        self.take()
+        folder = self.second()
+        self.child('c', 'b')
+        self.child('d', 'c', 'b')   # a run inside the run
+        item, found = self.listed()
+        self.assertEqual((found['working'], len(found['sessions'])), (1, 2))
+        self.assertEqual(item['runs'], sorted(self.procs[who].pid for who in 'cd'))
+        self.assertIsNone(self.listed('c')[0])
+        self.assertEqual(self.start()[0], 0)
+        self.refused('a claude process of its own runs')
+        self.claim('d', folder, '9')
+        self.edit('d', self.side / 'one.py')
+        self.assertEqual(self.listed()[0]['issues'], ['9'])
+        self.assertIn(str(self.side), self.listed()[0]['folders'])
+        with sg.state(self.common) as data:
+            sg.register(data, sg.me({'session_id': 'dddddddd-1'}) | {'pid': self.procs['d'].pid, 'start': sg.started(self.procs['d'].pid)})['plan'] = ['12']
+        self.assertEqual(self.listed()[0]['next'], ['12'])
+        self.cards(('c', {'now': [31]}), (None, {'session': 'dddddddd-1', 'now': [32]}))
+        self.assertEqual(self.listed()[0]['register'], ['31', '32'])
+        self.end('d')
+        self.end('c')
+        self.cards()
+        self.assertEqual((self.listed()[0]['runs'], self.listed()[0]['issues']), ([], ['9']))   # claimed for the branch
+        with patch.object(manager.Path, 'cwd', lambda: folder), contextlib.redirect_stdout(io.StringIO()):
+            sg.main(['unclaim', '9'])
+        self.assertEqual(self.listed()[1]['working'], 0)
+
+    def test_the_folder_and_branch_of_a_run_belong_to_its_session(self):
+        self.take()
+        folder = self.second()
+        self.child('c', 'b')   # in the worktree of the branch side, without an edit
+        self.cards((None, {'session': 'old', 'branch': 'side', 'now': [31]}))
+        item = self.listed()[0]
+        self.assertEqual((item['folders'], item['unsure']), (sorted([str(folder), str(self.side)]), ['31']))
+        # A folder that is no part of this repository, or gone, adds nothing; a card without a branch fits no detached HEAD.
+        other = self.home / 'other'
+        subprocess.run(['git', 'init', '-q', str(other)], check=True)
+        for place in (self.home, other, self.side / 'gone'):
+            self.client('c', place, status='busy', pane=f"%{self.procs['b'].pid}")
+            self.assertEqual(self.listed()[0]['folders'], [str(folder)], place)
+        self.git('checkout', '-q', '--detach', at=folder)
+        self.cards((None, {'session': 'old', 'now': [31]}))
+        self.assertEqual(self.listed()[0]['issues'], [])
+        self.git('checkout', '-q', 'feat/7-thing', at=folder)
+        self.cards(('a', {}), (None, {'session': 'aaaaaaaa-1', 'now': [32]}))
+        self.assertEqual((self.listed()[0]['issues'], self.listed('a')[0]['issues']), ([], ['32']))
+        self.child('d', 'b', sessionId='cccccccc-1')   # one session id in two runs names neither
+        self.cards((None, {'session': 'cccccccc-1', 'now': [33]}))
+        self.assertEqual(self.listed()[0]['unsure'], ['33'])
+
+    @needs_proc
+    def test_a_session_or_a_run_without_its_shell_in_the_same_pane_is_a_session(self):
+        self.take()
+        self.second()
+        self.child('c', 'b')
+        with patch.object(manager, 'argv_of', lambda pid: ['claude']):   # not headless
+            self.assertEqual(self.listed('c')[1]['working'], 1)
+            self.refused('names the same tmux pane')
+        self.below.clear()   # nohup claude -p &, whose shell ended
+        self.assertIsNotNone(self.listed('c')[0])
+        self.refused('names the same tmux pane')
+
+    def test_a_run_belongs_to_the_nearest_session_above_it(self):
+        self.take()
+        self.second()
+        self.child('c', 'b')
+        self.child('d', 'c', 'b')
+        self.child('e', 'd', 'c', 'b')
+        pid = {who: self.procs[who].pid for who in 'bcde'}
+        records = [{'pid': one, 'tmux': 'x:@1.%7'} for one in pid.values()]
+        for headless, expected in (('de', {'d': 'c', 'e': 'c'}), ('cde', {'c': 'b', 'd': 'b', 'e': 'b'}),
+                                   ('bcde', {'c': 'b', 'd': 'b', 'e': 'b'})):
+            with patch.object(manager, 'argv_of', lambda one, names=headless: ['claude', *(['-p'] if one in [pid[n] for n in names] else [])]):
+                self.assertEqual(manager.nested(records), {pid[run]: pid[owner] for run, owner in expected.items()}, headless)
+        with patch.object(manager, 'parent_map', lambda: {pid['d']: pid['e'], pid['e']: pid['d']}):   # a pid reused meanwhile
+            self.assertEqual(manager.nested(records), {})
+
+    @needs_proc
+    def test_sessions_outside_tmux_share_no_pane(self):
+        self.take()
+        folder = self.second()
+        for who, place in (('b', folder), ('a', self.repo)):
+            self.client(who, place, pane='')
+        item, data = self.listed()
+        self.assertEqual(item['pane'], '')
+        self.assertNotIn('same tmux pane', ' '.join(manager.obstacles(item, data['sessions'], None, {})))
+
+    def test_no_run_is_known_outside_tmux_or_without_proc(self):
+        self.own = {**self.own, 'max_sessions': 1}
+        self.take()
+        self.child('c', 'a')
+        self.assertIsNone(self.listed('c')[0])
+        with patch.object(manager, 'parent_map', lambda: None):
+            self.assertEqual(self.listed('c')[1]['working'], 1)
+        for who, folder in (('a', self.repo), ('c', self.side)):
+            self.client(who, folder, status='busy', pane='')
+        self.assertEqual(self.listed('c')[1]['working'], 1)
+        self.assertIn('no free slot', self.start()[1])
+
+    def test_a_run_of_a_session_elsewhere_or_in_another_pane_is_a_session(self):
+        self.take()
+        self.client('b', self.home, status='busy')   # a session of no repository
+        self.child('c', 'b')
+        self.assertEqual(self.listed('c')[1]['working'], 1)
+        self.second()
+        self.assertIsNone(self.listed('c')[0])
+        self.panes['%77'] = ('$77', self.procs['c'].pid, 'own')
+        self.client('c', self.side, status='busy', pane='%77')
+        self.assertEqual(self.listed('c')[0]['runs'], [])
+
     def test_status_says_when_running_work_was_not_checked(self):
         self.take()
         self.second()
