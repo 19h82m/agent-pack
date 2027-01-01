@@ -2607,10 +2607,11 @@ class ReviewTests(CrossCheckTestCase):
     def test_from_code_review_takes_the_list_of_findings_only(self):
         finding = '```json\n[{"file": "a.py", "line": 1, "summary": "S", "severity": "important"}]\n```'
         for answer, counts in ((f'{finding}\n\nAn example:\n\n```json\n[]\n```', (0, 1, 0)),
-                               (f'{finding}\n\n```json\n{{"a": 1}}\n```', (0, 1, 0)), ('```json\n[]\n```', (0, 0, 0))):
+                               (f'{finding}\n\n```json\n{{"a": 1}}\n```', (0, 1, 0)), ('```json\n[]\n```', (0, 0, 0)), ('(none)\n', (0, 0, 0))):
             with self.subTest(answer=answer):
                 self.assertEqual(tuple(cc.findings_counts(cc.from_code_review(answer).removesuffix(cc.REVIEW_END))), counts)
-        for answer in ('```json\n{}\n```', '```json\n""\n```', '```json\n[1]\n```', '```json\n[\n```', 'No issues found.'):
+        for answer in ('```json\n{}\n```', '```json\n""\n```', '```json\n[1]\n```', '```json\n[\n```', 'No issues found.',
+                       '```json\n[]\n```\n\n```json\n{"error": "failed"}\n```'):
             with self.subTest(answer=answer):
                 self.assertEqual(cc.from_code_review(answer), answer)
 
@@ -2652,11 +2653,15 @@ class ReviewTests(CrossCheckTestCase):
         agents = json.loads((self.repo / cc.AGENTS_CONFIG).read_text())
         agents['steps']['parallel.review-2'] = agents['steps'][cc.REVIEW_STEP]
         agents['steps'][cc.REVIEW_STEP] = {'agent': 'subagent:ap-reviewer'}
-        (self.repo / cc.AGENTS_CONFIG).write_text(json.dumps(agents))
-        self.behave(claude=[self.CODE_REVIEW_ANSWER])
-        code, out = self.main('--since', self.sha, '--author', 'codex')
-        self.assertEqual(code, 0, out)
-        self.assertIn('review by code-review, model sonnet', self.output.read_text())
+        for default in (None, {'model': 'haiku', 'effort': 'low'}):
+            with self.subTest(default=default):
+                if default:
+                    agents['clients']['code-review'] = default
+                (self.repo / cc.AGENTS_CONFIG).write_text(json.dumps(agents))
+                self.behave(claude=[self.CODE_REVIEW_ANSWER])
+                code, out = self.main('--since', self.sha, '--author', 'codex')
+                self.assertEqual(code, 0, out)
+                self.assertIn('review by code-review, model sonnet', self.output.read_text())
 
     def test_what_code_review_leaves_is_a_next_line_of_a_tier(self):
         self.code_review()

@@ -438,14 +438,22 @@ def from_code_review(answer: str) -> str:
     """An answer of /code-review, prose around one JSON list, in the form templates/cross-check/review.md asks of the
     other reviewers: ranked sections, the JSON block, the Findings line and the end line. An answer without a list that
     can be read comes back as it is; without the end line it counts as cut off."""
-    lists = []
+    if answer.strip() == '(none)':   # the whole answer of a clean review at low
+        answer = '```json\n[]\n```'
+    lists, other = [], False
     for found in FINDING_BLOCK.finditer(answer):
-        with contextlib.suppress(ValueError, RecursionError):
-            if isinstance(items := json.loads(found[1]), list):
-                lists.append((found, items))
-    if not lists:
+        try:
+            items = json.loads(found[1])
+        except (ValueError, RecursionError):
+            items = None
+        if isinstance(items, list):
+            lists.append((found, items))
+        else:
+            other = True
+    filled = [entry for entry in lists if entry[1]]
+    if not filled and (other or not lists):   # an empty list is a clean review only without a block that is none
         return answer
-    block, items = next((entry for entry in reversed(lists) if entry[1]), lists[-1])   # an empty list may be an example
+    block, items = (filled or lists)[-1]
     sections: dict[str, list[str]] = {rank: [] for rank in RANK_WEIGHTS}
     data = []
     try:
@@ -1028,10 +1036,12 @@ def review_command(repo: Path, args: argparse.Namespace, plan: dict[str, Any] | 
     uncommitted changes (with --with-changes) the tier read once, so that all its reviews cover the same code."""
     plan = level_plan(repo, args) if plan is None else plan
     config = load_config(repo, args.second, args.fallback, plan.get('step', args.step), review=True)
-    config['chain'] = chain or (config['chain'] if args.fallback else
-                                author_chain(repo, config['chain'], args.author))
-    if CODE_REVIEW in config['chain'] and CODE_REVIEW not in config:   # author_chain took it from SECOND_STEP
-        config[CODE_REVIEW] = load_config(repo, None, None, SECOND_STEP, review=True)[CODE_REVIEW]
+    own = config['chain']
+    config['chain'] = chain or (own if args.fallback else author_chain(repo, own, args.author))
+    borrowed = [entry for entry in config['chain'] if entry not in own and not SESSION_RUN.fullmatch(entry)]
+    if borrowed:   # author_chain took them from SECOND_STEP: with the model and effort they have there
+        second = load_config(repo, None, None, SECOND_STEP, review=True)
+        config.update({entry: second[entry] for entry in borrowed})
     config = with_effort(config, [a for a in config['chain'] if not SESSION_RUN.fullmatch(a)], plan.get('effort'))
     if brief is None:
         brief = Path(args.task_file).read_text() if args.task_file else sys.stdin.read()
