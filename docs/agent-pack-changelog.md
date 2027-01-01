@@ -4,6 +4,8 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+## [2.20.0] - 2027-01-01
+
 - Claude Code reviews first, and check levels 2 to 4 are stronger (#335, user decisions 2027-01-01). On the maintainer's review benchmark its `/code-review` found the most real defects, and the `ap-reviewer` subagent more than the external reviewers at a lower cost. Such a review is marked not independent when Claude Code wrote the code, and it uses Claude's quota instead of Codex's.
   - Level 1 and the low tier of `/ap-parallel`: the `ap-reviewer` subagent, in Claude Code on Sonnet at effort high instead of Opus at medium.
   - Level 2 and the normal tier (`queue.task-review`, `parallel.review`): `/code-review` on Sonnet at xhigh, started by `cross_check.py review`, then the subagent. It takes longer than the subagent and brings more wrong findings. It does not read the brief's acceptance criteria; the output reminds the session to check them.
