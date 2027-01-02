@@ -3791,6 +3791,23 @@ class ReviewTests(CrossCheckTestCase):
         cc.remove_copy(inside, copy)
         self.assertFalse(base.exists())
 
+    def test_a_worktree_inside_a_checkout_whose_git_folder_lies_elsewhere_gets_its_copy_outside_it(self):
+        parent = self.repo.resolve().parent
+        own, above = parent / 'own', parent / 'super'
+        git(parent, 'clone', '-q', '--separate-git-dir', str(parent / 'own.git'), str(self.repo), str(own))
+        git(parent, 'init', '-q', str(above))
+        git(above, '-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', str(self.repo), 'sub')
+        for main, name in ((own, 'own'), (above / 'sub', 'sub')):
+            with self.subTest(main=name):
+                inside = main / '.claude/worktrees/feat'
+                git(main, 'worktree', 'add', '-q', '-b', 'feat', str(inside))
+                base = main.parent / f'{name}-.claude-worktrees-feat-cross-check'
+                self.assertEqual(cc.worktrees_dir(inside, self.config), base)
+                deeper = inside / 'deeper'   # a worktree in a worktree: outside both
+                git(main, 'worktree', 'add', '-q', '-b', 'deeper', str(deeper))
+                self.assertEqual(cc.worktrees_dir(deeper, self.config).parent, main.parent)
+                self.assertEqual(cc.worktrees_dir(main, self.config), main.parent / f'{name}-cross-check')
+
     def test_an_interrupted_worktree_add_stays_an_interruption_and_leaves_nothing(self):
         real = ccw.git
 

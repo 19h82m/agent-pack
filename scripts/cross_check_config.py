@@ -512,9 +512,16 @@ def worktrees_dir(repo: Path, config: dict[str, Any]) -> Path:
         path = Path(config['worktrees_dir']).expanduser()
         return (path if path.is_absolute() else repo / path).resolve()
     repo = repo.resolve()
-    common = Path(git(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir', check=False) or repo / '.git').resolve()
-    main = common.parent
-    if common.name == '.git' and main in repo.parents:
+
+    def common_dir(folder: Path) -> str | None:
+        return git(folder, 'rev-parse', '--path-format=absolute', '--git-common-dir', check=False)
+
+    # The outermost checkout of this repository around it. Not from the common folder's path: that of a submodule or of
+    # --separate-git-dir lies elsewhere.
+    own = common_dir(repo)
+    around = [folder for folder in repo.parents if own and (folder / '.git').exists() and common_dir(folder) == own]
+    if around:
+        main = around[-1]
         # Beside a worktree inside the main checkout, Claude Code would also read that checkout's CLAUDE.md.
         # The whole path in the name: `clean` of another worktree with the same folder would take its live runs.
         return main.parent / '-'.join([main.name, *repo.relative_to(main).parts, 'cross-check'])

@@ -317,39 +317,43 @@ def run_review(root: Path, kind: str, base: str, commit: str, effort: str, out: 
         if why := usage_windows.refusal(usage_windows.read(client), config['usage_cap_percent']):
             raise ValueError(f'{why}; no review started (--over-cap starts it all the same)')
     work = Path(tempfile.mkdtemp(prefix='review-bench-'))
-    copy = make_copy(root, base, commit, work, config['integration_branch'])
-    folder.mkdir(parents=True, exist_ok=True)
-    stem = f"{kind.replace(':', '-')}-{effort}" + (f'-{current}' if current else '') + (f'-{model}' if model else '')
-    review = folder / f'{stem}.md'
-    used_definition = b''
-    stdin = None if client_kind == 'code-review' else brief_text(copy, base, commit, config['project'])
-    if client_kind == 'codex':
-        agent = (root if current else copy) / definition
-        if not agent.is_file():
-            raise ValueError(f'the change has no {definition}')
-        settings = tomllib.loads(agent.read_text(encoding='utf-8'))
-        instructions = settings.get('developer_instructions')
-        if not instructions:
-            raise ValueError(f'{definition} has no developer_instructions')
-        clients = ar.dict_of(read_json(root, 'config/agents.json', 'templates/agents.json').get('clients'))
-        model = config['codex_model'] or settings.get('model') or ar.dict_of(clients.get('codex')).get('model')
-        argv, used_definition = codex_argv(copy, review, model, effort, instructions), agent.read_bytes()
-    else:
-        if client_kind == 'subagent' and current:
-            use_current(copy, root / definition, definition)
-        elif client_kind == 'subagent' and not (copy / definition).is_file():
-            raise ValueError(f'the change has no {definition}')
-        argv = claude_argv(client_kind, name, effort, base, model)
-        if definition:
-            used_definition = (copy / definition).read_bytes()
-        found = re.search(rb'\A---\n(?:(?!---).*\n)*?model:[ \t]*["\']?([\w.\[\]-]+)', used_definition)
-        model = found[1].decode() if found else model
-    review.unlink(missing_ok=True)  # the folder shows this run, not an earlier one
-    # Before the run: HEAD may move while the client works.
-    version, checkout = client_version(client, copy), commit_of(root, 'HEAD')
-    began, started = datetime.now(UTC), time.monotonic()
-    result = ar.run(argv, cwd=copy, env_allowlist=allowlist, timeout=config['timeout_seconds'],
-                    log_path=folder / f'{stem}.log', stdin_text=stdin)
+    try:
+        copy = make_copy(root, base, commit, work, config['integration_branch'])
+        folder.mkdir(parents=True, exist_ok=True)
+        stem = f"{kind.replace(':', '-')}-{effort}" + (f'-{current}' if current else '') + (f'-{model}' if model else '')
+        review = folder / f'{stem}.md'
+        used_definition = b''
+        stdin = None if client_kind == 'code-review' else brief_text(copy, base, commit, config['project'])
+        if client_kind == 'codex':
+            agent = (root if current else copy) / definition
+            if not agent.is_file():
+                raise ValueError(f'the change has no {definition}')
+            settings = tomllib.loads(agent.read_text(encoding='utf-8'))
+            instructions = settings.get('developer_instructions')
+            if not instructions:
+                raise ValueError(f'{definition} has no developer_instructions')
+            clients = ar.dict_of(read_json(root, 'config/agents.json', 'templates/agents.json').get('clients'))
+            model = config['codex_model'] or settings.get('model') or ar.dict_of(clients.get('codex')).get('model')
+            argv, used_definition = codex_argv(copy, review, model, effort, instructions), agent.read_bytes()
+        else:
+            if client_kind == 'subagent' and current:
+                use_current(copy, root / definition, definition)
+            elif client_kind == 'subagent' and not (copy / definition).is_file():
+                raise ValueError(f'the change has no {definition}')
+            argv = claude_argv(client_kind, name, effort, base, model)
+            if definition:
+                used_definition = (copy / definition).read_bytes()
+            found = re.search(rb'\A---\n(?:(?!---).*\n)*?model:[ \t]*["\']?([\w.\[\]-]+)', used_definition)
+            model = found[1].decode() if found else model
+        review.unlink(missing_ok=True)  # the folder shows this run, not an earlier one
+        # Before the run: HEAD may move while the client works.
+        version, checkout = client_version(client, copy), commit_of(root, 'HEAD')
+        began, started = datetime.now(UTC), time.monotonic()
+        result = ar.run(argv, cwd=copy, env_allowlist=allowlist, timeout=config['timeout_seconds'],
+                        log_path=folder / f'{stem}.log', stdin_text=stdin)
+    except KeyboardInterrupt:   # also SIGTERM (main); a finished run leaves its copy, a stopped one nothing
+        shutil.rmtree(work, ignore_errors=True)
+        raise
     seconds = round(time.monotonic() - started)
     price, error, text = 'subscription', result.error, ''
     if client == 'claude':
@@ -629,8 +633,13 @@ def main(argv: list[str] | None = None, root: Path = ROOT) -> int:
         if args.command == 'init':
             init(root)
         elif args.command == 'run':
-            return run_review(root, args.kind, args.base, args.commit, args.effort, args.out, args.current,
-                              args.over_cap, args.model)
+            try:
+                with ar.stopped_by_sigterm():
+                    return run_review(root, args.kind, args.base, args.commit, args.effort, args.out, args.current,
+                                      args.over_cap, args.model)
+            except KeyboardInterrupt:
+                print('review_bench: the review was interrupted', file=sys.stderr)
+                return 130
         elif args.command == 'blind':
             if args.judge.exists():
                 raise ValueError(f'{args.judge} exists already')
