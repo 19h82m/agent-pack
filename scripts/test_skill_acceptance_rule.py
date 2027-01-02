@@ -22,14 +22,15 @@ class SkillAcceptanceRuleTests(unittest.TestCase):
         for word in ('license', 'commit', 'script', 'changelog', 'description'):
             self.assertIn(word, text)
 
-    def test_vendored_skills_name_their_source_commit(self):
-        # A skill that carries its own LICENSE came from elsewhere; the rule asks for its repository and exact commit.
+    def test_vendored_parts_name_their_source_commit(self):
+        # A license notice means the part came from elsewhere; the rule asks for its repository and exact commit. A
+        # skill names them in SKILL.md, a rule in its notice RULE.LICENSE.
         source = re.compile(r'https://github\.com/[\w.-]+/[\w.-]+\S*.*\b[0-9a-f]{40}\b')
-        vendored = [d for d in SKILLS.iterdir() if (d / 'LICENSE').is_file()]
-        self.assertTrue(vendored)
-        for skill in vendored:
-            text = (skill / 'SKILL.md').read_text(encoding='utf-8')
-            self.assertTrue(any(source.search(line) for line in text.splitlines()), skill.name)
+        named = [d / 'SKILL.md' for d in SKILLS.iterdir() if (d / 'LICENSE').is_file()] + list(RULE.parent.rglob('*.LICENSE'))
+        self.assertIn(RULE.parent / 'karpathy-guidelines.LICENSE', named)
+        for path in named:
+            lines = path.read_text(encoding='utf-8').splitlines()
+            self.assertTrue(any(source.search(line) for line in lines), path)
 
 
 if __name__ == '__main__':

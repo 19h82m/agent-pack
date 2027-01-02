@@ -13,7 +13,7 @@ Add `docs/agent-memory/<topic>.md` and a row here.
 | Note | Topic | Status | Updated |
 |------|-------|--------|---------|
 | [Codex import from Claude](codex-claude-import.md) | Codex Desktop's import writes .codex/hooks.json; keep it off | approved | 2026-12-23 |
-| [Cursor removal](cursor-removal.md) | Pack without Cursor: one rule copy, Claude links, @AGENTS.md, migration only up to 0.99 | approved | 2026-12-06 |
+| [Cursor removal](cursor-removal.md) | Pack without Cursor: one rule copy, Claude links, @AGENTS.md, migration only up to 0.99 | approved | 2027-01-02 |
 | [gh pr edit fails on this repository](gh-pr-edit-graphql.md) | `gh pr edit` hits a GraphQL "Projects (classic)" error; use `gh api -X PATCH .../pulls/N` | candidate | 2026-12-07 |
 | [Native history boundary](native-history-boundary.md) | Native client histories are read-only; the one local copy is the masked search index cache; no Cursor reader (Cursor dropped); no OpenCode or Antigravity reader | approved | 2027-01-02 |
 | [OpenCode 2 compatibility](opencode-2-compatibility.md) | Pack generates the native 2.x format (2.3.2+), no 1.x; review-only client, probe and external_directory | approved | 2027-01-02 |

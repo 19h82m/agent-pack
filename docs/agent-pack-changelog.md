@@ -4,6 +4,17 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+- Parts nobody uses are removed (user decision 2027-01-02):
+  - `/ap-day` with `scripts/day.py` and the `day` key of `templates/tracker.json`; also `--expect ID` of `worktrees.py --gc` and `sessions.py archive`, which only it passed. Plain `--gc --yes` and `archive --apply` work as before.
+  - `scripts/size_budget.py` (the optional code-size budget). A project that added it to `config/ci-checks.json` removes that check before the upgrade, or `preflight.py` fails on the missing script.
+  - `scripts/dependency_cooldown.py` and `agent-pack cooldown`. Release-age settings it wrote to `~/.npmrc`, pnpm or uv stay.
+  - The wiki skill `ap-karpathy-llm-wiki` and the rule `llm-wiki`.
+  - An upgrade deletes the unchanged copies of these files and reports an edited one as a conflict, as for any file the pack drops. A project's `llm-wiki/` folder stays, and `preflight.py` still counts `llm-wiki/**` as documentation.
+  - A `day` key in a project's `config/tracker.json` is ignored. `ap-day` in `invocation.auto_commands` is passed over with a note, and a removed skill in `skills.exclude` gives a warning; delete the names.
+  - A project that still wants a part keeps its copy from Git (restore the file from the commit before the upgrade and maintain it as the project's own). A restored `scripts/day.py` also needs its `--expect` arguments removed, and with them goes its check that the list is still the approved one.
+- One version of the Karpathy guidelines (user decision 2027-01-02): the always-on rule `karpathy-guidelines` holds the full text, about 500 tokens more than before, and the skill `ap-karpathy-guidelines` with its examples is removed. New in the rule: recommend one option, act once there is enough information, verify before claiming done, and a short summary at the end of a task. The license notice is `.agents/rules/karpathy-guidelines.LICENSE`. A project with its own copy of the rule removes its link to the skill.
+- The skill `ap-linux-cli-modern` is one short list of the commands agents use most; its `reference.md` is removed.
+- The handoff reminders come at 50% and 60% of the 400k reference, 200k and 240k tokens, instead of 40% and 45% (user decision 2027-01-02). By a cost model over the maintainer's sessions, a session that ends at 160k to 200k costs more per request than one that ends at 240k to 320k, because every new session first pays for its start. Quality was not measured. `config/agent-pack.json` belongs to the project, so one that sets `handoff_at_percent` keeps its marks; copy `[50, 60]` to take the new ones.
 - OpenCode and Antigravity are review-only clients (user decision 2027-01-02): you work in Claude Code and Codex.
   - Kept: the pack starts them as reviewers (`cross_check.py review`, the cross-check), the irreversible-action guard in both, `AGENTS.md`, skills, `opencode.json`, the MCP settings (`.agents/mcp_config.json`) and `.agents/hooks.json` (guard only).
   - Removed: generated subagents, the handoff and context reminders with continuation loading, the parallel-session guard in OpenCode, reading and indexing their sessions (`sessions.py`, `search_index.py`) and their interactive use in the usage ledger.

@@ -20,7 +20,7 @@ Paths: `scripts/sessions.py`, `scripts/search_index.py`
 
 ## What exists
 
-[scripts/sessions.py](../../scripts/sessions.py) lists, shows and searches this project's Claude Code and Codex sessions, masks likely secrets, and with `--memory` also the notes and handoffs here; details in [shared context](../shared-agent-context.md#memory-and-wiki).
+[scripts/sessions.py](../../scripts/sessions.py) lists, shows and searches this project's Claude Code and Codex sessions, masks likely secrets, and with `--memory` also the notes and handoffs here; details in [shared context](../shared-agent-context.md#memory).
 
 ## Decisions (why)
 
@@ -29,4 +29,4 @@ Paths: `scripts/sessions.py`, `scripts/search_index.py`
 
 ## Working agreement
 
-Never commit or paste `scripts/sessions.py` output into handoffs, notes or the wiki; summarize it instead.
+Never commit or paste `scripts/sessions.py` output into handoffs or notes; summarize it instead.

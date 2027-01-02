@@ -1,6 +1,5 @@
 """Native session reading against fixture Claude Code, Codex, OpenCode and Antigravity homes."""
 import contextlib
-import hashlib
 import io
 import json
 import os
@@ -1411,28 +1410,13 @@ class ArchiveTests(unittest.TestCase):
                 self.assertIn(f"config/tracker.json: {key} must be a whole number from 0, not {value!r}", result.stderr)
                 self.assertTrue((self.folder / "2026-11-01-x.md").exists())
 
-    def test_apply_with_expect_moves_nothing_when_the_list_changed(self):
+    def test_a_tracker_json_that_still_has_a_day_key_loads(self):
+        # The pack removed /ap-day; config/tracker.json is the project's and may keep its "day" key.
+        (self.project / "config").mkdir(exist_ok=True)
+        (self.project / "config/tracker.json").write_text(json.dumps({"archive_keep_newest": 0, "day": {"start": ["sync"]}}))
         self.handoff("2026-12-18-first.md", "- Task -> #1")
         self.handoff("2026-12-19-second.md", continues="2026-12-18-first")
-        dry = self.run_archive()
-        listed = [line for line in dry.splitlines() if line.startswith("would move ")]
-        key = hashlib.sha256("\n".join(sorted(listed)).encode()).hexdigest()[:8]
-        self.handoff("2026-12-20-late.md", "- A -> #5")  # eligible after the user saw the list
-        self.handoff("2026-12-21-later.md", continues="2026-12-20-late")
-        env = {"PATH": f"{self.bin}:/usr/bin:/bin", "FAKE_OUT": str(self.out), "HOME": self.tmp.name}
-        self.out.write_text("[]")
-
-        def apply(expect):
-            return subprocess.run([sys.executable, "-B", str(SCRIPT), "--root", str(self.project), "archive", "--today",
-                                   "2026-12-22", "--apply", "--expect", expect], capture_output=True, text=True, env=env)
-        changed = apply(key)
-        self.assertEqual(changed.returncode, 2, changed.stdout + changed.stderr)
-        self.assertIn("the list changed", changed.stderr)
-        self.assertEqual(len(list(self.folder.glob("*.md"))), 4)  # nothing moved
-        now = [line for line in self.run_archive().splitlines() if line.startswith("would move ")]
-        again = apply(hashlib.sha256("\n".join(sorted(now)).encode()).hexdigest()[:8])
-        self.assertEqual(again.returncode, 0, again.stderr)
-        self.assertEqual(len(list((self.folder / "archive").glob("*.md"))), 2)
+        self.assertIn("would move 2026-12-18-first.md", self.run_archive())
 
     def test_tracked_files_move_with_git_mv_and_a_failing_tracker_keeps_issue_handoffs(self):
         self.handoff("2026-12-18-first.md", "- Task -> #1")

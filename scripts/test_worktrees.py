@@ -149,20 +149,6 @@ class WorktreesTests(unittest.TestCase):
             (repo / '.git' / session_guard.STATE).unlink()  # no records at all: nobody holds it
             self.assertTrue(worktrees.inspect_worktrees(repo)[0]['removable'])
 
-    def test_gc_yes_with_expect_removes_nothing_when_the_list_changed(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            repo, paths = self.repo_with_worktrees(Path(tmp), 'one', 'two')
-            eligible = [i for i in worktrees.inspect_worktrees(repo) if i['removable']]
-            key = worktrees.list_id(eligible[:1])  # the user approved the first one only
-            err = io.StringIO()
-            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
-                self.assertEqual(worktrees.main(['--root', str(repo), '--gc', '--yes', '--expect', key]), 2)
-            self.assertIn('nothing removed', err.getvalue())
-            self.assertTrue(all(p.exists() for p in paths.values()))
-            with contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(worktrees.main(['--root', str(repo), '--gc', '--yes', '--expect', worktrees.list_id(eligible)]), 0)
-            self.assertFalse(any(p.exists() for p in paths.values()))
-
     def test_gc_keeps_a_worktree_whose_holder_came_back_or_whose_records_are_busy(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo, paths = self.repo_with_worktrees(Path(tmp).resolve(), 'back', 'free')
@@ -262,9 +248,8 @@ class WorktreesTests(unittest.TestCase):
             self.assertFalse(items['demo-kept']['removable'])
             self.assertFalse(items['demo-gonekept']['removable'])
             self.assertIn('locked', worktrees.describe(items['demo-gonekept']))
-            eligible = [i for i in items.values() if i['removable']]
             with contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(worktrees.main(['--root', str(repo), '--gc', '--yes', '--expect', worktrees.list_id(eligible)]), 0)
+                self.assertEqual(worktrees.main(['--root', str(repo), '--gc', '--yes']), 0)
             listed = subprocess.run(['git', '-C', str(repo), 'worktree', 'list', '--porcelain'], check=True,
                                     capture_output=True, text=True).stdout
             self.assertNotIn(str(paths['free'].resolve()), listed)

@@ -1,44 +1,33 @@
 ---
 name: ap-linux-cli-modern
 description: >-
-  Prefer fast Linux CLI tools (ripgrep rg, fd, jq/yq, optional bat/eza) over
-  grep/find for search and discovery. Use when running shell commands,
-  searching logs or repos, writing bash scripts, or the user mentions grep,
-  find, ripgrep, fd, or terminal performance.
+  The shell commands agents use most, with the flags that keep output short:
+  rg, fd, jq/yq, sed, head/tail, git and gh. Use when searching logs or repos
+  from the shell or writing bash scripts.
 ---
 
-# Linux CLI — recipes
+# Linux CLI: the commands used most
 
-The always-on rule is the short policy: [linux-cli-modern.md](../../rules/linux-cli-modern.md). This skill holds the details.
+The policy is the always-on rule [linux-cli-modern.md](../../rules/linux-cli-modern.md). Every printed line stays in the context, so ask only for what you need.
 
-## Substitution (agent shell and repo scripts)
+- Search contents: `rg -n 'a|b' PATH`; `-i` ignore case, `-F` fixed string, `-w` whole word
+- Only files, counts, first hits: `rg -l PAT`, `rg -c PAT`, `rg -n -m 5 PAT`
+- Limit the files: `rg PAT -g '*.py' -g '!tests/**'`, `rg PAT --type py`
+- Dotfiles and ignored files: `rg --hidden -g '!.git' PAT`, `rg --no-ignore PAT`
+- Lines around a hit: `rg -n -A12 PAT FILE` (`-B` before, `-C` both)
+- Find files by name: `fd NAME PATH`, `fd -e md`, `fd -t d NAME`, `fd -H NAME` with dotfiles
+- Part of a file: `sed -n '120,180p' FILE`, `head -50`, `tail -50`
+- Long lines: `… | cut -c1-300`, `… | head -c 5000`
+- JSON, YAML: `jq -r '.items[].name'`, `jq -c '{status, sha}'`, `yq '.spec'`
+- Logs and web output: `kubectl logs deploy/x --tail=100 | rg -i 'error|timeout'`, `curl -s URL | jq .total`
+- Git: `git diff --stat`, `git log --oneline -10`, `git show REF:PATH | rg -n PAT`
+- GitHub: `gh pr view N --json state,mergeable --jq .state`, `gh run view ID --log-failed | tail -80`
+- Tests and linters: `pytest -q --tb=short`, `ruff check -q`
+- A long run: write it to a scratch file, then `rg` or `tail` that file
 
-| Task | Prefer | Not |
-|------|--------|-----|
-| Search file contents | `rg PATTERN [PATH]` | `grep -r` |
-| Files with matches | `rg -l PATTERN` | `grep -rl` |
-| Filter piped text (logs, metrics, curl) | `… \| rg -i 'pat'` | `… \| grep -i` |
-| Find files by name | `fd NAME [PATH]` | `find -name` |
-| JSON/YAML fields | `jq` / `yq` | `grep` on structured output |
-| Codebase search | Editor search (Claude Code Grep/Glob, Codex and OpenCode search tools); shell uses `rg` | raw `grep -r` in the repo |
+Good to know:
 
-- **Host shell** (kubectl/docker pipes, git, curl, local files): `rg`, `fd`, `jq`.
-- **Inside `kubectl exec … --` or a minimal image**: keep `grep` / `ls` when the container lacks `rg`.
-- **Keep classic tools**: `awk` / `sed` for numeric logic and portable one-liners, `head -1` on `curl -sI` smoke tests.
-
-## Short output
-
-Each line a command prints stays in the agent's context for the rest of the session. Ask for what you need:
-
-| Task | Prefer | Not |
-|------|--------|-----|
-| First or last lines | `… \| head -50`, `tail -50 FILE` | printing a whole log |
-| A file range | `sed -n '120,180p' FILE`, editor read with offset and limit | the whole file to see one function |
-| Search hits | `rg -n -m 5 PAT`, `rg -c PAT`, `rg -l PAT` | every match in a large tree |
-| GitHub CLI | `gh pr view N --json state,mergeable --jq .state`, `gh run view ID --log-failed \| tail -80` | full `gh … view` or `--log` |
-| Tests and linters | `pytest -q --tb=short`, `ruff check -q`, the project's check runner | verbose runners on a passing suite |
-| Long command output | redirect to a scratch file, then `rg`/`tail` it | re-running the command to see another part |
-
-Install: `sudo apt install ripgrep fd-find jq` (Debian/Ubuntu; `fd` from `fd-find`). Optional interactive tools: `bat`, `eza`, `dust`, `tldr`, `delta`.
-
-Flags, host-side examples, Fedora and macOS install, and the `command -v rg` fallback: [reference.md](reference.md).
+- `rg` searches folders on its own; its `-r` means replace, not recursive. Always name the path (`.`): without one it may wait for input forever.
+- Inside `kubectl exec … --` or a minimal image use `grep`, `find` and `ls`; a script that may run there checks `command -v rg` first.
+- `awk` and `sed` stay for numbers and stream edits.
+- Install: `sudo apt install ripgrep fd-find jq` (on Debian and Ubuntu `fd` is named `fdfind`), `sudo dnf install ripgrep fd-find jq`, `brew install ripgrep fd jq`.

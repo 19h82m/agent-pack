@@ -422,7 +422,7 @@ def in_excluded_skill(rel: str | Path, names: Iterable[str]) -> bool:
 
 # Commands the pack removed. config/agent-pack.json is the project's, so its invocation.auto_commands may still name one
 # after the upgrade that deleted the command: sync passes over the name instead of failing on it.
-REMOVED_COMMANDS = ("ap-preflight",)
+REMOVED_COMMANDS = ("ap-day", "ap-preflight")
 
 
 def removed_auto_commands(root: Path, pack: Path) -> list[str]:

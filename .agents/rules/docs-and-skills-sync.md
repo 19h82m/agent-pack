@@ -9,6 +9,4 @@ When behavior, configuration or workflows change, update existing documentation 
 
 Before finishing or committing, scan the diff, update the relevant docs, rules and skills, and run the tests. Before every push or PR, follow .agents/skills/ap-docs-sync-before-push/SKILL.md and emit its gate report; write every commit message as in its "Commit message" section. Never push with known drift.
 
-Wiki content: use the wiki skill; do not duplicate product documentation or agent configuration there.
-
-Never commit secrets, tokens or .env files, or put them in rules, skills, memory or the wiki.
+Never commit secrets, tokens or .env files, or put them in rules, skills or memory.

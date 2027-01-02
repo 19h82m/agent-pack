@@ -1,6 +1,13 @@
+License notice of karpathy-guidelines.md, adapted from
+https://github.com/multica-ai/andrej-karpathy-skills at commit 4f6e050640cb6039c3320774b8a7521684e135f2 (2026-01-29).
+
 MIT License
 
-Copyright (c) 2026 Yuhan Lei
+Copyright (c) the authors of multica-ai/andrej-karpathy-skills (forrestchang)
+
+Upstream (https://github.com/multica-ai/andrej-karpathy-skills) declares the MIT
+license in its README.md and .claude-plugin/plugin.json but ships no LICENSE file
+or copyright line; the standard MIT text follows.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

@@ -11,13 +11,14 @@ from unittest.mock import patch
 
 import bootstrap
 import cli
+import doctor
 import sync_agents as sa
 import sync_backups as sb
 
 PACK_RULES = {'agent-memory.md': '---\ndescription: Memory\nalwaysApply: true\n---\n\n# Agent memory\n',
               'karpathy-guidelines.md': '---\ndescription: Karpathy\nalwaysApply: true\n---\n\n# Karpathy behavioral guidelines\n',
               'linux-cli-modern.md': '---\ndescription: CLI\nalwaysApply: true\n---\n\n# Linux CLI\n',
-              'llm-wiki.md': '---\ndescription: Wiki\npaths:\n  - llm-wiki/**\n---\n\n# LLM wiki\n'}
+              'scoped-sample.md': '---\ndescription: Sample\npaths:\n  - sample/**\n---\n\n# Sample\n'}
 
 
 def snapshot(root):
@@ -371,6 +372,59 @@ class ExistingProjectTests(unittest.TestCase):
         path.write_text(json.dumps(config, indent=2) + '\n')
         with self.assertRaisesRegex(ValueError, 'names no command in config/commands: ap-nope'):
             sa.sync_pack(self.project, check=True)
+
+    def test_an_upgrade_passes_while_auto_commands_still_names_ap_day(self):
+        command = self.source / 'config/commands/ap-day.md'
+        shutil.rmtree(self.source / '.agents/skills/ap-day', ignore_errors=True)
+        command.write_text('---\ndescription: Day\n---\n\nDay.\n')
+        self.assertEqual(self.run_bootstrap()[0], 0)
+        path = self.project / 'config/agent-pack.json'
+        config = json.loads(path.read_text())
+        config.setdefault('invocation', {})['auto_commands'] = ['ap-day']
+        path.write_text(json.dumps(config, indent=2) + '\n')
+        sa.sync_pack(self.project)
+        command.unlink()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code, _ = self.run_upgrade()
+        self.assertEqual(code, 0)
+        self.assertFalse((self.project / '.agents/skills/ap-day').exists())
+        self.assertIn('invocation.auto_commands names ap-day, which the pack removed', err.getvalue())
+        self.assertEqual(sa.sync_pack(self.project, check=True), [])
+
+    def test_a_dropped_skill_is_deleted_and_an_edited_file_of_it_is_a_conflict(self):
+        skill = self.source / '.agents/skills/ap-gone'
+        skill.mkdir()
+        (skill / 'SKILL.md').write_text('---\nname: ap-gone\ndescription: Gone\n---\n\nGone.\n')
+        (skill / 'notes.md').write_text('from the pack\n')
+        self.assertEqual(self.run_bootstrap()[0], 0)
+        shutil.rmtree(skill)
+        edited = self.project / '.agents/skills/ap-gone/notes.md'
+        edited.write_text('edited in the project\n')
+        plan = dict((rel, status) for status, rel in bootstrap.upgrade_plan(self.source, self.project)[0])
+        self.assertEqual(plan['.agents/skills/ap-gone/SKILL.md'], 'delete')
+        self.assertEqual(plan['.agents/skills/ap-gone/notes.md'], 'conflict')
+        with self.assertRaisesRegex(ValueError, 'Resolve conflicts first.*ap-gone/notes.md'):
+            self.run_upgrade()
+        self.assertEqual(edited.read_text(), 'edited in the project\n')
+        edited.unlink()
+        self.assertEqual(self.run_upgrade()[0], 0)
+        self.assertFalse((self.project / '.agents/skills/ap-gone').exists())
+
+    def test_an_upgrade_passes_while_skills_exclude_still_names_a_dropped_skill(self):
+        skill = self.source / '.agents/skills/ap-gone'
+        skill.mkdir()
+        (skill / 'SKILL.md').write_text('---\nname: ap-gone\ndescription: Gone\n---\n\nGone.\n')
+        self.install_with_exclude('ap-gone')
+        shutil.rmtree(skill)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(self.run_upgrade()[0], 0)
+        self.assertIn('skills.exclude names ap-gone', err.getvalue())
+        self.assertEqual(sa.sync_pack(self.project, check=True), [])
+        found = [(level, text) for level, _, text in doctor.excluded_skill_lines(self.project)]
+        self.assertEqual([level for level, _ in found], ['WARN'])
+        self.assertIn('ap-gone', found[0][1])
 
     def test_a_command_of_the_project_with_a_removed_name_gets_no_note_to_delete_it(self):
         # #313 review: the note looked only at the pack, so a project with its own config/commands/ap-preflight.md was
@@ -1399,6 +1453,16 @@ class ExistingProjectTests(unittest.TestCase):
                 self.run_bootstrap()
         self.assertEqual(len(calls), 1)
         real(calls[0])
+
+    def test_the_license_notice_of_a_shadowed_rule_is_not_installed(self):
+        rule, notice = '.agents/rules/karpathy-guidelines.md', '.agents/rules/karpathy-guidelines.LICENSE'
+        (self.source / notice).write_text('MIT\n')
+        self.assertEqual(bootstrap.shadowed(self.source, self.project), {})
+        own = self.project / '.agents/rules/general/karpathy-guidelines.md'
+        own.parent.mkdir(parents=True)
+        own.write_text('# Own\n')
+        found = bootstrap.shadowed(self.source, self.project)
+        self.assertEqual(found, dict.fromkeys((rule, notice), '.agents/rules/general/karpathy-guidelines.md'))
 
     def test_project_paths_cannot_leave_the_project(self):
         with self.assertRaisesRegex(ValueError, 'Invalid project path'):

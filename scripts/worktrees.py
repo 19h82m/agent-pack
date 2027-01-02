@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import hashlib
 import os
 import subprocess
 import sys
@@ -243,11 +242,6 @@ def describe(item: dict) -> str:
     return f"{item['path']}  [{item['branch']}]  ({', '.join(flags)})"
 
 
-def list_id(eligible: list[dict]) -> str:
-    """The ID of a removable list: what scripts/day.py computes over the dry run's lines (two spaces and the path)."""
-    return hashlib.sha256('\n'.join(sorted(f"  {item['path']}" for item in eligible)).encode()).hexdigest()[:8]
-
-
 def container_delete_hint(path: str) -> str:
     p = Path(path)
     return f"docker run --rm -v '{p.parent}:/work' alpine rm -rf '/work/{p.name}'"
@@ -258,8 +252,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--root', type=Path, default=ROOT, help='repository root (default: this repository)')
     parser.add_argument('--gc', action='store_true', help='remove merged, clean, pushed worktrees (dry-run without --yes)')
     parser.add_argument('--yes', action='store_true', help='actually remove eligible worktrees when used with --gc')
-    parser.add_argument('--expect', metavar='ID', help='with --gc --yes: the ID of the dry run list the user said yes to; '
-                        'nothing is removed when the list is not exactly that one')
     args = parser.parse_args(argv)
     root = args.root.resolve()
     items = inspect_worktrees(root)
@@ -280,10 +272,6 @@ def main(argv: list[str] | None = None) -> int:
             for item in eligible:
                 print(f"  {item['path']}")
             return 0
-        if args.expect is not None and args.expect != list_id(eligible):
-            print(f'gc: the removable list changed since the one approved (ID {args.expect}, now {list_id(eligible)}); '
-                  'nothing removed.', file=sys.stderr)
-            return 2
         for item in eligible:
             # One registration at a time: `git worktree prune` would also drop the other missing worktrees, held or
             # not approved; `git worktree remove` on a missing path removes only its own registration.

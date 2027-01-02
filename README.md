@@ -102,7 +102,6 @@ Run `agent-pack <command> --help` for options; an unknown or misspelt option exi
 | `check-memory` | Validate `docs/agent-memory/` metadata, statuses, index links, secret redaction and stale `Paths:`. |
 | `sync`, `preflight`, `worktrees` | Direct wrappers for `scripts/sync_agents.py`, `scripts/preflight.py` and `scripts/worktrees.py`. |
 | `tidy` | Fetch, then show merged worktrees and local branches ready to delete and whether `main` can fast-forward; asks per group in a terminal, never deletes without confirmation, and only lists remote branches. |
-| `cooldown` | Make npm, pnpm and uv skip package versions published in the last N days (`--days`, default 7), a guard against hijacked releases. Shows the diff for `~/.npmrc` (`min-release-age`), pnpm's global `config.yaml` (`minimumReleaseAge`, in minutes) and `~/.config/uv/uv.toml` (`exclude-newer`); writes only with `--apply`, keeps values you already set and every other line, and leaves a file it cannot edit safely (invalid TOML, flow or indented YAML, mixed LF/CRLF endings, a non-regular file) untouched, printing the line to add by hand. |
 
 ### Clone-Based Install & Upgrade
 
@@ -210,7 +209,7 @@ Rules live in `.agents/rules/` (the only copy) and synchronize into `.claude/rul
 
 | Rule | Scope | What it enforces |
 |------|-------|------------------|
-| `karpathy-guidelines` | Always on | Think before coding, **Decision Ladder** (drop unnecessary scope → reuse project code → stdlib/platform → installed dependency → small readable code → new abstraction only when justified), surgical changes, goal-driven verification, and **`shortcut: <limitation>; <upgrade trigger>`** local debt comments. Full guide: `ap-karpathy-guidelines`. |
+| `karpathy-guidelines` | Always on | Think before coding, **Decision Ladder** (drop unnecessary scope → reuse project code → stdlib/platform → installed dependency → small readable code → new abstraction only when justified), surgical changes, goal-driven verification, and **`shortcut: <limitation>; <upgrade trigger>`** local debt comments. |
 | `docs-and-skills-sync` | Always on | Keep docs, rules, skills, changelog and adapters in sync in the same change set; follow `ap-docs-sync-before-push` before every push/PR; never commit secrets. |
 | `agent-memory` | Always on | Skim `docs/agent-memory/README.md` at session start, read matching handoffs and `Paths:`-governed notes before editing, enforce `candidate`/`approved`/`deprecated` lifecycle, isolate parallel sessions in Git worktrees. |
 | `linux-cli-modern` | Always on | Prefer `rg`, `fd`, `jq`/`yq`; keep outputs short; batch independent reads/commands into one tool call to reduce context resends. |
@@ -219,7 +218,6 @@ Rules live in `.agents/rules/` (the only copy) and synchronize into `.claude/rul
 | `repository-language` | Always on | Keep code, comments, docs, commits, rules, skills, notes and handoffs in English regardless of conversation language (editable per project). |
 | `agent-pack-sync` | Scoped | Edit canonical sources only and verify `sync_agents.py --check`. |
 | `skill-acceptance` | Scoped | Check recurring need, overlap, form, context cost and security before adding a skill or command. |
-| `llm-wiki` | Scoped | Maintain the optional source-backed wiki under `llm-wiki/` via `ap-karpathy-llm-wiki` without duplicating product docs or secrets. |
 
 ---
 
@@ -247,10 +245,8 @@ All clients can use the pack's shared guidance in addition to the commands liste
 
 | Skill | Purpose |
 |---|---|
-| `ap-karpathy-guidelines` | Practical engineering examples covering problem definition, reuse, minimal changes and testable acceptance criteria. |
-| `ap-linux-cli-modern` | Common command-line tools and output-size guidance for efficient searches and deterministic shell operations. |
+| `ap-linux-cli-modern` | The shell commands agents use most, with the flags that keep their output short. |
 | `ap-docs-sync-before-push` | Step-by-step documentation, synchronization, testing, conflict and review requirements before publication. |
-| `ap-karpathy-llm-wiki` | Source-backed knowledge curation, retrieval and evidence validation. |
 | `ap-ui-mockup` | Text mockups for UI proposals: draw the closest existing element's real frame, mark states and buttons, list numbered open decisions, and compare screenshots after building. |
 
 Skills organize reusable instructions. Permanent project rules live under `.agents/rules/`. The shared command sources live under `config/commands/` and are generated as the appropriate native invocation format. A project that has its own skill for the same task lists the pack's in `skills.exclude` of `config/agent-pack.json`: it is then not copied or generated, and an unchanged earlier copy is removed ([configuration](docs/configuration.md#configagent-packjson)).
@@ -270,7 +266,6 @@ Defined in `config/commands/*.md` and invoked as `/NAME` in Claude Code, OpenCod
 | `/ap-manager` | Make this Claude Code session the manager of the project: it starts, follows, moves and closes the other sessions within the limits of `manager` in `config/agent-pack.json`, brings their branches together and reports in one place ([details](docs/shared-agent-context.md#the-manager-session)) |
 | `/ap-handoff` | Write a structured session handoff to `docs/agent-memory/sessions/` before `/clear` or switching clients/models |
 | `/ap-whats-left` | Reconcile open items from handoffs and GitHub/GitLab issues against recent commits and closed issues |
-| `/ap-day` | Start or end the day with one status line per configured step (`scripts/day.py start|end`, `day` in `config/tracker.json`): sync, whats-left, duplicate and stale scans, worktrees, outbox, archive, handoff check; steps that remove things ask first. `/ap-whats-left` stays the read-only report |
 | `/ap-one-by-one` | Walk through a list of open items or review findings one item at a time with explicit confirmation |
 | `/ap-usage` | Update the append-only token usage ledger (`reports/usage/`) and break down cost, rework share and `/ap-parallel` first-pass rates |
 | `/ap-brainstorm` | Before building something new or unclear: one question at a time, 2-3 approaches with a recommendation, a short design doc, one approval, then hand-off to `/ap-tasks-from-notes`; writes no code |
@@ -417,10 +412,6 @@ The guard's runtime ownership files are machine-local under the Git common direc
 - Durable project decisions and working agreements live in Git as short Markdown notes with metadata (`Status: candidate | approved | deprecated`, `Source`, `Updated`, optional `Paths:` globs), indexed in [docs/agent-memory/README.md](docs/agent-memory/README.md) and validated by `scripts/check_memory.py` (including credential-pattern rejection).
 - When a note sets `Paths:`, Claude Code's `note_context.py` hook alerts the agent before reading or editing matching files, and `sync_agents.py` indexes the note in `AGENTS.md` for Codex, OpenCode and Antigravity.
 
-### Optional research wiki
-
-The `ap-karpathy-llm-wiki` skill maintains a source-backed knowledge base under `llm-wiki/`. It organizes raw research sources separately from compiled articles, connects related articles and provides an evidence checker. The wiki is created on first ingest and is suitable for technical research and accumulated domain knowledge. Keep repository rules, product documentation and secrets out of the wiki. See the [wiki skill](.agents/skills/ap-karpathy-llm-wiki/SKILL.md) and its evidence-checking scripts.
-
 ### Continue in Another Client
 1. Run `/ap-handoff` (Codex: `$ap-handoff`) to write `docs/agent-memory/sessions/YYYY-MM-DD-topic.md`.
 2. Start the next session in any client or model — the always-on `agent-memory` rule loads the newest matching handoff.
@@ -441,7 +432,7 @@ python3 -B scripts/sessions.py resume [FILE]                 # Resume text of th
 python3 -B scripts/sessions.py issues [--closed-since YYYY-MM-DD]
 python3 -B scripts/sessions.py decide N --action comment|label|close [--text T | --text-file FILE|-] [--yes] [--dry-run] [--force-public]   # write a /ap-one-by-one decision onto an issue and refresh its index row; exit 3: tracker unreachable, queued in the outbox
 python3 -B scripts/sessions.py outbox [send [--held ID --yes] | drop ID --yes]   # the queued tracker writes; only `search_index.py index` and `outbox send` send them (never a query), a write whose issue changed or was unknown is held for the user and shown again by every `outbox send`
-python3 -B scripts/sessions.py archive [--apply [--expect ID]] [--today YYYY-MM-DD]   # move continued or all-closed handoffs and those older than `archive_after_days` (7) to sessions/archive/, never the newest `archive_keep_newest` (15), both in config/tracker.json (dry run by default; with `--expect ID`, `--apply` moves nothing and exits 2 unless the list is the one with that ID)
+python3 -B scripts/sessions.py archive [--apply] [--today YYYY-MM-DD]   # move continued or all-closed handoffs and those older than `archive_after_days` (7) to sessions/archive/, never the newest `archive_keep_newest` (15), both in config/tracker.json (dry run by default)
 python3 -B scripts/session_guard.py claim N      # take issue N for this branch; unclaim N, done N, plan N, unplan N, status
 python3 -B scripts/sessions.py stats [--since YYYY-MM-DD] [--until YYYY-MM-DD]   # quick Claude Code token summary
 ```
@@ -474,8 +465,8 @@ The default configuration uses a **400,000-token planning reference**, with two 
 
 | Checkpoint | Context at default reference | Expected action |
 |---|---:|---|
-| 40% | 160,000 tokens | Prepare or update the handoff while continuing the active task. |
-| 45% | 180,000 tokens | Finish the active step, settle outstanding work, then prepare the transition to a fresh conversation. |
+| 50% | 200,000 tokens | Prepare or update the handoff while continuing the active task. |
+| 60% | 240,000 tokens | Finish the active step, settle outstanding work, then prepare the transition to a fresh conversation. |
 
 The planning reference controls reminders. Actual context capacity is set by the selected model and provider. Use a smaller reference when the model has a smaller window.
 
@@ -483,7 +474,7 @@ The planning reference controls reminders. Actual context capacity is set by the
 {
   "context": {
     "window_tokens": 400000,
-    "handoff_at_percent": [40, 45],
+    "handoff_at_percent": [50, 60],
     "subagent_handoff_at_tokens": 200000,
     "transition": "auto_clear"
   }
@@ -537,7 +528,6 @@ Dates use an exclusive end for report periods. Use dates relevant to your projec
 | `config/check-levels.json` | Risk-dependent check level, review requirements, decision owner and fixup policy. |
 | `config/guard.json` | What the irreversible-action gate holds for a person: default-branch and force pushes, publish, deploy, outbound and destructive SQL commands. |
 | `config/ci-checks.json` | Preflight commands, PR base, CI workflow, timeout and review policy. |
-| `scripts/size_budget.py` | Optional code-size budget for a `config/ci-checks.json` check: `--max-lines N` fails when the branch adds more counted lines than that, unless a commit has a `Size-Budget: <reason>` trailer; exits 2 when git fails. |
 | `config/tracker.json` | GitHub/GitLab tracker selection and issue-creation behavior. |
 | `config/usage.json` | Usage prices and reporting settings. |
 | `config/review-benchmark.json` | The hand-started review benchmark: folder, fixed changes and what the judges are told. |
@@ -560,7 +550,7 @@ After installing the Claude Code plugin as described in the [installation guide]
 | `sync_agents.py` (after Edit, Write, Bash) | Claude Code | Synchronizes generated adapters and reports failures without blocking. |
 | `note_context.py` (before Read / edits) | Claude Code | Surfaces the memory note whose `Paths:` match the file, once per session. |
 | `session_guard.py` (before edits and Bash; session start and user messages in Claude Code only) | Claude Code, Codex | Keeps parallel sessions apart: a second live session gets a worktree of its own instead of editing in the first one's folder, a file changed in another worktree is named before the edit, and an issue belongs to one branch: every client takes it with `session_guard.py claim N`, Claude Code and Codex also from a branch name such as `fix/123-title`. Claude Code sessions see what each other live session does now, plans next and has done (`sessions` in `config/agent-pack.json`, `AGENT_PACK_SESSION_GUARD=0` disables). |
-| `context_watch.py`, `clear_handoff.py` (main session) | Claude Code, Codex CLI | Prepares the handoff at 40% and asks for a clean conversation after work settles at 45%. Loads the selected Resume once after reset. With `new_session`, Codex gets the same two marks, ending with the handoff's Resume text instead. Arming refuses a handoff over the length limit of `check_memory.py` and names the Open items without an issue. |
+| `context_watch.py`, `clear_handoff.py` (main session) | Claude Code, Codex CLI | Prepares the handoff at 50% and asks for a clean conversation after work settles at 60%. Loads the selected Resume once after reset. With `new_session`, Codex gets the same two marks, ending with the handoff's Resume text instead. Arming refuses a handoff over the length limit of `check_memory.py` and names the Open items without an issue. |
 | `context_watch.py` (subagent watch) | Claude Code, Codex (`.codex/hooks.json`) | At `context.subagent_handoff_at_tokens` of `config/agent-pack.json` (default `200000`), tells a subagent whose commit is not yet made to save a partial patch and exit with `STATUS: PARTIAL`, so the parent continues with a fresh worker instead of letting context bloat. |
 | `agent_model_guard.py` (before Agent calls) | Claude Code | Blocks general-purpose subagents without an explicit `model` and typed subagents asked for a stronger model than configured (`AGENT_PACK_MODEL_GUARD=0` disables). |
 | `irreversible_guard.py` (before shell commands) | Claude Code, Codex (`.codex/hooks.json`), Antigravity (`.agents/hooks.json`), OpenCode (`.opencode/plugins/agent-pack-irreversible-guard/index.ts`) | Holds irreversible commands for a person even in auto mode and under allow rules: a push to the default branch, a force push (`--force-with-lease` to another branch passes), publish, deploy, outbound messages and destructive SQL (`config/guard.json`). Claude Code and Antigravity ask; Codex, OpenCode and Claude Code in auto mode (where a hook's `ask` goes to the auto mode classifier) cannot ask from a hook, so they refuse and tell the agent to hand the command to the user (`AGENT_PACK_IRREVERSIBLE_GUARD=0` disables). |
@@ -590,7 +580,6 @@ Automatic sync defers writes when another live session holds the destination che
 | `docs/agent-memory/sessions/` | Session handoffs written by `/ap-handoff` |
 | `config/tracker.json` | Issue tracker for `/ap-whats-left`, `/ap-handoff` and `/ap-one-by-one`: `kind` (`auto`, `github`, `gitlab`, `none`) and `create` (`ask`, `never`), and optional `projects`, `queue_label`, `stale_days`, `claims_command` and the other keys of `docs/configuration.md` |
 | `config/check-levels.json` | Check levels 0-5 of a change: none, one or two reviews, a cross-check; `scripts/check_levels.py` prints them |
-| `llm-wiki/` | Optional source-backed knowledge base, created on first ingest |
 
 ```bash
 python3 -B scripts/sync_agents.py --preview          # planned changes, writes nothing
@@ -631,7 +620,7 @@ Full documentation:
 
 ## Limits
 
-Native chats and session histories, credentials, account settings and each client's private memory database are not synchronized; shared knowledge lives in Git as handoffs, memory notes and the optional wiki. `reports/` and `research_notes/` are gitignored except `final-result.md` under `reports/cross-check/` (and `reports/usage/` when committed in a project). Never store secrets in shared files.
+Native chats and session histories, credentials, account settings and each client's private memory database are not synchronized; shared knowledge lives in Git as handoffs and memory notes. `reports/` and `research_notes/` are gitignored except `final-result.md` under `reports/cross-check/` (and `reports/usage/` when committed in a project). Never store secrets in shared files.
 
 Explicit non-goals: Windows support, a distributed scheduler or remote workers (`/ap-parallel` and `/ap-cross-check` run local CLIs), a web dashboard (Fleet Board and `run_progress.py show` cover monitoring), a shared credential pool, and enterprise administration (central policy, user management or audit).
 
@@ -639,4 +628,4 @@ Explicit non-goals: Windows support, a distributed scheduler or remote workers (
 
 - **Contributing:** [CONTRIBUTING.md](CONTRIBUTING.md)
 - **Security policy & private reporting:** [SECURITY.md](SECURITY.md)
-- **License:** MIT ([LICENSE](LICENSE)). Vendored third-party skills keep their own MIT licenses: [ap-karpathy-guidelines](.agents/skills/ap-karpathy-guidelines/LICENSE) and [ap-karpathy-llm-wiki](.agents/skills/ap-karpathy-llm-wiki/LICENSE).
+- **License:** MIT ([LICENSE](LICENSE)). The rule `karpathy-guidelines` is adapted from an MIT project: [notice](.agents/rules/karpathy-guidelines.LICENSE).
