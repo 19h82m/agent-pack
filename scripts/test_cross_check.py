@@ -3796,7 +3796,9 @@ class ReviewTests(CrossCheckTestCase):
         own, above = parent / 'own', parent / 'super'
         git(parent, 'clone', '-q', '--separate-git-dir', str(parent / 'own.git'), str(self.repo), str(own))
         git(parent, 'init', '-q', str(above))
-        git(above, '-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', str(self.repo), 'sub')
+        # `git submodule` is a shell script that needs sed and basename; on macOS they do not lie beside git.
+        with patch.dict(os.environ, {'PATH': os.environ['PATH'] + ':/usr/bin:/bin'}):
+            git(above, '-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', str(self.repo), 'sub')
         for main, name in ((own, 'own'), (above / 'sub', 'sub')):
             with self.subTest(main=name):
                 inside = main / '.claude/worktrees/feat'
