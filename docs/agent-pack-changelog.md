@@ -4,6 +4,8 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+## [2.21.0] - 2027-01-02
+
 - `/ap-tasks-from-notes` takes over `/ap-brainstorm`, which is removed (user decision 2027-01-02):
   - Input: a conversation (transcript, notes, chats, emails), ready tasks that a person or another model wrote, or an unclear idea. Ready tasks given with their conversation are compared with it; an idea gets at most three questions, then 2-3 approaches.
   - Output: a card per task, checked against the code (goal, now, where, decided, out of scope, acceptance, dependencies, source), marked ready or waiting for a named question.
