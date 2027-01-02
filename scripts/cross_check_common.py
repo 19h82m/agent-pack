@@ -89,8 +89,8 @@ class RunError(Exception):
     attempts: list[Any] | None = None
 
 
-def git(repo: str | Path, *args: str, check: bool = True) -> str:
-    result = subprocess.run(['git', '-C', str(repo), *args], capture_output=True, text=True)
+def git(repo: str | Path, *args: str, check: bool = True, env: dict[str, str] | None = None) -> str:
+    result = subprocess.run(['git', '-C', str(repo), *args], capture_output=True, text=True, env=env)
     if check and result.returncode:
         raise RunError(f"git {' '.join(args)}: {(result.stderr or result.stdout).strip()}")
     return result.stdout.strip()

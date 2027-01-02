@@ -3808,6 +3808,17 @@ class ReviewTests(CrossCheckTestCase):
                 self.assertEqual(cc.worktrees_dir(deeper, self.config).parent, main.parent)
                 self.assertEqual(cc.worktrees_dir(main, self.config), main.parent / f'{name}-cross-check')
 
+    def test_the_callers_git_dir_does_not_move_the_copies(self):
+        parent = self.repo.resolve().parent
+        git(parent, 'init', '-q')   # another repository around the project, such as one of the home folder
+        inside = self.repo / '.claude/worktrees/hooked'
+        git(self.repo, 'worktree', 'add', '-q', '-b', 'hooked', str(inside))
+        base = cc.worktrees_dir(inside, self.config)
+        self.assertEqual(base.parent, parent)
+        hook = {'GIT_DIR': git(inside, 'rev-parse', '--absolute-git-dir').strip()}
+        with patch.dict(os.environ, hook):
+            self.assertEqual(cc.worktrees_dir(inside, self.config), base)
+
     def test_an_interrupted_worktree_add_stays_an_interruption_and_leaves_nothing(self):
         real = ccw.git
 

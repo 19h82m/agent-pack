@@ -3,6 +3,7 @@ sides, inherit, clients, step clients, fallback_on), the command line's --second
 helpers that read a run's sides, agents, switches and fallbacks from its settings or status.json; also whether a
 client can run here (client_problems, antigravity_version)."""
 import json
+import os
 import re
 import shutil
 from collections.abc import Iterable
@@ -513,8 +514,11 @@ def worktrees_dir(repo: Path, config: dict[str, Any]) -> Path:
         return (path if path.is_absolute() else repo / path).resolve()
     repo = repo.resolve()
 
-    def common_dir(folder: Path) -> str | None:
-        return git(folder, 'rev-parse', '--path-format=absolute', '--git-common-dir', check=False)
+    # Without the caller's GIT_DIR, as a Git hook sets it: with it every folder answers with that repository.
+    env = {name: value for name, value in os.environ.items() if not name.startswith('GIT_')}
+
+    def common_dir(folder: Path) -> str:
+        return git(folder, 'rev-parse', '--path-format=absolute', '--git-common-dir', check=False, env=env)
 
     # The outermost checkout of this repository around it. Not from the common folder's path: that of a submodule or of
     # --separate-git-dir lies elsewhere.

@@ -168,7 +168,11 @@ class CopyTests(Base):
         _, err = process.communicate(timeout=15)   # less than the client's sleep
         self.assertEqual(process.returncode, 130, err)
         self.assertIn('interrupted', err)
-        self.assertRaises(ProcessLookupError, os.killpg, int(started.read_text()), 0)
+        end = time.monotonic() + 10
+        with self.assertRaises(ProcessLookupError):   # init may take a moment to reap the killed sleep
+            while time.monotonic() < end:
+                os.killpg(int(started.read_text()), 0)
+                time.sleep(0.05)
         self.assertEqual(list(temp.glob('review-bench-*')), [])
 
     def test_code_review_takes_a_model_which_names_its_file_and_record(self):

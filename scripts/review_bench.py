@@ -349,9 +349,13 @@ def run_review(root: Path, kind: str, base: str, commit: str, effort: str, out: 
         # Before the run: HEAD may move while the client works.
         version, checkout = client_version(client, copy), commit_of(root, 'HEAD')
         began, started = datetime.now(UTC), time.monotonic()
-        result = ar.run(argv, cwd=copy, env_allowlist=allowlist, timeout=config['timeout_seconds'],
-                        log_path=folder / f'{stem}.log', stdin_text=stdin)
-    except KeyboardInterrupt:   # also SIGTERM (main); a finished run leaves its copy, a stopped one nothing
+        try:
+            result = ar.run(argv, cwd=copy, env_allowlist=allowlist, timeout=config['timeout_seconds'],
+                            log_path=folder / f'{stem}.log', stdin_text=stdin)
+        except KeyboardInterrupt:
+            review.unlink(missing_ok=True)  # Codex writes it itself, maybe just before the signal
+            raise
+    except BaseException:   # also Ctrl-C and SIGTERM (main); only a run that ended leaves its copy
         shutil.rmtree(work, ignore_errors=True)
         raise
     seconds = round(time.monotonic() - started)
