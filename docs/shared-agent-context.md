@@ -506,7 +506,7 @@ only, with no CLAUDE.md fallback; this pack already keeps its shared rules there
 warnings. The pack ships one OpenCode plugin, the irreversible-action gate
 (.opencode/plugins/agent-pack-irreversible-guard/index.ts).
 
-## Memory and wiki
+## Memory
 
 docs/agent-memory/ holds dated decisions, working agreements and follow-ups; its [README](agent-memory/README.md) is the
 short index agents read at session start, and [CONTRACT.md](agent-memory/CONTRACT.md) defines the format, statuses and
@@ -736,9 +736,6 @@ model and effort, in the review benchmark's columns. See
 `run_usage.py report [--days N] [--task TEXT]` lists the runs; `run_usage.py outcome RUN --confirmed N --rejected N
 [--fixups N]` adds what became of a review's findings as counts, which must agree with its recorded verdicts. The records overlap with the ledger above, which does not read
 them, so never add the two. Settings: config/usage.json ([configuration](configuration.md#configusagejson)).
-
-The optional wiki skill creates llm-wiki/ on first ingest (raw/ sources, wiki/ articles). Never ingest agent
-configuration, product docs or secrets. Ordinary wiki queries do not write files.
 
 ## Usage windows
 

@@ -1,6 +1,6 @@
 # Agent instructions
 
-Shared pack for Claude Code and Codex, with OpenCode and Google Antigravity as review-only clients. Rules: .agents/rules/ (the only copy). Skills: .agents/skills/. All agents share docs/, docs/agent-memory/ and llm-wiki/.
+Shared pack for Claude Code and Codex, with OpenCode and Google Antigravity as review-only clients. Rules: .agents/rules/ (the only copy). Skills: .agents/skills/. All agents share docs/ and docs/agent-memory/.
 
 At session start read docs/agent-memory/README.md, then only notes relevant to the task.
 
@@ -27,7 +27,6 @@ At session start read docs/agent-memory/README.md, then only notes relevant to t
 | Checking another agent's answer | — | ap-cross-check (shared command: Claude Code and Codex, Antigravity or OpenCode in rounds via scripts/cross_check.py, the second agent and its ordered fallbacks per step in config/agents.json, else one read-only check; docs/cross-check.md) |
 | Pre-push CI checks | docs-and-skills-sync (always on) | ap-docs-sync-before-push (its gate runs the declared CI checks of config/ci-checks.json with scripts/preflight.py) |
 | UI proposals | — | ap-ui-mockup (text mockup of a new or changed screen, window, dialog, tab, table, form, footer buttons or loading / empty / error state, also for analysis only and before building) |
-| Wiki | llm-wiki (scoped) | ap-karpathy-llm-wiki |
 
 Run python3 scripts/sync_agents.py after editing rules, commands or config/agent-pack.json. python3 -B scripts/doctor.py gives a health report that leaves project files unchanged. Before finishing, run `sync_agents.py --check` as step 4 of ap-docs-sync-before-push says; before every push, follow that whole skill.
 
@@ -35,7 +34,7 @@ Edit generated configuration through config/agent-pack.json. Edit shared command
 
 Claude Code loads CLAUDE.md and the generated links in .claude/rules/ (always-on and scoped rules). Codex, OpenCode and Antigravity read this file: the generated block below embeds always-on rules, indexes scoped and on-demand rules and lists memory notes that name files in Paths. If CLAUDE.md imports this file (@AGENTS.md), sync links only scoped rules, so always-on rules still load once. For matching tasks, read indexed rules explicitly; this is task-based guidance, not native glob enforcement.
 
-Read docs/shared-agent-context.md for bootstrap, upgrades and supported formats. All four agents use the same in-repo memory; private session histories and account settings are not synchronized. LLM wiki is initialized only on first ingest; never ingest agent configuration or secrets.
+Read docs/shared-agent-context.md for bootstrap, upgrades and supported formats. All four agents use the same in-repo memory; private session histories and account settings are not synchronized.
 
 <!-- BEGIN SHARED AGENT RULES -->
 
@@ -63,9 +62,7 @@ When behavior, configuration or workflows change, update existing documentation 
 
 Before finishing or committing, scan the diff, update the relevant docs, rules and skills, and run the tests. Before every push or PR, follow .agents/skills/ap-docs-sync-before-push/SKILL.md and emit its gate report; write every commit message as in its "Commit message" section. Never push with known drift.
 
-Wiki content: use the wiki skill; do not duplicate product documentation or agent configuration there.
-
-Never commit secrets, tokens or .env files, or put them in rules, skills, memory or the wiki.
+Never commit secrets, tokens or .env files, or put them in rules, skills or memory.
 
 ### Shared rule: karpathy-guidelines
 
@@ -116,7 +113,7 @@ Group first: tasks that share files or need each other's result are one group, b
 
 # Repository language
 
-- Code, comments, documentation, commit messages, rules, skills, handoffs, memory notes and the wiki are written in English, whatever language the conversation uses.
+- Code, comments, documentation, commit messages, rules, skills, handoffs and memory notes are written in English, whatever language the conversation uses.
 - Text quoted from a UI, a user or a source (labels, messages, names, domain terms) stays in its original language.
 - Files kept in another language on purpose stay as they are; translate them only when asked.
 
@@ -134,7 +131,6 @@ Group first: tasks that share files or need each other's result are one group, b
 Before a task that matches a rule's paths or description, read that rule.
 
 - .agents/rules/agent-pack-sync.md: Agent pack sources, generated adapters and synchronization for Claude Code, Codex, OpenCode and Antigravity. Paths: `.agents/**`, `.claude/**`, `.codex/**`, `.opencode/**`, `config/**`, `scripts/sync_*.py`, `scripts/bootstrap.py`, `docs/shared-agent-context.md`, `AGENTS.md`, `CLAUDE.md`, `opencode.json`, `.mcp.json`.
-- .agents/rules/llm-wiki.md: LLM wiki under llm-wiki/ — ingest/query/lint via ap-karpathy-llm-wiki skill; not product docs. Paths: `llm-wiki/**`.
 - .agents/rules/skill-acceptance.md: Before adding a skill or command, check the need, overlap, form and context cost; vet third-party skills. Paths: `.agents/skills/**`, `config/commands/**`.
 
 ### Memory notes for files

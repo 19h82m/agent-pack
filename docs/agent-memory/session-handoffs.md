@@ -8,6 +8,7 @@ Paths: `config/commands/ap-handoff.md`
 
 ## Validation
 
+- 2027-01-02: The pack removed `/ap-day` (user decision 2027-01-02); the handoffs move with `sessions.py archive --apply` only.
 - 2027-01-02: Checked the review-only change on config/commands/ap-handoff.md (user decision 2027-01-02): steps 1, 9 and 10 name only Claude Code and Codex for reading sessions, reminders and arming; OpenCode and Antigravity use the manual Resume. The decisions of this note hold.
 - 2026-12-31: Checked 10d0186 and 7b6f41b (#361) on config/commands/ap-handoff.md: step 5 lets only the manager session add the section of `config/commands/ap-handoff/manager.md`, and step 10 is skipped there, since `/ap-manager` step 7 starts its successor. The other section names stay; the decisions of this note hold.
 - 2026-12-30: Checked the commits after 4c572e1 on config/commands/ap-handoff.md (#340, #341): step 6 asks Next step to name the form of work when two or more tasks are open, and step 10 names `new_session.py --keep-old`, which leaves the old session open when the user wants a second one beside running work; without the option it closes as recorded below. The decisions still hold.

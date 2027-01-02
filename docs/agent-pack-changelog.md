@@ -4,6 +4,15 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+- Parts nobody uses are removed (user decision 2027-01-02):
+  - `/ap-day` with `scripts/day.py` and the `day` key of `templates/tracker.json`; also `--expect ID` of `worktrees.py --gc` and `sessions.py archive`, which only it passed. Plain `--gc --yes` and `archive --apply` work as before.
+  - `scripts/size_budget.py` (the optional code-size budget). A project that added it to `config/ci-checks.json` removes that check or keeps the script.
+  - `scripts/dependency_cooldown.py` and `agent-pack cooldown`. Release-age settings it wrote to `~/.npmrc`, pnpm or uv stay.
+  - The wiki skill `ap-karpathy-llm-wiki` and the rule `llm-wiki`.
+  - An upgrade deletes the unchanged copies of these files and reports an edited one as a conflict, as for any file the pack drops. A project's `llm-wiki/` folder stays, and `preflight.py` still counts `llm-wiki/**` as documentation.
+  - A `day` key in a project's `config/tracker.json` is ignored. `ap-day` in `invocation.auto_commands` is passed over with a note, and a removed skill in `skills.exclude` gives a warning; delete the names.
+  - A project that still wants a part keeps its copy from Git (restore the file from the commit before the upgrade and maintain it as the project's own).
+
 - OpenCode and Antigravity are review-only clients (user decision 2027-01-02): you work in Claude Code and Codex.
   - Kept: the pack starts them as reviewers (`cross_check.py review`, the cross-check), the irreversible-action guard in both, `AGENTS.md`, skills, `opencode.json`, the MCP settings (`.agents/mcp_config.json`) and `.agents/hooks.json` (guard only).
   - Removed: generated subagents, the handoff and context reminders with continuation loading, the parallel-session guard in OpenCode, reading and indexing their sessions (`sessions.py`, `search_index.py`) and their interactive use in the usage ledger.
