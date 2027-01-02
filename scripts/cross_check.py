@@ -1018,16 +1018,22 @@ def same_range(args: argparse.Namespace, head: str, since: str) -> str:
     return shlex.join(options)
 
 
-def print_next(args: argparse.Namespace, plan: dict[str, Any], head: str, since: str, agent: str | None = None) -> None:
+def print_next(repo: Path, args: argparse.Namespace, plan: dict[str, Any], head: str, since: str, agent: str | None = None) -> None:
     """What the level still asks for after this review of since..head, which agent gave (None: the session's subagent or
     skill)."""
     first = Path(args.output)
     for number, options in enumerate(plan.get('next', ()), 2):   # an output of its own: the same one would replace this report
-        options += f" --output {shlex.quote(str(first.with_name(f'{first.stem}-{number}{first.suffix}')))}"
-        if agent not in (None, CODE_REVIEW) and '--second' not in options:   # the further step may start at the same agent
-            options += f' (when it starts at {agent} too: --second <an agent other than {agent}> --fallback none)'
+        hint = ''
+        if agent not in (None, CODE_REVIEW) and (step := re.fullmatch(r'--step (\S+)', options)):
+            chain = [entry for entry in load_config(repo, None, None, step[1], review=True)['chain'] if entry in SECONDS]
+            if agent in chain:   # it gave this review: name the others
+                others = author_last([entry for entry in chain if entry != agent], args.author)
+                options += f" --second {others[0]} --fallback {','.join(others[1:]) or 'none'}" if others else ''
+                hint = '' if others else f' (it names only {agent}: --second <an agent other than {agent}> --fallback none)'
+        options += f" --output {shlex.quote(str(first.with_name(f'{first.stem}-{number}{first.suffix}')))}{hint}"
         why = f' --reason {shlex.quote(args.reason)}' if (args.reason or '').strip() else ''   # a level may refuse without it
-        print(f'level {args.level}: also a review of the same range by another agent: {same_range(args, head, since)} '
+        given = (', before the code changes' if args.with_changes else '') + ('' if args.task_file else ', the same brief on stdin')
+        print(f'level {args.level}: also a review of the same range by another agent{given}: {same_range(args, head, since)} '
               f'--level {args.level}{why} {options}')
     if 'left' in plan:
         print(f"fixup reviews: at most {plan['left']} per change, then the user decides")
@@ -1119,7 +1125,7 @@ def review_command(repo: Path, args: argparse.Namespace, plan: dict[str, Any] | 
         elif args.author:             # another client has neither: the session reads the diff itself
             print(f'review: not independent: without an external agent this session reviews the work of '
                   f'{NAMES[args.author]} itself; say so with its findings')
-        print_next(args, plan, head, since)
+        print_next(repo, args, plan, head, since)
         return USE_SUBAGENT, found
     print(f"review: {found['agent']} ({NAMES[found['agent']]}) answered in {Path(args.output).resolve()}; "
           f"{describe(found['usage'])}")
@@ -1152,7 +1158,7 @@ def review_command(repo: Path, args: argparse.Namespace, plan: dict[str, Any] | 
         print(f"usage record: {found['record']}; {checked}: python3 -B scripts/run_usage.py {then}")
         print(f"usage record id: {found['record']}")
     print('pr-comment: ' + comment_line(found, shown_from, args.author, args.with_changes))
-    print_next(args, plan, head, since, found['agent'])
+    print_next(repo, args, plan, head, since, found['agent'])
     return 0, found
 
 
@@ -1430,7 +1436,7 @@ def main(argv: list[str] | None = None) -> int:
                 with stopped_by_sigterm():
                     return tier_review(repo, args) if args.tier or args.mode else review_command(repo, args)[0]
             except KeyboardInterrupt:
-                print('cross-check: the review was interrupted; its client was stopped', file=sys.stderr)
+                print('cross-check: the review was interrupted', file=sys.stderr)
                 return 130
         if args.command == 'check' and (args.tier or args.mode):
             if not args.review:

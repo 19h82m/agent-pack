@@ -516,7 +516,8 @@ def worktrees_dir(repo: Path, config: dict[str, Any]) -> Path:
     main = common.parent
     if common.name == '.git' and main in repo.parents:
         # Beside a worktree inside the main checkout, Claude Code would also read that checkout's CLAUDE.md.
-        return main.parent / f'{main.name}-{repo.name}-cross-check'
+        # The whole path in the name: `clean` of another worktree with the same folder would take its live runs.
+        return main.parent / '-'.join([main.name, *repo.relative_to(main).parts, 'cross-check'])
     return repo.parent / f'{repo.name}-cross-check'
 
 

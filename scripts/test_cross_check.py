@@ -3018,7 +3018,7 @@ class ReviewTests(CrossCheckTestCase):
                 self.assertNotIn('also a review', out)
         code, out = self.main('--level', '3')
         self.assertEqual(self.run_records()[-1]['step'], 'queue.task-review')
-        self.assertIn(f'by another agent: --ref {self.sha} --level 3 --step parallel.review-2', out)
+        self.assertIn(f'by another agent, the same brief on stdin: --ref {self.sha} --level 3 --step parallel.review-2', out)
         code, out = self.main('--level', '3', '--step', 'parallel.review-2')
         self.assertEqual(self.run_records()[-1]['step'], 'parallel.review-2')
         self.assertNotIn('also a review', out)
@@ -3641,8 +3641,7 @@ class ReviewTests(CrossCheckTestCase):
         self.assertEqual((code, self.reviewer(self.output)), (0, 'antigravity'), out)
         self.assertEqual(self.main('--level', '2', '--author', 'codex', '--fallback', 'none')[0], cc.USE_SUBAGENT)
         code, out = self.main('--level', '3', '--author', 'opencode')
-        self.assertIn(f'--step parallel.review-2 --output {self.second_output()} (when it starts at codex too: '
-                      '--second <an agent other than codex>', out)
+        self.assertIn(f'--step parallel.review-2 --second antigravity --fallback opencode --output {self.second_output()}\n', out)
         code, out = self.main('--fixup', '--since', 'HEAD', '--author', 'claude')
         self.assertEqual((code, self.run_records()[-1]['step']), (0, 'parallel.review-fixup'), out)
 
@@ -3659,7 +3658,7 @@ class ReviewTests(CrossCheckTestCase):
                 self.assertEqual('review: not independent' in out, author == 'claude', out)
                 self.assertEqual(f"--level {level} --reason 'a contract' --step parallel.review-2" in out, level in '34', out)
                 self.assertEqual(f'--output {self.second_output()}' in out, level in '34', out)
-                self.assertNotIn('when it starts at', out)   # no second step starts at /code-review
+                self.assertNotIn('--second', out)   # no second step starts at /code-review
         for tier, mode in (('normal', 'group'), ('normal', 'queue'), ('high', 'group'), ('high', 'queue')):
             with self.subTest(tier=tier, mode=mode):
                 self.behave(claude=[clean])
@@ -3734,9 +3733,9 @@ class ReviewTests(CrossCheckTestCase):
         self.assertEqual(self.reviewer(self.second_output()), 'antigravity')
         git(self.repo, 'update-ref', 'refs/remotes/origin/main', start)
         out = self.main('--level', '3', '--base', 'main')[1]
-        self.assertRegex(out, r'by another agent: --ref \w{40} --base main --level 3')
+        self.assertRegex(out, r'by another agent, the same brief on stdin: --ref \w{40} --base main --level 3')
         out = self.main('--level', '3', '--with-changes')[1]
-        self.assertIn('by another agent: --with-changes --level 3', out)
+        self.assertIn('by another agent, before the code changes, the same brief on stdin: --with-changes --level 3', out)
 
     def test_sigterm_stops_the_client_and_removes_the_copy(self):
         self.code_review()
@@ -3769,13 +3768,28 @@ class ReviewTests(CrossCheckTestCase):
         for number, tree in enumerate((inside, beside)):
             git(self.repo, 'worktree', 'add', '-q', '-b', f'b{number}', str(tree))
         parent = self.repo.resolve().parent
-        self.assertEqual(cc.worktrees_dir(inside, self.config), parent / 'proj-feat-cross-check')
+        self.assertEqual(cc.worktrees_dir(inside, self.config), parent / 'proj-.claude-worktrees-feat-cross-check')
         self.assertEqual(cc.worktrees_dir(beside, self.config), parent / 'feat-cross-check')
         base = cc.worktrees_dir(inside, self.config)
         copy = cc.add_copy(inside, base, cc.review_name(), self.sha)
         self.assertEqual([p for p in copy.parents if (p / 'CLAUDE.md').exists()], [])
         cc.remove_copy(inside, copy)
         self.assertFalse(base.exists())
+
+    def test_an_interrupted_worktree_add_stays_an_interruption_and_leaves_nothing(self):
+        real = ccw.git
+
+        def interrupted(repo, *args, **kwargs):
+            found = real(repo, *args, **kwargs)
+            if args[:2] == ('worktree', 'add'):   # as a killed `git worktree add` leaves it
+                real(repo, 'worktree', 'lock', '--reason', 'initializing', args[-2])
+                raise KeyboardInterrupt
+            return found
+        with patch.object(ccw, 'git', interrupted), self.assertRaises(KeyboardInterrupt):
+            cc.add_worktree(self.repo, self.base(), 'run', self.sha)
+        self.assertEqual((self.base() / 'run').exists(), False)
+        with patch.object(ccw, 'git', interrupted), RoundTests.failing_removal(self), self.assertRaises(KeyboardInterrupt):
+            cc.add_worktree(self.repo, self.base(), 'run', self.sha)
 
     def test_author_chain_borrows_no_agent_the_chain_has(self):
         agents = json.loads((cc.ROOT / 'templates/agents.json').read_text())
