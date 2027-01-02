@@ -549,20 +549,50 @@ def stream(process: subprocess.Popen[bytes], stdin_text: str | None, timeout: fl
 
 @contextlib.contextmanager
 def stopped_by_sigterm() -> Iterator[None]:
-    """SIGTERM ends the block as Ctrl-C does, so that its client is stopped and its copy removed."""
+    """SIGTERM or SIGHUP ends the block as Ctrl-C does, so that its client is stopped and its copy removed. A SIGHUP
+    already ignored (such as under nohup) stays ignored, and after the first signal SIGINT, SIGTERM and SIGHUP are
+    ignored so a second one cannot cut the clean-up short."""
     if threading.current_thread() is not threading.main_thread():
         yield
         return
 
-    def terminated(signum: int, frame: Any) -> None:
-        signal.signal(signal.SIGTERM, signal.SIG_IGN)   # a second one must not cut the clean-up short
+    candidates: list[signal.Signals] = [signal.SIGINT, signal.SIGTERM]
+    if hasattr(signal, 'SIGHUP'):
+        candidates.append(signal.SIGHUP)
+    previous: dict[signal.Signals, Any] = {}
+    for sig in candidates:
+        handler = signal.getsignal(sig)
+        if handler != signal.SIG_IGN:
+            previous[sig] = handler
+    handled = tuple(previous)
+    previous_sigint = previous.get(signal.SIGINT)
+
+    def ignore_interrupts() -> None:
+        for sig in handled:
+            signal.signal(sig, signal.SIG_IGN)
+
+    def interrupted(signum: int, frame: Any) -> None:
+        ignore_interrupts()   # a second signal must not cut the clean-up short
         raise KeyboardInterrupt
 
-    previous = signal.signal(signal.SIGTERM, terminated)
+    def sigint(signum: int, frame: Any) -> None:
+        if callable(previous_sigint):
+            # Ignore interrupts while unwinding if the previous handler raises; restore them if it returns normally.
+            ignore_interrupts()
+            previous_sigint(signum, frame)
+            for sig in handled:
+                signal.signal(sig, sigint if sig is signal.SIGINT else interrupted)
+            return
+        ignore_interrupts()
+        raise KeyboardInterrupt
+
     try:
+        for sig in handled:
+            signal.signal(sig, sigint if sig is signal.SIGINT else interrupted)
         yield
     finally:
-        signal.signal(signal.SIGTERM, previous)
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
 
 
 def run(argv: Sequence[str], *, cwd: str | Path, env_allowlist: Iterable[str], timeout: float, log_path: str | Path,
@@ -583,7 +613,7 @@ def run(argv: Sequence[str], *, cwd: str | Path, env_allowlist: Iterable[str], t
             if on_start:
                 on_start(process.pid)
             out, err, timed_out, stdin_failed = stream(process, stdin_text, timeout)
-        except BaseException:   # Ctrl-C or SIGTERM of the caller: a session of its own would work on without it
+        except BaseException:   # Ctrl-C, SIGTERM or SIGHUP of the caller: a session of its own would work on without it
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(process.pid, signal.SIGKILL)
             process.wait()

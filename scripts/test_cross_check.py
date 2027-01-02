@@ -3753,10 +3753,48 @@ class ReviewTests(CrossCheckTestCase):
         self.assertIn('by another agent, before the code changes, the same brief on stdin: --with-changes --level 3', out)
 
     def test_sigterm_stops_the_client_and_removes_the_copy(self):
+        self._assert_signal_stops_the_client_and_removes_the_copy(signal.SIGTERM)
+
+    def test_sighup_stops_the_client_and_removes_the_copy(self):
+        if not hasattr(signal, 'SIGHUP'):
+            self.skipTest('SIGHUP is not available on this platform')
+        self._assert_signal_stops_the_client_and_removes_the_copy(signal.SIGHUP)
+
+    def test_nohup_ignored_sighup_lets_the_review_finish(self):
+        if not hasattr(signal, 'SIGHUP'):
+            self.skipTest('SIGHUP is not available on this platform')
+        self.code_review()
+        self.behave(claude=['answer:```json\n[]\n```'])
+        started = self.repo.parent / 'started'
+        wrapper = self.bin / 'claude'
+        # Signal the parent process with SIGHUP once the client starts, then return a valid answer.
+        text = wrapper.read_text().replace(
+            "stdin = sys.stdin.read()\n",
+            f"stdin = sys.stdin.read()\nimport os, signal, time\n"
+            f"if not Path({str(started)!r}).exists():\n"
+            f"    Path({str(started)!r}).write_text('1')\n"
+            f"    os.kill(os.getppid(), signal.SIGHUP)\n"
+            f"    time.sleep(0.2)\n",
+        )
+        wrapper.write_text(text)
+        code = ('import signal, sys; from pathlib import Path; import cross_check as cc; '
+                'signal.signal(signal.SIGHUP, signal.SIG_IGN); '
+                'cc.ROOT = Path(sys.argv[1]); sys.exit(cc.main(sys.argv[2:]))')
+        process = subprocess.Popen([sys.executable, '-B', '-c', code, str(self.repo), 'review', '--output', str(self.output),
+                                    '--since', self.sha], cwd=cc.ROOT / 'scripts', stdin=subprocess.PIPE,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        out, err = process.communicate(input='Review it', timeout=15)
+        self.assertEqual(process.returncode, 0, out + err)
+        self.assertTrue(started.exists())
+        self.assertTrue(self.output.is_file())
+        self.assertFalse(self.base().exists())
+
+    def _assert_signal_stops_the_client_and_removes_the_copy(self, sig):
         self.code_review()
         self.behave(claude=['sleep'])
-        code = ('import sys; from pathlib import Path; import cross_check as cc; cc.ROOT = Path(sys.argv[1]); '
-                'sys.exit(cc.main(sys.argv[2:]))')
+        code = ('import signal, sys; from pathlib import Path; import cross_check as cc; '
+                'signal.signal(signal.SIGHUP, signal.SIG_DFL); '
+                'cc.ROOT = Path(sys.argv[1]); sys.exit(cc.main(sys.argv[2:]))')
         # The fake writes its call just before it sleeps.
         process = subprocess.Popen([sys.executable, '-B', '-c', code, str(self.repo), 'review', '--output', str(self.output),
                                     '--since', self.sha], cwd=cc.ROOT / 'scripts', stdin=subprocess.PIPE,
@@ -3770,7 +3808,7 @@ class ReviewTests(CrossCheckTestCase):
             time.sleep(0.05)
         call, = self.calls('claude')
         self.assertTrue(Path(call['cwd']).is_dir())
-        process.terminate()
+        process.send_signal(sig)
         _, err = process.communicate(timeout=15)   # less than the client's sleep
         self.assertEqual(process.returncode, 130, err)
         self.assertIn('interrupted', err)

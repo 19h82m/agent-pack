@@ -1,7 +1,9 @@
 """What /ap-cross-check runs of scripts/agent_runners.py, with fake claude, codex and opencode executables."""
 import json
 import os
+import signal
 import stat
+import subprocess
 import sys
 import tempfile
 import time
@@ -231,7 +233,6 @@ class RunnerTests(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 5.0)
         self.assertTrue(holder_pid.is_file(), 'holder pid file was not written before timeout')
         descendant = int(holder_pid.read_text())
-        import subprocess
         kill_deadline = time.monotonic() + 2.0
         alive = True
         while time.monotonic() < kill_deadline:
@@ -281,7 +282,6 @@ class RunnerTests(unittest.TestCase):
         self.assertTrue(pid_file.is_file(), 'grandchild pid file was not written before timeout')
         grandchild = int(pid_file.read_text())
         # Give the kernel a brief moment to terminate the SIGKILLed grandchild (a zombie 'Z' is already dead).
-        import subprocess
         deadline = time.monotonic() + 2.0
         alive = True
         while time.monotonic() < deadline:
@@ -606,6 +606,84 @@ class ReportedModelTests(unittest.TestCase):
         self.assertIsNone(ar.model_mismatch('gpt-6.2-sol', None))
         self.assertIsNone(ar.model_mismatch(ar.AUTO_FREE, 'opencode/a-free'))
         self.assertEqual(ar.model_mismatch('gemini-4-neon', 'gemini-3-flash'), 'reported model gemini-3-flash, not gemini-4-neon')
+
+
+class StopSignalTests(unittest.TestCase):
+    def test_stopped_by_sigterm_handles_sighup_unless_ignored_and_shields_cleanup(self):
+        if not hasattr(signal, 'SIGHUP'):
+            self.skipTest('SIGHUP is not available on this platform')
+        # Normal SIGHUP ends the block with KeyboardInterrupt, and a second SIGINT, SIGTERM or SIGHUP is ignored.
+        for first, second in ((signal.SIGHUP, signal.SIGINT),
+                              (signal.SIGINT, signal.SIGINT),
+                              (signal.SIGINT, signal.SIGTERM),
+                              (signal.SIGTERM, signal.SIGINT),
+                              (signal.SIGTERM, signal.SIGTERM),
+                              (signal.SIGTERM, signal.SIGHUP)):
+            with self.subTest(first=first.name, second=second.name):
+                code = (
+                    'import os, signal, sys; '
+                    'import agent_runners as ar; '
+                    'first, second = getattr(signal, sys.argv[1]), getattr(signal, sys.argv[2]); '
+                    'signal.signal(signal.SIGHUP, signal.SIG_DFL); '
+                    'cleaned = False\n'
+                    'try:\n'
+                    '    with ar.stopped_by_sigterm():\n'
+                    '        try:\n'
+                    '            os.kill(os.getpid(), first)\n'
+                    '        finally:\n'
+                    '            os.kill(os.getpid(), second)\n'
+                    '            cleaned = True\n'
+                    'except KeyboardInterrupt:\n'
+                    '    assert cleaned, "second signal interrupted cleanup"\n'
+                    '    assert signal.getsignal(signal.SIGHUP) == signal.SIG_DFL\n'
+                    '    sys.exit(0)\n'
+                    'sys.exit(1)\n'
+                )
+                done = subprocess.run([sys.executable, '-B', '-c', code, first.name, second.name],
+                                      cwd=Path(__file__).resolve().parent, capture_output=True, text=True, timeout=10)
+                self.assertEqual(done.returncode, 0, done.stderr or done.stdout)
+        # Started with SIGHUP ignored (nohup), SIGHUP stays ignored and the block finishes normally.
+        code = (
+            'import os, signal, sys; '
+            'import agent_runners as ar; '
+            'signal.signal(signal.SIGHUP, signal.SIG_IGN); '
+            'with ar.stopped_by_sigterm():\n'
+            '    os.kill(os.getpid(), signal.SIGHUP)\n'
+            '    assert signal.getsignal(signal.SIGHUP) == signal.SIG_IGN\n'
+            'assert signal.getsignal(signal.SIGHUP) == signal.SIG_IGN\n'
+        )
+        done = subprocess.run([sys.executable, '-B', '-c', code],
+                              cwd=Path(__file__).resolve().parent, capture_output=True, text=True, timeout=10)
+        self.assertEqual(done.returncode, 0, done.stderr or done.stdout)
+
+    def test_stopped_by_sigterm_keeps_custom_sigint_handler_ignored_during_cleanup(self):
+        code = (
+            'import os, signal, sys; '
+            'import agent_runners as ar; '
+            'seen = []\n'
+            'def custom(signum, frame):\n'
+            '    seen.append(signum)\n'
+            '    raise KeyboardInterrupt\n'
+            'signal.signal(signal.SIGINT, custom)\n'
+            'cleaned = False\n'
+            'try:\n'
+            '    with ar.stopped_by_sigterm():\n'
+            '        try:\n'
+            '            os.kill(os.getpid(), signal.SIGINT)\n'
+            '        finally:\n'
+            '            os.kill(os.getpid(), signal.SIGINT)\n'
+            '            os.kill(os.getpid(), signal.SIGTERM)\n'
+            '            cleaned = True\n'
+            'except KeyboardInterrupt:\n'
+            '    assert cleaned and seen == [signal.SIGINT]\n'
+            '    assert signal.getsignal(signal.SIGINT) is custom\n'
+            '    sys.exit(0)\n'
+            'sys.exit(1)\n'
+        )
+        done = subprocess.run([sys.executable, '-B', '-c', code],
+                              cwd=Path(__file__).resolve().parent, capture_output=True, text=True, timeout=10)
+        self.assertEqual(done.returncode, 0, done.stderr or done.stdout)
+
 
 if __name__ == '__main__':
     unittest.main()
