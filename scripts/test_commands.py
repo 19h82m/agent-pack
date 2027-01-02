@@ -50,7 +50,10 @@ class CommandTests(unittest.TestCase):
                        'only when the user asks', 'ap-handoff',
                        # what /ap-parallel --queue reads from a card, and the one stop before anything is created
                        '\nAcceptance: ', 'search_index.py dupes --titles-file FILE --json',
-                       'nothing in the project or the tracker is written, created or changed yet'):
+                       'nothing in the project or the tracker is written, created or changed yet',
+                       # from a trial on a real meeting, 2027-01-02
+                       'not only its body', 'The project is the one the input is about',
+                       'When nothing new is left'):
             self.assertIn(phrase, command)
         skill = (ROOT / '.agents/skills/ap-tasks-from-notes/SKILL.md').read_text(encoding='utf-8')
         auto = json.loads((ROOT / 'config/agent-pack.json').read_text(encoding='utf-8'))['invocation'].get(

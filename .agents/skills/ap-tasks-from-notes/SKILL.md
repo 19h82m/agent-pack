@@ -17,6 +17,7 @@ Write no code and do not start the tasks. The user confirms once, in step 5.
   - **conversation:** free notes, a transcript with speakers and times, a chat export, an email thread (leave out quoted earlier mails, so nothing counts twice), comments. Go on with step 2.
   - **ready tasks:** a list a person or another model made. Go on with step 2; with the conversation they come from, also compare the two.
   - **idea:** new or unclear functionality with several plausible readings. Do step 3 first. A clear fix, small edit or question needs no tasks: say so in one line and do the work or answer instead.
+- The project is the one the input is about. When that is another repository than the current one, name it with its folder, and from step 3 on read, check and write there: its code, notes, `config/tracker.json`, language and tracker. Keep to this repository's scripts and point them at it, with `--root FOLDER` before the subcommand (`sessions.py --root FOLDER issues`, `search_index.py --root FOLDER find "<words>"`); run `gh`, `glab` and `git` in its folder. When the input does not say which project it is, or its folder is not found, ask.
 - Speakers may be anonymous (`Person 1`, `Colleague 2`); keep the labels the input uses. When a source cannot be read, say so and go on only with the user's yes.
 - An input well beyond what this session can hold next to the work: split it by source or by time and give each part to a read-only subagent with this section and section 2; merge their lists yourself and check every source reference you keep.
 
@@ -47,7 +48,7 @@ Talk without a result is left out. Rules:
 
 ## 4. Check against the project and write the cards
 
-- Check what already exists: `python3 -B scripts/sessions.py issues` (when it reads a tracker), and for each task `python3 -B scripts/search_index.py find "<words>"` (issues and PRs, open and closed, handoffs, notes, commits); open the sources that match. An item that is already an issue (`#N`) or already done (with the trace) gets no card, only a line under what was left out; of a partly done one the card holds the rest. When the input adds something to an open issue (a decision, a limit, a criterion), the draft shows the text of a comment on `#N` with that difference, among the cards, to be confirmed like them.
+- Check what already exists: `python3 -B scripts/sessions.py issues` (when it reads a tracker), and for each task `python3 -B scripts/search_index.py find "<words>"` (issues and PRs, open and closed, handoffs, notes, commits); open the sources that match. Read a matching issue with its comments (`gh issue view N --json title,state,body,comments`, `glab issue view N --comments --per-page 100`, oldest first: go on with `--page 2`, `3` and so on until a page is not full), not only its body: the last ones say what is done, decided or left, also when the issue is still open. An item that is already an issue (`#N`) or already done (with the trace) gets no card, only a line under what was left out; of partly done work without an open issue the card holds the rest, and with one the rest is a comment on `#N`. When the input adds something to an open issue (a decision, a limit, a criterion), the draft shows the text of a comment on `#N` with that difference, among the cards, to be confirmed like them.
 - Look up each task in the code: how it works now and where the work starts. For many tasks give groups of them to read-only subagents (`ap-explorer` where it exists) and check the places you keep. What the code contradicts becomes an open question.
 - Write each task as a card that stands on its own, without this conversation or the other cards; leave out a line that has nothing to say, and keep a small task to two or three lines:
 
@@ -65,6 +66,7 @@ Source: meeting.txt 00:34:10, Person 1
 
 - IDs: `T1` task, `R1` requirement, `D1` decision, `Q1` open question, `E1` external.
 - `ready`: a model can start with the card alone. `waits`: an open question would change the work, or it depends on a task that waits; name the question or the task. An acceptance criterion you derived from the goal or the code, not from the input, is marked `proposed`. `Where` is a starting point, not a limit: the code may change before the work starts. Do not prescribe the implementation beyond what was decided.
+- When nothing new is left (no card, no comment to add, no open question) and the user asked for no file, say so and stop here, without step 5 and its confirmation: list every item with where it stands (done, with the trace; filed as `#N`; external; left out, with the reason), and the decisions and requirements the input holds.
 
 ## 5. One draft, one confirmation
 
