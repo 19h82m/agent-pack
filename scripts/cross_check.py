@@ -645,7 +645,8 @@ def level_plan(repo: Path, args: argparse.Namespace) -> dict[str, Any]:
     them. step: the --step given, else the level's first (a fixup's own), else the default one when the project lacks it;
     model: the fallback subagent's; effort: the agents' for this run, None for the configured ones; next: the options of
     the level's further reviews; left: how many fixup reviews a change gets;
-    keep: save the reviewer's session for its fixup (fixup.same_reviewer); guards: the level asks for guard mutation.
+    keep: save the reviewer's session for its fixup (fixup.same_reviewer); guards: the level asks for guard mutation;
+    verifier: the subagent that checks the findings of the level's reviews, or None.
     Refuses a level whose check is another command's and one that needs a reason and has none."""
     fixup = getattr(args, 'fixup', False)
     if fixup and not args.since:
@@ -682,7 +683,8 @@ def level_plan(repo: Path, args: argparse.Namespace) -> dict[str, Any]:
     further = [] if args.step else [f'--step {step} --second <an agent that has not reviewed it> --fallback none'
                                     if lacks_step(repo, other) else f'--step {other}' for other in level['steps'][1:]]
     return {'step': step, 'rounds': level['rounds'], 'model': level['subagent_model'],
-            'effort': level['effort'], 'next': further, 'keep': levels['fixup']['same_reviewer'], 'guards': level['guard_mutation']}
+            'effort': level['effort'], 'next': further, 'keep': levels['fixup']['same_reviewer'], 'guards': level['guard_mutation'],
+            'verifier': level['verifier']}
 
 
 def reviewed_range(sha: str, start: str | None = None, with_changes: bool = False) -> str:
@@ -1018,6 +1020,14 @@ def same_range(args: argparse.Namespace, head: str, since: str) -> str:
     return shlex.join(options)
 
 
+def verifier_text(name: str, span: str) -> str:
+    """What the session does with the level's verifier after the reviews of span. Its verdicts are advice."""
+    return (f'run the subagent {name} (none of that name: a general one on sonnet at effort medium, with the prompt '
+            f'config/subagents/ap-verifier.md; in Codex gpt-6.2-sol at medium) on {span} with the findings of all its reviews, numbered, word for word '
+            'with their failing cases and without the names of the reviewers; drop no finding for its verdict alone: '
+            'check a WRONG one against the line it names, decide, and report it with that reason')
+
+
 def print_next(repo: Path, args: argparse.Namespace, plan: dict[str, Any], head: str, since: str, agent: str | None = None) -> None:
     """What the level still asks for after this review of since..head, which agent gave (None: the session's subagent or
     skill)."""
@@ -1035,6 +1045,10 @@ def print_next(repo: Path, args: argparse.Namespace, plan: dict[str, Any], head:
         given = (', before the code changes' if args.with_changes else '') + ('' if args.task_file else ', the same brief on stdin')
         print(f'level {args.level}: also a review of the same range by another agent{given}: {same_range(args, head, since)} '
               f'--level {args.level}{why} {options}')
+    if plan.get('verifier') and not plan.get('tier'):   # tier_review names it once, after all its reviews
+        print(f"level {args.level}: once every review of the range has answered"
+              f"{', before the code changes' if args.with_changes else ''}, "
+              + verifier_text(plan['verifier'], reviewed_range(head, since, args.with_changes)))
     if 'left' in plan:
         print(f"fixup reviews: at most {plan['left']} per change, then the user decides")
 
@@ -1283,6 +1297,8 @@ def tier_review(repo: Path, args: argparse.Namespace) -> int:
         else:
             todo.append(f"next: run the subagent {found['agent']} {on_model(plan['model'])}{at_effort(effort)} on {span}, "
                         f'with the same brief; its report goes to {output}{guard}')
+    if plan.get('verifier'):
+        todo.append('next: once every review above has answered, ' + verifier_text(plan['verifier'], span))
     if todo and changes is not None:   # a later look at the working tree could show other changes than the reviews read
         patch = first_output.with_name(f'{first_output.stem}-changes.patch')
         atomic_bytes(patch, changes, 0o600)

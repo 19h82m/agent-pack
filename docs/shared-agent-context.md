@@ -48,8 +48,8 @@ synchronize private chats or session histories, credentials, account settings or
   Markdown with mode: subagent, Codex
   .codex/agents/NAME.toml and Antigravity .agents/agents/NAME.md (mainAgent: false, so it is only delegated to).
   .claude/agents is a real directory, so a project's own Claude Code agents can sit beside the generated ones. The pack
-  ships six: ap-reviewer, ap-security-reviewer (security only, for changes to authentication, authorization,
-  input, secrets, migrations or dependencies), ap-explorer and ap-docs-sync (readonly), ap-test-runner and ap-task-implementer (implements one named task
+  ships seven: ap-reviewer, ap-security-reviewer (security only, for changes to authentication, authorization,
+  input, secrets, migrations or dependencies), ap-verifier (checks the findings of finished reviews), ap-explorer and ap-docs-sync (readonly), ap-test-runner and ap-task-implementer (implements one named task
   as one commit in a named worktree, for /ap-parallel --queue lines). Each description says when to use the agent and
   what it is not for. Their prompts live in config/subagents/NAME.md, named by prompt_file: that folder is pack-owned,
   so an upgrade delivers prompt fixes like any pack file (an edited copy is KEPT, or a CONFLICT when the pack changed it
@@ -64,8 +64,8 @@ synchronize private chats or session histories, credentials, account settings or
   model_reasoning_effort, written as quoted strings; sync refuses an id that YAML would read as true, false or null,
   or that ends in ":". The pack ships gpt-6.2-sol for Codex (gpt-6.1-terra for ap-explorer,
   ap-docs-sync and ap-test-runner, user decision 2026-12-11; gpt-6.3-astra for ap-reviewer at medium and for ap-security-reviewer at high, user decision 2027-01-01) and, for Claude Code, sonnet at high for
-  ap-reviewer and ap-security-reviewer (user decision 2027-01-01), opus for ap-task-implementer, sonnet for ap-docs-sync and ap-test-runner and haiku for ap-explorer, the last four at medium
-  (user decisions 2026-12-06 and 2026-12-07).
+  ap-reviewer and ap-security-reviewer (user decision 2027-01-01), opus for ap-task-implementer, sonnet for ap-docs-sync, ap-test-runner and ap-verifier and haiku for ap-explorer, the last five at medium
+  (user decisions 2026-12-06, 2026-12-07 and, ap-verifier, 2027-01-02).
   Sync refuses other clients: OpenCode subagents keep the session's model; agy 1.5.25 agent files have no effort field,
   and an agent file naming a model, even gemini-4-neon, did not load (probed 2026-12-07: "unknown agent", no model
   turn, before any sign-in check), so agy's model and effort come from clients.antigravity of config/agents.json,

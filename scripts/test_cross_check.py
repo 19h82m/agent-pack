@@ -3023,6 +3023,21 @@ class ReviewTests(CrossCheckTestCase):
         self.assertEqual(self.run_records()[-1]['step'], 'parallel.review-2')
         self.assertNotIn('also a review', out)
 
+    def test_level_4_names_its_verifier_after_either_review_and_not_for_a_fixup(self):
+        self.agents()
+        said = 'level 4: once every review of the range has answered, run the subagent ap-verifier'
+        for more in ((), ('--step', 'parallel.review-2')):
+            with self.subTest(more=more):
+                code, out = self.main('--level', '4', '--reason', 'a contract', '--since', 'HEAD', *more)
+                self.assertIn(code, (0, cc.USE_SUBAGENT), out)
+                self.assertEqual(out.count(said), 1, out)
+                self.assertIn(f'on {self.sha}..{self.sha} with the findings of all its reviews', out)
+        for args in (('--level', '3'), ('--fixup', '--since', 'HEAD', '--level', '4')):
+            with self.subTest(args=args):
+                self.assertNotIn('verifier', self.main(*args)[1])
+        (self.repo / 'config/check-levels.json').write_text('{"levels": {"4": {"verifier": null}}}')
+        self.assertNotIn('verifier', self.main('--level', '4', '--reason', 'a contract')[1])
+
     def test_only_a_level_with_guard_mutation_asks_for_it(self):
         self.agents()
         for level, asked in (('2', False), ('3', True)):
@@ -3898,6 +3913,21 @@ class ReviewTests(CrossCheckTestCase):
         (self.repo / 'config/parallel.json').write_text(json.dumps({'review_tiers': {'high': {'subagent_model': 'haiku'}}}))
         self.assertIn('next: run the subagent ap-reviewer with model haiku on ',
                       self.main('--tier', 'high', '--mode', 'queue', '--since', 'HEAD')[1])
+
+    def test_a_tier_at_a_level_with_a_verifier_names_it_once_after_its_reviews(self):
+        self.agents()
+        self.levels(levels={'3': {'verifier': 'ap-verifier'}})
+        code, out = self.main('--tier', 'high', '--mode', 'queue', '--since', 'HEAD')
+        self.assertEqual(code, cc.USE_SUBAGENT, out)
+        self.assertEqual(out.count('run the subagent ap-verifier'), 1, out)
+        self.assertIn('next: once every review above has answered, run the subagent ap-verifier', out.splitlines()[-1])
+        # It reads the changes the reviews read, also when no review is left to the session.
+        (self.repo / 'app.py').write_text('print(2)\n')
+        code, out = self.main('--tier', 'high', '--mode', 'queue', '--with-changes')
+        patch_file = self.output.with_name(f'{self.output.stem}-changes.patch')
+        self.assertIn('run the subagent ap-verifier', out.splitlines()[-1])
+        self.assertIn(f'the uncommitted changes to review are the patch {patch_file}', out.splitlines()[-1])
+        self.assertIn('print(2)', patch_file.read_text())
 
     def test_a_level_the_project_refuses_is_reviewed_without_it_and_the_tier_says_so(self):
         self.agents()

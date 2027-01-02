@@ -16,7 +16,8 @@ CHECKS = ('none', 'review', 'cross-check')
 # The efforts every client that takes one knows (agent_runners.EFFORTS), and Claude Code's subagents and /code-review.
 EFFORTS = ('low', 'medium', 'high', 'xhigh')
 # The keys of a level the template leaves out where they say nothing.
-OPTIONAL: dict[str, Any] = {'steps': [], 'subagent_model': None, 'effort': None, 'rounds': 0, 'needs_reason': False}
+OPTIONAL: dict[str, Any] = {'steps': [], 'subagent_model': None, 'effort': None, 'rounds': 0, 'needs_reason': False,
+                            'verifier': None}
 LEVEL_KEYS = ('check', 'for', 'decides', 'merge', 'guard_mutation', *OPTIONAL)
 FIXUP_KEYS = ('step', 'subagent_model', 'effort', 'max_rounds', 'same_reviewer')
 # The review tiers of /ap-parallel (review_tiers of config/parallel.json): low, normal or high, in the default mode
@@ -62,6 +63,8 @@ def level_errors(name: str, level: dict[str, Any]) -> list[str]:
         errors.append('a cross-check needs exactly one step in steps')
     if level['subagent_model'] is not None and not text(level['subagent_model']):
         errors.append("subagent_model must be a model name, or null for the subagent's own")
+    if level['verifier'] is not None and not (text(level['verifier']) and level['check'] == 'review'):
+        errors.append('verifier must be the name of a subagent, on a level whose check is review, or null')
     if not effort_ok(level['effort']):
         errors.append(EFFORT_ERROR)
     if not whole(level['rounds']):
@@ -176,7 +179,8 @@ def check_text(level: dict[str, Any]) -> str:
     if level['check'] == 'cross-check':
         return f"cross-check on {level['steps'][0]}, rounds {level['rounds']}"
     return (f"review on {', and by another agent on '.join(level['steps'])} "
-            f"(subagent {on_model(level['subagent_model'])})")
+            f"(subagent {on_model(level['subagent_model'])})"
+            + (f", then {level['verifier']} checks the findings" if level['verifier'] else ''))
 
 
 def table(found: dict[str, Any]) -> str:

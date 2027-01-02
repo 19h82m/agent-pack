@@ -38,10 +38,11 @@ for a second opinion and are set in `config/agents.json`.
 | `ap-test-runner` | run tests, find the root cause of a failure | Sonnet | checks and small fixes with a clear pass/fail |
 | `ap-reviewer` | review a diff for bugs and weak tests; read-only | Sonnet, effort high | found more real defects than Opus at medium on the maintainer's benchmark, at a lower price |
 | `ap-security-reviewer` | security review of a diff that touches auth, input, secrets, migrations or dependencies; read-only | Sonnet, effort high | found as many serious security defects as Opus at medium on the maintainer's benchmark, at a lower price |
+| `ap-verifier` | check the findings of check level 4's reviews against the code; read-only | Sonnet, effort medium | refuted more than half of the wrong findings in the maintainer's benchmark and few real ones; high effort was hardly better |
 | `ap-task-implementer` | implement one queue task as one commit | Opus | changes code without a person watching each step |
 
 The rule behind the choice is `.agents/rules/subagent-models.md`: the cheapest model that fits. Codex gets the cheaper
-`gpt-6.1-terra` for the simple ones (`ap-explorer`, `ap-docs-sync`, `ap-test-runner`), `gpt-6.3-astra` for `ap-reviewer` (medium) and `ap-security-reviewer` (high), and `gpt-6.2-sol` for `ap-task-implementer`. A session may pass a weaker `model` to a typed subagent, never a stronger one unless you
+`gpt-6.1-terra` for the simple ones (`ap-explorer`, `ap-docs-sync`, `ap-test-runner`), `gpt-6.3-astra` for `ap-reviewer` (medium) and `ap-security-reviewer` (high), and `gpt-6.2-sol` for `ap-task-implementer` and `ap-verifier`. A session may pass a weaker `model` to a typed subagent, never a stronger one unless you
 asked; `scripts/agent_model_guard.py` enforces this in Claude Code (`AGENT_PACK_MODEL_GUARD=0` turns it off).
 
 Claude models are family aliases (`opus`, `sonnet`, `haiku`), not pinned IDs: Claude Code resolves each to the newest
@@ -85,7 +86,7 @@ the order or drop an agent in `steps`.
 | Key | Default | Meaning |
 |---|---|---|
 | `mcpServers` | `{}` | MCP servers for every client; secrets only as `{"env": "NAME"}` references. A server reaches Antigravity only with `"antigravity": true` |
-| `agents` | the five `ap-*` subagents | shared subagents, generated for Claude Code, Codex, OpenCode and Antigravity |
+| `agents` | the seven `ap-*` subagents | shared subagents, generated for Claude Code, Codex, OpenCode and Antigravity |
 | `agents` → `description` | required | when the parent should use the subagent; the client shows it when choosing one |
 | `agents` → `prompt` / `prompt_file` | one of them | the instructions, inline or from a file |
 | `agents` → `readonly` | false | true: Claude Code, OpenCode and Antigravity get no writing tools; Antigravity keeps `run_command` to search, and Codex has no per-agent sandbox (a subagent inherits the parent's), so there it is the prompt only ([details](shared-agent-context.md#sources-and-adapters)) |
@@ -355,7 +356,7 @@ and settings before changing models or review levels; escaped defects need indep
 One level is chosen per change and levels do not add up; [cross-check](cross-check.md#check-levels) says how.
 `python3 -B scripts/check_levels.py` prints them as they apply here. A project's file may name only the levels and keys
 it changes; a level whose `check` it changes takes no other run settings (`steps`, `subagent_model`, `effort`,
-`rounds`, `needs_reason`) from the template. Doctor warns about an invalid file.
+`rounds`, `needs_reason`, `verifier`) from the template. Doctor warns about an invalid file.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -368,6 +369,7 @@ it changes; a level whose `check` it changes takes no other run settings (`steps
 | `effort` | null | `low`, `medium`, `high` or `xhigh`: the effort of the step's clients for a run with this level (`review --level N`, `start --level N`; `--effort` of `start` wins, for a named OpenCode model too), in place of the one in `config/agents.json`, and of the subagent or skill that reviews when none answers; null: as configured. OpenCode's `auto-free` takes none (a note says so); a usage record carries the effort that ran, but a review by a skill of the session has no record |
 | `rounds` | `5` 2, else 0 | cross-check rounds after round 0 |
 | `needs_reason` | `4` true, else false | the command refuses the level without `--reason`; an `/ap-parallel` review whose tier names such a level, or one whose `check` is no review, then runs on its step without the level |
+| `verifier` | `4` `ap-verifier`, else null | the subagent that checks the findings of the level's reviews against the code, as advice; only on a level whose `check` is `review`. `cross_check.py review --level N` prints when and how to run it |
 | `guard_mutation` | `3`, `4`, `5` true, else false | true: the review prompt (`review --level N`) and every round prompt of a cross-check (`start --level N`) and a fixup's review with an explicit level (`review --fixup --level N`, also a continued session) ask the reviewer to list each guard the diff adds and name the test that would fail without it, by reading only; a guard with no such test is a finding with a proposed test. `/code-review` gets no prompt: the session makes the check |
 | `decides` | `5` `user`, else `agent` | who chooses the level |
 | `merge` | `5` `user`, else `project` | `user`: the merge always waits for the user; `project`: the project's rules |
