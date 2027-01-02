@@ -1023,7 +1023,7 @@ def same_range(args: argparse.Namespace, head: str, since: str) -> str:
 def verifier_text(name: str, span: str) -> str:
     """What the session does with the level's verifier after the reviews of span. Its verdicts are advice."""
     return (f'run the subagent {name} (none of that name: a general one on sonnet at effort medium, with the prompt '
-            f'config/subagents/ap-verifier.md) on {span} with the findings of all its reviews, numbered, word for word '
+            f'config/subagents/ap-verifier.md; in Codex gpt-6.2-sol at medium) on {span} with the findings of all its reviews, numbered, word for word '
             'with their failing cases and without the names of the reviewers; drop no finding for its verdict alone: '
             'check a WRONG one against the line it names, decide, and report it with that reason')
 
@@ -1046,7 +1046,8 @@ def print_next(repo: Path, args: argparse.Namespace, plan: dict[str, Any], head:
         print(f'level {args.level}: also a review of the same range by another agent{given}: {same_range(args, head, since)} '
               f'--level {args.level}{why} {options}')
     if plan.get('verifier') and not plan.get('tier'):   # tier_review names it once, after all its reviews
-        print(f"level {args.level}: once every review of the range has answered, "
+        print(f"level {args.level}: once every review of the range has answered"
+              f"{', before the code changes' if args.with_changes else ''}, "
               + verifier_text(plan['verifier'], reviewed_range(head, since, args.with_changes)))
     if 'left' in plan:
         print(f"fixup reviews: at most {plan['left']} per change, then the user decides")
@@ -1296,13 +1297,13 @@ def tier_review(repo: Path, args: argparse.Namespace) -> int:
         else:
             todo.append(f"next: run the subagent {found['agent']} {on_model(plan['model'])}{at_effort(effort)} on {span}, "
                         f'with the same brief; its report goes to {output}{guard}')
+    if plan.get('verifier'):
+        todo.append('next: once every review above has answered, ' + verifier_text(plan['verifier'], span))
     if todo and changes is not None:   # a later look at the working tree could show other changes than the reviews read
         patch = first_output.with_name(f'{first_output.stem}-changes.patch')
         atomic_bytes(patch, changes, 0o600)
         todo = [f'{line}; the uncommitted changes to review are the patch {patch}, not the working tree as it is then'
                 for line in todo]
-    if plan.get('verifier'):
-        todo.append('next: once every review above has answered, ' + verifier_text(plan['verifier'], span))
     print('\n'.join([*results, *(todo or ['next: nothing to run'])]))
     return USE_SUBAGENT if todo else 0
 

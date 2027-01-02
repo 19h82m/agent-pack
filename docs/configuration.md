@@ -86,7 +86,7 @@ the order or drop an agent in `steps`.
 | Key | Default | Meaning |
 |---|---|---|
 | `mcpServers` | `{}` | MCP servers for every client; secrets only as `{"env": "NAME"}` references. A server reaches Antigravity only with `"antigravity": true` |
-| `agents` | the five `ap-*` subagents | shared subagents, generated for Claude Code, Codex, OpenCode and Antigravity |
+| `agents` | the seven `ap-*` subagents | shared subagents, generated for Claude Code, Codex, OpenCode and Antigravity |
 | `agents` → `description` | required | when the parent should use the subagent; the client shows it when choosing one |
 | `agents` → `prompt` / `prompt_file` | one of them | the instructions, inline or from a file |
 | `agents` → `readonly` | false | true: Claude Code, OpenCode and Antigravity get no writing tools; Antigravity keeps `run_command` to search, and Codex has no per-agent sandbox (a subagent inherits the parent's), so there it is the prompt only ([details](shared-agent-context.md#sources-and-adapters)) |

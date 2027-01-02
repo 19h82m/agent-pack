@@ -3921,6 +3921,13 @@ class ReviewTests(CrossCheckTestCase):
         self.assertEqual(code, cc.USE_SUBAGENT, out)
         self.assertEqual(out.count('run the subagent ap-verifier'), 1, out)
         self.assertIn('next: once every review above has answered, run the subagent ap-verifier', out.splitlines()[-1])
+        # It reads the changes the reviews read, also when no review is left to the session.
+        (self.repo / 'app.py').write_text('print(2)\n')
+        code, out = self.main('--tier', 'high', '--mode', 'queue', '--with-changes')
+        patch_file = self.output.with_name(f'{self.output.stem}-changes.patch')
+        self.assertIn('run the subagent ap-verifier', out.splitlines()[-1])
+        self.assertIn(f'the uncommitted changes to review are the patch {patch_file}', out.splitlines()[-1])
+        self.assertIn('print(2)', patch_file.read_text())
 
     def test_a_level_the_project_refuses_is_reviewed_without_it_and_the_tier_says_so(self):
         self.agents()
