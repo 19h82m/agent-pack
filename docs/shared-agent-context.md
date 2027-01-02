@@ -8,7 +8,7 @@ The pack synchronizes project context: rules, skills, commands, MCP, subagents a
 synchronize private chats or session histories, credentials, account settings or each tool's automatic memory database.
 
 You work in Claude Code and Codex. OpenCode and Antigravity are review-only clients (user decision 2027-01-02): the pack
-starts them as reviewers (`cross_check.py review`, the cross-check, the review benchmark) and gives them AGENTS.md, the
+starts them as reviewers (`cross_check.py review`, the cross-check) and gives them AGENTS.md, the
 skills and commands, MCP settings and the [irreversible-action guard](configuration.md#configguardjson). It gives
 them no shared subagents, context reminders or session guard, and does not read their sessions.
 
@@ -691,7 +691,7 @@ file. Claude Code goes into daily.csv, segments.csv and subagents.csv in list-pr
 CODEX_HOME) and one-shot external reviews (from `<git-common-dir>/agent-pack-review-usage.jsonl`,
 covering Codex `--ephemeral`, OpenCode and Antigravity reviews; `requests` is the model requests the client names, else its
 tool calls plus one, else Claude Code's turns; every run has a row with its `status`, failed ones included, but a run whose client reported no tokens, such as a timeout, adds nothing) into clients.csv in tokens; interactive OpenCode and
-Antigravity sessions are not counted, and neither are their runs without tokens or made with `"records": false`. A session counts when it started in the checkout or a worktree from `git worktree list`, or in a removed
+Antigravity sessions are not counted, and neither are their runs without tokens or cross-check runs made with `"records": false`. A session counts when it started in the checkout or a worktree from `git worktree list`, or in a removed
 worktree named <checkout>-* next to the checkout unless a longer-named existing sibling (another repository) claims it.
 External cross-check attempts record their session ids even without `reuse_sessions`. Runs of OpenCode and Antigravity
 are counted from these records alone; for Codex the daily ledger prefers native tokens within each attempt's interval and

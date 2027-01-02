@@ -447,7 +447,7 @@ python3 -B scripts/sessions.py stats [--since YYYY-MM-DD] [--until YYYY-MM-DD]  
 ```
 
 ### Local Search Index (`scripts/search_index.py`)
-One ranked call answers "has this been discussed, decided or filed?" across issues and PRs (with comments and reviews), handoffs, memory notes, commit messages and Claude Code and Codex sessions
+One ranked call answers "has this been discussed, decided or filed?" across issues and PRs (with comments and reviews), handoffs, memory notes, commit messages and Claude Code and Codex sessions:
 
 ```bash
 python3 -B scripts/search_index.py find "QUERY" [--kind issue,pr,comment,review,handoff,note,commit,session] [--state open] [--since YYYY-MM-DD] [--limit N]

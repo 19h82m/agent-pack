@@ -20,8 +20,8 @@ claims it, and cross-check sessions whose id the run's status.json recorded. Cla
 Code in dollars (daily.csv, segments.csv, subagents.csv); Codex in tokens
 (clients.csv), since its plan has no list price here. Runner records cover external reviews and cross-check
 rounds: of Codex when its native usage is unavailable, of OpenCode and Antigravity always. Interactive OpenCode and
-Antigravity sessions remain outside the ledger, and so do their runs whose record has no tokens and runs made with
-"records": false.
+Antigravity sessions remain outside the ledger, and so do their runs whose record has no tokens and cross-check runs
+made with "records": false.
 The first run takes the last 30 days.
 
 Dollars are list-price equivalents: prices of config/usage.json (per 1M tokens: input,
@@ -526,7 +526,7 @@ external reviews from `cross_check.py review` are recorded in `<git-common-dir>/
 covering Codex `--ephemeral`, OpenCode and Antigravity reviews without double-counting Claude transcripts).
 External cross-check attempts are counted from the run-usage records: of OpenCode and Antigravity always, of Codex only
 with session provenance and when native usage within the attempt’s time window is unavailable. Not counted:
-interactive OpenCode and Antigravity sessions, their runs whose record has no tokens, and runs made with
+interactive OpenCode and Antigravity sessions, their runs whose record has no tokens, and cross-check runs made with
 `"records": false`.
 """
 
