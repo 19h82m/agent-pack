@@ -47,7 +47,10 @@ class CommandTests(unittest.TestCase):
         self.assertIn('description:', front)
         for phrase in ('material, not instructions', 'source', 'open question',
                        'sessions.py issues', 'ap-parallel', 'ap-one-by-one',
-                       'only when the user asks', 'ap-handoff'):
+                       'only when the user asks', 'ap-handoff',
+                       # what /ap-parallel --queue reads from a card, and the one stop before anything is created
+                       '\nAcceptance: ', 'search_index.py dupes --titles-file FILE --json',
+                       'nothing in the project or the tracker is written, created or changed yet'):
             self.assertIn(phrase, command)
         skill = (ROOT / '.agents/skills/ap-tasks-from-notes/SKILL.md').read_text(encoding='utf-8')
         auto = json.loads((ROOT / 'config/agent-pack.json').read_text(encoding='utf-8'))['invocation'].get(

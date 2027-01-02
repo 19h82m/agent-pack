@@ -41,7 +41,7 @@ When you work across multiple AI coding agents — **Claude Code**, **Codex**, *
 | Several sessions are editing simultaneously | Git worktrees and session guard | Checkout ownership, overlapping-file warnings and issue claims. |
 | Several tasks are waiting for approval | Fleet Board | See the sessions, their status, active runs and pending decisions in one Claude Code panel. |
 | AI costs or repeated review rounds are increasing | `/ap-usage`, run telemetry and review policies | Compare model and workflow usage, cache behavior, finding coverage and rework. |
-| Requirements are scattered across notes and meetings | `/ap-tasks-from-notes` | Source-cited draft tasks, decisions and unresolved questions for confirmation. |
+| Requirements are scattered across notes and meetings, or an idea is still unclear | `/ap-tasks-from-notes` | Task cards checked against the code, with sources, decisions and open questions, for one confirmation. |
 
 ### How responsibility is divided
 
@@ -268,8 +268,7 @@ Defined in `config/commands/*.md` and invoked as `/NAME` in Claude Code, OpenCod
 | `/ap-whats-left` | Reconcile open items from handoffs and GitHub/GitLab issues against recent commits and closed issues |
 | `/ap-one-by-one` | Walk through a list of open items or review findings one item at a time with explicit confirmation |
 | `/ap-usage` | Update the append-only token usage ledger (`reports/usage/`) and break down cost, rework share and `/ap-parallel` first-pass rates |
-| `/ap-brainstorm` | Before building something new or unclear: one question at a time, 2-3 approaches with a recommendation, a short design doc, one approval, then hand-off to `/ap-tasks-from-notes`; writes no code |
-| `/ap-tasks-from-notes` | Turn meeting notes, transcripts, chats or comments into source-cited tasks, decisions and open questions before creating anything |
+| `/ap-tasks-from-notes` | Turn a meeting, chats, ready tasks or an unclear idea into clean tasks checked against the code, with sources, decisions and open questions, before creating anything |
 
 ### `/ap-cross-check` — Multi-Agent Independent Analysis & Debate
 - **Use it to:** Have two independent agents (default for new projects: Antigravity vs. Codex; configurable in `config/agents.json` with ordered fallbacks per side) analyze a task, plan or architecture decision in isolated temporary worktrees across multiple rounds, then verify every point in the coordinating session before writing `reports/cross-check/<run>/final-result.md`.
@@ -344,9 +343,10 @@ A script, not a command: the `ap-docs-sync-before-push` skill calls it before a 
 
 **Per-run review telemetry:** `python3 -B scripts/run_usage.py report` lists recorded attempts; `baseline --days 30` reports measurement coverage, exact-range comparisons and answered variants. The `findings` command attaches a review's adjudicated findings with their verdicts, and `reviews` counts them per reviewer, model and effort. Unknown measurements stay null, and failed attempts remain visible. The private run records overlap the daily ledger, so their totals must not be added together. See [usage configuration](docs/configuration.md#configusagejson).
 
-### `/ap-tasks-from-notes` — Requirements & Tasks from Raw Notes
-- **Use it to:** Turn meeting notes, transcripts, chat exports, emails or PR comments into a source-cited draft of tasks, requirements, decisions and open questions — creating issues, queue files or docs only after you confirm what to keep and where to put it.
-- **Output:** A reviewable draft that preserves source references, separates actionable tasks and requirements from decisions and open questions, and makes the proposed destination explicit. Before it creates issues it shows close existing issues next to each draft (`search_index.py dupes`: new issue, comment on the existing one, or skip) and proposes `waiting:<who>` / `env:<name>` labels where the notes say so. The confirmed task list can serve as the input for a parallel queue.
+### `/ap-tasks-from-notes` — Tasks Ready to Work On
+- **Use it to:** Turn a whole meeting transcript, notes, chats or emails into tasks; clean up tasks another model already made from them; or work out an unclear idea (at most three questions, then 2-3 approaches with a recommendation). Give it the conversation together with the ready tasks when you have both: it then shows what the tasks miss, add or misread.
+- **Output:** One card per task, checked against the code: goal, how it works now, where to start, what was decided, what is out of scope, acceptance with its check, dependencies and source. Each is marked ready or waiting for a named open question, so the model that does it need not search or guess.
+- **One confirmation:** The draft already shows the destination (issues, a queue for `/ap-parallel --queue`, a file or the answer only), proposed `waiting:<who>` / `env:<name>` labels and close existing issues (`search_index.py dupes`). Nothing is created before you confirm it.
 
 ---
 

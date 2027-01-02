@@ -373,23 +373,27 @@ class ExistingProjectTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'names no command in config/commands: ap-nope'):
             sa.sync_pack(self.project, check=True)
 
-    def test_an_upgrade_passes_while_auto_commands_still_names_ap_day(self):
-        command = self.source / 'config/commands/ap-day.md'
-        shutil.rmtree(self.source / '.agents/skills/ap-day', ignore_errors=True)
-        command.write_text('---\ndescription: Day\n---\n\nDay.\n')
+    def test_an_upgrade_passes_while_auto_commands_still_names_removed_commands(self):
+        names = ['ap-brainstorm', 'ap-day']
+        commands = [self.source / f'config/commands/{name}.md' for name in names]
+        for command in commands:
+            command.write_text('---\ndescription: Old\n---\n\nOld.\n')
         self.assertEqual(self.run_bootstrap()[0], 0)
         path = self.project / 'config/agent-pack.json'
         config = json.loads(path.read_text())
-        config.setdefault('invocation', {})['auto_commands'] = ['ap-day']
+        config.setdefault('invocation', {})['auto_commands'] = names
         path.write_text(json.dumps(config, indent=2) + '\n')
         sa.sync_pack(self.project)
-        command.unlink()
+        for command in commands:
+            command.unlink()
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
             code, _ = self.run_upgrade()
         self.assertEqual(code, 0)
-        self.assertFalse((self.project / '.agents/skills/ap-day').exists())
-        self.assertIn('invocation.auto_commands names ap-day, which the pack removed', err.getvalue())
+        for name in names:
+            self.assertFalse((self.project / '.agents/skills' / name).exists())
+            self.assertIn(name, err.getvalue())
+        self.assertIn('which the pack removed', err.getvalue())
         self.assertEqual(sa.sync_pack(self.project, check=True), [])
 
     def test_a_dropped_skill_is_deleted_and_an_edited_file_of_it_is_a_conflict(self):

@@ -131,7 +131,6 @@
   },
   "invocation": {
     "auto_commands": [
-      "ap-brainstorm",
       "ap-handoff",
       "ap-one-by-one",
       "ap-parallel",
