@@ -327,11 +327,12 @@ def run_review(root: Path, kind: str, base: str, commit: str, effort: str, out: 
         agent = (root if current else copy) / definition
         if not agent.is_file():
             raise ValueError(f'the change has no {definition}')
-        instructions = tomllib.loads(agent.read_text(encoding='utf-8')).get('developer_instructions')
+        settings = tomllib.loads(agent.read_text(encoding='utf-8'))
+        instructions = settings.get('developer_instructions')
         if not instructions:
             raise ValueError(f'{definition} has no developer_instructions')
         clients = ar.dict_of(read_json(root, 'config/agents.json', 'templates/agents.json').get('clients'))
-        model = config['codex_model'] or ar.dict_of(clients.get('codex')).get('model')
+        model = config['codex_model'] or settings.get('model') or ar.dict_of(clients.get('codex')).get('model')
         argv, used_definition = codex_argv(copy, review, model, effort, instructions), agent.read_bytes()
     else:
         if client_kind == 'subagent' and current:

@@ -59,7 +59,8 @@ def unlocked_remove_worktree(repo: str | Path, base: Path, path: Path) -> None:
     # Also a listed worktree whose folder is gone. No `git worktree prune`: it would remove the half made entry of a
     # worktree that anything else adds in this repository at that moment.
     if path.resolve() in [p.resolve() for p in listed_worktrees(repo)]:
-        git(repo, 'worktree', 'remove', '--force', str(path))
+        # Twice: a `git worktree add` that was killed leaves its entry locked.
+        git(repo, 'worktree', 'remove', '--force', '--force', str(path))
     try:
         base.rmdir()
     except OSError:
@@ -94,7 +95,8 @@ def unlocked_add_worktree(repo: str | Path, base: Path, run: str, sha: str, patc
             # New files of the patch count as tracked, also for Antigravity's file list and tree_state.
             git(path, 'add', '--intent-to-add', '.')
     except BaseException:
-        unlocked_remove_worktree(repo, base, path)
+        with contextlib.suppress(RunError, OSError):   # it must not replace an interruption
+            unlocked_remove_worktree(repo, base, path)
         raise
     return path
 
@@ -116,8 +118,10 @@ def add_copy(repo: Path, base: Path, name: str, sha: str) -> Path:
             git(copy, 'update-index', '--skip-worktree', '--', name)   # git status does not show it as deleted
             (copy / name).unlink()
         return copy
-    except (OSError, ValueError, RunError) as error:
+    except BaseException as error:
         remove_copy(repo, work / 'copy')
+        if not isinstance(error, (OSError, ValueError, RunError)):
+            raise
         raise RunError(f'no copy of the repository for {sha}: {error}') from None
 
 

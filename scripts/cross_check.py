@@ -50,9 +50,11 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 from collections.abc import Callable, Iterable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -1006,15 +1008,33 @@ def review(repo: Path, config: dict[str, Any], brief: str, output: str | Path, r
         shutil.rmtree(scratch, ignore_errors=True)
 
 
-def print_next(args: argparse.Namespace, plan: dict[str, Any], agent: str | None = None) -> None:
-    """What the level still asks for after this review, which agent gave (None: the session's subagent or skill)."""
+def same_range(args: argparse.Namespace, head: str, since: str) -> str:
+    """The options that give a further review the range, author, task and brief of this one, as commits that stay."""
+    options = ['--with-changes'] if args.with_changes else ['--ref', head]
+    options += ['--base', args.base] if args.base else ['--since', since] if since else []
+    for name in ('author', 'task', 'task_file'):
+        if value := getattr(args, name):
+            options += [f"--{name.replace('_', '-')}", value]
+    return shlex.join(options)
+
+
+def print_next(repo: Path, args: argparse.Namespace, plan: dict[str, Any], head: str, since: str, agent: str | None = None) -> None:
+    """What the level still asks for after this review of since..head, which agent gave (None: the session's subagent or
+    skill)."""
     first = Path(args.output)
     for number, options in enumerate(plan.get('next', ()), 2):   # an output of its own: the same one would replace this report
-        options += f" --output {shlex.quote(str(first.with_name(f'{first.stem}-{number}{first.suffix}')))}"
-        if agent not in (None, CODE_REVIEW) and '--second' not in options:   # the further step may start at the same agent
-            options += f' (when it starts at {agent} too: --second <an agent other than {agent}> --fallback none)'
+        hint = ''
+        if agent not in (None, CODE_REVIEW) and (step := re.fullmatch(r'--step (\S+)', options)):
+            chain = [entry for entry in load_config(repo, None, None, step[1], review=True)['chain'] if entry in SECONDS]
+            if agent in chain:   # it gave this review: name the others
+                others = author_last([entry for entry in chain if entry != agent], args.author)
+                options += f" --second {others[0]} --fallback {','.join(others[1:]) or 'none'}" if others else ''
+                hint = '' if others else f' (it names only {agent}: --second <an agent other than {agent}> --fallback none)'
+        options += f" --output {shlex.quote(str(first.with_name(f'{first.stem}-{number}{first.suffix}')))}{hint}"
         why = f' --reason {shlex.quote(args.reason)}' if (args.reason or '').strip() else ''   # a level may refuse without it
-        print(f'level {args.level}: also a review of the same range by another agent: --level {args.level}{why} {options}')
+        given = (', before the code changes' if args.with_changes else '') + ('' if args.task_file else ', the same brief on stdin')
+        print(f'level {args.level}: also a review of the same range by another agent{given}: {same_range(args, head, since)} '
+              f'--level {args.level}{why} {options}')
     if 'left' in plan:
         print(f"fixup reviews: at most {plan['left']} per change, then the user decides")
 
@@ -1022,6 +1042,13 @@ def print_next(args: argparse.Namespace, plan: dict[str, Any], agent: str | None
 # The subagent that reviews when no external agent of a tier's step does and the step names none itself.
 TIER_SUBAGENT = 'ap-reviewer'
 SECOND_STEP = 'parallel.review-2'
+
+
+def author_last(chain: list[str], author: str | None) -> list[str]:
+    """chain with the author's own agents after every other external agent, for a further review."""
+    external = [entry for entry in chain if not SESSION_RUN.fullmatch(entry)]
+    return [*sorted(external, key=lambda entry: client_of(entry) == author),
+            *(entry for entry in chain if SESSION_RUN.fullmatch(entry))]
 
 
 def author_chain(repo: Path, chain: list[str], author: str | None) -> list[str]:
@@ -1045,6 +1072,8 @@ def review_command(repo: Path, args: argparse.Namespace, plan: dict[str, Any] | 
     plan = level_plan(repo, args) if plan is None else plan
     config = load_config(repo, args.second, args.fallback, plan.get('step', args.step), review=True)
     own = config['chain']
+    if config['step'] == SECOND_STEP and not (args.second or args.fallback):
+        own = author_last(own, args.author)
     config['chain'] = chain or (own if args.fallback else author_chain(repo, own, args.author))
     borrowed = [entry for entry in config['chain'] if entry not in own and not SESSION_RUN.fullmatch(entry)]
     if borrowed:   # author_chain took them from SECOND_STEP: with the model and effort they have there
@@ -1096,7 +1125,7 @@ def review_command(repo: Path, args: argparse.Namespace, plan: dict[str, Any] | 
         elif args.author:             # another client has neither: the session reads the diff itself
             print(f'review: not independent: without an external agent this session reviews the work of '
                   f'{NAMES[args.author]} itself; say so with its findings')
-        print_next(args, plan)
+        print_next(repo, args, plan, head, since)
         return USE_SUBAGENT, found
     print(f"review: {found['agent']} ({NAMES[found['agent']]}) answered in {Path(args.output).resolve()}; "
           f"{describe(found['usage'])}")
@@ -1129,7 +1158,7 @@ def review_command(repo: Path, args: argparse.Namespace, plan: dict[str, Any] | 
         print(f"usage record: {found['record']}; {checked}: python3 -B scripts/run_usage.py {then}")
         print(f"usage record id: {found['record']}")
     print('pr-comment: ' + comment_line(found, shown_from, args.author, args.with_changes))
-    print_next(args, plan, found['agent'])
+    print_next(repo, args, plan, head, since, found['agent'])
     return 0, found
 
 
@@ -1181,13 +1210,14 @@ def tier_chain(repo: Path, step: str, own: bool, used: list[str], number: int,
                author: str | None = None) -> list[str]:
     """The entries of step's chain that review number of a tier may ask. The first review: all of them (author_chain). A further one:
     no agent that reviewed the range already (used) and no subagent or skill of the session, which TIER_SUBAGENT stands
-    in for; on the first review's step again (own False) also none of those asked before the one that answered."""
+    in for; on the first review's step again (own False) also none of those asked before the one that answered. The
+    author's own agent comes last (author_last)."""
     chain: list[str] = load_config(repo, None, None, step, review=True)['chain']
     if number == 1:
         return author_chain(repo, chain, author)
     if not own:
         chain = chain[chain.index(used[0]) + 1:] if used and used[0] in chain else []
-    return [entry for entry in chain if entry not in used and not SESSION_RUN.fullmatch(entry)]
+    return author_last([entry for entry in chain if entry not in used and not SESSION_RUN.fullmatch(entry)], author)
 
 
 def tier_review(repo: Path, args: argparse.Namespace) -> int:
@@ -1301,6 +1331,24 @@ def login_warning(repo: Path, config: dict[str, Any], now: datetime | None = Non
             f'could end (up to {duration(longest.total_seconds())}); run `claude auth login` first')
 
 
+@contextlib.contextmanager
+def stopped_by_sigterm() -> Iterator[None]:
+    """SIGTERM ends the block as Ctrl-C does, so that its client is stopped and its copy removed."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def terminated(signum: int, frame: Any) -> None:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)   # a second one must not cut the clean-up short
+        raise KeyboardInterrupt
+
+    previous = signal.signal(signal.SIGTERM, terminated)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     sub = parser.add_subparsers(dest='command', required=True)
@@ -1384,7 +1432,12 @@ def main(argv: list[str] | None = None) -> int:
             print(fixup_brief(repo, args))
             return 0
         if args.command == 'review':
-            return tier_review(repo, args) if args.tier or args.mode else review_command(repo, args)[0]
+            try:
+                with stopped_by_sigterm():
+                    return tier_review(repo, args) if args.tier or args.mode else review_command(repo, args)[0]
+            except KeyboardInterrupt:
+                print('cross-check: the review was interrupted', file=sys.stderr)
+                return 130
         if args.command == 'check' and (args.tier or args.mode):
             if not args.review:
                 raise RunError('--tier and --mode are for check --review')

@@ -244,6 +244,17 @@ class CopyTests(Base):
         self.assertEqual(code, 0, said)
         self.assertIn('developer_instructions="Look hard."', self.calls[-1][0])
 
+    def test_a_codex_review_runs_on_the_model_of_its_definition(self):
+        (self.root / '.codex/agents/ap-reviewer.toml').write_text('model = "model-d"\ndeveloper_instructions = "Look."\n')
+        for label, values, model in (('line1', {}, 'model-d'), ('line2', {'codex_model': 'model-e'}, 'model-e')):
+            self.settings(**values)
+            with self.subTest(model=model):
+                code, said, folder = self.review('codex:ap-reviewer', extra=('--current', label))
+                self.assertEqual(code, 0, said)
+                argv = self.calls[-1][0]
+                self.assertEqual(argv[argv.index('-m') + 1], model)
+                self.assertEqual(self.records(folder)[f'codex-ap-reviewer-high-{label}.json']['model_asked'], model)
+
     def test_current_is_refused_without_a_definition_or_with_a_bad_label(self):
         (self.root / '.claude/agents/ap-reviewer.md').unlink()   # the commits hold it, the repository no longer
         for kind, label in (('code-review', 'line1'),             # Claude Code's own command has no definition here

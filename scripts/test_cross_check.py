@@ -7,6 +7,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import stat
@@ -14,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from datetime import UTC, datetime
 from pathlib import Path
@@ -88,7 +90,7 @@ import os, time
 if name == 'opencode':
     stdin = Path(sys.argv[sys.argv.index('--file') + 1]).read_text()
 with (here / 'calls.log').open('a') as log:
-    log.write(json.dumps({'name': name, 'argv': sys.argv[1:], 'cwd': os.getcwd(), 'stdin': stdin,
+    log.write(json.dumps({'name': name, 'pid': os.getpid(), 'argv': sys.argv[1:], 'cwd': os.getcwd(), 'stdin': stdin,
                           'seen': sorted(p.name for p in Path.cwd().iterdir()),
                           'env': {k: os.environ.get(k) for k in ('OPENCODE_CONFIG_CONTENT', 'XDG_CONFIG_HOME', 'OPENCODE_DISABLE_CLAUDE_CODE',
                                                     'OPENCODE_DISABLE_PROJECT_CONFIG', 'OPENCODE_DISABLE_AUTOUPDATE')}}) + '\n')
@@ -3016,7 +3018,7 @@ class ReviewTests(CrossCheckTestCase):
                 self.assertNotIn('also a review', out)
         code, out = self.main('--level', '3')
         self.assertEqual(self.run_records()[-1]['step'], 'queue.task-review')
-        self.assertIn('by another agent: --level 3 --step parallel.review-2', out)
+        self.assertIn(f'by another agent, the same brief on stdin: --ref {self.sha} --level 3 --step parallel.review-2', out)
         code, out = self.main('--level', '3', '--step', 'parallel.review-2')
         self.assertEqual(self.run_records()[-1]['step'], 'parallel.review-2')
         self.assertNotIn('also a review', out)
@@ -3630,7 +3632,7 @@ class ReviewTests(CrossCheckTestCase):
                 code, out = self.main('--tier', 'high', '--mode', mode, '--since', 'HEAD', '--author', 'codex')
                 self.assertEqual(code, 0, out)
                 self.assertIn(f'result 1: antigravity reviewed in {self.output}\n', out)
-                self.assertIn(f'result 2: codex reviewed in {self.second_output()}, not independent\n', out)
+                self.assertIn(f'result 2: opencode reviewed in {self.second_output()}, weak fallback\n', out)
         code, out = self.main('--level', '2', '--author', 'claude')
         self.assertEqual(code, cc.USE_SUBAGENT, out)
         self.assertIn('skipped code-review: not ready', out)   # no --base or --since
@@ -3639,8 +3641,7 @@ class ReviewTests(CrossCheckTestCase):
         self.assertEqual((code, self.reviewer(self.output)), (0, 'antigravity'), out)
         self.assertEqual(self.main('--level', '2', '--author', 'codex', '--fallback', 'none')[0], cc.USE_SUBAGENT)
         code, out = self.main('--level', '3', '--author', 'opencode')
-        self.assertIn(f'--step parallel.review-2 --output {self.second_output()} (when it starts at codex too: '
-                      '--second <an agent other than codex>', out)
+        self.assertIn(f'--step parallel.review-2 --second antigravity --fallback opencode --output {self.second_output()}\n', out)
         code, out = self.main('--fixup', '--since', 'HEAD', '--author', 'claude')
         self.assertEqual((code, self.run_records()[-1]['step']), (0, 'parallel.review-fixup'), out)
 
@@ -3657,7 +3658,7 @@ class ReviewTests(CrossCheckTestCase):
                 self.assertEqual('review: not independent' in out, author == 'claude', out)
                 self.assertEqual(f"--level {level} --reason 'a contract' --step parallel.review-2" in out, level in '34', out)
                 self.assertEqual(f'--output {self.second_output()}' in out, level in '34', out)
-                self.assertNotIn('when it starts at', out)   # no second step starts at /code-review
+                self.assertNotIn('--second', out)   # no second step starts at /code-review
         for tier, mode in (('normal', 'group'), ('normal', 'queue'), ('high', 'group'), ('high', 'queue')):
             with self.subTest(tier=tier, mode=mode):
                 self.behave(claude=[clean])
@@ -3694,6 +3695,101 @@ class ReviewTests(CrossCheckTestCase):
                 self.assertEqual(code, cc.USE_SUBAGENT, out)
                 self.assertIn(why, out)
                 self.assertIn('--step parallel.review-2', out)   # the second review is still named
+
+    def test_the_author_s_agent_gives_a_further_review_only_when_no_other_can(self):
+        self.agents()
+        agents = json.loads((self.repo / cc.AGENTS_CONFIG).read_text())
+        agents['steps'][cc.SECOND_STEP] = {'agent': 'codex', 'fallbacks': ['antigravity']}
+        agents['steps'][cc.REVIEW_STEP] = agents['steps']['parallel.review'] = {'agent': 'opencode'}
+        (self.repo / cc.AGENTS_CONFIG).write_text(json.dumps(agents))
+        for agy, second in (('ok', 'antigravity'), ('limit', 'codex')):
+            for mode in ('queue', 'group'):
+                with self.subTest(second=second, mode=mode):
+                    self.behave(agy=[agy])
+                    code, out = self.main('--tier', 'high', '--mode', mode, '--since', 'HEAD', '--author', 'codex')
+                    self.assertEqual((code, self.reviewer(self.second_output())), (0, second), out)
+            self.behave(agy=[agy])
+            code, out = self.main('--level', '3', '--step', cc.SECOND_STEP, '--author', 'codex')
+            self.assertEqual((code, self.reviewer(self.output)), (0, second), out)
+        self.behave()
+        code, out = self.main('--step', cc.SECOND_STEP, '--second', 'codex', '--author', 'codex')
+        self.assertEqual((code, self.reviewer(self.output)), (0, 'codex'), out)   # named by hand
+
+    def test_the_line_of_the_further_review_reviews_the_same_range(self):
+        self.agents()
+        brief = self.repo.parent / 'the brief.md'
+        brief.write_text('Review it')
+        start = self.sha
+        git(self.repo, 'commit', '-q', '--allow-empty', '-m', 'work')
+        head = git(self.repo, 'rev-parse', 'HEAD')
+        code, out = self.main('--level', '3', '--since', 'HEAD~1', '--author', 'codex', '--task', 'T-1', '--task-file', str(brief))
+        self.assertEqual(code, 0, out)
+        line = re.search(r'by another agent: (.*?)(?: \(when .*)?$', out, re.M)[1]
+        self.assertIn(f"--ref {head} --since {start} --author codex --task T-1 --task-file '{brief}' --level 3", line)
+        git(self.repo, 'commit', '-q', '--allow-empty', '-m', 'later')
+        with patch.object(cc, 'ROOT', self.repo), contextlib.redirect_stdout(io.StringIO()) as said:
+            self.assertEqual(cc.main(['review', *shlex.split(line)]), 0)
+        self.assertIn(f'{start}..{head}', said.getvalue())
+        self.assertEqual(self.reviewer(self.second_output()), 'antigravity')
+        git(self.repo, 'update-ref', 'refs/remotes/origin/main', start)
+        out = self.main('--level', '3', '--base', 'main')[1]
+        self.assertRegex(out, r'by another agent, the same brief on stdin: --ref \w{40} --base main --level 3')
+        out = self.main('--level', '3', '--with-changes')[1]
+        self.assertIn('by another agent, before the code changes, the same brief on stdin: --with-changes --level 3', out)
+
+    def test_sigterm_stops_the_client_and_removes_the_copy(self):
+        self.code_review()
+        self.behave(claude=['sleep'])
+        code = ('import sys; from pathlib import Path; import cross_check as cc; cc.ROOT = Path(sys.argv[1]); '
+                'sys.exit(cc.main(sys.argv[2:]))')
+        # The fake writes its call just before it sleeps.
+        process = subprocess.Popen([sys.executable, '-B', '-c', code, str(self.repo), 'review', '--output', str(self.output),
+                                    '--since', self.sha], cwd=cc.ROOT / 'scripts', stdin=subprocess.PIPE,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(process.kill)
+        process.stdin.write('Review it')
+        process.stdin.close()
+        process.stdin = None
+        end = time.monotonic() + 20
+        while not self.calls('claude') and time.monotonic() < end:
+            time.sleep(0.05)
+        call, = self.calls('claude')
+        self.assertTrue(Path(call['cwd']).is_dir())
+        process.terminate()
+        _, err = process.communicate(timeout=15)   # less than the client's sleep
+        self.assertEqual(process.returncode, 130, err)
+        self.assertIn('interrupted', err)
+        self.assertRaises(ProcessLookupError, os.kill, call['pid'], 0)
+        self.assertFalse(self.base().exists())
+
+    def test_a_worktree_inside_the_main_checkout_gets_its_copy_outside_it(self):
+        (self.repo / 'CLAUDE.md').write_text('main\n')
+        inside, beside = self.repo / '.claude/worktrees/feat', self.repo.parent / 'feat'
+        for number, tree in enumerate((inside, beside)):
+            git(self.repo, 'worktree', 'add', '-q', '-b', f'b{number}', str(tree))
+        parent = self.repo.resolve().parent
+        self.assertEqual(cc.worktrees_dir(inside, self.config), parent / 'proj-.claude-worktrees-feat-cross-check')
+        self.assertEqual(cc.worktrees_dir(beside, self.config), parent / 'feat-cross-check')
+        base = cc.worktrees_dir(inside, self.config)
+        copy = cc.add_copy(inside, base, cc.review_name(), self.sha)
+        self.assertEqual([p for p in copy.parents if (p / 'CLAUDE.md').exists()], [])
+        cc.remove_copy(inside, copy)
+        self.assertFalse(base.exists())
+
+    def test_an_interrupted_worktree_add_stays_an_interruption_and_leaves_nothing(self):
+        real = ccw.git
+
+        def interrupted(repo, *args, **kwargs):
+            found = real(repo, *args, **kwargs)
+            if args[:2] == ('worktree', 'add'):   # as a killed `git worktree add` leaves it
+                real(repo, 'worktree', 'lock', '--reason', 'initializing', args[-2])
+                raise KeyboardInterrupt
+            return found
+        with patch.object(ccw, 'git', interrupted), self.assertRaises(KeyboardInterrupt):
+            cc.add_worktree(self.repo, self.base(), 'run', self.sha)
+        self.assertEqual((self.base() / 'run').exists(), False)
+        with patch.object(ccw, 'git', interrupted), RoundTests.failing_removal(self), self.assertRaises(KeyboardInterrupt):
+            cc.add_worktree(self.repo, self.base(), 'run', self.sha)
 
     def test_author_chain_borrows_no_agent_the_chain_has(self):
         agents = json.loads((cc.ROOT / 'templates/agents.json').read_text())

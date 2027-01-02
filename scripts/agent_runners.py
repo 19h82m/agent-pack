@@ -561,9 +561,15 @@ def run(argv: Sequence[str], *, cwd: str | Path, env_allowlist: Iterable[str], t
         process = subprocess.Popen(command, cwd=cwd, env=env, start_new_session=True,
                                    stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        if on_start:
-            on_start(process.pid)
-        out, err, timed_out, stdin_failed = stream(process, stdin_text, timeout)
+        try:
+            if on_start:
+                on_start(process.pid)
+            out, err, timed_out, stdin_failed = stream(process, stdin_text, timeout)
+        except BaseException:   # Ctrl-C or SIGTERM of the caller: a session of its own would work on without it
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+            raise
         error, reset = classify(argv[0], process.returncode, out, err, timed_out, stdin_failed)
         result = Result(list(argv), process.returncode, error, out, err, reset)
     result.log = str(log_path)
