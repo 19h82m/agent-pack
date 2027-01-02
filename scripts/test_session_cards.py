@@ -238,10 +238,10 @@ class CardTests(Base):
 
     def test_a_plan_needs_a_session_and_the_holder_of_the_folder_is_one(self):
         self.assertEqual(self.cli(None, self.side, 'plan', '5')[0], 1)
-        self.opencode('x', 'edit', {'path': str(self.side / 'one.py')})
+        self.app_server('x', str(self.side / 'one.py'))
         self.assertEqual(self.cli(None, self.side, 'plan', '5')[0], 0)
         text = self.start('b')
-        self.assertIn('OpenCode session', text)
+        self.assertIn('Codex session', text)
         self.assertIn('next: #5', text)
 
     # News

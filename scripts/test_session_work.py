@@ -3,7 +3,6 @@ tmux panes, and keeps every session but a cleanly checked Claude Code one open."
 import io
 import json
 import os
-import sqlite3
 import tempfile
 import unittest
 from contextlib import redirect_stderr
@@ -179,24 +178,6 @@ class RecordTests(unittest.TestCase):
             self.assertEqual(work.codex_work(env, set())[-2:], ["Codex subagent empty (no turn ended yet)",
                                                                "Codex subagent grandchild (rollout unreadable: Permission denied)"])
 
-    def test_opencode_busy_child_sessions_at_any_depth(self):
-        data = self.root / "data"
-        env = {"OPENCODE_SESSION_ID": "ses_parent", "XDG_DATA_HOME": str(data)}
-        self.assertIsNone(work.opencode_work(env, set()))
-        (data / "opencode").mkdir(parents=True)
-        with sqlite3.connect(data / "opencode/opencode.db") as db:
-            db.execute("CREATE TABLE session_v2 (id TEXT, parent_id TEXT, title TEXT, time_busy INT, time_idle INT)")
-            db.executemany("INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?)", [
-                ("ses_parent", None, "main", 50, 10),         # this session is busy running the script itself
-                ("ses_a", "ses_parent", "review", 30, None),
-                ("ses_b", "ses_parent", "", 20, 40),          # finished
-                ("ses_c", "ses_b", "", 45, 40),               # grandchild, busy again
-                ("ses_d", "ses_other", "", 45, None)])        # another session's child
-        db.close()
-        self.assertEqual(work.opencode_work(env, set()),
-                         ["OpenCode subagent session ses_a (review)", "OpenCode subagent session ses_c"])
-        self.assertIsNone(work.opencode_work({**env, "OPENCODE_SESSION_ID": "ses_missing"}, set()))
-
 
 class DecisionTests(unittest.TestCase):
     def decide(self, env, own, parents=None, processes=()):
@@ -212,7 +193,10 @@ class DecisionTests(unittest.TestCase):
         self.assertEqual(found, ["Claude Code background agent a", "codex exec (pid 3)"])
         self.assertEqual(self.decide(claude, None)[1], "the claude session's records were not found")
         self.assertEqual(self.decide({"CODEX_THREAD_ID": "t"}, [])[1], "codex leaves no record of background shells")
-        self.assertIn("not Claude Code, Codex or OpenCode", self.decide({}, None)[1])
+        # A session of another client inherits Claude Code's id when it was started from there.
+        for env in ({}, {"OPENCODE_SESSION_ID": "ses_1"}, {"OPENCODE_SESSION_ID": "ses_1", **claude}):
+            self.assertEqual(work.in_flight_work(env, []), (
+                [], "the client is not Claude Code or Codex, so its subagents cannot be checked"), env)
         with patch.dict(work.READERS, {"claude": lambda e, m: []}), \
                 patch.object(work, "parent_map", return_value={1: 0}):
             self.assertEqual(work.in_flight_work(claude, None), ([], "the tmux session's panes could not be listed"))

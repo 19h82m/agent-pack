@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
-"""List, show and search this project's native Claude Code, Codex, OpenCode and Antigravity sessions (Antigravity: the
-user's prompts only), and with --memory its memory notes and handoffs. Read-only; prints to stdout, except `decide`, which writes one
+"""List, show and search this project's native Claude Code and Codex sessions, and with --memory its memory notes and handoffs. Read-only; prints to stdout, except `decide`, which writes one
 /ap-one-by-one decision onto a tracker issue (or queues it in the search index's outbox), and `outbox send|drop`."""
 from __future__ import annotations
 
 import argparse
-import contextlib
 import functools
 import hashlib
 import json
@@ -20,7 +18,7 @@ import tempfile
 import unicodedata
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any, TextIO, TypedDict, cast
 
@@ -289,123 +287,6 @@ def codex_session(path: Path, root: Path, all_threads: bool = False) -> Session 
         return None
     session.title = next((t for _, role, t in session.messages if role == "user"), "")
     return session
-
-
-def opencode_rows(con: sqlite3.Connection) -> Iterator[tuple[Any, ...]]:
-    """(session id, title, directory, parent, role, part, created ms); an OpenCode 1.x database is an sqlite3 error."""
-    # OpenCode 2 stores one row per message; assistant parts are in data.content.
-    for sid, title, directory, parent, kind, data, created in con.execute(
-            "select s.id, s.title, s.directory, s.parent_id, m.type, m.data, m.time_created from session_v2 s"
-            " join session_message m on m.session_id = s.id order by s.time_created, m.seq"):
-        try:
-            data = json.loads(data)
-            parts = [{"type": "text", "text": data.get("text")}] if kind == "user" else data.get("content") or []
-        except (TypeError, ValueError, AttributeError):
-            continue
-        for part in parts if kind in ("user", "assistant") and isinstance(parts, list) else []:
-            yield sid, title, directory, parent, kind, part, created
-
-
-def opencode_db() -> Path:
-    return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "opencode/opencode.db"
-
-
-def opencode_sessions(root: Path, all_threads: bool = False) -> Iterator[Session]:
-    db = opencode_db()
-    if not db.is_file():
-        STATUS["searched"]["opencode"] = "no database"
-        return
-    try:
-        # mode=ro: never write to the client's live database.
-        # closing(): a sqlite3 connection used in `with` is not closed by it.
-        with contextlib.closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
-            rows = list(opencode_rows(con))
-    except sqlite3.Error as error:
-        STATUS["unreadable"].append(str(db))
-        print(f"sessions: skipped {db}: {error}", file=sys.stderr)
-        return
-    found: dict[str, Session] = {}
-    for sid, title, directory, parent, role, part, created in rows:
-        if not in_project(directory, root) or parent and not all_threads or not isinstance(part, dict):
-            continue
-        session = found.setdefault(sid, Session("opencode", sid, db, title or ""))
-        try:
-            time = datetime.fromtimestamp(created / 1000, UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-        except (TypeError, ValueError, OverflowError):
-            continue
-        if part.get("type") == "text" and role in ("user", "assistant") and typed(part.get("text")):
-            session.messages.append((time, role, part["text"].strip()))
-        elif part.get("type") == "tool":
-            session.tools.append((time, str(part.get("name"))))
-    yield from (s for s in found.values() if s.messages)
-
-
-AGY_NO_REPLIES = "Agent replies are not available: Antigravity stores them in an undocumented binary format."
-
-
-def agy_id(stamp: object) -> str | None:
-    """agy- and the prompt's millisecond timestamp in base 36: unique per prompt and short enough for list's id column."""
-    if not isinstance(stamp, int) or stamp < 0:
-        return None
-    digits = ""
-    while True:
-        stamp, rest = divmod(stamp, 36)
-        digits = "0123456789abcdefghijklmnopqrstuvwxyz"[rest] + digits
-        if not stamp:
-            return "agy-" + digits
-
-
-def antigravity_home() -> Path:
-    return Path.home() / ".gemini/antigravity-cli"
-
-
-def antigravity_sessions(root: Path) -> Iterator[Session]:
-    """Antigravity CLI conversations of this project from its plain JSON files: the prompts in history.jsonl and the
-    titles in cache/conversation_metadata.json. Replies live in protobuf blobs and are not read. Antigravity writes the
-    first prompt of a conversation without a conversationId: it joins the one conversation whose Preview (the prompt,
-    sometimes only its first line) begins it; any other prompt without one is a session of its own (agy_id),
-    except slash commands. Internal conversations are left out."""
-    home = antigravity_home()
-    if not home.is_dir():
-        STATUS["searched"]["antigravity"] = "no history folder"
-        return
-    path, meta = home / "history.jsonl", home / "cache/conversation_metadata.json"
-    conversations: Any = {}
-    if meta.is_file():
-        try:
-            conversations = json.loads(meta.read_text(encoding="utf-8")).get("conversations") or {}
-        except (OSError, ValueError, AttributeError) as error:
-            STATUS["unreadable"].append(str(meta))
-            print(f"sessions: skipped {meta}: {error}", file=sys.stderr)
-    conversations = conversations if isinstance(conversations, dict) else {}
-    def preview(info: object) -> str:
-        summary: Any = info.get("summary") if isinstance(info, dict) and isinstance(info.get("summary"), dict) else {}
-        return " ".join(summary["Preview"].split()) if isinstance(summary.get("Preview"), str) else ""
-    previews = {cid: preview(info) for cid, info in conversations.items() if preview(info)}
-    found: dict[str, Session] = {}
-    for r in records(path) if path.is_file() else []:
-        cid = r.get("conversationId")
-        if cid is None and typed(r.get("display")) and r.get("type") != "slash_command":
-            text = " ".join(r["display"].split())
-            matches = [c for c, start in previews.items() if text.startswith(start)]
-            cid = matches[0] if len(matches) == 1 else agy_id(r.get("timestamp"))
-        info = conversations.get(cid)
-        info = info if isinstance(info, dict) else {}
-        if not isinstance(cid, str) or not in_project(r.get("workspace"), root) or info.get("is_internal"):
-            continue
-        try:
-            time = datetime.fromtimestamp(cast(float, r.get("timestamp")) / 1000, UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-        except (TypeError, ValueError, OverflowError):
-            continue
-        if typed(r.get("display")):
-            summary: Any = info.get("summary") if isinstance(info.get("summary"), dict) else {}
-            title = summary.get("Title") if isinstance(summary.get("Title"), str) else ""
-            session = found.setdefault(cid, Session("antigravity", cid, path, title))
-            session.messages.append((time, "user", r["display"].strip()))
-    for session in found.values():
-        session.messages.sort(key=lambda m: m[0])
-        session.title = session.title or session.messages[0][2]
-        yield session
 
 
 @dataclass
@@ -1832,9 +1713,7 @@ def print_check_closed(root: Path, number: int, raw: bool) -> int:
 def load(root: Path, client: str, all_threads: bool, memory: bool = False) -> list[Session]:
     STATUS.update({"unreadable": [], "malformed": 0, "searched": {}})
     found: list[Session] = []
-    for name, reader in (("claude", lambda: claude_sessions(root)), ("codex", lambda: codex_sessions(root, all_threads)),
-                         ("opencode", lambda: opencode_sessions(root, all_threads)),
-                         ("antigravity", lambda: antigravity_sessions(root))):
+    for name, reader in (("claude", lambda: claude_sessions(root)), ("codex", lambda: codex_sessions(root, all_threads))):
         if client in ("all", name):
             sessions = list(reader())
             STATUS["searched"].setdefault(name, f"{len(sessions)} sessions")
@@ -1872,8 +1751,6 @@ def show(session: Session, tools: bool) -> None:
     if session.client in ("note", "handoff"):
         print("\n".join(text for _, _, text in session.messages))
         return
-    if session.client == "antigravity":
-        print(AGY_NO_REPLIES + "\n")
     events = [(t, role, text) for t, role, text in session.messages]
     if tools:
         events += [(t, "tool", name) for t, name in session.tools]
@@ -1888,8 +1765,8 @@ def show(session: Session, tools: bool) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=ROOT, help="project root (default: this repository)")
-    parser.add_argument("--client", choices=["all", "claude", "codex", "opencode", "antigravity"], default="all")
-    parser.add_argument("--all-threads", action="store_true", help="include Codex and OpenCode subagent and review threads")
+    parser.add_argument("--client", choices=["all", "claude", "codex"], default="all")
+    parser.add_argument("--all-threads", action="store_true", help="include Codex subagent and review threads")
     parser.add_argument("--raw", action="store_true", help="do not mask likely secrets (masking is best-effort)")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("list", help="one line per session")

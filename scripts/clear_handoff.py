@@ -28,7 +28,7 @@ from sync_backups import atomic_bytes  # noqa: E402
 
 TTL = 1800
 MAX_CONTEXT_CHARS = 8000
-NEW_CONVERSATION = {'codex': '/clear', 'antigravity': '/clear', 'opencode': '/new'}
+NEW_CONVERSATION = {'codex': '/clear'}
 CONTINUATION = re.compile(r'(?i)continue ap-([a-f0-9]{12})')
 
 

@@ -3,7 +3,7 @@
 // (config/guard.json) and the texts. A plugin cannot ask the user from execute.before, so a held command is a thrown
 // error: the tool does not run and the model reads the text, which tells it to hand the command to the user.
 // AGENT_PACK_IRREVERSIBLE_GUARD=0 is read in the server's environment. Any failure, or no answer within DEADLINE_MS,
-// lets the tool run. Modeled on agent-pack-session-guard; not live-tested.
+// lets the tool run. Not live-tested.
 import { Plugin } from "@opencode/plugin"
 import { spawn } from "node:child_process"
 import { existsSync } from "node:fs"

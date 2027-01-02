@@ -315,6 +315,27 @@ class SearchIndexTests(unittest.TestCase):
         self.assertIn("#8 pr merged", closed)
         self.assertNotIn("#7 issue", closed)
 
+    def test_sessions_of_other_clients_an_older_pack_indexed_are_dropped(self):
+        self.run_tool("index")
+        old = [Path(self.tmp.name).resolve() / "data/opencode/opencode.db",
+               Path(self.tmp.name).resolve() / ".gemini/antigravity-cli/history.jsonl"]
+        with sqlite3.connect(self.db()) as con:
+            for path in old:
+                path.parent.mkdir(parents=True)
+                path.write_text("still there\n")
+                con.execute("insert into files (path, family, sig) values (?, 'session', 'x')", (file_key(path),))
+                con.execute("insert into docs (kind, ref, thread, part, title, body, source) values ('session', ?, ?, 0, "
+                            "'Old', 'zebra history', ?)", (f"opencode:{path.name}", f"opencode:{path.name}", file_key(path)))
+        con.close()
+        self.assertIn("# 2 threads match", self.run_tool("find", "zebra", "--no-sync"))
+        self.run_tool("index")
+        self.assertIn("# 0 threads match", self.run_tool("find", "zebra", "--no-sync"))
+        with sqlite3.connect(self.db()) as con:
+            left = con.execute("select count(*) from files where path in (?, ?)", [file_key(path) for path in old]).fetchone()
+            kept = con.execute("select count(*) from docs where kind = 'session'").fetchone()
+        con.close()
+        self.assertEqual((left, kept), ((0,), (3,)))
+
     def test_an_archived_handoff_stays_in_the_index(self):
         self.run_tool("index")
         archive = self.handoff.parent / "archive"

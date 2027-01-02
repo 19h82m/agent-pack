@@ -75,14 +75,21 @@ class BackupTests(unittest.TestCase):
         sa.sync_pack(self.root)
         original = (self.root / '.agents/mcp_config.json').read_text()
         (self.root / 'config/agent-pack.json').write_text(json.dumps({
-            'mcpServers': {'local': {'command': 'example', 'antigravity': True}}, 'agents': {'reviewer': {'description': 'Review', 'prompt': 'Review.'}}}))
+            'mcpServers': {'local': {'command': 'example', 'antigravity': True}}}))
+        # An agent file an older pack wrote: this sync deletes it and the rollback brings it back.
+        retired = self.root / '.agents/agents/reviewer.md'
+        retired.parent.mkdir(parents=True)
+        retired.write_text('old agent\n')
+        state = json.loads((self.root / sa.STATE).read_text())
+        (self.root / sa.STATE).write_text(sa.json_text({**state, '.agents/agents/reviewer.md': sa.digest('old agent\n')}))
         sa.sync_pack(self.root)
+        self.assertFalse(retired.exists())
         folder = self.latest()
         paths = {entry['path'] for entry in self.manifest(folder)['entries']}
         self.assertLessEqual({'.agents/mcp_config.json', '.agents/agents/reviewer.md'}, paths)
         sa.sync_pack(self.root, rollback=folder.name)
         self.assertEqual((self.root / '.agents/mcp_config.json').read_text(), original)
-        self.assertFalse((self.root / '.agents/agents/reviewer.md').exists())
+        self.assertEqual(retired.read_text(), 'old agent\n')
         for path in ('.agents/agents/a/agent.md', '.agents/settings.json', '.agents/agents/../x.md'):
             with self.assertRaises(ValueError):
                 sb.safe_path(self.root, path)

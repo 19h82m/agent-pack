@@ -49,8 +49,7 @@ PACK_FILES = ('.claude/settings.json', 'config/agent-pack.json', 'docs/shared-ag
               'docs/agent-memory/README.md', 'docs/agent-memory/CONTRACT.md', '.github/workflows/agent-pack.yml',
               'config/agent-pack.version', 'config/cross-check.json',
               'config/parallel.json', 'config/agents.json', 'config/ci-checks.json', 'config/tracker.json',
-              'config/usage.json', 'config/check-levels.json', 'config/guard.json', 'config/review-benchmark.json', 'docs/cross-check.md', 'docs/configuration.md', 'docs/review-benchmark.md', '.opencode/plugins/agent-pack-context/index.ts',
-              '.opencode/plugins/agent-pack-session-guard/index.ts', '.opencode/plugins/agent-pack-irreversible-guard/index.ts',
+              'config/usage.json', 'config/check-levels.json', 'config/guard.json', 'config/review-benchmark.json', 'docs/cross-check.md', 'docs/configuration.md', 'docs/review-benchmark.md', '.opencode/plugins/agent-pack-irreversible-guard/index.ts',
               'AGENTS.md', 'CLAUDE.md', '.gitignore', '.pre-commit-config.yaml')
 # Copied only when absent; an existing project keeps its own and merges pack changes by hand.
 PROJECT_OWNED = ('AGENTS.md', 'CLAUDE.md', '.gitignore', 'config/agent-pack.json', 'docs/agent-memory/README.md',
@@ -61,10 +60,11 @@ PROJECT_OWNED = ('AGENTS.md', 'CLAUDE.md', '.gitignore', 'config/agent-pack.json
 # project keeps working as before and copies the template when it wants the new settings.
 DERIVED_OWNED = {'config/agents.json': 'config/cross-check.json'}
 # Retired pack files that a lock or journal from 0.97 on may still list (0.99 keeps a Cursor hook script while
-# .claude/settings.json runs it; packs before 1.0 copied the changelog): an upgrade deletes an unchanged one, and
-# --recover can restore one.
+# .claude/settings.json runs it; packs before 1.0 copied the changelog; the two OpenCode plugins served interactive
+# sessions there, which the pack no longer does): an upgrade deletes an unchanged one, and --recover can restore one.
 LEGACY_FILES = ('.cursor/hooks/sync_claude_rules.py', '.cursor/hooks/bootstrap_claude_memory.py',
-                '.cursor/hooks/test_claude_bridge.py', 'docs/task-workflow.md', 'docs/agent-pack-changelog.md')
+                '.cursor/hooks/test_claude_bridge.py', 'docs/task-workflow.md', 'docs/agent-pack-changelog.md',
+                '.opencode/plugins/agent-pack-context/index.ts', '.opencode/plugins/agent-pack-session-guard/index.ts')
 JOURNAL = f'{BACKUPS}/upgrade-journal.json'
 # What a project's own files must contain for the pack to work, checked by integration_gaps().
 # The .env.* probe is a made-up name: projects may track templates such as .env.local or .env.example.
@@ -226,7 +226,7 @@ def unmanaged_outputs(source: Path, target: Path, kept: Iterable[str] = ()) -> l
         known = dict.fromkeys(known)  # a list has no hashes: a listed file sync would delete is a conflict
     config = target / 'config/agent-pack.json'
     agents = json.loads((config if config.exists() else source / 'config/agent-pack.json').read_text()).get('agents', {})
-    folders = (('.claude/agents', 'md'), ('.opencode/agents', 'md'), ('.codex/agents', 'toml'), ('.agents/agents', 'md'))
+    folders = (('.claude/agents', 'md'), ('.codex/agents', 'toml'))
     outputs = [*CONFIGS] + [f'{d}/{name}.{ext}' for name in agents for d, ext in folders]
     # Sync takes over an unlisted file whose content it would write anyway.
     try:

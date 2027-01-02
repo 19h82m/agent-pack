@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Local search index over this project's issues and PRs (with comments and reviews), handoffs, memory notes, commit
-messages and Claude Code, Codex, OpenCode and Antigravity sessions: one ranked call instead of a search per source.
+messages and Claude Code and Codex sessions: one ranked call instead of a search per source.
 Issues and PRs also fill issue tables (labels, assignees, project fields, links) that `tasks` filters.
 
 The index is a derived cache (SQLite FTS5 under ~/.cache/agent-pack/<project>/index.db, mode 600), never a source of
@@ -1039,7 +1039,8 @@ def file_docs(reader: Callable[[Path, Path], sessions.Session | None], path: Pat
 
 
 def sync_sessions(con: sqlite3.Connection, root: Path) -> int:
-    """Re-read each changed session file of the four clients; unchanged files are skipped by size and mtime."""
+    """Re-read each changed Claude Code and Codex session file; unchanged files are skipped by size and mtime. The
+    documents of any other file, such as an OpenCode or Antigravity history an older pack indexed, are dropped."""
     # shortcut: a changed transcript is read again whole, not from its last byte offset; upgrade trigger: a sync of
     # an active session that takes over a second.
     files = Files(con, "session")
@@ -1049,13 +1050,6 @@ def sync_sessions(con: sqlite3.Connection, root: Path) -> int:
     for path in sessions.codex_paths():
         if files.stale(path, sig := signature(path)):
             files.replace(path, sig, functools.partial(file_docs, sessions.codex_session, path, root))
-    db = sessions.opencode_db()
-    if db.is_file() and files.stale(db, sig := signature(db, db.with_name(db.name + "-wal"))):
-        files.replace(db, sig, lambda: (doc for s in sessions.opencode_sessions(root) for doc in session_docs(s)))
-    home = sessions.antigravity_home()
-    history = home / "history.jsonl"
-    if history.is_file() and files.stale(history, sig := signature(history, home / "cache/conversation_metadata.json")):
-        files.replace(history, sig, lambda: (doc for s in sessions.antigravity_sessions(root) for doc in session_docs(s)))
     files.drop_unseen()
     return files.changed
 

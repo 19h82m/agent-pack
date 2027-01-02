@@ -58,8 +58,8 @@ class ClientTests(unittest.TestCase):
                 result = cc.probe('codex', self.root, 1)
             self.assertEqual(result['status'], 'pass')
             self.assertEqual(result['version'], version)
-            self.assertEqual(result['checks'], {'skill_discovery': 'pass', 'subagent_discovery': 'manual',
-                                                'subagent_execution': 'manual'})
+            self.assertEqual(result['checks'], {'skill_discovery': 'pass', 'command_discovery': 'manual',
+                                                'subagent_discovery': 'manual', 'subagent_execution': 'manual'})
 
     def test_version_probe_is_read_only_and_failure_does_not_mask_discovery(self):
         completed = subprocess.CompletedProcess([], 0, 'client 1.2.3\nrevision\n')
@@ -79,19 +79,30 @@ class ClientTests(unittest.TestCase):
         with patch.object(cc.shutil, 'which', return_value='/client'):
             self.assertEqual(cc.probe('claude', self.root, 1)['status'], 'manual')
 
-    def test_opencode_uses_private_server_agent_list(self):
-        def probe(agents, version='opencode v2.3.2'):
+    def test_opencode_reads_the_project_config_from_a_private_server(self):
+        def probe(answer, version='opencode v2.3.2'):
             with patch.object(cc.shutil, 'which', return_value='/opencode'), \
                     patch.object(cc, 'client_version', return_value=version), \
-                    patch.object(cc, 'command', return_value=json.dumps(agents)) as run:
+                    patch.object(cc, 'command', return_value=answer if isinstance(answer, str) else json.dumps(answer)) as run:
                 return cc.probe('opencode', self.root, 1), run
-        found = [{'id': 'build', 'mode': 'primary'}, {'id': cc.AGENT, 'mode': 'subagent'}]
+        own = {'type': 'document', 'path': str(self.root / 'opencode.json'), 'info': {'commands': {cc.COMMAND: {}}}}
+        found = [{'type': 'document', 'path': '/user/opencode.json', 'info': {}}, own]
         result, run = probe(found)
-        self.assertEqual(run.call_args.args[0], ['/opencode', 'debug', 'agents', '--standalone'])
+        self.assertEqual(run.call_args.args[0], ['/opencode', 'debug', 'config', '--standalone'])
+        self.assertTrue(run.call_args.args[3]['XDG_CONFIG_HOME'].startswith(str(self.root.parent)))
         self.assertEqual(result['status'], 'pass')
-        self.assertEqual(result['checks'], {'skill_discovery': 'manual', 'subagent_discovery': 'pass',
-                                            'subagent_execution': 'manual'})
-        self.assertEqual(probe([{'id': cc.AGENT, 'mode': 'primary'}])[0]['checks']['subagent_discovery'], 'fail')
+        self.assertEqual(result['checks'], {'skill_discovery': 'manual', 'command_discovery': 'pass',
+                                            'subagent_discovery': 'manual', 'subagent_execution': 'manual'})
+        # The command of another document, or no command, is not the fixture's.
+        for answer in ([], [{**own, 'path': '/elsewhere/opencode.json'}], [{**own, 'info': {}}], [{**own, 'info': None}],
+                       [{**own, 'path': None}, 'x', None]):
+            result = probe(answer)[0]
+            self.assertEqual((result['status'], result['checks']['command_discovery']), ('fail', 'fail'), answer)
+            self.assertIn('command missing', result['detail'])
+        for answer in ('not json', '', '{}', 'null'):
+            result = probe(answer)[0]
+            self.assertEqual((result['status'], result['checks']['command_discovery']), ('fail', 'fail'), answer)
+            self.assertIn('Unexpected discovery response', result['detail'])
         for old in ('1.19.4', 'opencode v2.3.1'):
             result, run = probe(found, old)
             self.assertEqual(result['status'], 'fail')
@@ -111,7 +122,8 @@ class ClientTests(unittest.TestCase):
         result, run = probe([self.skill(), command])
         self.assertEqual(run.call_args.args[0], ['/agy', '-p', '/skills', '--output-format', 'json'])
         self.assertEqual((result['status'], result['checks']), ('pass', {
-            'skill_discovery': 'pass', 'subagent_discovery': 'manual', 'subagent_execution': 'manual'}))
+            'skill_discovery': 'pass', 'command_discovery': 'manual', 'subagent_discovery': 'manual',
+            'subagent_execution': 'manual'}))
         self.assertEqual(probe([self.skill(), 'x', command])[0]['status'], 'pass')
         for skills in ([self.skill()], [command], [self.skill(), dict(command, path='/global/SKILL.md')], [self.skill(), dict(command, model_invocable=True)],
                        [dict(self.skill(), path='/global/SKILL.md'), command]):

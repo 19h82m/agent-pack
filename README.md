@@ -18,11 +18,11 @@ Parallel Development · Synchronization · Fleet Monitoring
 
 ## Overview
 
-When you work across multiple AI coding agents — **Claude Code**, **Codex**, **OpenCode** and **Google Antigravity** — rules, skills, slash commands, subagents, MCP servers and engineering decisions quickly drift apart across tool-specific config folders.
+When you work across multiple AI coding agents — **Claude Code**, **Codex**, **OpenCode** and **Google Antigravity** — rules, skills, slash commands, subagents, MCP servers and engineering decisions quickly drift apart across tool-specific config folders. You work in Claude Code and Codex; OpenCode and Antigravity are review-only clients.
 
 **Agent Pack** solves this by keeping **one canonical source in Git** and generating every client's native adapter files safely, while adding the missing engineering workflow layer on top:
 
-- **One Source, Four Clients** — Edit rules, skills, commands, subagents and MCP config once; `scripts/sync_agents.py` synchronizes Claude Code, Codex, OpenCode and Antigravity with previews, backups, conflict protection and rollback.
+- **One Source, Four Clients** — Edit rules, skills, commands, subagents and MCP config once; `scripts/sync_agents.py` synchronizes the clients with previews, backups, conflict protection and rollback.
 - **Multi-Agent Orchestration & Independent Cross-Check** — Run two different agents in adversarial rounds (`/ap-cross-check`), split plans into parallel Git worktrees (`/ap-parallel` and `--queue`), and require a review before pushing or merging.
 - **Lean Engineering & Deterministic Gates** — Enforce Karpathy behavioral rules, Decision Ladder, `shortcut:` debt markers, diff-only lean reviews, `Already decided` repeat-review tracking, Git-tree test freshness (`preflight.py --status`), recorded review coverage and local CI mirroring (`local_ci.py`). Deterministic Python helpers calculate task readiness and publication eligibility; the coordinating agent makes semantic decisions.
 - **Shared Memory & Cost Observability** — Carry decisions and handoffs in Git across clients and models (`/ap-handoff`, `/ap-whats-left`, `/ap-one-by-one`), monitor live sessions in Fleet Board (`plugins/fleet-board/`), and track estimated list-price spend, token counts, rework share and `/ap-parallel` first-pass rates (`/ap-usage`). Compare token usage, tool reads and adjudicated findings across matching review ranges before changing model or context policies.
@@ -166,8 +166,8 @@ flowchart LR
   subgraph Adapters["Generated Client Adapters"]
     CC["Claude Code\n.claude/rules · .claude/agents\n.claude/skills · .mcp.json"]
     CX["Codex\nAGENTS.md · .codex/config.toml\n.codex/agents/*.toml · .codex/hooks.json"]
-    OC["OpenCode\nAGENTS.md · opencode.json\n.opencode/agents/*.md"]
-    AG["Antigravity\nAGENTS.md · .agents/agents/*.md\n.agents/mcp_config.json · .agents/hooks.json"]
+    OC["OpenCode (review only)\nAGENTS.md · opencode.json\n.opencode/plugins (guard)"]
+    AG["Antigravity (review only)\nAGENTS.md\n.agents/mcp_config.json · .agents/hooks.json"]
   end
 
   Sync --> CC
@@ -191,15 +191,16 @@ MCP entries are configured once in `config/agent-pack.json`; sync generates the 
 
 | Capability | Claude Code | Codex | OpenCode | Antigravity |
 |---|---|---|---|---|
+| Used for | Work and reviews | Work and reviews | Reviews only | Reviews only |
 | Shared instructions, skills and memory | Yes | Yes | Yes | Yes |
-| Native shared subagent definitions | Yes | Yes | Yes | Yes |
+| Native shared subagent definitions | Yes | Yes | — | — |
 | External cross-check / review participant | Yes | Yes | Yes | Yes |
-| Main-context checkpoints and prepared handoff loading | Clear hooks | CLI prompt hook | V2 plugin (2.4.4+) | CLI invocation hook |
-| Subagent context warning | Hook | Approved project hook | V2 plugin (2.4.4+) | Invocation hook |
-| Automatic checkout ownership and duplicate-edit warnings | Hooks | Approved project hook | V2 plugin | — |
+| Main-context checkpoints and prepared handoff loading | Clear hooks | CLI prompt hook | — | — |
+| Subagent context warning | Hook | Approved project hook | — | — |
+| Automatic checkout ownership and duplicate-edit warnings | Hooks | Approved project hook | — | — |
 | Issue claim command | Yes | Yes | Yes | Yes |
-| Native session history search | Messages | Messages | Messages | User prompts |
-| Local usage ledger | Native and attributed runner data | Native and runner data | Native and runner data | External runner data when reported |
+| Native session history search | Messages | Messages | — | — |
+| Local usage ledger | Native and attributed runner data | Native and runner data | Review and cross-check runs | Review and cross-check runs |
 
 Read-only subagent enforcement varies by client. The shared configuration translates only supported native options. See [compatibility](docs/compatibility.md), [adapter behavior](docs/shared-agent-context.md#sources-and-adapters), and [security](SECURITY.md) for boundaries. The full unattended parallel worker workflow uses Claude Code as the coordinator; other clients can use the shared command instructions and deterministic queue helpers within their supported capabilities.
 
@@ -224,7 +225,7 @@ Rules live in `.agents/rules/` (the only copy) and synchronize into `.claude/rul
 
 ## Shared Subagents
 
-Defined once in `config/agent-pack.json` with pack-owned prompts in `config/subagents/*.md` and generated for all four clients:
+Defined once in `config/agent-pack.json` with pack-owned prompts in `config/subagents/*.md` and generated for Claude Code and Codex:
 
 | Subagent | Access | Default Tier (Claude / Codex) | Role |
 |----------|--------|-------------------------------|------|
@@ -236,7 +237,7 @@ Defined once in `config/agent-pack.json` with pack-owned prompts in `config/suba
 | `ap-test-runner` | Worktree | Sonnet / `gpt-6.1-terra` | Run tests, diagnose root causes of failures and propose the smallest fix. |
 | `ap-task-implementer` | Worktree (1 commit) | Opus / `gpt-6.2-sol` (Sonnet on low/normal tasks & concrete fixups) | Implement ONE named task as ONE commit in a named worktree and branch; reuses existing helpers, marks bounded shortcuts with `shortcut:`, proves tests fail before and pass after, self-reviews its diff before committing, and stops with `STATUS: NEEDS_DECISION` instead of guessing. |
 
-> Read-only limits are enforced natively where supported (Claude Code, OpenCode, Antigravity) and by instruction on Codex; see [SECURITY.md](SECURITY.md). Adjust model IDs in `config/agent-pack.json` and `config/agents.json` to the models available on your accounts.
+> Read-only limits are enforced natively where supported (Claude Code) and by instruction on Codex; see [SECURITY.md](SECURITY.md). Adjust model IDs in `config/agent-pack.json` and `config/agents.json` to the models available on your accounts.
 
 ---
 
@@ -327,7 +328,7 @@ A script, not a command: the `ap-docs-sync-before-push` skill calls it before a 
   - `--check-pr [PR] --wait` — Confirm the PR base branch and wait until GitHub registers and finishes all checks.
 
 ### `/ap-handoff` — Cross-Client Session Continuity
-- **Use it to:** Write a structured, dated handoff (`docs/agent-memory/sessions/YYYY-MM-DD-<topic>.md`) before `/clear`, switching clients (e.g., Claude Code → Codex or Antigravity), or ending a session.
+- **Use it to:** Write a structured, dated handoff (`docs/agent-memory/sessions/YYYY-MM-DD-<topic>.md`) before `/clear`, switching clients (e.g., Claude Code → Codex), or ending a session.
 - **What it saves:** Full branch and commit, working-tree state, goal, active work, pending branches and PRs, actions for the user, completed changes, checks actually run, decisions, open and unverified items, and a compact Resume. During work on a shared database or other environment, the handoff identifies data changes and remaining verification separately.
 - **Key features:** Collects deterministic Git state and the Branches and PRs, Working tree and Checks sections (PR and CI state through `gh`) via `scripts/sessions.py handoff-facts` (`--write FILE` creates the handoff file from the command's template with them in place), records decisions vs. open questions separately, proposes promoting long-lived open items to tracker issues (`-> #N`), and integrates with `scripts/new_session.py` for optional automatic next-session launch.
 
@@ -342,8 +343,8 @@ A script, not a command: the `ap-docs-sync-before-push` skill calls it before a 
 ### `/ap-usage` — Token Usage Ledger & Rework Efficiency Reports
 - **Use it to:** Maintain an append-only daily token/cost ledger in `reports/usage/` (`scripts/usage_ledger.py`) and generate comparative period reports with concrete cost levers.
 - **Key features:**
-  - `update` — Appends complete local days (Claude Code list-price dollars in `daily.csv`, `segments.csv`, `subagents.csv`, deduplicated across forked transcripts; finished `/ap-parallel` run outcomes in `runs.csv`; Codex, OpenCode and external review and cross-check tokens in `clients.csv`) before Claude Code's 30-day transcript cleanup deletes them.
-  - `report NAME:FIRST:AFTER_LAST ...` — Compares $/day, requests/day, context sizes, model shares and Codex/OpenCode tokens across periods.
+  - `update` — Appends complete local days (Claude Code list-price dollars in `daily.csv`, `segments.csv`, `subagents.csv`, deduplicated across forked transcripts; finished `/ap-parallel` run outcomes in `runs.csv`; Codex tokens and external review and cross-check tokens in `clients.csv`) before Claude Code's 30-day transcript cleanup deletes them.
+  - `report NAME:FIRST:AFTER_LAST ...` — Compares $/day, requests/day, context sizes, model shares and the other clients' tokens across periods.
   - `detail FROM [TO]` — Read-only breakdown of live transcripts into sections `(a)`–`(k)`: cost by command/skill, trigger, context bucket, subagent type/model, Bash call streaks/repeats, **`(j) work vs. rework & reviews`** (implement vs. fixup vs. review/cross-check share) and **`(k) /ap-parallel runs`** (done tasks, first-pass rate without fixup, fixup tasks, human stops, review counts and average findings).
 
 **Per-run review telemetry:** `python3 -B scripts/run_usage.py report` lists recorded attempts; `baseline --days 30` reports measurement coverage, exact-range comparisons and answered variants. The `findings` command attaches a review's adjudicated findings with their verdicts, and `reviews` counts them per reviewer, model and effort. Unknown measurements stay null, and failed attempts remain visible. The private run records overlap the daily ledger, so their totals must not be added together. See [usage configuration](docs/configuration.md#configusagejson).
@@ -392,8 +393,8 @@ Before every push or pull request, the pack's gate skill ([ap-docs-sync-before-p
 
 Separate Git worktrees let multiple sessions work without stashing or switching each other's changes.
 
-- **Checkout ownership:** Claude Code and Codex hooks and the OpenCode session-guard plugin record the first active writer to a checkout. A competing writer receives a refusal and a worktree suggestion. Read-only operations can still proceed.
-- **File overlap discovery:** The guard uses Git to detect files changed by another worktree since its merge base and warns before an edit or at a Git checkpoint. It can see changes made by any client through Git. Automatic enforcement is available in Claude Code, Codex and OpenCode. Codex requires trust of the generated PreToolUse hook.
+- **Checkout ownership:** Claude Code and Codex hooks record the first active writer to a checkout. A competing writer receives a refusal and a worktree suggestion. Read-only operations can still proceed.
+- **File overlap discovery:** The guard uses Git to detect files changed by another worktree since its merge base and warns before an edit or at a Git checkpoint. It can see changes made by any client through Git. Automatic enforcement is available in Claude Code and Codex. Codex requires trust of the generated PreToolUse hook.
 - **Issue claims:** `session_guard.py claim N` assigns an issue to a branch on the local machine. This provides a common convention across all clients. Use `status` to inspect holders and issue claims and `unclaim N` when the claim is no longer needed.
 - **What the others do:** A Claude Code session starts with a card of each other live session: the issues it works on now, plans next (`plan N`, a warning and no lock) and has finished (a merge commit, or `done N`). At a later message it is told once what changed. `sessions.cards_command` shows the cards of a project's own register.
 - **Release:** An ended session or an idle clean checkout becomes available again according to the guard's rules. Uncommitted changes are surfaced. A human can explicitly release a held checkout.
@@ -428,10 +429,10 @@ The `ap-karpathy-llm-wiki` skill maintains a source-backed knowledge base under 
 > Handoffs belong in Git so they move with the project. This public pack repository ignores `docs/agent-memory/sessions/`; private projects should keep handoffs tracked.
 
 ### Read-Only Native Session Lookup (`scripts/sessions.py`)
-Look up earlier native Claude Code, Codex, OpenCode and Antigravity sessions directly (read-only, best-effort secret masking; `--raw` turns masking off):
+Look up earlier native Claude Code and Codex sessions directly (read-only, best-effort secret masking; `--raw` turns masking off):
 
 ```bash
-python3 -B scripts/sessions.py [--client all|claude|codex|opencode|antigravity] list   # Antigravity: prompts only
+python3 -B scripts/sessions.py [--client all|claude|codex] list
 python3 -B scripts/sessions.py show ID [--tools]
 python3 -B scripts/sessions.py [--memory] search PATTERN [--limit N]
 python3 -B scripts/sessions.py handoffs [--topic REGEX]
@@ -446,7 +447,7 @@ python3 -B scripts/sessions.py stats [--since YYYY-MM-DD] [--until YYYY-MM-DD]  
 ```
 
 ### Local Search Index (`scripts/search_index.py`)
-One ranked call answers "has this been discussed, decided or filed?" across issues and PRs (with comments and reviews), handoffs, memory notes, commit messages and the sessions of all four clients:
+One ranked call answers "has this been discussed, decided or filed?" across issues and PRs (with comments and reviews), handoffs, memory notes, commit messages and Claude Code and Codex sessions:
 
 ```bash
 python3 -B scripts/search_index.py find "QUERY" [--kind issue,pr,comment,review,handoff,note,commit,session] [--state open] [--since YYYY-MM-DD] [--limit N]
@@ -495,24 +496,22 @@ Merge these fields into the project's existing `config/agent-pack.json` to use t
 |---|---|---|---|
 | Claude Code | `/clear` (typed by the pack with `auto_clear` in tmux) | `Continue` (the same) | Synchronous SessionEnd and SessionStart hooks scope the handoff to the same process and worktree. |
 | Codex CLI | `/clear` | The printed `Continue AP-…` phrase | Trusted project prompt hook loads the selected handoff. |
-| Antigravity CLI | `/clear` | The printed `Continue AP-…` phrase | Invocation hook loads the handoff in the fresh conversation. |
-| OpenCode 2.4.4+ | `/new` | The printed `Continue AP-…` phrase | Prompt hook expands the phrase into the new conversation's persisted input. |
 
-The main session writes a compact handoff with the current goal, exact Git state, work in flight, completed checks, remaining work and a `Resume` section. The prepared marker is private, expires after 30 minutes and verifies the saved file. For Codex, OpenCode and Antigravity, the continuation phrase selects the exact handoff, even when multiple sessions share a worktree. The user sends the short phrase and avoids pasting the whole summary. Claude Code uses the natural `Continue` message.
+The main session writes a compact handoff with the current goal, exact Git state, work in flight, completed checks, remaining work and a `Resume` section. The prepared marker is private, expires after 30 minutes and verifies the saved file. For Codex, the continuation phrase selects the exact handoff, even when multiple sessions share a worktree. The user sends the short phrase and avoids pasting the whole summary. Claude Code uses the natural `Continue` message.
 
-The handoff is armed only after the current step is settled. If the hook is unavailable or the prepared marker expires, use the named file's Resume via `python3 -B scripts/sessions.py resume <file>`. Large summaries can be supplied by file reference. Existing projects retain project-owned configuration, and Claude Code users must merge its two clear hooks on upgrade. Codex requires approval of the updated project hook. End-to-end interactive reset in Antigravity and Codex Desktop remains to be verified. The Codex session guard has fixture-based tests. Live verification in the CLI and shared app server remains open.
+The handoff is armed only after the current step is settled. If the hook is unavailable or the prepared marker expires, use the named file's Resume via `python3 -B scripts/sessions.py resume <file>`. Large summaries can be supplied by file reference. Existing projects retain project-owned configuration, and Claude Code users must merge its two clear hooks on upgrade. Codex requires approval of the updated project hook. End-to-end interactive reset in Codex Desktop remains to be verified. The Codex session guard has fixture-based tests. Live verification in the CLI and shared app server remains open.
 
 ### Subagents and external reviews
 
 Native subagents have an independent **200,000-token** default warning threshold, configurable with `context.subagent_handoff_at_tokens`. A worker that has unfinished work returns its partial results and lets the parent start a fresh worker. Reviewers and explorers return findings and uncovered scope. This threshold uses each worker's context.
 
-External review and cross-check attempts launched by the pack retain their own runner behavior. The new main reminders are suppressed for pack-launched Codex, OpenCode and Antigravity runs. Their token use is measured wherever the clients report it. Cross-check sessions can be reused between rounds to reduce repeated reads.
+External review and cross-check attempts launched by the pack retain their own runner behavior. The new main reminders are suppressed for pack-launched Codex runs. Their token use is measured wherever the clients report it. Cross-check sessions can be reused between rounds to reduce repeated reads.
 
 ### Tune context and costs with data
 
 - Override the reference using `AGENT_PACK_CONTEXT_WINDOW`, checkpoint percentages with `AGENT_PACK_HANDOFF_AT`, and worker threshold with `AGENT_PACK_SUBAGENT_HANDOFF_AT`. Set `AGENT_PACK_CONTEXT_WATCH=0` to disable the watcher.
-- `context.transition` can select `auto_clear` (as `clear`, and in tmux Claude Code's Stop hook types `/clear` and `Continue` itself once the handoff is armed and nothing is in flight; outside tmux, or when a guard refuses, one line says so and the reset below stays yours), `clear`, `new_session` (the pack's own setting and the one a new install gets: the launcher behavior, where the agent starts the next session from the handoff when `invocation.new_session` allows it and `AGENT_PACK_NEW_SESSION` names a launcher, and the user starts it from the Resume text otherwise), or `manual`. The main sessions of Codex, OpenCode and Antigravity get the reminders at both marks in the clear modes and with `new_session`, also in a project that never set the field. With `new_session` they get no launcher and no reset command: the reminder asks for the handoff and ends with its Resume text, from which you start the next session.
-- The watcher uses the latest recorded request's context. Claude Code includes fresh input, cache reads, cache writes and output. Codex uses the latest rollout usage, OpenCode reads the last assistant message's token fields, and Antigravity reads the available transcript counts. Unknown measurements stay unknown.
+- `context.transition` can select `auto_clear` (as `clear`, and in tmux Claude Code's Stop hook types `/clear` and `Continue` itself once the handoff is armed and nothing is in flight; outside tmux, or when a guard refuses, one line says so and the reset below stays yours), `clear`, `new_session` (the pack's own setting and the one a new install gets: the launcher behavior, where the agent starts the next session from the handoff when `invocation.new_session` allows it and `AGENT_PACK_NEW_SESSION` names a launcher, and the user starts it from the Resume text otherwise), or `manual`. Codex main sessions get the reminders at both marks in the clear modes and with `new_session`, also in a project that never set the field. With `new_session` they get no launcher and no reset command: the reminder asks for the handoff and ends with its Resume text, from which you start the next session.
+- The watcher uses the latest recorded request's context. Claude Code includes fresh input, cache reads, cache writes and output. Codex uses the latest rollout usage. Unknown measurements stay unknown.
 - Compare active context, cumulative usage and provider quota separately. The ledger reports Claude Code list-price-equivalent dollars and records token counts for the other supported sources. These estimates are useful for comparison across periods and workloads, while actual subscription or provider billing can differ.
 - Measure full completed tasks, including handoff overhead, cache rebuilding, rework, review outcomes and elapsed time. Use context-band reports and matched review ranges before adjusting thresholds or model tiers. Review findings and their confirmed IDs help evaluate quality alongside cost.
 
@@ -525,7 +524,7 @@ python3 -B scripts/usage_ledger.py detail 2026-01-08 2026-01-15
 python3 -B scripts/run_usage.py baseline --days 30
 ```
 
-Dates use an exclusive end for report periods. Use dates relevant to your project. Interactive Antigravity coverage and per-request context in ephemeral Codex reviews are incomplete. See [settings and upgrade instructions](docs/configuration.md#context-handoff-tuning) and [usage configuration](docs/configuration.md#configusagejson).
+Dates use an exclusive end for report periods. Use dates relevant to your project. Interactive OpenCode and Antigravity use is not in the ledger, and per-request context in ephemeral Codex reviews is unknown. See [settings and upgrade instructions](docs/configuration.md#context-handoff-tuning) and [usage configuration](docs/configuration.md#configusagejson).
 
 ## Configuration at a glance
 
@@ -560,9 +559,9 @@ After installing the Claude Code plugin as described in the [installation guide]
 |---------------|---------|--------------|
 | `sync_agents.py` (after Edit, Write, Bash) | Claude Code | Synchronizes generated adapters and reports failures without blocking. |
 | `note_context.py` (before Read / edits) | Claude Code | Surfaces the memory note whose `Paths:` match the file, once per session. |
-| `session_guard.py` (before edits and Bash; session start and user messages in Claude Code only) | Claude Code, Codex, OpenCode (`.opencode/plugins/agent-pack-session-guard/index.ts`) | Keeps parallel sessions apart: a second live session gets a worktree of its own instead of editing in the first one's folder, a file changed in another worktree is named before the edit (in OpenCode right after it), and an issue belongs to one branch: every client takes it with `session_guard.py claim N`, Claude Code, Codex and OpenCode also from a branch name such as `fix/123-title`. Claude Code sessions see what each other live session does now, plans next and has done (`sessions` in `config/agent-pack.json`, `AGENT_PACK_SESSION_GUARD=0` disables). |
-| `context_watch.py`, `clear_handoff.py` (main session) | Claude Code, Codex CLI, Antigravity CLI, OpenCode 2.4.4+ | Prepares the handoff at 40% and asks for a clean conversation after work settles at 45%. Loads the selected Resume once after reset. With `new_session`, Codex, Antigravity and OpenCode get the same two marks, ending with the handoff's Resume text instead. Arming refuses a handoff over the length limit of `check_memory.py` and names the Open items without an issue. |
-| `context_watch.py` (subagent watch) | Claude Code, Codex (`.codex/hooks.json`), Antigravity (`.agents/hooks.json`), OpenCode (`.opencode/plugins/agent-pack-context/index.ts`, 2.4.4+) | At `context.subagent_handoff_at_tokens` of `config/agent-pack.json` (default `200000`), tells a subagent whose commit is not yet made to save a partial patch and exit with `STATUS: PARTIAL`, so the parent continues with a fresh worker instead of letting context bloat. |
+| `session_guard.py` (before edits and Bash; session start and user messages in Claude Code only) | Claude Code, Codex | Keeps parallel sessions apart: a second live session gets a worktree of its own instead of editing in the first one's folder, a file changed in another worktree is named before the edit, and an issue belongs to one branch: every client takes it with `session_guard.py claim N`, Claude Code and Codex also from a branch name such as `fix/123-title`. Claude Code sessions see what each other live session does now, plans next and has done (`sessions` in `config/agent-pack.json`, `AGENT_PACK_SESSION_GUARD=0` disables). |
+| `context_watch.py`, `clear_handoff.py` (main session) | Claude Code, Codex CLI | Prepares the handoff at 40% and asks for a clean conversation after work settles at 45%. Loads the selected Resume once after reset. With `new_session`, Codex gets the same two marks, ending with the handoff's Resume text instead. Arming refuses a handoff over the length limit of `check_memory.py` and names the Open items without an issue. |
+| `context_watch.py` (subagent watch) | Claude Code, Codex (`.codex/hooks.json`) | At `context.subagent_handoff_at_tokens` of `config/agent-pack.json` (default `200000`), tells a subagent whose commit is not yet made to save a partial patch and exit with `STATUS: PARTIAL`, so the parent continues with a fresh worker instead of letting context bloat. |
 | `agent_model_guard.py` (before Agent calls) | Claude Code | Blocks general-purpose subagents without an explicit `model` and typed subagents asked for a stronger model than configured (`AGENT_PACK_MODEL_GUARD=0` disables). |
 | `irreversible_guard.py` (before shell commands) | Claude Code, Codex (`.codex/hooks.json`), Antigravity (`.agents/hooks.json`), OpenCode (`.opencode/plugins/agent-pack-irreversible-guard/index.ts`) | Holds irreversible commands for a person even in auto mode and under allow rules: a push to the default branch, a force push (`--force-with-lease` to another branch passes), publish, deploy, outbound messages and destructive SQL (`config/guard.json`). Claude Code and Antigravity ask; Codex, OpenCode and Claude Code in auto mode (where a hook's `ask` goes to the auto mode classifier) cannot ask from a hook, so they refuse and tell the agent to hand the command to the user (`AGENT_PACK_IRREVERSIBLE_GUARD=0` disables). |
 | `skill_shell_guard.py` (before a loading skill's shell command) | Claude Code (`PreSkillShellCommand`) | Lets a skill's or command's load-time `` !`cmd` `` and ```` ```! ```` commands run only when they read (`git status`, `git diff`, `gh pr view`, `ls`, `cat`, `node --version`, ...) and blocks the rest, which PreToolUse hooks never see; `doctor.py` and `sync_agents.py --check` list such lines and Bash or PowerShell pre-approvals in `allowed-tools` ([configuration](docs/configuration.md#load-time-shell-in-skills); `AGENT_PACK_SKILL_SHELL_GUARD=0` disables, `"disableSkillShellExecution": true` runs none). |
@@ -585,7 +584,7 @@ Automatic sync defers writes when another live session holds the destination che
 | `.agents/rules/**/*.md` | Claude Code via `.claude/rules/` links; generated `AGENTS.md` block for Codex, OpenCode and Antigravity |
 | `.agents/skills/` | Codex, OpenCode and Antigravity directly; Claude Code via `.claude/skills` link |
 | `config/commands/*.md` | Explicit-only skills for Claude and Antigravity (`/NAME`) and Codex (`$NAME`), unless `invocation.auto_commands` enables auto-invocation; `opencode.json` commands for OpenCode. `config/commands/NAME/` holds on-demand reference docs (e.g., `/ap-parallel --queue`, `/ap-cross-check --manual`). |
-| `config/agent-pack.json` | MCP servers (Antigravity: only entries with `"antigravity": true`), shared subagents for all four clients, project Codex/OpenCode settings under `clients`, and `skills.exclude` (pack skills the project leaves out) |
+| `config/agent-pack.json` | MCP servers (Antigravity: only entries with `"antigravity": true`), shared subagents for Claude Code and Codex, project Codex/OpenCode settings under `clients`, and `skills.exclude` (pack skills the project leaves out) |
 | `config/subagents/*.md` | Prompts of shipped subagents (`prompt_file`); pack-owned and updated on upgrade |
 | `docs/agent-memory/` | Shared decisions and working agreements: [index](docs/agent-memory/README.md) and [contract](docs/agent-memory/CONTRACT.md) |
 | `docs/agent-memory/sessions/` | Session handoffs written by `/ap-handoff` |

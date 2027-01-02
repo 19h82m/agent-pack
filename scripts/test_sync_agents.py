@@ -113,22 +113,30 @@ class PackTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'antigravity must be true or false'):
             sa.sync_pack(self.root)
 
-    def test_antigravity_subagents_cannot_be_main_agents_and_readonly_ones_cannot_write(self):
-        self.configure({'agents': {'reviewer': {'description': 'Review "code"', 'prompt': 'Find bugs.', 'readonly': True},
-                                   'runner': {'description': 'Run tests', 'prompt': 'Run them.'}}})
+    def test_agent_files_of_an_older_pack_go_when_unchanged(self):
+        """OpenCode and Antigravity get no agent files; the ones an older pack wrote are deleted, an edited one is kept."""
+        self.configure({'agents': {'reviewer': {'description': 'Review', 'prompt': 'Find bugs.'}}})
         sa.sync_pack(self.root)
-        self.assertEqual((self.root / '.agents/agents/reviewer.md').read_text(),
-                         '---\nname: reviewer\ndescription: "Review \\"code\\""\nmainAgent: false\nsubagent: true\n'
-                         'inheritMcp: false\ntools: [read_file, run_command, manage_task]\n---\n\nFind bugs.\n')
-        runner = (self.root / '.agents/agents/runner.md').read_text()
-        self.assertIn('\nmainAgent: false\nsubagent: true\ntools: [read_file, edit_file, write_file, run_command, ', runner)
-        self.assertNotIn('inheritMcp', runner)
+        for folder in ('.opencode/agents', '.agents/agents'):
+            self.assertFalse((self.root / folder).exists())
+        old = ['.agents/agents/reviewer.md', '.opencode/agents/reviewer.md']
+        state = json.loads((self.root / sa.STATE).read_text())
+        for rel in old:
+            (self.root / rel).parent.mkdir(parents=True)
+            (self.root / rel).write_text('generated\n')
+            state[rel] = sa.digest('generated\n')
+        (self.root / sa.STATE).write_text(sa.json_text(state))
         native = self.root / '.agents/agents/native.md'
-        native.write_text('---\nname: native\n---\n')
-        self.configure({})
+        native.write_text('own\n')
+        (self.root / old[1]).write_text('edited\n')
+        with self.assertRaisesRegex(ValueError, r'\.opencode/agents/reviewer\.md'):
+            sa.sync_pack(self.root)
+        self.assertEqual([(self.root / rel).read_text() for rel in old], ['generated\n', 'edited\n'])
+        (self.root / old[1]).write_text('generated\n')
         sa.sync_pack(self.root)
-        self.assertFalse((self.root / '.agents/agents/reviewer.md').exists())
+        self.assertEqual([(self.root / rel).exists() for rel in old], [False, False])
         self.assertTrue(native.exists())
+        self.assertFalse(set(old) & set(json.loads((self.root / sa.STATE).read_text())))
 
     def test_rejects_unsupported_mcp_before_writing(self):
         self.configure({'mcpServers': {'bad': {'command': 'x', 'env': {'KEY': {'env': 'OTHER'}}}}})
@@ -173,19 +181,19 @@ class PackTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Unmanaged file would be overwritten: .codex/hooks.json'):
             sa.sync_pack(self.root)
 
-    def test_antigravity_hooks_run_the_subagent_context_watch(self):
+    def test_antigravity_hooks_run_only_the_irreversible_guard(self):
         # agy runs a workspace hook with sh -c in the folder that holds hooks.json (.agents/)
         sa.sync_pack(self.root)
         hooks = json.loads((self.root / '.agents/hooks.json').read_text())
-        self.assertEqual(list(hooks), ['agent-pack-context', 'agent-pack-irreversible-guard'])
-        self.assertEqual(list(hooks['agent-pack-context']), ['PreInvocation'])
-        command = hooks['agent-pack-context']['PreInvocation'][0]['command']
+        self.assertEqual(list(hooks), ['agent-pack-irreversible-guard'])
+        self.assertEqual(list(hooks['agent-pack-irreversible-guard']), ['PreToolUse'])
+        command = hooks['agent-pack-irreversible-guard']['PreToolUse'][0]['hooks'][0]['command']
         self.assertIn('.agents/hooks.json', json.loads((self.root / sa.STATE).read_text()))
         run = subprocess.run(['sh', '-c', command], cwd=self.root / '.agents', input='{}', capture_output=True,
                              text=True)
         self.assertEqual((run.returncode, run.stdout.strip(), run.stderr), (0, '{}', ''))  # no script: {}
         (self.root / 'scripts').mkdir(exist_ok=True)
-        (self.root / 'scripts/context_watch.py').write_text('import sys; print(sys.stdin.read(), sys.argv[1:])\n')
+        (self.root / 'scripts/irreversible_guard.py').write_text('import sys; print(sys.stdin.read(), sys.argv[1:])\n')
         run = subprocess.run(['sh', '-c', command], cwd=self.root / '.agents', input='{"a": 1}', capture_output=True,
                              text=True)
         self.assertEqual((run.returncode, run.stdout.strip(), run.stderr),
@@ -249,7 +257,6 @@ class PackTests(unittest.TestCase):
         config = tomllib.loads((self.root / '.codex/agents/reviewer.toml').read_text())
         self.assertEqual(config['developer_instructions'], 'Find bugs.')
         self.assertTrue((self.root / '.claude/agents/reviewer.md').read_text().startswith('---\nname: reviewer\n'))
-        self.assertIn('mode: subagent', (self.root / '.opencode/agents/reviewer.md').read_text())
         native = self.root / '.codex/agents/native.toml'
         native.write_text('name = "native"')
         self.configure({})
@@ -265,16 +272,9 @@ class PackTests(unittest.TestCase):
         self.assertNotIn('readonly', shared)
         self.assertIn('\npermissionMode: plan\n', shared)
         self.assertIn('\ndisallowedTools: Write, Edit, NotebookEdit\n', shared)
-        opencode = (self.root / '.opencode/agents/reviewer.md').read_text()
-        rules = re.findall(r'  - action: (\S+)\n    resource: "(.*)"\n    effect: (\S+)\n', opencode)
-        self.assertIn('mode: subagent\npermissions:\n  - action: edit\n', opencode)
-        self.assertEqual(rules[:3], [('edit', '*', 'deny'), ('shell', '*', 'ask'), ('shell', 'git status *', 'allow')])
-        self.assertEqual(rules[-2:], [('shell', '*>*', 'ask'), ('shell', '*--ou*', 'ask')])
-        self.assertFalse([r for r in rules if r[1].startswith(('rg', 'fd'))])
         self.assertEqual(set(tomllib.loads((self.root / '.codex/agents/reviewer.toml').read_text())),
                          {'name', 'description', 'developer_instructions'})
         self.assertNotIn('permissionMode', (self.root / '.claude/agents/runner.md').read_text())
-        self.assertNotIn('permission', (self.root / '.opencode/agents/runner.md').read_text())
         self.assertEqual(json.loads((self.root / 'opencode.json').read_text())['mcp'], {'servers': {}})
 
     def run_hook(self, client, error=None):
@@ -352,11 +352,9 @@ class PackTests(unittest.TestCase):
         self.assertEqual(set(tomllib.loads((self.root / '.codex/agents/runner.toml').read_text())),
                          {'name', 'description', 'model', 'developer_instructions'})
         self.assertNotIn('model', (self.root / '.claude/agents/runner.md').read_text())
-        # No client file names another client's model, and OpenCode and Antigravity name none.
+        # No client file names another client's model.
         for path, own in (('.claude/agents/reviewer.md', 'claude-x-1'), ('.codex/agents/reviewer.toml', 'gpt-x-2'),
-                          ('.opencode/agents/reviewer.md', None), ('.agents/agents/reviewer.md', None),
-                          ('.claude/agents/runner.md', None), ('.opencode/agents/runner.md', None),
-                          ('.agents/agents/runner.md', None)):
+                          ('.claude/agents/runner.md', None)):
             text = (self.root / path).read_text()
             for model in ('claude-x-1', 'gpt-x-2'):
                 self.assertEqual(model in text, model == own, f'{path}: {model}')
@@ -379,8 +377,8 @@ class PackTests(unittest.TestCase):
                 self.assertEqual(yaml.safe_load(front)['model'], model)
 
     def test_subagent_models_are_checked_strictly(self):
-        for models, message in (({'antigravity': {'model': 'gemini-4-neon'}}, 'agy 1.5.25 agent files have no effort'),
-                                ({'opencode': {'model': 'opencode/big-pickle'}}, "OpenCode subagents use the session"),
+        for models, message in (({'antigravity': {'model': 'gemini-4-neon'}}, 'no agent files for Antigravity'),
+                                ({'opencode': {'model': 'opencode/big-pickle'}}, 'no agent files for OpenCode'),
                                 ({'gemini': {'model': 'x'}}, 'unknown client'),
                                 ({'claude': {'model': 'x', 'temperature': 1}}, 'effort optional'),
                                 ({'claude': {'effort': 'medium'}}, 'effort optional'),
@@ -407,7 +405,7 @@ class PackTests(unittest.TestCase):
     def test_check_reports_hand_edited_agent_output(self):
         self.configure({'agents': {'reviewer': {'description': 'Review code', 'prompt': 'Find bugs.'}}})
         sa.sync_pack(self.root)
-        output = self.root / '.opencode/agents/reviewer.md'
+        output = self.root / '.claude/agents/reviewer.md'
         output.write_text(output.read_text() + 'Extra.\n')
         with self.assertRaisesRegex(ValueError, 'Edited generated file'):
             sa.sync_pack(self.root, check=True)
@@ -721,7 +719,7 @@ class PackTests(unittest.TestCase):
             sa.sync_pack(self.root)
 
 
-    def test_shipped_subagents_reach_every_client_with_their_readonly_limits(self):
+    def test_shipped_subagents_reach_claude_code_and_codex_with_their_readonly_limits(self):
         """The pack's own config/agent-pack.json."""
         shipped = json.loads((sa.ROOT / 'config/agent-pack.json').read_text())['agents']
         self.assertEqual(set(shipped), {'ap-reviewer', 'ap-security-reviewer', 'ap-explorer', 'ap-docs-sync',
@@ -738,15 +736,10 @@ class PackTests(unittest.TestCase):
         sa.sync_pack(self.root)
         for name, agent in shipped.items():
             claude = (self.root / f'.claude/agents/{name}.md').read_text()
-            opencode = (self.root / f'.opencode/agents/{name}.md').read_text()
-            antigravity = (self.root / f'.agents/agents/{name}.md').read_text()
             codex = tomllib.loads((self.root / f'.codex/agents/{name}.toml').read_text())
             self.assertEqual(codex['developer_instructions'], prompts[name])
             readonly = bool(agent.get('readonly'))
             self.assertEqual('permissionMode: plan' in claude, readonly, name)
-            self.assertEqual('action: edit' in opencode, readonly, name)
-            self.assertEqual('inheritMcp: false' in antigravity, readonly, name)
-            self.assertEqual('write_file' in antigravity, not readonly, name)
             # Explicit models (user decisions 2026-12-06, 2026-12-07 and, the cheaper Codex model for the simple
             # agents, 2026-12-11, #155), each only in its own client's file.
             # The two reviewers on Sonnet at high and on Astra: user decisions 2027-01-01 (#335).
@@ -758,7 +751,6 @@ class PackTests(unittest.TestCase):
             codex_model = ('gpt-6.3-astra' if reviewer else
                            'gpt-6.1-terra' if name in ('ap-explorer', 'ap-docs-sync', 'ap-test-runner') else 'gpt-6.2-sol')
             self.assertEqual((codex['model'], codex['model_reasoning_effort']), (codex_model, 'high' if name == 'ap-security-reviewer' else 'medium'), name)
-            self.assertNotIn('model:', opencode + antigravity)
         # The security reviewer has a checklist of its own (user decision 2026-12-08), not the general review's.
         for phrase in ('authorization', 'injection', 'secret', 'migration', 'threat'):
             self.assertIn(phrase, prompts['ap-security-reviewer'].lower())

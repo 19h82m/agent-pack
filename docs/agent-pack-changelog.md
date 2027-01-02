@@ -4,6 +4,12 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+- OpenCode and Antigravity are review-only clients (user decision 2027-01-02): you work in Claude Code and Codex.
+  - Kept: the pack starts them as reviewers (`cross_check.py review`, the cross-check), the irreversible-action guard in both, `AGENTS.md`, skills, `opencode.json`, the MCP settings (`.agents/mcp_config.json`) and `.agents/hooks.json` (guard only).
+  - Removed: generated subagents, the handoff and context reminders with continuation loading, the parallel-session guard in OpenCode, reading and indexing their sessions (`sessions.py`, `search_index.py`) and their interactive use in the usage ledger.
+  - An upgrade deletes the unchanged generated `.opencode/agents/` and `.agents/agents/` files and the plugins `agent-pack-context` and `agent-pack-session-guard`.
+  - Accepted loss: interactive OpenCode use is no longer in the ledger. `usage_ledger.py` counts OpenCode and Antigravity only from runner records of reviews and cross-checks; runs without tokens and cross-check runs made with `"records": false` are not counted.
+  - `check_clients.py` probes OpenCode with `opencode debug config --standalone` for the fixture command (check `command_discovery`), no longer for a subagent.
 - Four findings of the first level 4 review (#380):
   - The second review (`parallel.review-2`, and a further review of a tier) asks the agent of the client that wrote the code last, after every other agent of its chain; `--second` and `--fallback` still decide by hand. The line that names a level's further review carries the commit, the range, `--author`, `--task` and `--task-file` of the first one, and names other agents than the one that gave it, so it can be run as it stands (with the same brief on stdin when there was no `--task-file`).
   - SIGTERM or Ctrl-C of `cross_check.py review` stops the client and removes the copy and the worktree (exit 130). Before, the client worked on and used quota.

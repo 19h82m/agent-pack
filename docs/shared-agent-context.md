@@ -7,6 +7,11 @@ not supported; a Cursor-era layout is migrated with pack 0.99 first (see [Bootst
 The pack synchronizes project context: rules, skills, commands, MCP, subagents and in-repo memory. It does not
 synchronize private chats or session histories, credentials, account settings or each tool's automatic memory database.
 
+You work in Claude Code and Codex. OpenCode and Antigravity are review-only clients (user decision 2027-01-02): the pack
+starts them as reviewers (`cross_check.py review`, the cross-check) and gives them AGENTS.md, the
+skills and commands, MCP settings and the [irreversible-action guard](configuration.md#configguardjson). It gives
+them no shared subagents, context reminders or session guard, and does not read their sessions.
+
 ## Sources and adapters
 
 - **Rules:** one copy, .agents/rules/**/*.md, in any subfolder. Frontmatter decides the kind: alwaysApply: true (always
@@ -44,9 +49,8 @@ synchronize private chats or session histories, credentials, account settings or
   config/commands/.
 - **Subagents:** only config/agent-pack.json, with description, either prompt (inline text) or prompt_file (a
   project-relative Markdown file, stripped), optional readonly and optional models. They generate
-  .claude/agents/NAME.md with name and description frontmatter (Claude Code ignores agents without name), OpenCode
-  Markdown with mode: subagent, Codex
-  .codex/agents/NAME.toml and Antigravity .agents/agents/NAME.md (mainAgent: false, so it is only delegated to).
+  .claude/agents/NAME.md with name and description frontmatter (Claude Code ignores agents without name) and Codex
+  .codex/agents/NAME.toml. OpenCode and Antigravity get none.
   .claude/agents is a real directory, so a project's own Claude Code agents can sit beside the generated ones. The pack
   ships seven: ap-reviewer, ap-security-reviewer (security only, for changes to authentication, authorization,
   input, secrets, migrations or dependencies), ap-verifier (checks the findings of finished reviews), ap-explorer and ap-docs-sync (readonly), ap-test-runner and ap-task-implementer (implements one named task
@@ -66,20 +70,14 @@ synchronize private chats or session histories, credentials, account settings or
   ap-docs-sync and ap-test-runner, user decision 2026-12-11; gpt-6.3-astra for ap-reviewer at medium and for ap-security-reviewer at high, user decision 2027-01-01) and, for Claude Code, sonnet at high for
   ap-reviewer and ap-security-reviewer (user decision 2027-01-01), opus for ap-task-implementer, sonnet for ap-docs-sync, ap-test-runner and ap-verifier and haiku for ap-explorer, the last five at medium
   (user decisions 2026-12-06, 2026-12-07 and, ap-verifier, 2027-01-02).
-  Sync refuses other clients: OpenCode subagents keep the session's model; agy 1.5.25 agent files have no effort field,
-  and an agent file naming a model, even gemini-4-neon, did not load (probed 2026-12-07: "unknown agent", no model
-  turn, before any sign-in check), so agy's model and effort come from clients.antigravity of config/agents.json,
-  passed as --model and --effort where the pack starts agy. A probe of agy from a shell with SSH_* variables fails
-  with an auth error, because agy's sign-in there uses file token storage; cross_check's env_allowlist leaves SSH_*
-  out, so the pack's own agy runs are not affected. Other permissions are not inferred. For native capabilities add a
+  Sync refuses a `models` entry for another client: the model and effort of OpenCode and Antigravity reviews are in
+  config/agents.json. Other permissions are not inferred. For native capabilities add a
   separately named native agent; unmanaged files are left alone and name collisions are rejected.
 
   | Client | readonly generates | What can still change files |
   |--------|--------------------|-----------------------------|
   | Claude Code | permissionMode: plan and disallowedTools: Write, Edit, NotebookEdit | plan is ignored when the main session runs in acceptEdits, auto or bypassPermissions; Bash then follows the session's permissions |
-  | OpenCode | permissions: edit deny; shell "*" ask, then allow for git status/diff/log/show and sync_agents.py --check, then ask for a redirection (>) and git's --output (last match wins) | Allowed commands match as prefixes. OpenCode 2.3.2 splits && ; and a pipe and asks for each part; it also asks for $(...), backticks, <(...) and an environment prefix and for a newline and & (tested 2026-11-25 as a primary and as a delegated agent, in non-interactive runs, which reject what they would ask) |
   | Codex | Nothing: Codex ignores `sandbox_mode` and `approval_policy` in an agent file, and subagents inherit the parent turn's sandbox and approvals ([Codex subagents](https://developers.openai.com/codex/subagents), checked 2026-12-09) | Anything the parent session allows; choose a read-only mode before delegating |
-  | Antigravity | tools: read_file, run_command, manage_task (no writing tools) and inheritMcp: false | Shell commands, as the session's permissions allow; without run_command an agent could not search |
 
 ## Portable configuration
 
@@ -222,41 +220,22 @@ later change of it runs without a new prompt, as the Claude Code hooks in .claud
 2026-12-13: accepted; the script is reviewed in git like the rest of the pack). Live test with Codex 0.177.3 on
 2026-12-13: the hook fired inside a subagent and its additionalContext reached it; on 2026-12-14 (threshold 28000,
 a 12-step task) a subagent got it once at 28,020 tokens and answered STATUS: PARTIAL (Codex's own parent then
-sent it a followup_task, so it finished the steps). OpenCode subagents get the same
-warning from the pack's V2 plugin .opencode/plugins/agent-pack-context/index.ts (a pack file; OpenCode loads every
-plugin under .opencode/plugins/): before each model request of a child session (one with a parentID) it reads the
-tokens of the session's last assistant message (ctx.session.context) and calls `context_watch.py --hook --client
-opencode`, which holds the text and the threshold. A push in OpenCode's context hook lasts only that request, so the
-warning comes on every request past the threshold, and the threshold is read in the OpenCode server's environment
-(with `opencode serve --service`, the service's, not the shell's). The plugin waits at most 5 s per request, then
-lets it go without the warning, and does nothing on OpenCode versions before 2.4.4, which could report token counts above the context. Live test with OpenCode 2.5.1 on 2026-12-14: the
-subagent got the warning and ended with STATUS: PARTIAL. Antigravity subagents get it from the generated
-.agents/hooks.json: a PreInvocation hook (before every model call) runs `context_watch.py --hook --client antigravity`
-from .agents/ (agy runs a hook in the folder that holds hooks.json; elsewhere it prints {}). It identifies a subagent
-when conversationId differs from rootConversationId and reads its transcript (input, cache read and output
-tokens of its last model call) and returns the text once per subagent as an injectSteps systemMessage, which stays in
-the conversation. The main Antigravity session uses the same transcript reader with the clear and `new_session` transitions. Live test with agy 1.5.30 on
-2026-12-14: the hook ran inside the subagent and the injected text reached it; in a second run (threshold 11000, a
-12-step task) the subagent got it once and ended with STATUS: PARTIAL after step 2. agy runs workspace hooks without a trust prompt, so a change of
-scripts/context_watch.py runs at once, as with the Claude Code hooks; doctor warns about a .agents/hooks.json that
-differs from the generated one. For Codex CLI, Antigravity CLI and OpenCode main sessions in clear mode, a private, expiring marker binds
+sent it a followup_task, so it finished the steps). For Codex CLI main sessions in clear mode, a private, expiring marker binds
 the exact saved handoff to the client and Git worktree (the handoff file itself may be the main checkout's, as above). A fresh conversation before its first reply takes the marker
-once when the user sends its short continuation phrase. Codex uses UserPromptSubmit, Antigravity uses PreInvocation,
-and OpenCode expands the phrase into the admitted user message so the Resume remains available on later steps.
-OpenCode's per-request plugin also monitors the root session's tokens. With `context.transition: new_session`, also
-when the field is absent (a project that never set it gets this after its upgrade; user decision 2026-12-30), the main
-sessions of the three clients get reminders at the same two marks with no launcher, no reset command and no
+once when the user sends its short continuation phrase (UserPromptSubmit). With `context.transition: new_session`, also
+when the field is absent (a project that never set it gets this after its upgrade; user decision 2026-12-30), Codex main
+sessions get reminders at the same two marks with no launcher, no reset command and no
 continuation phrase: at the first, once the task is finished, update the handoff and give the user its Resume text; at
 the second, finish the active step, update the handoff and end with that Resume text, from which the user starts the
 next session. `manual` gives them none. The pack's external runners skip these main
-reminders for the three clients. For the Claude Code new-session launcher, with AGENT_PACK_NEW_SESSION set (a command, for example in the env of
+reminders. For the Claude Code new-session launcher, with AGENT_PACK_NEW_SESSION set (a command, for example in the env of
 ~/.claude/settings.json) and invocation.new_session of config/agent-pack.json at auto, both texts tell the agent, once
 the task is finished (after the second level: the step in progress) and nothing is in flight, to start the next session itself with python3 -B scripts/new_session.py
 --handoff <file> (step 10 of /ap-handoff); at propose, to ask the person first and add --confirmed after their yes; at
 manual (the default) the script refuses. The script refuses
 a handoff whose Work in flight is not None., and work that scripts/session_work.py still finds running: the client's
 background agents and shells (Claude Code: tasks/<id>.output whose last <task-notification> status or SubagentHandback report in the main or parent subagent transcript does not say it ended, or held open by a
-shell; Codex: a SubAgentActivity child whose last turn has not ended; OpenCode: a busy child session in opencode.db)
+shell; Codex: a SubAgentActivity child whose last turn has not ended)
 and known agent commands (claude -p, codex exec, opencode run, agy --print, cross_check.py) under this tmux session's
 panes. With --keep-old the old session does not close, so running work does not stop the start and the output names
 it; a handoff whose Work in flight is not None. is still refused, since the new session could take that work for its
@@ -282,7 +261,7 @@ stops sync (an unmanaged file would be overwritten). Bootstrap and sync --migrat
 the variable is the project's; a symlink to a legacy hook counts as one) and replace it with the pack's hook; the bootstrap preview lists it as LEGACY HOOK. Codex
 writes such a file again while its import from Claude is on (external-agent-import-sync-enabled in
 ~/.codex/config.toml); the sync error names that setting. Antigravity gets the generated .agents/hooks.json with the
-same two hooks; a project's own .agents/hooks.json stops sync the same way (move its hooks to ~/.gemini/config/hooks.json or a plugin).
+irreversible-action gate (agy runs workspace hooks without a trust prompt); a project's own .agents/hooks.json stops sync the same way (move its hooks to ~/.gemini/config/hooks.json or a plugin).
 
 ## Backup and rollback
 
@@ -434,9 +413,9 @@ model turns, and is not part of default CI.
   ([protocol](https://learn.chatgpt.com/docs/app-server#skills)), checking the fixture path, enabled flag and discovery
   errors. Codex may need permission to write its own state; a timeout or startup error is blocked, never a pass.
 - **OpenCode:** XDG paths are redirected to temporary directories; HOME and CODEX_HOME are unchanged, so globally
-  installed skills may still be visible. A version below 2.3.2 fails. debug agents --standalone (a private server, so
-  the user's background service is untouched) checks the subagent; skill discovery is manual, because a private server's
-  skill.list is empty even for real projects.
+  installed skills may still be visible. A version below 2.3.2 fails. debug config --standalone (a private server, so
+  the user's background service is untouched) must show the fixture
+  command from the project's opencode.json; skill discovery is manual, because a private server's skill.list is empty.
 - **Antigravity:** `agy -p /skills --output-format json`, which takes no model turn; it checks the fixture skill's path
   and that the command is not model-invocable. A version below 1.5.17 fails without being run, because an older one may
   send /skills to the model. agy updates itself and writes logs under ~/.gemini.
@@ -449,15 +428,15 @@ the printed project), --client NAME, --timeout SECONDS, --json.
 Each result includes the CLI version (null if unavailable) and a checks matrix. The overall status and exit code
 describe discovery only; a discovery pass never means the subagent executed:
 
-| Client | Skill discovery | Subagent discovery | Subagent execution |
-|--------|-----------------|--------------------|--------------------|
-| Codex | Automated skills/list | Manual | Manual |
-| OpenCode | Manual | Automated debug agents | Manual |
-| Antigravity | Automated /skills | Manual | Manual |
-| Claude Code | Manual | Manual | Manual |
+| Client | Skill discovery | Command discovery | Subagent discovery | Subagent execution |
+|--------|-----------------|-------------------|--------------------|--------------------|
+| Codex | Automated skills/list | Manual | Manual | Manual |
+| OpenCode | Manual | Automated debug config | Manual | Manual |
+| Antigravity | Automated /skills | Manual | Manual | Manual |
+| Claude Code | Manual | Manual | Manual | Manual |
 
 Version lookup uses only --version; a failed version lookup does not override discovery evidence. After changing
-adapters, retain a fixture, run the subagent scenario below in each client, and record version, discovery, execution,
+adapters, retain a fixture, run the subagent scenario below in Claude Code and Codex, and record version, discovery, execution,
 evidence and date separately. Do not promote a manual execution result to pass from a discovery result.
 
 For manual checks, open the retained fixture in each client after granting project trust, using a fresh session per
@@ -481,11 +460,14 @@ does not verify authentication, MCP connectivity or GUI behavior. Manual scenari
 ## Antigravity
 
 Supported: the `agy` CLI from 1.5.17. The app and the IDE read the same .agents/ folder by their documentation; that is
-expected, not verified. The pack generates .agents/agents/ and .agents/mcp_config.json; AGENTS.md, .agents/skills/ and
+expected, not verified. The pack generates .agents/mcp_config.json and .agents/hooks.json; AGENTS.md, .agents/skills/ and
 the command skills are read as they are. .agents/rules/*.md carry no `trigger`, so Antigravity discards them there and
 reads the rules from AGENTS.md once. Sync refuses `trigger` in an alwaysApply rule, whose text AGENTS.md already holds
 (that it would load twice follows from the documentation and was not probed). Antigravity has no settings under clients
-and no sync hook; scripts/sessions.py reads only the user's prompts of an Antigravity session (see below).
+and no sync hook, and its sessions are not read. The subagent rows below matter for the cross-check's own agent
+definition. The pack starts agy with the model and effort of clients.antigravity in config/agents.json. A probe of agy
+from a shell with SSH_* variables fails with an auth error, because agy's sign-in there uses file token storage;
+cross_check's env_allowlist leaves SSH_* out, so the pack's own runs are not affected.
 
 Open only projects you trust: see "Workspace hooks and MCP servers headless" below.
 
@@ -515,13 +497,14 @@ outside trusted workspaces, mostly the model gemini-4-hydrogen-low):
 ## OpenCode
 
 Checked with OpenCode 2.3.2 on 2026-11-25; 1.x is not supported. The pack generates the native 2.x format: commands, an
-ordered permissions list and mcp.servers in opencode.json, and permissions with the shell action in the .opencode/agents
-frontmatter, as opencode debug config --standalone and debug agents --standalone show. The shared /ap-handoff command
+ordered permissions list and mcp.servers in opencode.json, as opencode debug config --standalone shows. The shared
+/ap-handoff command
 keeps working. The generated ap-handoff skill stays denied, which hides it from the model and rejects model loading; the
 docs do not say whether an explicit @ap-handoff mention is checked too, so use /ap-handoff. OpenCode 2 reads AGENTS.md
 only, with no CLAUDE.md fallback; this pack already keeps its shared rules there. It discovers skills in both
 .claude/skills and .agents/skills, which point to the same directory, so its log shows harmless duplicate skill name
-warnings. The pack ships three OpenCode plugins: the subagent context watch above, the session guard (Parallel sessions) and the irreversible-action gate (.opencode/plugins/agent-pack-irreversible-guard/index.ts).
+warnings. The pack ships one OpenCode plugin, the irreversible-action gate
+(.opencode/plugins/agent-pack-irreversible-guard/index.ts).
 
 ## Memory and wiki
 
@@ -551,18 +534,8 @@ handoffs in Git; this pack's own repository is public and git-ignores docs/agent
 items live in GitHub issues.
 
 scripts/sessions.py reads native histories without writing anything: Claude Code JSONL under CLAUDE_CONFIG_DIR or
-~/.claude/projects/ (titled by its ai-title record, else the first typed prompt that is not a slash command), Codex rollouts under CODEX_HOME or ~/.codex/sessions/ and archived_sessions/, and the OpenCode
-SQLite database XDG_DATA_HOME/opencode/opencode.db or ~/.local/share/opencode/opencode.db, opened with mode=ro. OpenCode
-sessions come from session_v2 and session_message, ordered by message sequence; a database without them (OpenCode 1.x)
-is reported as unreadable. Antigravity CLI sessions come from two plain JSON files under ~/.gemini/antigravity-cli/
-(HOME selects another folder): history.jsonl gives the user's prompts (display, timestamp, workspace, conversationId),
-one session per conversationId, and cache/conversation_metadata.json the title (summary.Title; without one, the first
-prompt) and is_internal, whose conversations are left out. Antigravity writes the first prompt of a conversation
-without a conversationId: it joins the one conversation whose summary.Preview (the prompt, sometimes only its first
-line) begins it; any other such prompt is a session of its own, agy- and its millisecond timestamp in base 36, and a
-slash command without one is left out. Agent replies are not available: Antigravity stores them in an undocumented binary format (protobuf
-in conversations/*.db), which the reader does not open; show says so in one line. --client all (the default) reads all
-four clients; --client claude, codex, opencode or antigravity reads one. It keeps sessions whose cwd is the project root or below it, with the root spelled as given
+~/.claude/projects/ (titled by its ai-title record, else the first typed prompt that is not a slash command), and Codex rollouts under CODEX_HOME or ~/.codex/sessions/ and archived_sessions/. --client all (the default) reads
+both; --client claude or codex reads one. OpenCode and Antigravity sessions are not read. It keeps sessions whose cwd is the project root or below it, with the root spelled as given
 or with symlinks resolved (macOS temp paths read /var but resolve to /private/var; --root selects another project) and
 prints list, show ID [--tools] or a case-insensitive regex search to stdout. show takes a full ID or a unique prefix; a
 full ID wins over longer IDs it prefixes, and an ambiguous prefix fails with the matching sessions listed. search
@@ -579,7 +552,7 @@ is refused) and prints a Markdown table of tokens per who and model: who is main
 subagent's agentType from <session>/subagents/agent-*.meta.json (subagent without one); columns replies, input
 (without the cached part), cache read, cache write, output and share, every kind counted alike, so cache reads, which
 cost far less, dominate the share. A reply is written once per content block with one message id and counts once;
-<synthetic> replies (limits, errors) are skipped; Codex and OpenCode record usage in other forms and are not counted.
+<synthetic> replies (limits, errors) are skipped; Codex records usage in another form and is not counted.
 handoffs reads only
 the dated handoffs (sessions/YYYY-MM-DD-*.md, never native histories) of this checkout, of every other live worktree
 (`git worktree list`; committed or not, also where Git ignores them; a missing folder is skipped) and of pushed
@@ -614,8 +587,8 @@ commands and assistant text, the questions, options and answers of Claude Code's
 the message text before a tool call only as a short thinking summary, so the question can be all that is left of it),
 and drops other tool input and output, thinking, reminders, injected AGENTS.md/environment context and Claude subagent
 turns. Text filtering uses known injected headings/tags rather than treating every opening angle bracket as injected
-context; future client markers may need to be added. Codex and OpenCode subagent and review threads are hidden unless
---all-threads is given; OpenCode reasoning and tool output are dropped like Claude thinking. Before printing (and before
+context; future client markers may need to be added. Codex subagent and review threads are hidden unless
+--all-threads is given. Before printing (and before
 search matches), titles and messages are masked for common credential shapes: sk- keys, GitHub, GitLab, Hugging Face and
 npm tokens, Google API keys, AWS access key IDs, Slack tokens, JWTs, private key blocks, Authorization header and long
 Bearer values, the password in scheme://user:password@ URLs, and values after : or = of a name containing password,
@@ -640,12 +613,12 @@ between machines. It indexes issues and PRs with their comments, inline review c
 through `gh api`: REST issues, issues/comments and pulls/comments with since=, review bodies through GraphQL by PR
 update time; GitLab through `glab api`: issues (#N) and merge requests (!N) with updated_after= and their non-system
 notes, one call per updated item), the notes of docs/agent-memory and the handoffs that `sessions.py handoffs` lists, archived ones too (a line from another worktree or branch names it; one whose worktree and branch are gone leaves the index at the next sync), the commit messages of the main
-checkout's HEAD with the files they touch, and the user and assistant text of Claude Code, Codex, OpenCode and
-Antigravity sessions through the readers of scripts/sessions.py (the same filtering: no tool input or output, no
-thinking, no injected context; Antigravity: prompts only; Codex and OpenCode subagent threads are left out). Every
+checkout's HEAD with the files they touch, and the user and assistant text of Claude Code and Codex
+sessions through the readers of scripts/sessions.py (the same filtering: no tool input or output, no
+thinking, no injected context; Codex subagent threads are left out). Every
 stored text (refs, titles, bodies, states, authors, dates, URLs and link targets) passes scripts/redact.py
 first, and a source file is kept as a SHA-256 of its path. Sync is incremental: tracker endpoints from
-the newest updated time seen, session files, notes, handoffs and the OpenCode database by size and mtime (a changed
+the newest updated time seen, session files, notes and handoffs by size and mtime (a changed
 file is read again whole and its documents replaced; a file that is gone takes its documents with it; a file that could not be read keeps its old documents and is tried
 again), commits from
 the last indexed HEAD (all of HEAD's history again when that commit is no longer an ancestor; a failed git log, or one over two minutes, changes nothing; Git may not go to the network, so in a partial clone without the trees commits stay out). A tracker
@@ -715,22 +688,22 @@ Codex `--ephemeral`, OpenCode and Antigravity) and session-aware cross-check att
 by command, trigger, context size, subagent run, Bash call, work vs. rework & reviews and `/ap-parallel` fleet runs. Claude Code deletes transcripts after 30 days, so run
 `update` at least every three weeks; past rows are never rewritten, and a method change starts new columns or a new
 file. Claude Code goes into daily.csv, segments.csv and subagents.csv in list-price dollars, Codex (rollouts under
-CODEX_HOME), OpenCode 2 (its database) and one-shot external reviews (from `<git-common-dir>/agent-pack-review-usage.jsonl`,
+CODEX_HOME) and one-shot external reviews (from `<git-common-dir>/agent-pack-review-usage.jsonl`,
 covering Codex `--ephemeral`, OpenCode and Antigravity reviews; `requests` is the model requests the client names, else its
-tool calls plus one, else Claude Code's turns; every run has a row with its `status`, failed ones included, but a run whose client reported no tokens, such as a timeout, adds nothing) into clients.csv in tokens; interactive Antigravity
-sessions keep no readable token counts and are not counted. A session counts when it started in the checkout or a worktree from `git worktree list`, or in a removed
+tool calls plus one, else Claude Code's turns; every run has a row with its `status`, failed ones included, but a run whose client reported no tokens, such as a timeout, adds nothing) into clients.csv in tokens; interactive OpenCode and
+Antigravity sessions are not counted, and neither are their runs without tokens or cross-check runs made with `"records": false`. A session counts when it started in the checkout or a worktree from `git worktree list`, or in a removed
 worktree named <checkout>-* next to the checkout unless a longer-named existing sibling (another repository) claims it.
-External cross-check attempts record their session ids even without `reuse_sessions`, so replaced or temporary OpenCode
-sessions can be attributed. The daily ledger prefers native tokens within each attempt's interval and uses runner tokens
-when matching native usage is unavailable (including ephemeral Codex). One-shot reviews use their own ledger records;
-older attempts without session provenance, interactive Antigravity and runs without reported tokens remain incomplete.
+External cross-check attempts record their session ids even without `reuse_sessions`. Runs of OpenCode and Antigravity
+are counted from these records alone; for Codex the daily ledger prefers native tokens within each attempt's interval and
+uses runner tokens when matching native usage is unavailable (including ephemeral Codex). One-shot reviews use their own
+ledger records; older Codex attempts without session provenance and runs without reported tokens remain incomplete.
 daily.csv marks the days
-as done: update reads every source first (an unreadable OpenCode database stops it before anything is written), then
+as done: update reads every source first, then
 rewrites each file whole through a temporary file and os.replace(), daily.csv last, with a row for every day of its
 window (zero on a day without use); rows of the other files after the marked day, left by an interrupted update, are
 dropped and written again, and a lock on reports/usage/ keeps two updates apart. report reads rows up to the marked
-day and divides by the calendar days the ledger covers; clients.csv has a `none` row on a day without Codex or
-OpenCode use and starts with the pack's first update, so a ledger begun earlier has no rows for them before that (user
+day and divides by the calendar days the ledger covers; clients.csv has a `none` row on a day without use
+of these clients and starts with the pack's first update, so a ledger begun earlier has no rows for them before that (user
 decision 2026-12-15: no backfill). The first `update` writes reports/usage/README.md with the method; the prices are `prices` of config/usage.json.
 
 config/check-levels.json (project-owned, from templates/check-levels.json) sets the check levels 0-5 of a change, which
@@ -890,7 +863,7 @@ sessions first, so it does not report as open what they closed.
 
 ### Parallel sessions
 
-scripts/session_guard.py enforces the first point for Claude Code, Codex and OpenCode (user decision 2026-12-18: by a script, not by messages
+scripts/session_guard.py enforces the first point for Claude Code and Codex (user decision 2026-12-18: by a script, not by messages
 between sessions). As a PreToolUse hook of the editing tools and Bash it notes who holds a checkout or worktree: the first
 session that edits a file in it, or runs a git command that changes it (add, commit, checkout, reset, stash and the like).
 The folder of the file counts, not the one the session started in. Another live session is refused there and gets a
@@ -910,18 +883,10 @@ nothing; that of a running one stays however long Git takes, another `tidy.py` o
 `session_guard.py release` refuses to drop it. With `same_folder` `off` no holder is recorded and nothing is refused.
 
 The hook also names, once per session, a file that another worktree changed since its merge base, before the edit, or at
-`git commit` for files changed through the shell. Git is the source, so the changes of Codex, OpenCode and Antigravity
-count too, but Antigravity has no session-guard hook yet. An edit through the shell (sed, a script) is seen only at the next git command.
+`git commit` for files changed through the shell. Git is the source, so the changes of any client
+count too; OpenCode and Antigravity have no session-guard hook. An edit through the shell (sed, a script) is seen only at the next git command.
 `python3 -B scripts/session_guard.py status` lists the holders, and `release [FOLDER]` frees one when the person decides so.
 The state is `<git-common-dir>/agent-pack-sessions.json`, on this machine only.
-
-OpenCode gets the same refusal and warnings from the pack's plugin .opencode/plugins/agent-pack-session-guard/index.ts (a
-pack file), which checks `edit`, `write`, `patch` and a `shell` command with git before they run. A refusal is an error the model reads; a
-warning is added to the result of the session's next tool that completes. One OpenCode server runs many sessions, so the
-holder is the main session, whose subagents share its folders, and not the process. The end of a session does not show
-while the server runs: one that changed nothing for `sessions.idle_minutes` counts as ended, also when it left
-uncommitted changes, which are then named to the next session. AGENT_PACK_SESSION_GUARD is read in the server's
-environment. There is no text at session start (see the cards below). When the script fails or does not answer in 8 s, the tool runs.
 
 Codex uses a generated PreToolUse hook for `apply_patch` and `Bash`. Approve the new hook in `/hooks`.
 A standalone CLI process owns its checkout, while an app-server thread has its own identity and idle lifetime.
@@ -933,7 +898,7 @@ of the current folder, or exits 1 and names the branch that has it; several numb
 so every client can use it; `unclaim N` gives an issue free. The claim belongs to the branch, so it outlives /clear and a
 handoff. It ends when the branch was merged with a merge commit or deleted, or after `sessions.claim_hours` without an edit
 or a commit on it by any client (uncommitted files count by their modification time, a deleted one by its folder's; a squash merge is seen only then). On the integration branch the claim belongs to the Claude Code session until
-it is claimed again in the folder of its branch; another client makes the branch first. In Claude Code, Codex and OpenCode an edit on a branch
+it is claimed again in the folder of its branch; another client makes the branch first. In Claude Code and Codex an edit on a branch
 whose name starts with a number (`fix/123-title`, `chore/12-13-tidy`; not a date) claims it by itself; a taken issue is then
 only named, since the number is a guess. SessionStart, `status` and `sessions.py issues` name the claims.
 
@@ -970,13 +935,12 @@ Do not start on the issues they do now. Those under next are only planned: prefe
 
 Only Claude Code shows cards and news. The sessions of the other clients are on them once they changed a folder. Checked 2026-12-30: Codex
 documents SessionStart and UserPromptSubmit hooks with `additionalContext` ([hooks](https://learn.chatgpt.com/docs/hooks)),
-so it could show both; the generated .codex/hooks.json does not connect them yet and nothing was tried live. The OpenCode plugin
-pages read name no session-start hook; the pack's own context plugin already adds text to a model call and could carry the cards.
+so it could show both; the generated .codex/hooks.json does not connect them yet and nothing was tried live.
 There, `session_guard.py status` lists folders, claims and plans.
 
 A session may ask the holder of an issue to hand it over (user decision 2026-12-22: the minimal version, with the user as
 arbiter). `session_guard.py transfer-request N --reason TEXT` stores the request with the claim in the shared file, so
-the guard hook of every client (Claude Code, Codex, OpenCode) shows it to the holder at its next edit or shell call, and
+the guard hook (Claude Code, Codex) shows it to the holder at its next edit or shell call, and
 again every 5 minutes until it answers; Claude Code may also send it with SendMessage, which is only a hint, since the
 file is the record. The holder answers `transfer-answer N yes|no --reason TEXT`. A yes needs a worktree without
 uncommitted changes, checked in the folder the holder holds (commit first, or save `git diff HEAD --binary --no-renames > FILE` of it and pass `--patch PATH`: the patch must equal what `git diff HEAD --binary --no-renames` gives there now, and a path staged and then changed again in the work tree is refused too (run `git add -u`, or commit, and save the patch again); an untracked file is committed or added with `git add -N` first; the requester is told). The folder is the worktree where the holder's branch is checked out now, also after a `git worktree move`; when none is found, the answer is refused. A yes that goes through moves the

@@ -122,7 +122,7 @@ class SingleSourceTests(unittest.TestCase):
             }))
             files = sa.desired(root)
             self.assertIn('Read-only helper prompt.', files['.claude/agents/helper.md'])
-            self.assertIn('Read-only helper prompt.', files['.agents/agents/helper.md'])
+            self.assertIn('Read-only helper prompt.', files['.codex/agents/helper.toml'])
 
 
 if __name__ == '__main__':

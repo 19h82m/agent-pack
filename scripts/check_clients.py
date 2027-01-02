@@ -118,6 +118,19 @@ def discovered(skills: Any, project: Path, path_key: str, name: str = SKILL) -> 
                and Path(item[path_key]).resolve() == expected for item in skills)
 
 
+def configured(documents: Any, project: Path) -> bool:
+    """Whether the documents of `opencode debug config` hold the project's opencode.json with the fixture command."""
+    if not isinstance(documents, list):
+        raise TypeError('not a list')
+    for item in documents:
+        if (isinstance(item, dict) and isinstance(item.get('path'), str)
+                and Path(item['path']).resolve() == (project / 'opencode.json').resolve()):
+            commands = item['info'].get('commands') if isinstance(item.get('info'), dict) else None
+            if isinstance(commands, dict) and COMMAND in commands:
+                return True
+    return False
+
+
 def client_version(executable: str, project: Path, timeout: float) -> str | None:
     try:
         result = subprocess.run([executable, '--version'], cwd=project, capture_output=True,
@@ -182,8 +195,8 @@ def too_old(client: str, version: str | None) -> str | None:
 def probe(client: str, project: Path, timeout: float) -> dict[str, Any]:
     executable = shutil.which(EXECUTABLES.get(client, client))
     checks = {'skill_discovery': 'pending' if client in ('codex', 'antigravity') else 'manual',
-              'subagent_discovery': 'pending' if client == 'opencode' else 'manual',
-              'subagent_execution': 'manual'}
+              'command_discovery': 'pending' if client == 'opencode' else 'manual',
+              'subagent_discovery': 'manual', 'subagent_execution': 'manual'}
     result: dict[str, Any] = {'client': client, 'version': None, 'checks': checks}
 
     def report(status: str, detail: str) -> dict[str, Any]:
@@ -224,12 +237,11 @@ def probe(client: str, project: Path, timeout: float) -> dict[str, Any]:
                 return report('fail', why)
             # A private server leaves the user's background service alone. It lists no skills
             # (skill.list is empty there), so skill discovery stays a manual check.
-            agents = json.loads(command([executable, 'debug', 'agents', '--standalone'], project, timeout, env))
-            ok = any(isinstance(item, dict) and item.get('id') == AGENT and item.get('mode') == 'subagent'
-                     for item in agents)
-            checks['subagent_discovery'] = 'pass' if ok else 'fail'
-            detail = 'Native discovery found the fixture subagent; skill discovery is manual'
-        return report('pass' if ok else 'fail', detail if ok else 'Fixture skill or agent missing from native discovery')
+            documents = json.loads(command([executable, 'debug', 'config', '--standalone'], project, timeout, env))
+            ok = configured(documents, project)
+            checks['command_discovery'] = 'pass' if ok else 'fail'
+            detail = 'Native config holds the fixture command from the project opencode.json; skill discovery is manual'
+        return report('pass' if ok else 'fail', detail if ok else 'Fixture skill or command missing from native discovery')
     except (TimeoutError, subprocess.TimeoutExpired, OSError, RuntimeError) as error:
         return report('blocked', str(error))
     except (ValueError, KeyError, TypeError) as error:

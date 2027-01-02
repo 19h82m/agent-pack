@@ -6,8 +6,8 @@ Recorded per release from `python3 -B scripts/check_clients.py --json` plus manu
 |--------|-----------------|----------------|-----------------|--------------------|--------------------------------|-------|
 | Claude Code | — | 2.1.333 | OK | OK | OK | Full hooks (`sync_agents`, `note_context`, `notify`, `context_watch`), `fleet-board` plugin, background subagents |
 | Codex | — | 0.172.0 | OK | OK | OK | Read-only subagents enforced by prompt; `/ap-cross-check` isolates MCP with `--ignore-user-config` and `-c features.apps=false` |
-| OpenCode | 2.3.2 | 2.3.2 | OK | OK | Blocked (not verified with real model turn in 0.98.0) | Native 2.x format (`opencode.json` + `.opencode/agents/*.md`); permissions verified via `opencode debug agents` / `debug config` |
-| Antigravity (`agy`) | 1.5.17 | 1.5.25 | OK | OK | OK | Explicit MCP opt-in (`"antigravity": true`); `sessions.py` reads the prompts from Antigravity's JSON files; agent replies are not available |
+| OpenCode | 2.3.2 | 2.3.2 | OK | — | — | Review only, no shared subagents. Native 2.x `opencode.json`; `check_clients.py` reads the fixture command with `opencode debug config` |
+| Antigravity (`agy`) | 1.5.17 | 1.5.25 | OK | — | — | Review only, no shared subagents. Explicit MCP opt-in (`"antigravity": true`) |
 
 ## Platform support
 

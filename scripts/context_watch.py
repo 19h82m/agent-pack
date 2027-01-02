@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Claude Code, Codex, OpenCode and Antigravity hook: ask the agent to write or update its handoff when the context fills up.
+"""Claude Code and Codex hook: ask the agent to write or update its handoff when the context fills up.
 
 The pack's .claude/settings.json calls it on PostToolUse (every tool) and UserPromptSubmit. It reads
 the usage of the last main-conversation reply in the session's transcript (input, cache read, cache
@@ -8,7 +8,7 @@ the context first reaches a level of context.handoff_at_percent (default 40 and 
 gets added context. In clear mode the first mark prepares a handoff and the second mark finishes only the
 active step, waits for running work, and prepares /clear with automatic Resume loading. Existing projects
 without a transition retain the new-session launcher rules (AGENT_PACK_NEW_SESSION, invocation.new_session);
-the launcher is Claude Code's, so Codex, OpenCode and Antigravity are asked to give the user the handoff's Resume text.
+the launcher is Claude Code's, so Codex is asked to give the user the handoff's Resume text.
 Each level is named once per session; when the context drops below the lowest level again (after
 a compaction), the levels start over. State: a 0600 file in the temp directory.
 
@@ -21,16 +21,14 @@ A hook event inside a Claude Code subagent (agent_id in the input) is checked on
 context.subagent_handoff_at_tokens (default 200000) the subagent is told to
 finish the step in progress without committing, and end with STATUS: PARTIAL and a handoff so the parent can
 start a fresh subagent on the uncommitted edits. Named once per subagent (a marker keyed by session and agent,
-created with O_EXCL so overlapping hooks warn once), apart from the main session's levels; OpenCode has no marker, so
-its subagents are told on every call from there on.
-Codex, OpenCode and Antigravity use the same subagent handling and use the main thresholds with the clear
-and new_session transitions. Codex reads its rollout, OpenCode passes latest assistant usage from its plugin, and Antigravity reads
-the transcript during PreInvocation. A short user continuation phrase identifies the exact handoff in a
-fresh conversation. Pack-launched headless tasks keep only subagent warnings on these three clients.
+created with O_EXCL so overlapping hooks warn once), apart from the main session's levels.
+Codex uses the same subagent handling and uses the main thresholds with the clear and new_session transitions; its
+tokens come from its rollout. A short user continuation phrase identifies the exact handoff in a fresh
+conversation. Pack-launched headless Codex tasks keep only subagent warnings.
 The hook never blocks: on any problem it prints {} and exits 0.
 
 Usage:
-  python3 scripts/context_watch.py --hook [--client codex|opencode|antigravity]   # stdin: the hook's JSON input
+  python3 scripts/context_watch.py --hook [--client codex]   # stdin: the hook's JSON input
 """
 from __future__ import annotations
 
@@ -208,26 +206,6 @@ def codex_tokens(rollout: str | Path) -> int | None:
     return None
 
 
-def antigravity_tokens(transcript: str | Path) -> int | None:
-    """Tokens in an Antigravity transcript's context after its last model call, or None when unknown."""
-    with Path(transcript).open("rb") as stream:
-        size = stream.seek(0, os.SEEK_END)
-        stream.seek(max(0, size - TAIL_BYTES))
-        lines = stream.read().splitlines()
-    for line in reversed(lines):
-        try:
-            entry = json.loads(line)
-        except (ValueError, RecursionError):  # also a deeply nested line
-            continue  # the first line of the tail may be cut
-        counts = [entry.get(key) for key in ("input_tokens", "cache_read_tokens", "output_tokens")] \
-            if isinstance(entry, dict) and "input_tokens" in entry else []
-        if counts and all(isinstance(v, int) and not isinstance(v, bool) or v is None for v in counts):
-            total = sum(v or 0 for v in counts)
-            if total > 0:  # a malformed record is skipped
-                return total
-    return None
-
-
 def state_file(session: str, agent: str | None = None) -> Path:
     key = f"context-watch\0{session}" + (f"\0{agent}" if agent else "")
     name = hashlib.sha256(key.encode()).hexdigest()[:32]
@@ -320,32 +298,6 @@ def warn_once(session: str, agent: str, tokens: int | None) -> str | None:
     return partial_text(tokens)
 
 
-def opencode_context(event: dict[str, Any]) -> str | None:
-    """The subagent warning for an OpenCode child session at or past the threshold, on every call (no marker)."""
-    tokens = event.get("tokens")
-    if not (isinstance(event.get("agent_id"), str) and event["agent_id"] and isinstance(tokens, int)
-            and not isinstance(tokens, bool) and tokens >= subagent_threshold()):
-        return None
-    return partial_text(tokens)
-
-
-def antigravity_context(event: dict[str, Any]) -> str | None:
-    """Read the context of a root or child conversation from its own transcript."""
-    agent: Any
-    root: Any
-    transcript: Any
-    agent, root, transcript = (event.get(key) for key in ("conversationId", "rootConversationId", "transcriptPath"))
-    if not all(isinstance(value, str) and value for value in (agent, root, transcript)):
-        return None
-    tokens = antigravity_tokens(transcript) if Path(transcript).is_file() else None
-    if agent != root:
-        return warn_once(root, agent, tokens)
-    if tokens is None and event.get("invocationNum") == 0:
-        if text := load_continuation(event.get("cwd"), "antigravity", agent, event.get("lastUserInput")):
-            return text
-    return main_context(event, "antigravity", agent, tokens)
-
-
 def partial_text(tokens: int) -> str:
     return (f"Your context is at {tokens:,} tokens. If your task's final commit is already made, finish and report "
             "as usual. Otherwise finish only the step in progress and start no new exploration. Do not commit: leave the edits uncommitted, or save them as the patch your brief names. Then end with "
@@ -367,15 +319,6 @@ def context(event: dict[str, Any], client: str = "claude") -> str | None:
     """additionalContext for this event, or None; records the levels already named."""
     if os.environ.get("AGENT_PACK_CONTEXT_WATCH") == "0":
         return None
-    if client == "opencode":
-        if event.get("agent_id"):
-            return opencode_context(event)
-        session = event.get("session_id")
-        if event.get("hook_event_name") == "UserPromptSubmit":
-            return load_continuation(event.get("cwd"), client, session, event.get("prompt"))
-        return main_context(event, client, session, event.get("tokens"))
-    if client == "antigravity":
-        return antigravity_context(event)
     session, transcript = event.get("session_id"), event.get("transcript_path")
     if not (isinstance(session, str) and session and isinstance(transcript, str) and transcript):
         return None
@@ -469,7 +412,7 @@ def main_context(event: dict[str, Any], client: str, session: object, tokens: ob
 
 
 def main() -> int:
-    if sys.argv[1:] not in (["--hook"], *(["--hook", "--client", c] for c in ("codex", "opencode", "antigravity"))):
+    if sys.argv[1:] not in (["--hook"], ["--hook", "--client", "codex"]):
         print(__doc__.strip(), file=sys.stderr)
         return 2
     output: dict[str, Any] = {}
@@ -477,9 +420,7 @@ def main() -> int:
         event = json.loads(sys.stdin.read() or "{}")
         client = sys.argv[3] if len(sys.argv) == 4 else "claude"
         text = context(event, client) if isinstance(event, dict) else None
-        if text and client == "antigravity":  # parsed strictly as PreInvocationHookResult: no other keys
-            output = {"injectSteps": [{"systemMessage": {"systemMessage": text}}]}
-        elif text:
+        if text:
             name = event.get("hook_event_name") or "PostToolUse"
             output = {"hookSpecificOutput": {"hookEventName": name, "additionalContext": text}}
     except Exception:  # a hook must never block the agent
