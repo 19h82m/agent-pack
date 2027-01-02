@@ -6,6 +6,7 @@ import json
 import os
 import random
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -146,13 +147,51 @@ class CopyTests(Base):
         return code, said, out / self.commits[1][:9]
 
     def test_sigterm_stops_the_client_and_removes_the_copy(self):
+        self._assert_signal_stops_the_client_and_removes_the_copy(signal.SIGTERM)
+
+    def test_sighup_stops_the_client_and_removes_the_copy(self):
+        if not hasattr(signal, 'SIGHUP'):
+            self.skipTest('SIGHUP is not available on this platform')
+        self._assert_signal_stops_the_client_and_removes_the_copy(signal.SIGHUP)
+
+    def test_nohup_ignored_sighup_lets_the_review_finish(self):
+        if not hasattr(signal, 'SIGHUP'):
+            self.skipTest('SIGHUP is not available on this platform')
+        folder, temp, started = self.tmp / 'bin', self.tmp / 'temp', self.tmp / 'started'
+        folder.mkdir()
+        temp.mkdir()
+        answer = json.dumps({'type': 'result', 'result': 'Found a bug.', 'total_cost_usd': 1.5,
+                             'usage': {'input_tokens': 10, 'output_tokens': 2},
+                             'modelUsage': {'model-x': {}}, 'is_error': False})
+        (folder / 'claude').write_text(
+            f'#!/bin/sh\n[ "$1" = --version ] && exit 0\n'
+            f'echo 1 > {started}\n'
+            f'kill -HUP $PPID\n'
+            f'sleep 0.2\n'
+            f"printf '%s\\n' '{answer}'\n"
+        )
+        (folder / 'claude').chmod(0o755)
+        code = ('import signal, sys; from pathlib import Path; import review_bench as rb; '
+                'signal.signal(signal.SIGHUP, signal.SIG_IGN); '
+                'sys.exit(rb.main(sys.argv[2:], Path(sys.argv[1])))')
+        process = subprocess.Popen([sys.executable, '-B', '-c', code, str(self.root), 'run', 'code-review', self.commits[0],
+                                    self.commits[1], 'high', str(self.tmp / 'out'), '--over-cap'], cwd=ROOT / 'scripts',
+                                   env={**os.environ, 'PATH': f"{folder}:{os.environ['PATH']}", 'TMPDIR': str(temp)},
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        out, err = process.communicate(timeout=15)
+        self.assertEqual(process.returncode, 0, out + err)
+        self.assertTrue(started.exists())
+        self.assertTrue((self.tmp / 'out' / self.commits[1][:9] / 'code-review-high.md').is_file())
+
+    def _assert_signal_stops_the_client_and_removes_the_copy(self, sig):
         folder, temp, started = self.tmp / 'bin', self.tmp / 'temp', self.tmp / 'started'
         folder.mkdir()
         temp.mkdir()
         (folder / 'claude').write_text(f'#!/bin/sh\n[ "$1" = --version ] && exit 0\necho $$ > {started}.new\n'
                                        f'mv {started}.new {started}\nsleep 60\n')
         (folder / 'claude').chmod(0o755)
-        code = ('import sys; from pathlib import Path; import review_bench as rb; '
+        code = ('import signal, sys; from pathlib import Path; import review_bench as rb; '
+                'signal.signal(signal.SIGHUP, signal.SIG_DFL); '
                 'sys.exit(rb.main(sys.argv[2:], Path(sys.argv[1])))')
         process = subprocess.Popen([sys.executable, '-B', '-c', code, str(self.root), 'run', 'code-review', self.commits[0],
                                     self.commits[1], 'high', str(self.tmp / 'out'), '--over-cap'], cwd=ROOT / 'scripts',
@@ -164,7 +203,7 @@ class CopyTests(Base):
             time.sleep(0.05)
         self.assertTrue(started.exists(), 'the client did not start')
         self.assertEqual(len(list(temp.glob('review-bench-*/copy'))), 1)
-        process.terminate()
+        process.send_signal(sig)
         _, err = process.communicate(timeout=15)   # less than the client's sleep
         self.assertEqual(process.returncode, 130, err)
         self.assertIn('interrupted', err)

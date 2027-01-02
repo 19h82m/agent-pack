@@ -15,6 +15,8 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
   - With `worktrees_dir` null, a worktree inside a submodule's checkout or one made with `--separate-git-dir` also gets its review copies beside the outermost checkout of its repository. Before, they lay inside that checkout, whose CLAUDE.md Claude Code then read too. Remove a leftover of the earlier place by hand.
   - SIGTERM or Ctrl-C of `review_bench.py run` stops the client and removes the copy (exit 130). Before, after `timeout 600 python3 -B scripts/review_bench.py run ...` the client worked on and used quota.
 
+- `cross_check.py review` and `review_bench.py run` handle SIGHUP like SIGTERM and Ctrl-C (unless SIGHUP is already ignored, as under `nohup`), stopping the client's process group and removing the copy; once the first SIGINT, SIGTERM or SIGHUP arrives, all three are ignored during clean-up so a second signal cannot cut it short (#387).
+
 ## [2.20.0] - 2027-01-01
 
 - Claude Code reviews first, and check levels 2 to 4 are stronger (#335, user decisions 2027-01-01). On the maintainer's review benchmark its `/code-review` found the most real defects, and the `ap-reviewer` subagent more than the external reviewers at a lower cost. Such a review is marked not independent when Claude Code wrote the code, and it uses Claude's quota instead of Codex's.

@@ -355,7 +355,7 @@ def run_review(root: Path, kind: str, base: str, commit: str, effort: str, out: 
         except KeyboardInterrupt:
             review.unlink(missing_ok=True)  # Codex writes it itself, maybe just before the signal
             raise
-    except BaseException:   # also Ctrl-C and SIGTERM (main); only a run that ended leaves its copy
+    except BaseException:   # also Ctrl-C, SIGTERM and SIGHUP (main); only a run that ended leaves its copy
         shutil.rmtree(work, ignore_errors=True)
         raise
     seconds = round(time.monotonic() - started)
