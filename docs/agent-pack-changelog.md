@@ -8,6 +8,7 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
   - Input: a conversation (transcript, notes, chats, emails), ready tasks that a person or another model wrote, or an unclear idea. Ready tasks given with their conversation are compared with it; an idea gets at most three questions, then 2-3 approaches.
   - Output: a card per task, checked against the code (goal, now, where, decided, out of scope, acceptance, dependencies, source), marked ready or waiting for a named question.
   - One confirmation instead of up to three: the draft shows the destination, labels and close existing issues with the cards. It proposes issues when a tracker is set up.
+  - It reads the comments of a matching issue, not only its body, and checks the tracker, history and code of the project the input is about, also when that is not the current one. When everything is done or filed already, it lists where and asks for no confirmation.
   - An upgrade deletes the unchanged files of `ap-brainstorm`. Its name in `invocation.auto_commands` is passed over with a note; replace it with `ap-tasks-from-notes` there, so that an agent may still start on an unclear idea by itself.
 - Parts nobody uses are removed (user decision 2027-01-02):
   - `/ap-day` with `scripts/day.py` and the `day` key of `templates/tracker.json`; also `--expect ID` of `worktrees.py --gc` and `sessions.py archive`, which only it passed. Plain `--gc --yes` and `archive --apply` work as before.
