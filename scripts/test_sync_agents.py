@@ -725,9 +725,9 @@ class PackTests(unittest.TestCase):
         """The pack's own config/agent-pack.json."""
         shipped = json.loads((sa.ROOT / 'config/agent-pack.json').read_text())['agents']
         self.assertEqual(set(shipped), {'ap-reviewer', 'ap-security-reviewer', 'ap-explorer', 'ap-docs-sync',
-                                        'ap-test-runner', 'ap-task-implementer'})
+                                        'ap-test-runner', 'ap-task-implementer', 'ap-verifier'})
         self.assertEqual({name for name, agent in shipped.items() if agent.get('readonly')},
-                         {'ap-reviewer', 'ap-security-reviewer', 'ap-explorer', 'ap-docs-sync'})
+                         {'ap-reviewer', 'ap-security-reviewer', 'ap-explorer', 'ap-docs-sync', 'ap-verifier'})
         for name, agent in shipped.items():
             self.assertRegex(agent['description'], r'^Use (to|before) .*\. Not for ', name)
             # Pack-owned prompt files, so an upgrade delivers prompt fixes; the project-owned JSON only points there.
@@ -752,7 +752,7 @@ class PackTests(unittest.TestCase):
             # The two reviewers on Sonnet at high and on Astra: user decisions 2027-01-01 (#335).
             reviewer = name in ('ap-reviewer', 'ap-security-reviewer')
             claude_model = {'ap-reviewer': 'sonnet', 'ap-security-reviewer': 'sonnet', 'ap-explorer': 'haiku', 'ap-docs-sync': 'sonnet',
-                            'ap-test-runner': 'sonnet'}.get(name, 'opus')
+                            'ap-test-runner': 'sonnet', 'ap-verifier': 'sonnet'}.get(name, 'opus')
             effort = 'high' if reviewer else 'medium'
             self.assertIn(f'\nmodel: "{claude_model}"\neffort: "{effort}"\n', claude, name)
             codex_model = ('gpt-6.3-astra' if reviewer else

@@ -33,6 +33,7 @@ class CheckLevelsTests(unittest.TestCase):
                          ['none', 'review', 'review', 'review', 'review', 'cross-check'])
         self.assertEqual([len(levels[n]['steps']) for n in '123'], [1, 1, 2])
         self.assertEqual(levels['4']['steps'], ['parallel.review-deep', 'parallel.review-2'])
+        self.assertEqual([levels[n]['verifier'] for n in cl.LEVELS], [None] * 4 + ['ap-verifier', None])
         self.assertEqual(levels['5']['rounds'], 2)
         self.assertEqual([n for n in cl.LEVELS if levels[n]['needs_reason']], ['4'])
         self.assertEqual([n for n in cl.LEVELS if levels[n]['guard_mutation']], ['3', '4', '5'])
@@ -56,7 +57,7 @@ class CheckLevelsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r'levels\.5: a review needs steps'):
             self.load(levels={'5': {'check': 'review'}})
         level = self.load(levels={'4': {'check': 'cross-check', 'steps': ['cross-check.second']}})['levels']['4']
-        self.assertEqual((level['steps'], level['needs_reason']), (['cross-check.second'], False))
+        self.assertEqual((level['steps'], level['needs_reason'], level['verifier']), (['cross-check.second'], False, None))
 
     def test_invalid_settings_are_refused(self):
         for values, message in (
@@ -69,6 +70,8 @@ class CheckLevelsTests(unittest.TestCase):
                 ({'levels': {'4': {'rounds': '0'}}}, 'rounds must be'),
                 ({'levels': {'4': {'needs_reason': 1}}}, 'needs_reason must be'),
                 ({'levels': {'3': {'guard_mutation': 'yes'}}}, 'guard_mutation must be'),
+                ({'levels': {'4': {'verifier': ''}}}, r'levels\.4: verifier must be'), ({'levels': {'4': {'verifier': 1}}}, 'verifier must'),
+                ({'levels': {'5': {'verifier': 'ap-verifier'}}}, r'levels\.5: verifier must be'),
                 ({'levels': {'5': {'decides': 'nobody'}}}, 'decides must be'),
                 ({'levels': {'5': {'merge': 'never'}}}, 'merge must be'),
                 ({'levels': {'1': {'for': ''}}}, 'for must say'),

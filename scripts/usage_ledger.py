@@ -1019,7 +1019,7 @@ FIXUP_RE = re.compile(
 
 def subagent_role(agent_type: str, description: str) -> str:
     """Bucket a subagent run into implement, fixup, review or other (heuristic on agentType and description)."""
-    if agent_type in ("ap-reviewer", "ap-security-reviewer"):
+    if agent_type in ("ap-reviewer", "ap-security-reviewer", "ap-verifier"):
         return "review"
     if FIXUP_RE.search(description or ""):
         return "fixup"

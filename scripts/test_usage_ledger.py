@@ -397,6 +397,7 @@ class ReworkAndFleetMetrics(unittest.TestCase):
     def test_subagent_role_classification(self):
         self.assertEqual(subagent_role("ap-reviewer", "Review PR 42"), "review")
         self.assertEqual(subagent_role("ap-security-reviewer", "Audit auth"), "review")
+        self.assertEqual(subagent_role("ap-verifier", "Check the review findings"), "review")
         self.assertEqual(subagent_role("ap-task-implementer", "Implement T-1"), "implement")
         self.assertEqual(subagent_role("ap-task-implementer", "Fixup review findings for T-1"), "fixup")
         self.assertEqual(subagent_role("general-purpose", "Review-fix for branch"), "fixup")

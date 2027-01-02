@@ -31,6 +31,21 @@
         }
       }
     },
+    "ap-verifier": {
+      "description": "Use to check the findings of finished reviews against the code, numbered and without their authors; read-only, returns WRONG, OLD, REAL or UNSURE for each with the line that decides it. Not for reviewing a change or for fixing it.",
+      "prompt_file": "config/subagents/ap-verifier.md",
+      "readonly": true,
+      "models": {
+        "claude": {
+          "model": "sonnet",
+          "effort": "medium"
+        },
+        "codex": {
+          "model": "gpt-6.2-sol",
+          "effort": "medium"
+        }
+      }
+    },
     "ap-explorer": {
       "description": "Use to find where or how something works in the codebase without pulling the files into the parent's context; read-only, returns conclusions with file:line. Not for reviewing or changing code.",
       "prompt_file": "config/subagents/ap-explorer.md",
