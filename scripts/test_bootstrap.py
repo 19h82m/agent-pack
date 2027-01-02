@@ -1454,6 +1454,16 @@ class ExistingProjectTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         real(calls[0])
 
+    def test_the_license_notice_of_a_shadowed_rule_is_not_installed(self):
+        rule, notice = '.agents/rules/karpathy-guidelines.md', '.agents/rules/karpathy-guidelines.LICENSE'
+        (self.source / notice).write_text('MIT\n')
+        self.assertEqual(bootstrap.shadowed(self.source, self.project), {})
+        own = self.project / '.agents/rules/general/karpathy-guidelines.md'
+        own.parent.mkdir(parents=True)
+        own.write_text('# Own\n')
+        found = bootstrap.shadowed(self.source, self.project)
+        self.assertEqual(found, dict.fromkeys((rule, notice), '.agents/rules/general/karpathy-guidelines.md'))
+
     def test_project_paths_cannot_leave_the_project(self):
         with self.assertRaisesRegex(ValueError, 'Invalid project path'):
             bootstrap.node(self.project, '../victim.txt')

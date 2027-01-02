@@ -142,7 +142,7 @@ class ContextWatchTests(unittest.TestCase):
 
     def test_codex_uses_main_thresholds_and_keeps_headless_run_out(self):
         (self.dir / "config/agent-pack.json").write_text(json.dumps({"context": {"transition": "clear"}}))
-        self.assertIsNone(context_watch.context(self.codex_event(159_999), "codex"))
+        self.assertIsNone(context_watch.context(self.codex_event(199_999), "codex"))
         with patch.dict(os.environ, {"AGENT_PACK_CONTEXT_HEADLESS": "1"}):
             self.assertIsNone(context_watch.context(self.codex_event(240_000), "codex"))
         self.assertIn("Prepare or update", context_watch.context(self.codex_event(200_000), "codex"))

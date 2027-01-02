@@ -30,7 +30,7 @@ Before implementing:
 - No abstractions for single-use code.
 - No "flexibility" or "configurability" that wasn't requested.
 - No error handling for impossible scenarios.
-- Before writing new code, pick the first option that fully meets the accepted requirements: remove unnecessary scope, reuse existing project code, use the standard library or platform API, use an installed dependency, write a small readable implementation, or add a new abstraction/dependency only when justified — never simplifying away correctness, security, architectural rules or acceptance criteria.
+- Before writing new code, pick the first option that fully meets the accepted requirements: remove unnecessary scope, reuse existing project code, use the standard library or platform API, use an installed dependency, write a small readable implementation, or add a new abstraction/dependency only when justified — never simplifying away correctness, security, trust-boundary validation, architectural rules or acceptance criteria.
 - When taking a deliberate, bounded shortcut, mark it next to the code as `shortcut: <current limitation>; <upgrade trigger>` (long-lived architectural decisions stay in `docs/agent-memory/`).
 - If you write 200 lines and it could be 50, rewrite it.
 
@@ -61,8 +61,6 @@ Every changed line should trace directly to the user's request.
 For multi-step tasks, state a brief plan with verify steps per step.
 
 When the same error survives two fixes, stop: list what was tried, then diagnose from scratch (for example a subagent that has not seen the attempts) instead of a third fix in the same direction.
-
-Every proven finding (a review, a failing test, a CI failure, an incident, a wrong assumption) also gets its prevention in the same change set: a test or check, or a line in an existing rule or skill; the report names which. Prefer the place the next agent will read at that moment over a new rule.
 
 Verify imports, types, tests, and edge cases for the change scope. Before claiming done, point to evidence (command + outcome, test name, or UI check). Report only what you can show; if unverified, say so.
 

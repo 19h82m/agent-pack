@@ -65,6 +65,7 @@ class CliTests(unittest.TestCase):
             self.assertEqual(cli.main(['tidy', '--dry-run']), 0)
         self.assertEqual(run.call_args.args[0], ['--dry-run'])
 
+    @unittest.skipUnless(shutil.which('uv'), 'uv builds the wheel that uvx installs')
     def test_the_built_wheel_inits_a_project_and_doctor_knows_its_config(self):
         """`uvx --from git+… agent-pack` runs from a wheel, not a checkout: the wheel must carry the pack's files."""
         import subprocess

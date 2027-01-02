@@ -29,4 +29,4 @@ Paths: `scripts/sessions.py`, `scripts/search_index.py`
 
 ## Working agreement
 
-Never commit or paste `scripts/sessions.py` output into handoffs, notes or the wiki; summarize it instead.
+Never commit or paste `scripts/sessions.py` output into handoffs or notes; summarize it instead.

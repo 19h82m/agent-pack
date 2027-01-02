@@ -212,6 +212,10 @@ def shadowed(source: Path, target: Path) -> dict[str, str]:
         others = [other for other in names.get(posixpath.basename(rel), []) if other != rel]
         if rel.startswith(RULES + '/') and others:
             result[rel] = others[0]
+    # The license notice of a rule (NAME.LICENSE) goes with it.
+    for rel in pack_paths(source, excluded_skills(target)):
+        if rel.endswith('.LICENSE') and (rule := rel.removesuffix('LICENSE') + 'md') in result:
+            result[rel] = result[rule]
     return result
 
 
