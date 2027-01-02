@@ -176,7 +176,7 @@ Without this file the steps use `second` and `fallback` of `config/cross-check.j
 | `reuse_sessions` | true | each agent continues its own session between rounds (fewer tokens) |
 | `review_package` | `{"enabled": false, "max_chars": 60000}` | `enabled`: a `review` with `--base` or `--since` gets the changed files, matching scoped rules, callers and diff in its prompt ([cross-check](cross-check.md#review-package)); `max_chars`: what goes over it is named instead |
 | `reports_dir` | `reports/cross-check` | run folders; only `final-result.md` belongs in Git |
-| `worktrees_dir` | null: next to the project, for a worktree inside the main checkout next to that checkout | where each run's read-only worktree goes |
+| `worktrees_dir` | null: next to the project, for a worktree inside another checkout of the repository next to that checkout | where each run's read-only worktree goes |
 | `language` | null: English | language of the run's files |
 | `timeout_seconds` | 3600 | longest run of one agent in one round |
 | `max_limit_wait_seconds` | 7200 | longest total wait for usage limits to reset |

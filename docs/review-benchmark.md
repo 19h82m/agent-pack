@@ -40,9 +40,10 @@ repository.
    holds the raw reviews. `BASE` is an ancestor of `COMMIT`. It prints the kind, commit, effort,
    exit code, seconds, price (or `subscription`), length and the copy's folder. The review goes to
    `OUT/<commit>/<kind>-<effort>.md` (a `:` becomes `-`), the client's output, with likely secrets masked, to the `.log`
-   next to it. A run that fails or answers nothing leaves no `.md`.
+   next to it. A run that fails or answers nothing leaves no `.md`. Ctrl-C or SIGTERM (such as from `timeout`) stops the
+   client, removes the copy and ends with exit 130; such a run leaves no `.md` and no record, though it used quota.
 
-   Every attempt that started a client, also a failed or timed-out one, leaves a record beside them:
+   Every other attempt that started a client, also a failed or timed-out one, leaves a record beside them:
    `<kind>-<effort>.json`, then `<kind>-<effort>~2.json` and so on when the cell runs again, so the records also count
    the failures. It holds the start time, kind, label, base, commit and the commit of the checkout that ran it; the
    model and effort asked for, the model the client reported and the client's version; the SHA-256 of the reviewer's

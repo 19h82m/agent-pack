@@ -3,6 +3,7 @@ sides, inherit, clients, step clients, fallback_on), the command line's --second
 helpers that read a run's sides, agents, switches and fallbacks from its settings or status.json; also whether a
 client can run here (client_problems, antigravity_version)."""
 import json
+import os
 import re
 import shutil
 from collections.abc import Iterable
@@ -512,9 +513,19 @@ def worktrees_dir(repo: Path, config: dict[str, Any]) -> Path:
         path = Path(config['worktrees_dir']).expanduser()
         return (path if path.is_absolute() else repo / path).resolve()
     repo = repo.resolve()
-    common = Path(git(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir', check=False) or repo / '.git').resolve()
-    main = common.parent
-    if common.name == '.git' and main in repo.parents:
+
+    # Without the caller's GIT_DIR, as a Git hook sets it: with it every folder answers with that repository.
+    env = {name: value for name, value in os.environ.items() if not name.startswith('GIT_')}
+
+    def common_dir(folder: Path) -> str:
+        return git(folder, 'rev-parse', '--path-format=absolute', '--git-common-dir', check=False, env=env)
+
+    # The outermost checkout of this repository around it. Not from the common folder's path: that of a submodule or of
+    # --separate-git-dir lies elsewhere.
+    own = common_dir(repo)
+    around = [folder for folder in repo.parents if own and (folder / '.git').exists() and common_dir(folder) == own]
+    if around:
+        main = around[-1]
         # Beside a worktree inside the main checkout, Claude Code would also read that checkout's CLAUDE.md.
         # The whole path in the name: `clean` of another worktree with the same folder would take its live runs.
         return main.parent / '-'.join([main.name, *repo.relative_to(main).parts, 'cross-check'])

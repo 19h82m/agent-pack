@@ -7,7 +7,9 @@ import os
 import random
 import shutil
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -142,6 +144,36 @@ class CopyTests(Base):
                 mock.patch.object(tempfile, 'tempdir', str(self.tmp)):
             code, said = self.main('run', kind, self.commits[0], self.commits[1], effort, out, *extra)
         return code, said, out / self.commits[1][:9]
+
+    def test_sigterm_stops_the_client_and_removes_the_copy(self):
+        folder, temp, started = self.tmp / 'bin', self.tmp / 'temp', self.tmp / 'started'
+        folder.mkdir()
+        temp.mkdir()
+        (folder / 'claude').write_text(f'#!/bin/sh\n[ "$1" = --version ] && exit 0\necho $$ > {started}.new\n'
+                                       f'mv {started}.new {started}\nsleep 60\n')
+        (folder / 'claude').chmod(0o755)
+        code = ('import sys; from pathlib import Path; import review_bench as rb; '
+                'sys.exit(rb.main(sys.argv[2:], Path(sys.argv[1])))')
+        process = subprocess.Popen([sys.executable, '-B', '-c', code, str(self.root), 'run', 'code-review', self.commits[0],
+                                    self.commits[1], 'high', str(self.tmp / 'out'), '--over-cap'], cwd=ROOT / 'scripts',
+                                   env={**os.environ, 'PATH': f"{folder}:{os.environ['PATH']}", 'TMPDIR': str(temp)},
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(process.kill)
+        end = time.monotonic() + 20
+        while not started.exists() and process.poll() is None and time.monotonic() < end:
+            time.sleep(0.05)
+        self.assertTrue(started.exists(), 'the client did not start')
+        self.assertEqual(len(list(temp.glob('review-bench-*/copy'))), 1)
+        process.terminate()
+        _, err = process.communicate(timeout=15)   # less than the client's sleep
+        self.assertEqual(process.returncode, 130, err)
+        self.assertIn('interrupted', err)
+        end = time.monotonic() + 10
+        with self.assertRaises(ProcessLookupError):   # init may take a moment to reap the killed sleep
+            while time.monotonic() < end:
+                os.killpg(int(started.read_text()), 0)
+                time.sleep(0.05)
+        self.assertEqual(list(temp.glob('review-bench-*')), [])
 
     def test_code_review_takes_a_model_which_names_its_file_and_record(self):
         code, said, folder = self.review('code-review', extra=('--model', 'claude-opus-5-6'))

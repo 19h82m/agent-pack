@@ -50,11 +50,9 @@ import os
 import re
 import shlex
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
-import threading
 from collections.abc import Callable, Iterable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -1347,24 +1345,6 @@ def login_warning(repo: Path, config: dict[str, Any], now: datetime | None = Non
             f'could end (up to {duration(longest.total_seconds())}); run `claude auth login` first')
 
 
-@contextlib.contextmanager
-def stopped_by_sigterm() -> Iterator[None]:
-    """SIGTERM ends the block as Ctrl-C does, so that its client is stopped and its copy removed."""
-    if threading.current_thread() is not threading.main_thread():
-        yield
-        return
-
-    def terminated(signum: int, frame: Any) -> None:
-        signal.signal(signal.SIGTERM, signal.SIG_IGN)   # a second one must not cut the clean-up short
-        raise KeyboardInterrupt
-
-    previous = signal.signal(signal.SIGTERM, terminated)
-    try:
-        yield
-    finally:
-        signal.signal(signal.SIGTERM, previous)
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     sub = parser.add_subparsers(dest='command', required=True)
@@ -1449,7 +1429,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == 'review':
             try:
-                with stopped_by_sigterm():
+                with ar.stopped_by_sigterm():
                     return tier_review(repo, args) if args.tier or args.mode else review_command(repo, args)[0]
             except KeyboardInterrupt:
                 print('cross-check: the review was interrupted', file=sys.stderr)
