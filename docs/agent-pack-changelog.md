@@ -4,6 +4,12 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
 
 ## [Unreleased]
 
+- Four findings of the first level 4 review (#380):
+  - The second review (`parallel.review-2`, and a further review of a tier) asks the agent of the client that wrote the code last, after every other agent of its chain; `--second` and `--fallback` still decide by hand. The line that names a level's further review carries the commit, the range, `--author`, `--task` and `--task-file` of the first one, so it can be run as it stands.
+  - SIGTERM or Ctrl-C of `cross_check.py review` stops the client and removes the copy and the worktree (exit 130). Before, the client worked on and used quota.
+  - With `worktrees_dir` null, a worktree inside the main checkout gets its review copies and run worktrees beside that checkout (`<main>-<worktree>-cross-check`), so Claude Code no longer reads the main checkout's CLAUDE.md as well. Remove a leftover of the earlier place by hand.
+  - `review_bench.py run codex:NAME` uses the model of the agent's definition when `codex_model` is null, not the default Codex model.
+
 ## [2.20.0] - 2027-01-01
 
 - Claude Code reviews first, and check levels 2 to 4 are stronger (#335, user decisions 2027-01-01). On the maintainer's review benchmark its `/code-review` found the most real defects, and the `ap-reviewer` subagent more than the external reviewers at a lower cost. Such a review is marked not independent when Claude Code wrote the code, and it uses Claude's quota instead of Codex's.

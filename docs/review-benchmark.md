@@ -112,8 +112,8 @@ its place. It is not a way to a general checklist: every line costs attention on
    not only the one with the miss: the price of a line is what it does to the other reviews. Review them once more
    the same way before the line is written (another `OUT` and label): that is the control, with the same definition
    and model. A reviewed commit's own subagent definition may name another model than the current one: the line
-   `run` prints names the model of a Claude Code review. A Codex review takes `codex_model` or the model of
-   `config/agents.json`, never the definition's.
+   `run` prints names the model of a Claude Code review. A Codex review takes `codex_model`, else the model of
+   the definition it uses, else the `codex` model of `config/agents.json`; its record names it (`model_asked`).
 3. `blind`, the judges and `merge` as in a run. The judges get the defects known so far, and `show` lists
    `<kind>-<effort>-LABEL@<run>` beside `<kind>-<effort>@<earlier run>`.
 4. Keep the line when the review with it names the missed defect and has no more wrong findings and no fewer real ones

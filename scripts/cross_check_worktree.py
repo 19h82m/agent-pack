@@ -116,8 +116,10 @@ def add_copy(repo: Path, base: Path, name: str, sha: str) -> Path:
             git(copy, 'update-index', '--skip-worktree', '--', name)   # git status does not show it as deleted
             (copy / name).unlink()
         return copy
-    except (OSError, ValueError, RunError) as error:
+    except BaseException as error:
         remove_copy(repo, work / 'copy')
+        if not isinstance(error, (OSError, ValueError, RunError)):
+            raise
         raise RunError(f'no copy of the repository for {sha}: {error}') from None
 
 

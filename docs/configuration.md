@@ -73,6 +73,7 @@ Claude's quota. `/code-review` also brings more wrong findings, so check each on
 `{"agent": "codex", "fallbacks": ["antigravity", "subagent:ap-reviewer"]}`, the chain until
 2.19.2. Work that another client wrote (`--author codex`, say) goes, before the subagent, to the external agents of
 `parallel.review-2` that did not write it, with its model and effort of that step, since there the subagent would be the author's own.
+That step itself (the second review) asks the author's own agent last, after every other agent of its chain.
 
 Why another client gives the second review: a model from another vendor tends to miss other things than the one that wrote the code.
 A fallback takes over when the agent before it fails on a reason in `fallback_on` (a usage limit, not installed or not
@@ -174,7 +175,7 @@ Without this file the steps use `second` and `fallback` of `config/cross-check.j
 | `reuse_sessions` | true | each agent continues its own session between rounds (fewer tokens) |
 | `review_package` | `{"enabled": false, "max_chars": 60000}` | `enabled`: a `review` with `--base` or `--since` gets the changed files, matching scoped rules, callers and diff in its prompt ([cross-check](cross-check.md#review-package)); `max_chars`: what goes over it is named instead |
 | `reports_dir` | `reports/cross-check` | run folders; only `final-result.md` belongs in Git |
-| `worktrees_dir` | null: next to the project | where each run's read-only worktree goes |
+| `worktrees_dir` | null: next to the project, for a worktree inside the main checkout next to that checkout | where each run's read-only worktree goes |
 | `language` | null: English | language of the run's files |
 | `timeout_seconds` | 3600 | longest run of one agent in one round |
 | `max_limit_wait_seconds` | 7200 | longest total wait for usage limits to reset |
@@ -387,7 +388,7 @@ about an invalid file.
 | `integration_branch` | null | the branch of `origin` against which the judges mark a defect `STILL OPEN`; null: no such rule |
 | `hide_names` | `[]` | further words `blind` replaces with "reviewer", besides the built-in client and model names |
 | `timeout_seconds` | 2400 | the time limit of one review |
-| `codex_model` | null | the model of a `codex:NAME` review; null: the `codex` model of `config/agents.json` |
+| `codex_model` | null | the model of a `codex:NAME` review; null: the model of the agent's definition, without one the `codex` model of `config/agents.json` |
 | `usage_cap_percent` | 80 | `run` starts no review when a usage window of its client (five hours or a week, as [`usage_windows.py`](shared-agent-context.md#usage-windows) reads it) is used to this percent or more, or cannot be read; `--over-cap` starts it all the same, null never asks |
 
 ## config/guard.json

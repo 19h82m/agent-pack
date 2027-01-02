@@ -31,6 +31,7 @@ from cross_check_common import (
     WHEN,
     RunError,
     client_of,
+    git,
 )
 from review_package import settings_error as package_error
 
@@ -510,7 +511,13 @@ def worktrees_dir(repo: Path, config: dict[str, Any]) -> Path:
     if config.get('worktrees_dir'):
         path = Path(config['worktrees_dir']).expanduser()
         return (path if path.is_absolute() else repo / path).resolve()
-    return repo.resolve().parent / f'{repo.resolve().name}-cross-check'
+    repo = repo.resolve()
+    common = Path(git(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir', check=False) or repo / '.git').resolve()
+    main = common.parent
+    if common.name == '.git' and main in repo.parents:
+        # Beside a worktree inside the main checkout, Claude Code would also read that checkout's CLAUDE.md.
+        return main.parent / f'{main.name}-{repo.name}-cross-check'
+    return repo.parent / f'{repo.name}-cross-check'
 
 
 def antigravity_version(repo: Path, agents: Iterable[str]) -> str | None:
