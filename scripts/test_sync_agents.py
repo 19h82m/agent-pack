@@ -749,14 +749,15 @@ class PackTests(unittest.TestCase):
             self.assertEqual('write_file' in antigravity, not readonly, name)
             # Explicit models (user decisions 2026-12-06, 2026-12-07 and, the cheaper Codex model for the simple
             # agents, 2026-12-11, #155), each only in its own client's file.
-            # ap-reviewer on Sonnet at high: user decision 2027-01-01 (#335).
-            claude_model = {'ap-reviewer': 'sonnet', 'ap-explorer': 'haiku', 'ap-docs-sync': 'sonnet',
+            # The two reviewers on Sonnet at high and on Astra: user decisions 2027-01-01 (#335).
+            reviewer = name in ('ap-reviewer', 'ap-security-reviewer')
+            claude_model = {'ap-reviewer': 'sonnet', 'ap-security-reviewer': 'sonnet', 'ap-explorer': 'haiku', 'ap-docs-sync': 'sonnet',
                             'ap-test-runner': 'sonnet'}.get(name, 'opus')
-            effort = 'high' if name == 'ap-reviewer' else 'medium'
+            effort = 'high' if reviewer else 'medium'
             self.assertIn(f'\nmodel: "{claude_model}"\neffort: "{effort}"\n', claude, name)
-            codex_model = ('gpt-6.3-astra' if name == 'ap-reviewer' else
+            codex_model = ('gpt-6.3-astra' if reviewer else
                            'gpt-6.1-terra' if name in ('ap-explorer', 'ap-docs-sync', 'ap-test-runner') else 'gpt-6.2-sol')
-            self.assertEqual((codex['model'], codex['model_reasoning_effort']), (codex_model, 'medium'), name)
+            self.assertEqual((codex['model'], codex['model_reasoning_effort']), (codex_model, 'high' if name == 'ap-security-reviewer' else 'medium'), name)
             self.assertNotIn('model:', opencode + antigravity)
         # The security reviewer has a checklist of its own (user decision 2026-12-08), not the general review's.
         for phrase in ('authorization', 'injection', 'secret', 'migration', 'threat'):

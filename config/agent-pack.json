@@ -22,12 +22,12 @@
       "readonly": true,
       "models": {
         "claude": {
-          "model": "opus",
-          "effort": "medium"
+          "model": "sonnet",
+          "effort": "high"
         },
         "codex": {
-          "model": "gpt-6.2-sol",
-          "effort": "medium"
+          "model": "gpt-6.3-astra",
+          "effort": "high"
         }
       }
     },
