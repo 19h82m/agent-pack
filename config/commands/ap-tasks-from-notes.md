@@ -25,7 +25,7 @@ Each item gets one kind:
 - **requirement:** how something must behave, or a limit it must keep;
 - **decision:** already decided in the notes; recorded, not done;
 - **open question:** unclear, contradictory or left open in the notes;
-- **external:** someone else does it ("Colleague 2 will ask the client"); not ours to do.
+- **external:** someone else does it ("Colleague 2 will ask the client"); not ours to do. Say so when that person may be the user.
 
 Talk without a result is left out. Rules:
 
@@ -44,7 +44,7 @@ Talk without a result is left out. Rules:
 
 ## 4. Check against the project and write the cards
 
-- Check what already exists: `python3 -B scripts/sessions.py issues` (when it reads a tracker) and the open items of recent handoffs. An item that is already an issue (`#N`) or already done (with the trace) is marked, not listed as new.
+- Check what already exists: `python3 -B scripts/sessions.py issues` (when it reads a tracker), and `python3 -B scripts/search_index.py find --open "<words>"` for each task (issues, handoffs, notes). An item that is already an issue (`#N`) or already done (with the trace) gets no card, only a line under what was left out; of a partly done one the card holds the rest.
 - Look up each task in the code: how it works now and where the work starts. For many tasks give groups of them to read-only subagents (`ap-explorer` where it exists) and check the places you keep. What the code contradicts becomes an open question.
 - Write each task as a card that stands on its own, without this conversation or the other cards; leave out a line that has nothing to say, and keep a small task to two or three lines:
 
@@ -53,13 +53,14 @@ T1. <one-line title> [ready | waits: Q2]
 Goal: what must change and why
 Now: how it works today, from the code
 Where: files or symbols to start from, as of commit <short hash>; "not found" when the search found none
-Decided: decisions and requirements that bind it (R1), in words
+Decided: the decisions and requirements that bind it, in full, not only by ID
 Out of scope: what must not be touched
 Acceptance: observable criteria, each with the test or check that shows it
 Depends on: T2
 Source: meeting.txt 00:34:10, Person 1
 ```
 
+- IDs: `T1` task, `R1` requirement, `D1` decision, `Q1` open question, `E1` external.
 - `ready`: a model can start with the card alone. `waits`: an open question would change the work; name it. An acceptance criterion you derived from the goal or the code, not from the input, is marked `proposed`. `Where` is a starting point, not a limit: the code may change before the work starts. Do not prescribe the implementation beyond what was decided.
 
 ## 5. One draft, one confirmation
@@ -68,11 +69,11 @@ Choose the destination to propose: what the user named, else **issues** when `co
 
 1. Write the titles one per line to a temporary file outside the repository and run `python3 -B scripts/search_index.py dupes --titles-file FILE --json` once. A match is a hint by title words, not proof: read it, then propose **new issue**, **comment on `#N`** or **skip** for that task. A failed run or an `Incomplete` line is said once, and the drafts go on without the check.
 2. Propose labels only from what the source says: `waiting:<who>` (prefix `waiting_prefix` of `config/tracker.json`, default `waiting:`) when the task waits on a person or party, the name as the source gives it, lowercase; `env:<name>` (prefix `env_prefix`, default `env:`) when it concerns one environment.
-3. Follow the shared `ap-handoff` command's step 7 (nothing private; the public check in a public repository). A public issue gets no names, quotes or `Source` line from a private conversation.
+3. Write the issue bodies to a temporary file outside the repository and check it as the shared `ap-handoff` command's step 7 says (nothing private; the public check in a public repository); what is private stays in the draft only. A public issue gets no names, quotes or `Source` line from a private conversation.
 
-Show the draft in the user's language and stop; nothing is written, created or changed yet. Order: the cards (ready ones first, dependencies before what needs them), requirements, decisions, external, what was corrected in ready tasks, what was left out as already done or already an issue, then the open questions, each with the tasks it blocks and your recommended answer. With each card its destination, labels and match. End with the counts.
+Show the draft in the user's language and stop; nothing in the project or the tracker is written, created or changed yet. Order: the cards (ready ones first, dependencies before what needs them), requirements, decisions, external, what was corrected in ready tasks, what was left out (already done, already an issue, added by nobody, a joke), then the open questions, each with the tasks it blocks and your recommended answer. With each card its destination, labels and match. End with the counts.
 
-Ask once, with the question tool (Claude Code: AskUserQuestion; other clients: their tool or lettered answers), and name in the question what will be created and where: confirm all, only the ready ones, go through them one at a time (the shared `ap-one-by-one` command with this draft as its source), or edit (the user names the changes, the answers or another destination). After an edit show the changed cards and ask again. Open questions the user answers become decisions or change their cards; the rest stay open.
+Ask once, with the question tool (Claude Code: AskUserQuestion; other clients: their tool or lettered answers), and name in the question what will be created and where: confirm all with your recommended answers (only when there are open questions; the question names those answers, and they become decisions), confirm all as drafted (a task that waits is created too, with its question in the body), only the ready ones (when some are ready and some wait), go through them one at a time (the shared `ap-one-by-one` command with this draft as its source), or edit (the user names the changes, the answers or another destination). After an edit show the changed cards and ask again. Open questions the user answers become decisions or change their cards; the rest stay open.
 
 ## 6. Create what was confirmed
 
