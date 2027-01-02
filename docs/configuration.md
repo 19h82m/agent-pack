@@ -37,11 +37,11 @@ for a second opinion and are set in `config/agents.json`.
 | `ap-docs-sync` | list the docs a diff leaves stale; read-only | Sonnet | mechanical comparison with clear criteria |
 | `ap-test-runner` | run tests, find the root cause of a failure | Sonnet | checks and small fixes with a clear pass/fail |
 | `ap-reviewer` | review a diff for bugs and weak tests; read-only | Sonnet, effort high | found more real defects than Opus at medium on the maintainer's benchmark, at a lower price |
-| `ap-security-reviewer` | security review of a diff that touches auth, input, secrets, migrations or dependencies; read-only | Opus | a missed hole costs more than the tokens; run only on such changes |
+| `ap-security-reviewer` | security review of a diff that touches auth, input, secrets, migrations or dependencies; read-only | Sonnet, effort high | found as many serious security defects as Opus at medium on the maintainer's benchmark, at a lower price |
 | `ap-task-implementer` | implement one queue task as one commit | Opus | changes code without a person watching each step |
 
 The rule behind the choice is `.agents/rules/subagent-models.md`: the cheapest model that fits. Codex gets the cheaper
-`gpt-6.1-terra` for the simple ones (`ap-explorer`, `ap-docs-sync`, `ap-test-runner`), `gpt-6.3-astra` for `ap-reviewer` and `gpt-6.2-sol` for the others. A session may pass a weaker `model` to a typed subagent, never a stronger one unless you
+`gpt-6.1-terra` for the simple ones (`ap-explorer`, `ap-docs-sync`, `ap-test-runner`), `gpt-6.3-astra` for `ap-reviewer` (medium) and `ap-security-reviewer` (high), and `gpt-6.2-sol` for `ap-task-implementer`. A session may pass a weaker `model` to a typed subagent, never a stronger one unless you
 asked; `scripts/agent_model_guard.py` enforces this in Claude Code (`AGENT_PACK_MODEL_GUARD=0` turns it off).
 
 Claude models are family aliases (`opus`, `sonnet`, `haiku`), not pinned IDs: Claude Code resolves each to the newest

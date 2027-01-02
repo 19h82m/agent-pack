@@ -9,6 +9,7 @@ The pack version is in config/agent-pack.version (the pack repository's pyprojec
   - SIGTERM or Ctrl-C of `cross_check.py review` stops the client and removes the copy and the worktree (exit 130). Before, the client worked on and used quota.
   - With `worktrees_dir` null, a worktree inside the main checkout gets its review copies and run worktrees beside that checkout (`<main>-<path of the worktree>-cross-check`), so Claude Code no longer reads the main checkout's CLAUDE.md as well. Remove a leftover of the earlier place by hand.
   - `review_bench.py run codex:NAME` uses the model of the agent's definition when `codex_model` is null, not the default Codex model.
+- `ap-security-reviewer` runs on Sonnet at effort high in Claude Code instead of Opus at medium, and on `gpt-6.3-astra` at high in Codex instead of `gpt-6.2-sol` at medium (#335, user decision 2027-01-01). On the security part of the maintainer's benchmark (one sample, three judges) Sonnet found as many real security defects of high or medium weight as the Opus it replaces, at a lower cost, and Astra clearly more than Sol. `config/agent-pack.json` belongs to the project, so an upgrade does not change it there: copy the two `models` entries to take the new ones.
 
 ## [2.20.0] - 2027-01-01
 
