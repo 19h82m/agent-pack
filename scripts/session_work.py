@@ -17,9 +17,7 @@ CLAUDE_CODE_SESSION_ID, so their own variables come first):
   SubAgentActivity item with agent_thread_id, and a subagent's own subagents in its rollout; one still runs while
   its rollout's last turn event is task_started or it has none (not task_complete or turn_aborted). Background
   terminals leave no running record.
-- OpenCode (OPENCODE_SESSION_ID): a subagent is a child session (session_v2.parent_id, at any depth) in opencode.db,
-  busy while time_busy is set and later than time_idle. Background shells leave no record.
-- Antigravity and other clients: no record to read.
+- OpenCode (OPENCODE_SESSION_ID), Antigravity and other clients: no record is read, so the session stays open.
 For every client, a known agent command (claude -p, codex exec, opencode run, agy --print, cross_check.py) under one of
 the tmux session's panes, other than this script's ancestors, still runs: cross_check.py, reviews and /ap-parallel
 start them.
@@ -38,7 +36,6 @@ import argparse
 import json
 import os
 import re
-import sqlite3
 import subprocess
 import sys
 from collections.abc import Callable, Mapping
@@ -49,13 +46,6 @@ PROC = Path("/proc")
 NOTIFIED = re.compile(r"\A<task-notification>\s*<task-id>([\w-]+)</task-id>.*?<status>(\w+)</status>", re.S)
 FINISHED = ("completed", "failed", "killed", "stopped")
 CODEX_TURN_EVENTS = ("task_started", "task_complete", "turn_aborted")
-OPENCODE_BUSY = """
-WITH RECURSIVE tree(id) AS (
-    SELECT id FROM session_v2 WHERE parent_id = ?
-    UNION SELECT s.id FROM session_v2 s JOIN tree t ON s.parent_id = t.id)
-SELECT s.id, coalesce(s.title, '') FROM session_v2 s JOIN tree USING (id)
-WHERE s.time_busy IS NOT NULL AND (s.time_idle IS NULL OR s.time_busy > s.time_idle)
-ORDER BY s.id"""
 
 
 def client(env: Mapping[str, str]) -> str:
@@ -312,25 +302,8 @@ def codex_children(events: list[dict], seen: set[str]) -> list[str]:
     return children
 
 
-def opencode_work(env: Mapping[str, str], mine: set[int]) -> list[str] | None:
-    """Busy OpenCode child sessions of this session at any depth; None when opencode.db cannot be read."""
-    data = Path(env.get("XDG_DATA_HOME") or Path.home() / ".local/share")
-    database = data / "opencode/opencode.db"
-    session = env["OPENCODE_SESSION_ID"]
-    if not database.is_file():
-        return None
-    try:
-        with sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True) as connection:
-            if connection.execute("SELECT 1 FROM session_v2 WHERE id = ?", (session,)).fetchone() is None:
-                return None
-            rows = connection.execute(OPENCODE_BUSY, (session,)).fetchall()
-    except sqlite3.Error:
-        return None
-    return [f"OpenCode subagent session {ident}" + (f" ({title})" if title else "") for ident, title in rows]
-
-
 READERS: dict[str, Callable[[Mapping[str, str], set[int]], list[str] | None]] = {
-    "claude": claude_work, "codex": codex_work, "opencode": opencode_work}
+    "claude": claude_work, "codex": codex_work}
 
 
 def tmux_panes(ident: str) -> list[int] | None:
@@ -360,8 +333,8 @@ def in_flight_work(env: Mapping[str, str], panes: list[int] | None, *,
         found += agent_processes(panes or [], parents, mine)
     if panes is None:
         keep = "the tmux session's panes could not be listed"
-    elif kind == "unknown":
-        keep = "the client is not Claude Code, Codex or OpenCode, so its subagents cannot be checked"
+    elif kind not in READERS:
+        keep = "the client is not Claude Code or Codex, so its subagents cannot be checked"
     elif own is None:
         keep = f"the {kind} session's records were not found"
     elif parents is None:

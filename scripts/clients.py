@@ -21,14 +21,14 @@ CLIENTS = {
         'prefix': 'O',
         'executable': 'opencode',
         'min_version': (2, 3, 2),
-        'generated_paths': ('AGENTS.md', 'opencode.json', '.opencode/agents/'),
+        'generated_paths': ('AGENTS.md', 'opencode.json'),
     },
     'antigravity': {
         'label': 'Antigravity',
         'prefix': 'G',
         'executable': 'agy',
         'min_version': (1, 5, 17),
-        'generated_paths': ('AGENTS.md', '.agents/mcp_config.json', '.agents/agents/'),
+        'generated_paths': ('AGENTS.md', '.agents/mcp_config.json', '.agents/hooks.json'),
     },
 }
 

@@ -17,9 +17,11 @@ Counted: sessions started in the project's checkout or one of its Git worktrees
 (cross-check runs included), and in a removed worktree next to the checkout
 (<checkout>-*), unless a longer-named sibling directory, another repository,
 claims it, and cross-check sessions whose id the run's status.json recorded. Claude
-Code in dollars (daily.csv, segments.csv, subagents.csv); Codex and OpenCode in
-tokens (clients.csv), since their plans have no list price here. Runner records cover external reviews and cross-check
-rounds when native usage is unavailable. Interactive Antigravity sessions remain outside the ledger.
+Code in dollars (daily.csv, segments.csv, subagents.csv); Codex in tokens
+(clients.csv), since its plan has no list price here. Runner records cover external reviews and cross-check
+rounds: of Codex when its native usage is unavailable, of OpenCode and Antigravity always. Interactive OpenCode and
+Antigravity sessions remain outside the ledger, and so do their runs whose record has no tokens and runs made with
+"records": false.
 The first run takes the last 30 days.
 
 Dollars are list-price equivalents: prices of config/usage.json (per 1M tokens: input,
@@ -38,7 +40,6 @@ import json
 import os
 import re
 import shlex
-import sqlite3
 import subprocess
 import sys
 from collections import defaultdict
@@ -271,7 +272,7 @@ def segments(rs: list[dict]) -> list[list[dict]]:
 
 def last_day() -> date | None:
     """The newest day of daily.csv, the one file that marks days as done: update writes it last, with a row for
-    every day of its window, so a day with only Codex or OpenCode use is marked too."""
+    every day of its window, so a day with only another client's use is marked too."""
     f = OUT / "daily.csv"
     if not f.exists():
         return None
@@ -329,8 +330,10 @@ def cross_check_runner_rows(paths: list[Path]) -> list[dict]:
                 continue
             seen_paths.add(path)
             for row in read_records(root):
-                # Older telemetry lacks session provenance; importing it could double-count native history.
-                if row.get('role') == 'cross-check' and 'session' in row and row.get('client') in RUNNER_ONLY_CLIENTS:
+                # Older telemetry lacks session provenance; for Codex it could count native history twice. OpenCode and
+                # Antigravity have no native history here.
+                if (row.get('role') == 'cross-check' and row.get('client') in RUNNER_ONLY_CLIENTS
+                        and ('session' in row or row['client'] != 'codex')):
                     found[row['run']] = row
         except OSError:
             continue
@@ -472,8 +475,8 @@ def codex_usage(keep: Callable[[date], bool], since: datetime, paths: list[Path]
 
 
 def cross_check_sessions(paths: list[Path], client: str) -> set[str]:
-    """Session ids a cross-check run of this project recorded for client (status.json "sessions"): OpenCode reviewers
-    start in a temporary folder, so their own folder does not say which project they served."""
+    """Session ids a cross-check run of this project recorded for client (status.json "sessions"): the worktree it
+    ran in may be gone, so its folder does not always say which project it served."""
     found: set[str] = set()
     for p in paths:
         try:
@@ -486,59 +489,6 @@ def cross_check_sessions(paths: list[Path], client: str) -> set[str]:
                 if isinstance(sid, str):
                     found.add(sid)
     return found
-
-
-def opencode_usage(keep: Callable[[date], bool], since: datetime, paths: list[Path], runner_rows: list[dict] | None = None,
-                   native_seen: set[tuple[str, str, datetime]] | None = None) -> dict[tuple, list[int]]:
-    """{(day, model): [requests, input, cached, write, output]} from OpenCode 2's database (assistant messages; output
-    includes reasoning): sessions started in the project and cross-check sessions it recorded, with their child
-    sessions. OpenCode 1.x databases are not read."""
-    db = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "opencode/opencode.db"
-    out: dict[tuple, list[int]] = defaultdict(lambda: [0] * 5)
-    runner_rows = cross_check_runner_rows(paths) if runner_rows is None else runner_rows
-    since = native_window(since, keep, runner_rows, 'opencode')
-    if not db.is_file():
-        return out
-    try:
-        with contextlib.closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
-            if not con.execute("select 1 from sqlite_master where type = 'table' and name = 'session_v2'").fetchone():
-                print(f"usage_ledger: OpenCode not counted: {db} is not an OpenCode 2 database", file=sys.stderr)
-                return out
-            rows = con.execute(
-                "select s.id, s.parent_id, s.directory, m.data, m.time_created from session_v2 s join session_message m"
-                " on m.session_id = s.id where m.type = 'assistant' and m.time_created >= ?",
-                (int(since.timestamp() * 1000),),
-            ).fetchall()
-    except sqlite3.Error as error:
-        # Skipping would lose these days for good once daily.csv marks them: stop before anything is written.
-        raise SystemExit(f"usage_ledger: cannot read {db}: {error}; nothing written, run update again") from error
-    ids = cross_check_sessions(paths, "opencode") | runner_sessions(runner_rows, 'opencode')
-    reviews = {r['session'] for r in review_rows(paths) if r.get('client') == 'opencode' and isinstance(r.get('session'), str)}
-    for sid, parent, directory, data, created in rows:
-        if sid in reviews or parent in reviews or not (sid in ids or parent in ids or counted(directory, paths)):
-            continue
-        try:
-            m = json.loads(data)
-            tok = m.get("tokens") or {}
-            cache = tok.get("cache") or {}
-            model = (m.get("model") or {}).get("id") or m.get("modelID") or "?"
-            stamp = datetime.fromtimestamp(created / 1000, TZ)
-            day = stamp.date()
-            n = [int(v or 0) for v in (tok.get("input"), cache.get("read"), cache.get("write"),
-                                       tok.get("output"), tok.get("reasoning"))]
-        except (ValueError, TypeError, AttributeError, OverflowError):
-            continue
-        if not any(n):
-            continue
-        if native_seen is not None and isinstance(sid, str):
-            native_seen.add(('opencode', sid, stamp))
-        if not keep(day):
-            continue
-        row = out[(day, str(model))]
-        row[0] += 1
-        for i, v in enumerate((n[0], n[1], n[2], n[3] + n[4]), 1):
-            row[i] += v
-    return out
 
 
 README = """# Usage ledger
@@ -571,12 +521,13 @@ the days as done: `update` reads every source first, then rewrites each file who
 with a zero row on a day without use; `report` reads rows up to its last day and divides by the calendar days the
 ledger covers. Dollars are list-price equivalents (`prices` of `config/usage.json`, per 1M tokens; cache write 5 min
 1.25x, 1 h 2x input; a changed price applies to the days added after it); a subscription does not bill in dollars,
-they show proportions. Codex, OpenCode and external Antigravity runs are counted in tokens only (one-shot
+they show proportions. Codex and external OpenCode and Antigravity runs are counted in tokens only (one-shot
 external reviews from `cross_check.py review` are recorded in `<git-common-dir>/agent-pack-review-usage.jsonl`,
 covering Codex `--ephemeral`, OpenCode and Antigravity reviews without double-counting Claude transcripts).
-External cross-check attempts with session provenance in the run-usage records supply tokens when native usage within the attempt’s time window
-is unavailable; native usage takes precedence when present. Interactive Antigravity sessions and older runner
-records without session provenance are not added as runner usage.
+External cross-check attempts are counted from the run-usage records: of OpenCode and Antigravity always, of Codex only
+with session provenance and when native usage within the attempt’s time window is unavailable. Not counted:
+interactive OpenCode and Antigravity sessions, their runs whose record has no tokens, and runs made with
+`"records": false`.
 """
 
 
@@ -742,11 +693,10 @@ def write_update() -> None:
     client_acc: dict[tuple[date, str, str], list[int]] = defaultdict(lambda: [0] * 5)
     runner_rows = cross_check_runner_rows(paths)
     native_seen: set[tuple[str, str, datetime]] = set()
-    for client, reader in (("codex", codex_usage), ("opencode", opencode_usage)):
-        for (usage_day, model), v in reader(keep, since, paths, runner_rows, native_seen).items():
-            row = client_acc[(usage_day, client, model)]
-            for i, val in enumerate(v):
-                row[i] += val
+    for (usage_day, model), v in codex_usage(keep, since, paths, runner_rows, native_seen).items():
+        row = client_acc[(usage_day, "codex", model)]
+        for i, val in enumerate(v):
+            row[i] += val
     for (usage_day, client, model), v in review_usage(keep, paths).items():
         row = client_acc[(usage_day, client, model)]
         for i, val in enumerate(v):
@@ -762,7 +712,7 @@ def write_update() -> None:
     run_rows = fleet_run_rows(keep, paths)
     window = [first + timedelta(days=i) for i in range((end - first).days)]
     day_rows = [{"date": k, **{f: round(days[k][f], 4) for f in DAY_FIELDS[1:]}} for k in window]
-    # One row per day without Codex or OpenCode use, so report knows from which day clients.csv covers.
+    # One row per day without another client's use, so report knows from which day clients.csv covers.
     used = {r["date"] for r in client_rows}
     client_rows += [dict(date=d, client="none", model="-", **dict.fromkeys(CLIENT_FIELDS[3:], 0))
                     for d in window if d not in used]
@@ -899,7 +849,7 @@ def report(periods: list[str]) -> None:
 
 
 def report_clients(periods: list[str], last: str) -> None:
-    """Codex and OpenCode tokens per day of each period, from clients.csv, over the days it covers: from its first row
+    """Tokens of the other clients per day of each period, from clients.csv, over the days it covers: from its first row
     (a ledger begun before the pack counted these clients has no earlier rows; a day without use has a `none` row) to
     the ledger's last day."""
     rows = marked("clients.csv", "date", last)
@@ -907,7 +857,7 @@ def report_clients(periods: list[str], last: str) -> None:
         return
     start = min(r["date"] for r in rows)
     rows = [r for r in rows if r["client"] != "none"]
-    print(f"\n== Codex and OpenCode (tokens; clients.csv starts {start}, per day from then on)")
+    print(f"\n== Codex, OpenCode and Antigravity (tokens; clients.csv starts {start}, per day from then on)")
     for spec in periods:
         name, a, b = spec.rsplit(":", 2)
         if b <= start or a > last:

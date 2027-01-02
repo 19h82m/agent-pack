@@ -480,6 +480,54 @@ class ExistingProjectTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertFalse((self.project / 'docs/agent-pack-changelog.md').exists())
 
+    def older_client_files(self):
+        """The project as a pack before this one left it: agents, two plugins and the context hook of both clients."""
+        self.run_bootstrap()
+        plugins = [f'.opencode/plugins/agent-pack-{name}/index.ts' for name in ('context', 'session-guard')]
+        agents = ['.opencode/agents/ap-reviewer.md', '.agents/agents/ap-reviewer.md']
+        for rel in plugins + agents:
+            (self.project / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.project / rel).write_text('old\n')
+        lock = json.loads((self.project / bootstrap.LOCK).read_text())
+        lock['files'].update({rel: bootstrap.local_hash(self.project / rel) for rel in plugins})
+        self.write_lock(lock)
+        hooks = self.project / '.agents/hooks.json'
+        hooks.write_text(sa.json_text({'agent-pack-context': {}, **sa.ANTIGRAVITY_HOOKS}))
+        state = json.loads((self.project / sa.STATE).read_text())
+        state.update({rel: sa.digest('old\n') for rel in agents})
+        state['.agents/hooks.json'] = sa.digest(hooks.read_text())
+        (self.project / sa.STATE).write_text(sa.json_text(state))
+        return plugins, agents
+
+    def test_upgrade_removes_the_interactive_opencode_and_antigravity_files(self):
+        plugins, agents = self.older_client_files()
+        self.assertEqual(self.run_upgrade()[0], 0)
+        for rel in plugins + agents:
+            self.assertFalse((self.project / rel).exists(), rel)
+        self.assertEqual(list(json.loads((self.project / '.agents/hooks.json').read_text())), ['agent-pack-irreversible-guard'])
+        self.assertTrue((self.project / '.opencode/plugins/agent-pack-irreversible-guard/index.ts').is_file())
+        self.assertFalse(set(plugins) & set(json.loads((self.project / bootstrap.LOCK).read_text())['files']))
+        self.assertEqual(sa.sync_pack(self.project, check=True), [])
+
+    def test_an_edited_retired_plugin_is_a_conflict_and_stays(self):
+        plugins, _ = self.older_client_files()
+        (self.project / plugins[0]).write_text('mine\n')
+        before = snapshot(self.project)
+        code, out = self.run_upgrade(preview=True)
+        self.assertEqual(code, 1)
+        self.assertRegex(out, r'CONFLICT[^\n]*\n(  [^\n]*\n)*?  ' + plugins[0])
+        with self.assertRaisesRegex(ValueError, 'Resolve conflicts first'):
+            self.run_upgrade()
+        self.assertEqual(snapshot(self.project), before)
+
+    def test_a_failed_upgrade_restores_the_retired_files(self):
+        plugins, agents = self.older_client_files()
+        with patch.object(bootstrap, 'sync_pack', side_effect=ValueError('sync broke')), \
+                self.assertRaisesRegex(ValueError, 'sync broke; restored'):
+            self.run_upgrade()
+        for rel in plugins + agents:
+            self.assertEqual((self.project / rel).read_text(), 'old\n', rel)
+
     def test_upgrade_three_way_plan_and_apply(self):
         self.run_bootstrap()
         lock = json.loads((self.project / bootstrap.LOCK).read_text())
@@ -778,7 +826,7 @@ class ExistingProjectTests(unittest.TestCase):
         self.assertFalse(bootstrap.journal_path(self.project).is_file())
 
     def test_handwritten_antigravity_files_are_conflicts_on_install_and_upgrade(self):
-        paths = ['.agents/agents/ap-reviewer.md', '.agents/mcp_config.json']
+        paths = ['.agents/hooks.json', '.agents/mcp_config.json']
         def write_by_hand():
             for rel in paths:
                 (self.project / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -793,16 +841,14 @@ class ExistingProjectTests(unittest.TestCase):
         # A project of a pack without Antigravity: its state does not list these outputs.
         state = self.project / sa.STATE
         state.write_text(sa.json_text({rel: value for rel, value in json.loads(state.read_text()).items()
-                                       if rel != '.agents/mcp_config.json' and not rel.startswith('.agents/agents/')}))
-        for path in (self.project / '.agents/agents').iterdir():
-            path.unlink()
+                                       if rel not in paths}))
         write_by_hand()
         before = snapshot(self.project)
         code, out = self.run_upgrade(preview=True)
         self.assertEqual(code, 1)
         for rel in paths:
             self.assertIn(rel, out)
-        with self.assertRaisesRegex(ValueError, r'Resolve conflicts first.*\.agents/agents/ap-reviewer\.md'):
+        with self.assertRaisesRegex(ValueError, r'Resolve conflicts first.*\.agents/hooks\.json'):
             self.run_upgrade()
         self.assertEqual(snapshot(self.project), before)
         # An install over the existing state finds them too.
@@ -816,7 +862,7 @@ class ExistingProjectTests(unittest.TestCase):
             (self.project / rel).unlink()
         self.assertEqual(self.run_upgrade(preview=True)[0], 0)
         self.run_upgrade()
-        self.assertIn('subagent: true', (self.project / '.agents/agents/ap-reviewer.md').read_text())
+        self.assertIn('agent-pack-irreversible-guard', (self.project / '.agents/hooks.json').read_text())
         self.assertEqual(sa.sync_pack(self.project, check=True), [])
 
     def test_an_always_on_rule_with_trigger_stops_an_upgrade_preview(self):

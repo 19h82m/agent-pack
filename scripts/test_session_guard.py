@@ -108,37 +108,39 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(self.edit('b', self.side / '..notes')[0], 'deny')
         self.assertEqual(self.edit('b', Path(self.tmp.name) / 'outside.txt'), ('allow', None))
 
-    def opencode(self, who, tool, given, server='a'):
-        event = {'tool': tool, 'input': given, 'sessionID': f'ses_{who * 8}', 'pid': self.procs[server].pid, 'directory': str(self.repo)}
-        answer = sg.hook(sg.from_opencode(event)).get('hookSpecificOutput', {})
-        return answer.get('permissionDecision', 'allow'), answer.get('permissionDecisionReason') or answer.get('additionalContext')
+    def app_server(self, who, *files, text='', command=''):
+        """A patch of files (or this patch text), or a shell command, in session who of the one Codex app server."""
+        given = command or text or ''.join(f'*** Update File: {path}\n' for path in files)
+        return self.codex(who * 8, 'Bash' if command else 'apply_patch', given, ('codex', 'app-server'))
 
-    def test_two_opencode_sessions_of_one_server_are_two_sessions(self):
-        self.assertEqual(self.opencode('x', 'edit', {'path': 'one.py'}), ('allow', None))
-        self.assertEqual(self.opencode('x', 'write', {'path': str(self.repo / 'two.py')}), ('allow', None))
-        decision, text = self.opencode('y', 'edit', {'path': 'two.py'})
+    def test_two_sessions_of_one_app_server_are_two_sessions(self):
+        self.assertEqual(self.app_server('x', 'one.py'), ('allow', None))
+        self.assertEqual(self.app_server('x', str(self.repo / 'two.py')), ('allow', None))
+        decision, text = self.app_server('y', 'two.py')
         self.assertEqual(decision, 'deny')
-        self.assertIn('OpenCode session ses_xxxxxxxx', text)
+        self.assertIn('Codex session xxxxxxxx-1', text)
         self.assertIn('app-yyyyyyyy', text)
         self.assertEqual(self.edit('b', self.repo / 'two.py')[0], 'deny')   # nor a Claude Code session
         self.edit('b', self.side / 'one.py')
         patch_text = '*** Begin Patch\n*** Update File: one.py\n*** Move to: ../app-side/new.py\n@@\n-1\n+2\n*** End Patch'
-        self.assertEqual(self.opencode('x', 'patch', {'patchText': patch_text})[0], 'deny')
-        for given, expected in (({'command': 'git add -A', 'workdir': '../app-side'}, 'deny'), ({'command': 'git add -A'}, 'allow'),
-                                ({'command': 'ls', 'workdir': str(self.side)}, 'allow')):
-            with self.subTest(given=given):
-                self.assertEqual(self.opencode('x', 'shell', given)[0], expected)
+        self.assertEqual(self.app_server('x', text=patch_text)[0], 'deny')
+        for command, expected in (('git -C ../app-side add -A', 'deny'), ('git add -A', 'allow'), (f'ls {self.side}', 'allow')):
+            with self.subTest(command=command):
+                self.assertEqual(self.app_server('x', command=command)[0], expected)
 
-    def test_an_idle_opencode_session_has_ended_and_its_changes_are_named(self):
-        self.opencode('x', 'edit', {'path': 'one.py'})
+    def test_a_record_without_a_client_is_named_as_an_opencode_session(self):
+        self.assertEqual(sg.named({'pid': 1, 'thread': 'ses_1'}), 'OpenCode session ses_1')   # written by an older pack
+
+    def test_an_idle_app_server_session_has_ended_and_its_changes_are_named(self):
+        self.app_server('x', 'one.py')
         (self.repo / 'one.py').write_text('x\n')
-        self.assertEqual(self.opencode('y', 'edit', {'path': 'two.py'})[0], 'deny')
+        self.assertEqual(self.app_server('y', 'two.py')[0], 'deny')
         later = time.time() + self.settings['idle_minutes'] * 60 + 5
         with patch.object(sg.time, 'time', lambda: later):
-            decision, text = self.opencode('y', 'edit', {'path': 'two.py'})
+            decision, text = self.app_server('y', 'two.py')
             self.assertEqual(decision, 'allow')
             self.assertIn('uncommitted changes of a session that ended: one.py', text)
-            self.assertEqual(self.opencode('x', 'edit', {'path': 'one.py'})[0], 'deny')
+            self.assertEqual(self.app_server('x', 'one.py')[0], 'deny')
 
     def codex(self, who, tool, command, argv=('codex',)):
         event = {'hook_event_name': 'PreToolUse', 'session_id': f'{who}-1', 'cwd': str(self.repo), 'tool_name': tool,
@@ -177,9 +179,9 @@ class GuardTests(unittest.TestCase):
         self.edit('b', self.side / 'one.py')
         names = ''.join(f'*** Add File: new{number}.py\n' for number in range(30)) + '*** Add File: ../app-side/new.py\n'
         with patch.object(sg, 'git', wraps=sg.git) as asked:
-            self.assertEqual(self.opencode('x', 'patch', {'patchText': names})[0], 'deny')
+            self.assertEqual(self.app_server('x', text=names)[0], 'deny')
         self.assertLess(asked.call_count, 30)
-        self.assertEqual(self.opencode('y', 'patch', {'patchText': '*** Add File: ../app-side/reports/x \n'}), ('allow', None))
+        self.assertEqual(self.app_server('y', text='*** Add File: ../app-side/reports/x \n'), ('allow', None))
 
     def test_a_space_at_the_end_of_a_file_name_counts(self):
         (self.repo / '.gitignore').write_text('cache\n')
@@ -191,20 +193,23 @@ class GuardTests(unittest.TestCase):
         for number in range(12):
             (self.side / f'n{number:02}.py').write_text('1\n')
         names = ''.join(f'*** Add File: n{number:02}.py\n' for number in range(12))
-        text = self.opencode('x', 'patch', {'patchText': names})[1]
+        text = self.app_server('x', text=names)[1]
         self.assertIn('n09.py', text)
         self.assertNotIn('n10.py', text)
         self.assertIn('and 2 more', text)
-        self.assertIn('n11.py', self.opencode('x', 'edit', {'path': 'n11.py'})[1])
-        self.assertEqual(self.opencode('x', 'edit', {'path': 'n01.py'}), ('allow', None))
+        self.assertIn('n11.py', self.app_server('x', 'n11.py')[1])
+        self.assertEqual(self.app_server('x', 'n01.py'), ('allow', None))
 
     def test_the_command_for_other_clients_never_fails_the_tool(self):
-        for client, given in [(client, given) for client in ('opencode', 'codex')
-                              for given in ('{}', '[]', 'x', '{"sessionID": "ses_1", "pid": "x"}')]:
+        for client, given in [(client, given) for client in ('codex',)
+                              for given in ('{}', '[]', 'x', '{"session_id": "1", "tool_name": "apply_patch"}')]:
             with self.subTest(client=client, given=given), patch('sys.stdin', io.StringIO(given)), patch.object(sg, 'deadline', None), \
                     contextlib.redirect_stdout(io.StringIO()) as out:
                 self.assertEqual(sg.main(['--hook', '--client', client]), 0)
             self.assertEqual(json.loads(out.getvalue()), {})
+        with patch('sys.stdin', io.StringIO('{}')), patch.object(sg, 'deadline', None), contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(sg.main(['--hook', '--client', 'opencode']), 2)   # no longer a client of this hook
 
     def test_one_process_is_one_session_after_clear(self):
         self.edit('a', self.repo / 'one.py')
@@ -760,9 +765,11 @@ class GuardTests(unittest.TestCase):
         later = time.time() + sg.TOLD_AGAIN + 5
         with patch.object(sg.time, 'time', lambda: later):
             self.assertIn('asks you to hand this issue over', self.hook_in(one, 'Edit', {'file_path': str(one / 'one.py')}))
-        event = {'tool': 'shell', 'input': {'command': 'ls'}, 'sessionID': 'ses_cccccccc', 'pid': self.procs['a'].pid, 'directory': str(one)}
-        with patch.object(sg.time, 'time', lambda: later + 2 * sg.TOLD_AGAIN):
-            self.assertIn('transfer-answer 5', sg.hook(sg.from_opencode(event))['hookSpecificOutput']['additionalContext'])
+        event = {'hook_event_name': 'PreToolUse', 'session_id': 'cccccccc', 'cwd': str(one), 'tool_name': 'Bash',
+                 'tool_input': {'command': 'ls'}}
+        with patch.object(sg.time, 'time', lambda: later + 2 * sg.TOLD_AGAIN), \
+                patch.object(sg, 'client_above', lambda name: (self.procs['a'].pid, ['codex'])):
+            self.assertIn('transfer-answer 5', sg.hook(sg.from_codex(event))['hookSpecificOutput']['additionalContext'])
         self.transfer(one, 'answer', '5', 'no', '--reason', 'busy')
         self.assertIsNone(self.hook_in(one))
         self.assertIn('You may appeal once', self.hook_in(two))

@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Keep parallel sessions out of each other's way. Claude Code hook (PreToolUse of the editing tools and Bash, SessionStart,
 UserPromptSubmit);
-OpenCode calls it from the pack's .opencode/plugins/agent-pack-session-guard/index.ts before edit, write, patch and shell,
-and Codex from the generated .codex/hooks.json (PreToolUse of apply_patch and Bash).
+Codex calls it from the generated .codex/hooks.json (PreToolUse of apply_patch and Bash).
 
 - One folder, one session. The first session that edits files of a Git checkout or worktree, or runs a git command that
   changes it, holds that folder. Another live session is refused there and gets the command for a worktree of its own.
@@ -28,7 +27,6 @@ stops a tool call: it prints {} and exits 0. An edit made through the shell is s
 
 Usage:
   session_guard.py --hook              # stdin: the hook's JSON input
-  session_guard.py --hook --client opencode   # stdin: {tool, input, sessionID, pid, directory} from the plugin
   session_guard.py --hook --client codex      # stdin: Codex's hook input
   session_guard.py status              # who holds which folder of this repository
   session_guard.py release [FOLDER]    # give a folder (default: this one) free; for the user to decide
@@ -233,7 +231,7 @@ def client_above(name: str) -> tuple[int | None, list[str]]:
 
 def me(event: dict[str, Any]) -> dict[str, Any]:
     session = str(event.get('session_id') or '')
-    if holder := event.get('holder'):   # another client's, see from_opencode() and from_codex()
+    if holder := event.get('holder'):   # another client's, see from_codex()
         return {'session': session, **holder, 'start': started(holder['pid'])}
     pid = client_pid()
     return {'session': session, 'pid': pid, 'start': started(pid)}
@@ -241,7 +239,7 @@ def me(event: dict[str, Any]) -> dict[str, Any]:
 
 def identity(holder: dict[str, Any]) -> tuple[Any, ...]:
     """One Claude Code session is one process: after /clear it has a new id, and one id can be resumed in two live
-    processes. One OpenCode or Codex app server runs many sessions, so there the session's id (thread) counts too."""
+    processes. One Codex app server runs many sessions, so there the session's id (thread) counts too."""
     return holder.get('pid'), holder.get('start'), holder.get('thread')
 
 
@@ -254,6 +252,7 @@ def files_key(mine: dict[str, Any]) -> str:
 
 
 def named(holder: dict[str, Any]) -> str:
+    # A record without a client is an older pack's OpenCode session.
     return f"{holder.get('client', 'OpenCode')} session {holder['thread']}" if holder.get('thread') else f"pid {holder['pid']}"
 
 
@@ -1527,20 +1526,6 @@ def from_codex(event: dict[str, Any]) -> dict[str, Any]:
     return made
 
 
-def from_opencode(event: dict[str, Any]) -> dict[str, Any]:
-    """The plugin's input in the form of Claude Code's hook input."""
-    tool, given, cwd = event.get('tool'), event.get('input'), Path(str(event.get('directory') or ROOT))
-    given = given if isinstance(given, dict) else {}
-    made = {'hook_event_name': 'PreToolUse', 'session_id': event['sessionID'],
-            'holder': {'pid': int(event['pid']), 'client': 'OpenCode', 'thread': str(event['sessionID'])}}
-    if tool == 'shell':
-        return {**made, 'cwd': str(cwd / str(given.get('workdir') or '')), 'tool_name': 'Bash', 'tool_input': given}
-    paths: list[Any] = [given.get('path')] if tool in ('edit', 'write') else []
-    if tool == 'patch':
-        paths = patched(given.get('patchText'))
-    return {**made, 'cwd': str(cwd), 'tool_name': 'Edit', 'tool_input': {'file_paths': paths}}
-
-
 def before_tool(event: dict[str, Any]) -> tuple[bool, str | None]:
     """(refused, text) for a tool call that is about to run."""
     global deadline, gave_up
@@ -1632,7 +1617,7 @@ def hook(event: dict[str, Any]) -> dict[str, Any]:
 
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
-    clients = {'opencode': from_opencode, 'codex': from_codex}
+    clients = {'codex': from_codex}
     if args == ['--hook'] or args[:2] == ['--hook', '--client'] and args[2:] in [[name] for name in clients]:
         global deadline
         output: dict[str, Any] = {}

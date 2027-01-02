@@ -140,92 +140,64 @@ class ContextWatchTests(unittest.TestCase):
         self.assertIn("refused", texts["auto_clear"])
         self.assertIn("If it says to run /clear, tell the user to run /clear and then send Continue", texts["auto_clear"])
 
-    def test_other_clients_use_main_thresholds_and_keep_headless_run_out(self):
+    def test_codex_uses_main_thresholds_and_keeps_headless_run_out(self):
         (self.dir / "config/agent-pack.json").write_text(json.dumps({"context": {"transition": "clear"}}))
+        self.assertIsNone(context_watch.context(self.codex_event(159_999), "codex"))
+        with patch.dict(os.environ, {"AGENT_PACK_CONTEXT_HEADLESS": "1"}):
+            self.assertIsNone(context_watch.context(self.codex_event(180_000), "codex"))
+        self.assertIn("Prepare or update", context_watch.context(self.codex_event(160_000), "codex"))
+        handoff = context_watch.context(self.codex_event(180_000), "codex")
+        self.assertIn(f"--client codex --session {self.session}", handoff)
+        self.assertIsNone(context_watch.context(self.codex_event(180_000), "codex"))
 
-        def event(client, tokens):
-            if client == "codex":
-                rollout = self.codex_rollout(tokens, name=f"codex-{tokens}.jsonl")
-                return self.event(transcript_path=rollout)
-            if client == "antigravity":
-                self.transcript.write_text(json.dumps({"input_tokens": tokens}))
-                return {"conversationId": self.session, "rootConversationId": self.session,
-                        "transcriptPath": str(self.transcript)}
-            return {"session_id": self.session, "tokens": tokens}
+    def codex_event(self, tokens):
+        return self.event(transcript_path=self.codex_rollout(tokens, name=f"codex-{self.session}-{tokens}.jsonl"))
 
-        for client in ("codex", "antigravity", "opencode"):
-            with self.subTest(client=client):
-                self.assertIsNone(context_watch.context(event(client, 159_999), client))
-                with patch.dict(os.environ, {"AGENT_PACK_CONTEXT_HEADLESS": "1"}):
-                    self.assertIsNone(context_watch.context(event(client, 180_000), client))
-                self.assertIn("Prepare or update", context_watch.context(event(client, 160_000), client))
-                handoff = context_watch.context(event(client, 180_000), client)
-                self.assertIn(f"--client {client} --session {self.session}", handoff)
-                self.assertIsNone(context_watch.context(event(client, 180_000), client))
-
-    def client_event(self, client, tokens):
-        if client == "codex":
-            rollout = self.codex_rollout(tokens, name=f"codex-{self.session}-{tokens}.jsonl")
-            return self.event(transcript_path=rollout)
-        if client == "antigravity":
-            self.transcript.write_text(json.dumps({"input_tokens": tokens}))
-            return {"conversationId": self.session, "rootConversationId": self.session,
-                    "transcriptPath": str(self.transcript)}
-        return {"session_id": self.session, "tokens": tokens}
-
-    def test_other_clients_get_both_marks_with_new_session_and_no_launcher(self):
+    def test_codex_gets_both_marks_with_new_session_and_no_launcher(self):
         config = self.dir / "config/agent-pack.json"
         os.environ["AGENT_PACK_NEW_SESSION"] = "ap-launch --"
         for written in ({"invocation": {"new_session": "auto"}},   # no transition: a project that never set it
                         {"invocation": {"new_session": "propose"}, "context": {"transition": "new_session"}}):
             config.write_text(json.dumps(written))
-            for client in ("codex", "antigravity", "opencode"):
-                with self.subTest(client=client, config=written):
-                    self.session = f"s-{client}-{len(written)}"
-                    say = lambda tokens, who=client: context_watch.context(self.client_event(who, tokens), who)
-                    self.assertIsNone(say(159_999))
-                    with patch.dict(os.environ, {"AGENT_PACK_CONTEXT_HEADLESS": "1"}):
-                        self.assertIsNone(say(180_000))
-                    first = say(160_000)
-                    self.assertIn("If the current task is finished", first)
-                    self.assertIn("mid-task, go on", first)
-                    self.assertNotIn("start no new work", first)
-                    self.assertIsNone(say(170_000))
-                    second = say(180_000)
-                    self.assertIn("start no new work", second)
-                    self.assertIn("end the reply with the handoff's Resume text", second)
-                    self.assertIsNone(say(200_000))
-                    self.assertIsNone(say(100_000))   # below the first mark: the levels start over
-                    both = say(250_000)               # both marks crossed at once: the second text
-                    self.assertIn("start no new work", both)
-                    self.assertIsNone(say(250_000))
-                    self.assertIsNone(say(100_000))
-                    self.assertIn("mid-task, go on", say(165_000))
-                    for text in (first, second, both):
-                        self.assertIn("scripts/sessions.py resume <handoff file>", text)
-                        for forbidden in ("new_session", "/clear", "clear_handoff", "--confirmed"):
-                            self.assertNotIn(forbidden, text)
+            with self.subTest(config=written):
+                self.session = f"s-{len(written)}"
+                say = lambda tokens: context_watch.context(self.codex_event(tokens), "codex")
+                self.assertIsNone(say(159_999))
+                with patch.dict(os.environ, {"AGENT_PACK_CONTEXT_HEADLESS": "1"}):
+                    self.assertIsNone(say(180_000))
+                first = say(160_000)
+                self.assertIn("If the current task is finished", first)
+                self.assertIn("mid-task, go on", first)
+                self.assertNotIn("start no new work", first)
+                self.assertIsNone(say(170_000))
+                second = say(180_000)
+                self.assertIn("start no new work", second)
+                self.assertIn("end the reply with the handoff's Resume text", second)
+                self.assertIsNone(say(200_000))
+                self.assertIsNone(say(100_000))   # below the first mark: the levels start over
+                both = say(250_000)               # both marks crossed at once: the second text
+                self.assertIn("start no new work", both)
+                self.assertIsNone(say(250_000))
+                self.assertIsNone(say(100_000))
+                self.assertIn("mid-task, go on", say(165_000))
+                for text in (first, second, both):
+                    self.assertIn("scripts/sessions.py resume <handoff file>", text)
+                    for forbidden in ("new_session", "/clear", "clear_handoff", "--confirmed"):
+                        self.assertNotIn(forbidden, text)
 
-    def test_other_clients_get_nothing_with_a_manual_or_invalid_transition(self):
+    def test_codex_gets_nothing_with_a_manual_or_invalid_transition(self):
         config = self.dir / "config/agent-pack.json"
         for written in ("manual", "sideways"):
             config.write_text(json.dumps({"context": {"transition": written}}))
-            for client in ("codex", "antigravity", "opencode"):
-                with self.subTest(client=client, transition=written):
-                    self.assertIsNone(context_watch.context(self.client_event(client, 250_000), client))
+            with self.subTest(transition=written):
+                self.assertIsNone(context_watch.context(self.codex_event(250_000), "codex"))
 
     def test_fresh_root_continuation_dispatch(self):
-        common = {"cwd": str(self.dir), "prompt": "Continue AP-123456abcdef"}
-        for client, event in (
-            ("codex", {**self.event(), **common, "hook_event_name": "UserPromptSubmit"}),
-            ("opencode", {**common, "session_id": self.session, "hook_event_name": "UserPromptSubmit"}),
-            ("antigravity", {"cwd": common["cwd"], "lastUserInput": common["prompt"], "invocationNum": 0,
-                            "rootConversationId": self.session, "conversationId": self.session,
-                            "transcriptPath": str(self.transcript)}),
-        ):
-            with self.subTest(client=client), patch("clear_handoff.claim_continuation", return_value="Resume") as claim:
-                self.assertEqual(context_watch.context(event, client), "Resume")
-                claim.assert_called_once_with(common["cwd"], client, self.session, common["prompt"])
+        event = {**self.event(), "cwd": str(self.dir), "prompt": "Continue AP-123456abcdef",
+                 "hook_event_name": "UserPromptSubmit"}
+        with patch("clear_handoff.claim_continuation", return_value="Resume") as claim:
+            self.assertEqual(context_watch.context(event, "codex"), "Resume")
+            claim.assert_called_once_with(event["cwd"], "codex", self.session, event["prompt"])
 
     def test_a_jump_past_both_levels_asks_for_the_handoff_now(self):
         self.write(reply(250_000))
@@ -389,26 +361,6 @@ class ContextWatchTests(unittest.TestCase):
         self.assertIsNone(context_watch.context({**event, "agent_id": "c7", "transcript_path": str(newer_count)},
                                                 "codex"))
 
-    def test_opencode_child_session_is_warned_on_every_call_past_the_threshold(self):
-        # live test 2026-12-14 (OpenCode 2.5.1): a context-hook push lasts one model request, so no marker
-        self.manual_transition()
-        event = {"session_id": "ses_parent", "agent_id": "ses_child", "tokens": 199_999}
-        self.assertIsNone(context_watch.context(event, "opencode"))
-        for _ in range(2):
-            self.assertIn("200,000 tokens", context_watch.context({**event, "tokens": 200_000}, "opencode"))
-        for bad in ({**event, "tokens": True}, {**event, "tokens": "250000"}, {**event, "agent_id": ""},
-                    {"session_id": "ses_parent", "tokens": 250_000}):
-            self.assertIsNone(context_watch.context(bad, "opencode"))
-        with patch.dict(context_watch.os.environ, {"AGENT_PACK_SUBAGENT_HANDOFF_AT": "1000"}):
-            self.assertIn("STATUS: PARTIAL", context_watch.context({**event, "tokens": 1_000}, "opencode"))
-        with patch.dict(context_watch.os.environ, {"AGENT_PACK_CONTEXT_WATCH": "0"}):
-            self.assertIsNone(context_watch.context({**event, "tokens": 250_000}, "opencode"))
-        with patch.object(context_watch.sys, "argv", ["context_watch.py", "--hook", "--client", "opencode"]), \
-                patch.object(context_watch.sys, "stdin", io.StringIO(json.dumps({**event, "tokens": 250_000}))), \
-                patch("sys.stdout", new_callable=io.StringIO) as out:
-            self.assertEqual(context_watch.main(), 0)
-        self.assertIn("250,000 tokens", json.loads(out.getvalue())["hookSpecificOutput"]["additionalContext"])
-
     def manual_transition(self):
         (self.dir / "config/agent-pack.json").write_text(json.dumps({"context": {"transition": "manual"}}))
 
@@ -441,67 +393,11 @@ class ContextWatchTests(unittest.TestCase):
         self.assertEqual(output["hookEventName"], "PostToolUse")
         self.assertIn("STATUS: PARTIAL", output["additionalContext"])
 
-    def agy_transcript(self, *calls, name="transcript_full.jsonl"):
-        """An agy 1.5 transcript: a system message, then per model call a PLANNER_RESPONSE with token counts."""
-        path = self.dir / name
-        with path.open("w") as stream:
-            stream.write(json.dumps({"step_index": 0, "type": "SYSTEM_MESSAGE", "content": "task"}) + "\n")
-            for index, (fresh, cached) in enumerate(calls, 1):
-                stream.write(json.dumps({"step_index": index, "type": "PLANNER_RESPONSE", "input_tokens": fresh,
-                                         "cache_read_tokens": cached, "output_tokens": 100}) + "\n")
-                stream.write(json.dumps({"step_index": index, "type": "GENERIC", "content": "out"}) + "\n")
-        return str(path)
-
-    def test_antigravity_subagent_is_warned_once(self):
-        # agy 1.5.30 (live test 2026-12-14): PreInvocation of a subagent carries its own conversationId and transcript,
-        # and the root conversation's id; an injected systemMessage stays in the conversation, so once is enough
-        event = {"conversationId": "sub", "rootConversationId": "root", "hookEventName": "PreInvocation",
-                 "transcriptPath": self.agy_transcript((9_000, 0), (2_000, 197_799))}
-        self.assertIsNone(context_watch.context(event, "antigravity"))
-        self.agy_transcript((9_000, 0), (2_000, 197_900))
-        text = context_watch.context(event, "antigravity")
-        self.assertIn("200,000 tokens", text)
-        self.assertIn("STATUS: PARTIAL", text)
-        self.assertIsNone(context_watch.context(event, "antigravity"))
-        other = {**event, "conversationId": "sub2"}  # another subagent of the same root has its own marker
-        self.assertIn("200,000 tokens", context_watch.context(other, "antigravity"))
-
-    def test_antigravity_main_conversation_and_missing_data_say_nothing(self):
-        self.manual_transition()
-        transcript = self.agy_transcript((2_000, 300_000))
-        main = {"conversationId": "root", "rootConversationId": "root", "transcriptPath": transcript}
-        self.assertIsNone(context_watch.context(main, "antigravity"))
-        sub = {**main, "conversationId": "sub"}
-        for bad in ({**sub, "rootConversationId": None}, {**sub, "conversationId": ""},
-                    {**sub, "transcriptPath": str(self.dir / "absent.jsonl")}):  # no transcript before the first call
-            self.assertIsNone(context_watch.context(bad, "antigravity"))
-        broken = Path(self.agy_transcript((2_000, 300_000), name="broken.jsonl"))
-        with broken.open("a") as stream:  # malformed records after a valid one: skipped, not an error
-            stream.write("42\n" + json.dumps({"input_tokens": "many", "cache_read_tokens": 1}) + "\n")
-        self.assertIn("302,100 tokens", context_watch.context({**sub, "conversationId": "s3",
-                                                               "transcriptPath": str(broken)}, "antigravity"))
-        empty = self.dir / "empty.jsonl"
-        empty.write_text(json.dumps({"input_tokens": None, "cache_read_tokens": None, "output_tokens": None}) + "\n")
-        self.assertIsNone(context_watch.context({**sub, "conversationId": "s4", "transcriptPath": str(empty)},
-                                                "antigravity"))
-
-    def test_antigravity_hook_prints_inject_steps_only(self):
-        self.manual_transition()
-        event = {"conversationId": "sub", "rootConversationId": "root2",
-                 "transcriptPath": self.agy_transcript((2_000, 250_000))}
-        for payload, injected in ((event, True), ({**event, "conversationId": "root2"}, False)):
-            with patch.object(context_watch.sys, "argv", ["context_watch.py", "--hook", "--client", "antigravity"]), \
-                    patch.object(context_watch.sys, "stdin", io.StringIO(json.dumps(payload))), \
-                    patch("sys.stdout", new_callable=io.StringIO) as out:
-                self.assertEqual(context_watch.main(), 0)
-            output = json.loads(out.getvalue())
-            if not injected:
-                self.assertEqual(output, {})
-                continue
-            self.assertEqual(list(output), ["injectSteps"])  # agy parses the output strictly
-            message = output["injectSteps"][0]["systemMessage"]
-            self.assertEqual(list(message), ["systemMessage"])
-            self.assertIn("252,100 tokens", message["systemMessage"])
+    def test_the_hook_has_no_opencode_or_antigravity_client(self):
+        for client in ("opencode", "antigravity"):
+            with patch.object(context_watch.sys, "argv", ["context_watch.py", "--hook", "--client", client]), \
+                    patch("sys.stdin", io.StringIO("{}")), patch("sys.stderr", new_callable=io.StringIO):
+                self.assertEqual(context_watch.main(), 2)
 
     def test_subagent_marker_already_claimed_says_nothing(self):
         self.write(reply(1_000))

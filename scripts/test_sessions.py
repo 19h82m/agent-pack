@@ -6,7 +6,6 @@ import json
 import os
 import re
 import shutil
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -15,7 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 import sessions
-from sessions import agy_id, claude_text, redact, section_items, typed
+from sessions import claude_text, redact, section_items, typed
 
 SCRIPT = Path(__file__).with_name("sessions.py")
 
@@ -72,30 +71,12 @@ class SessionTests(unittest.TestCase):
         ])
         jsonl(self.codex / "sessions/2026/10/26/rollout-b.jsonl", [meta(id="cccc3333", parent_thread_id="bbbb2222"), message("user", "input_text", "Review token handling")])
         jsonl(self.codex / "archived_sessions/rollout-c.jsonl", [{**meta(id="dddd4444"), "payload": {"cwd": cwd + "-other", "id": "dddd4444"}}, message("user", "input_text", "Other project")])
-        self.data = base / "data"
-        (self.data / "opencode").mkdir(parents=True)
-        with contextlib.closing(sqlite3.connect(self.data / "opencode/opencode.db")) as db, db:
-            db.executescript("create table session_v2 (id, title, directory, parent_id, time_created);"
-                             "create table session_message (id, session_id, type, seq, time_created, data);")
-            db.executemany("insert into session_v2 values (?, ?, ?, ?, ?)", [
-                ("ses_eeee5555", "OpenCode title", cwd + "/src", None, 1), ("ses_ffff6666", "Child", cwd, "ses_eeee5555", 2),
-                ("ses_gggg7777", "Elsewhere", "/elsewhere", None, 3)])
-            stamp = 1792000000000  # 2026-10-14
-            db.executemany("insert into session_message values (?, ?, ?, ?, ?, ?)", [
-                ("m0", "ses_eeee5555", "system", 1, stamp, '{"text": "system prompt"}'),
-                ("m1", "ses_eeee5555", "user", 2, stamp, '{"text": "Explain the token cache"}'),
-                ("m2", "ses_eeee5555", "assistant", 3, stamp + 1, json.dumps({"content": [
-                    {"type": "reasoning", "text": "private reasoning"},
-                    {"type": "tool", "name": "read", "state": {"output": "file body"}},
-                    {"type": "text", "text": "It caches per user"}]})),
-                ("m3", "ses_ffff6666", "user", 1, stamp, '{"text": "Child token task"}'),
-                ("m4", "ses_gggg7777", "user", 1, stamp, '{"text": "Other token work"}')])
 
     def tearDown(self):
         self.tmp.cleanup()
 
     def run_tool(self, *args, code=0, root=None):
-        env = {"CLAUDE_CONFIG_DIR": str(self.claude), "CODEX_HOME": str(self.codex), "XDG_DATA_HOME": str(self.data),
+        env = {"CLAUDE_CONFIG_DIR": str(self.claude), "CODEX_HOME": str(self.codex),
                "HOME": self.tmp.name, "TZ": "UTC", "PATH": "/usr/bin:/bin"}
         result = subprocess.run([sys.executable, "-B", str(SCRIPT), "--root", str(root or self.project), *args],
                                 capture_output=True, text=True, env=env)
@@ -108,7 +89,7 @@ class SessionTests(unittest.TestCase):
     def test_root_given_through_a_symlink_or_resolved_finds_the_same_sessions(self):
         # On macOS a temp path reads /var/... but resolves to /private/var/...; the root as given must still match.
         expected = self.run_tool("list").splitlines()
-        self.assertEqual(len(expected), 3)
+        self.assertEqual(len(expected), 2)
         real = self.project.resolve()
         if real == self.project:  # the recorded cwd is the physical path, so a symlinked root must resolve to it
             link = Path(self.tmp.name) / "link"
@@ -149,14 +130,12 @@ class SessionTests(unittest.TestCase):
     def test_list_matches_project_and_skips_subagents(self):
         before = self.snapshot()
         lines = self.run_tool("list").splitlines()
-        self.assertEqual(len(lines), 3, lines)
-        self.assertIn("opencode     ses_eeee5555    1 turns  OpenCode title", lines[0])
-        self.assertIn("codex        bbbb2222        1 turns  Analyze the token flow", lines[1])
-        self.assertIn("claude       aaaa1111        3 turns  Fixture title", lines[2])
+        self.assertEqual(len(lines), 2, lines)
+        self.assertIn("codex        bbbb2222        1 turns  Analyze the token flow", lines[0])
+        self.assertIn("claude       aaaa1111        3 turns  Fixture title", lines[1])
         threads = self.run_tool("--all-threads", "list")
         self.assertIn("cccc3333", threads)
-        self.assertIn("ses_ffff6666", threads)
-        self.assertNotIn("ses_gggg7777", threads)
+        self.assertNotIn("dddd4444", threads)
         self.assertEqual(self.snapshot(), before)
 
     def test_stats_sums_claude_tokens_by_main_session_and_subagent_type(self):
@@ -234,12 +213,6 @@ class SessionTests(unittest.TestCase):
         self.assertIn("Analyze the token flow", codex)
         self.assertNotIn("AGENTS.md", codex)
         self.assertNotIn("Developer instructions", codex)
-        opencode = self.run_tool("show", "ses_eeee", "--tools")
-        for kept in ("Explain the token cache", "[read]", "It caches per user", "## user · 2026-10-14"):
-            self.assertIn(kept, opencode)
-        self.assertNotIn("private reasoning", opencode)
-        self.assertNotIn("file body", opencode)
-        self.assertNotIn("system prompt", opencode)
 
     def test_output_masks_likely_secrets_unless_raw(self):
         masked = self.run_tool("show", "aaaa")
@@ -330,7 +303,7 @@ class SessionTests(unittest.TestCase):
 
     def test_search_and_errors(self):
         hits = results(self.run_tool("search", "token"))
-        self.assertEqual([line.split()[2] for line in hits], ["opencode", "codex", "claude"])
+        self.assertEqual([line.split()[2] for line in hits], ["codex", "claude"])
         self.assertEqual(len(results(self.run_tool("--client", "claude", "search", "token"))), 1)
         self.run_tool("show", "zzzz", code=1)
         self.run_tool("search", "(", code=2)
@@ -363,44 +336,35 @@ class SessionTests(unittest.TestCase):
         for path, row in rows:
             with path.open('a') as stream:
                 stream.write(json.dumps(row) + '\n')
-        with contextlib.closing(sqlite3.connect(self.data / 'opencode/opencode.db')) as db, db:
-            db.execute('insert into session_message values (?, ?, ?, ?, ?, ?)',
-                       ('html', 'ses_eeee5555', 'user', 4, 1792000000001, json.dumps({'text': text})))
-        for sid in ('aaaa', 'bbbb', 'ses_eeee'):
+        for sid in ('aaaa', 'bbbb'):
             with self.subTest(session=sid):
                 self.assertIn(text, self.run_tool('show', sid))
 
 
-    def test_opencode_1_database_is_reported_as_unreadable(self):
-        with contextlib.closing(sqlite3.connect(self.data / "opencode/opencode.db")) as db, db:
-            db.executescript("drop table session_v2; drop table session_message;"
-                             "create table session (id, title, directory, parent_id, time_created);")
-        self.assertIn("# Incomplete: 1 unreadable files or databases", self.run_tool("search", "token"))
-
     def test_search_limit_keeps_the_newest_and_the_summary_counts_and_names_sources(self):
-        output = self.run_tool("search", "token", "--limit", "2")
-        self.assertEqual([line.split()[2] for line in results(output)], ["codex", "claude"])
-        self.assertIn("# 3 matches in 3 sessions or documents; showing 2 newest (--limit 2).", output)
-        self.assertIn("# Searched: claude 1 sessions; codex 1 sessions; opencode 1 sessions; antigravity no history folder.",
-                      output)
+        output = self.run_tool("search", "token", "--limit", "1")
+        self.assertEqual([line.split()[2] for line in results(output)], ["claude"])
+        self.assertIn("# 2 matches in 2 sessions or documents; showing 1 newest (--limit 1).", output)
+        self.assertIn("# Searched: claude 1 sessions; codex 1 sessions.", output)
         self.assertIn("malformed records skipped", output)
-        self.assertEqual(len(results(self.run_tool("search", "token", "--limit", "0"))), 3)
+        self.assertEqual(len(results(self.run_tool("search", "token", "--limit", "0"))), 2)
         self.run_tool("search", "token", "--limit", "-1", code=2)
 
     def test_missing_and_unreadable_sources_are_not_an_empty_result(self):
-        (self.data / "opencode/opencode.db").unlink()
         output = self.run_tool("search", "nothing-matches-this")
         self.assertIn("# 0 matches", output)
-        self.assertIn("opencode no database", output)
-        (self.data / "opencode/opencode.db").write_text("not a database")
+        (self.codex / "sessions/2026/10/26/rollout-folder.jsonl").mkdir()
         self.assertIn("# Incomplete: 1 unreadable files or databases", self.run_tool("search", "token"))
         absent = str(Path(self.tmp.name) / "absent")
         result = subprocess.run([sys.executable, "-B", str(SCRIPT), "--root", str(self.project), "search", "x"],
                                 capture_output=True, text=True,
-                                env={"CLAUDE_CONFIG_DIR": absent, "CODEX_HOME": absent, "XDG_DATA_HOME": absent,
+                                env={"CLAUDE_CONFIG_DIR": absent, "CODEX_HOME": absent,
                                      "HOME": absent, "PATH": "/usr/bin:/bin"})
-        self.assertIn("claude no history folder; codex no history folder; opencode no database; antigravity no history folder",
-                      result.stdout)
+        self.assertIn("# Searched: claude no history folder; codex no history folder.", result.stdout)
+
+    def test_opencode_and_antigravity_are_no_clients(self):
+        for client in ("opencode", "antigravity"):
+            self.run_tool("--client", client, "list", code=2)
 
     def test_memory_notes_and_handoffs_are_searched_and_shown(self):
         memory = self.project / "docs/agent-memory"
@@ -546,7 +510,7 @@ class SessionTests(unittest.TestCase):
         folder = next((self.claude / "projects").iterdir())
         (folder / "aaaa1111b.jsonl").write_text((folder / "aaaa1111.jsonl").read_text())
         self.assertIn("claude aaaa1111\n", self.run_tool("show", "aaaa1111"))
-        env = {"CLAUDE_CONFIG_DIR": str(self.claude), "CODEX_HOME": str(self.codex), "XDG_DATA_HOME": str(self.data),
+        env = {"CLAUDE_CONFIG_DIR": str(self.claude), "CODEX_HOME": str(self.codex),
                "HOME": self.tmp.name, "PATH": "/usr/bin:/bin"}
         result = subprocess.run([sys.executable, "-B", str(SCRIPT), "--root", str(self.project), "show", "aaaa"],
                                 capture_output=True, text=True, env=env)
@@ -554,106 +518,20 @@ class SessionTests(unittest.TestCase):
         self.assertIn("2 sessions match 'aaaa'", result.stderr)
         self.assertIn("aaaa1111b", result.stderr)
 
-    def antigravity(self):
-        """Antigravity CLI's JSON files under HOME: prompts in history.jsonl, titles and is_internal in the cache."""
-        home, cwd, stamp = Path(self.tmp.name) / ".gemini/antigravity-cli", str(self.project), 1792000000000
-        prompt = lambda text, conversation, workspace=cwd, offset=0, **extra: {
-            "display": text, "timestamp": stamp + offset, "workspace": workspace, "conversationId": conversation, **extra}
-        jsonl(home / "history.jsonl", [
-            prompt("Plan the token cache", "agy-1111"),
-            prompt("/model", "agy-1111", offset=1000, type="slash_command"),
-            prompt("Refine the token flow", "agy-2222", cwd + "/src", offset=2000),
-            prompt("Other token work", "agy-3333", cwd + "-other"),
-            prompt("Internal token probe", "agy-4444"),
-            prompt("Token prompt without a workspace", "agy-5555", None),
-            {"display": "/compact token prompt without a conversation", "type": "slash_command", "timestamp": stamp, "workspace": cwd}])
-        (home / "cache").mkdir()
-        (home / "cache/conversation_metadata.json").write_text(json.dumps({"conversations": {
-            "agy-1111": {"summary": {"ID": "agy-1111", "Title": "Agy title"}, "last_modified_time": "x", "is_internal": False},
-            "agy-4444": {"summary": None, "last_modified_time": "x", "is_internal": True}}}))
-        return home
-
-    def test_antigravity_prompts_of_this_project_are_listed_shown_and_searched(self):
-        home = self.antigravity()
-        before = self.snapshot()
-        lines = self.run_tool("--client", "antigravity", "list").splitlines()
-        self.assertEqual(len(lines), 2, lines)
-        self.assertIn("antigravity  agy-1111        2 turns  Agy title", lines[0])
-        self.assertIn("antigravity  agy-2222        1 turns  Refine the token flow", lines[1])
-        everything = self.run_tool("list")
-        self.assertEqual(len(everything.splitlines()), 5, everything)
-        self.assertIn("agy-1111", everything)
-        shown = self.run_tool("show", "agy-1111")
-        self.assertIn("# antigravity agy-1111", shown)
-        self.assertIn("Plan the token cache\n\n/model", shown)
-        self.assertIn("Agent replies are not available", shown)
-        self.assertNotIn("## assistant", shown)
-        output = self.run_tool("--client", "antigravity", "search", "token")
-        self.assertEqual([line.split()[3] for line in results(output)], ["agy-1111", "agy-2222"])
-        self.assertIn("# Searched: antigravity 2 sessions.", output)
-        self.assertIn("1 malformed records skipped", output)
-        self.assertIn("antigravity", [line.split()[2] for line in results(self.run_tool("search", "token"))])
-        for absent in ("agy-3333", "agy-4444", "agy-5555", "without a conversation"):
-            self.assertNotIn(absent, self.run_tool("--client", "antigravity", "search", "token|agy"))
-        self.assertEqual(self.snapshot(), before)
-        (home / "cache/conversation_metadata.json").write_text("not json")
-        lines = self.run_tool("--client", "antigravity", "list").splitlines()
-        self.assertIn("Plan the token cache", lines[0])
-        (home / "cache/conversation_metadata.json").unlink()
-        self.assertEqual(len(self.run_tool("--client", "antigravity", "list").splitlines()), 3)
-        (home / "history.jsonl").unlink()
-        self.assertIn("antigravity 0 sessions", self.run_tool("search", "token"))
-        self.run_tool("--client", "antigravity", "stats", code=2)
-
-    def test_antigravity_prompts_without_a_conversation_id(self):
-        """The first prompt of a conversation has no conversationId: it joins the one conversation whose Preview
-        begins it; another such prompt is a session of its own, and a slash command without one is left out."""
-        home, cwd, stamp = Path(self.tmp.name) / ".gemini/antigravity-cli", str(self.project), 1792000000000
-        bare = lambda text, offset, workspace=cwd, **extra: {
-            "display": text, "timestamp": stamp + offset, "workspace": workspace, **extra}
-        jsonl(home / "history.jsonl", [
-            bare("Start the audit\nof the token code", 0),
-            {**bare("Go on with tokens", 5000), "conversationId": "agy-a"},
-            bare("Single prompt about tokens", 10000),
-            bare("Ambiguous token start", 20000),
-            bare("Unknown token prompt", 30000),
-            bare("/exit", 40000, type="slash_command"),
-            bare("Other project token start", 50000, cwd + "-other"),
-            bare("Internal token start", 60000)])
-        preview = lambda text, internal=False: {
-            "summary": {"Title": "", "Preview": text}, "last_modified_time": "x", "is_internal": internal}
-        (home / "cache").mkdir()
-        (home / "cache/conversation_metadata.json").write_text(json.dumps({"conversations": {
-            "agy-a": preview("Start the audit"), "agy-b": preview("Single prompt about tokens"),
-            "agy-c1": preview("Ambiguous token start"), "agy-c2": preview("Ambiguous token start"),
-            "agy-f": preview("Other project token start"), "agy-i": preview("Internal token start", True),
-            "agy-e": preview("")}}))
-        lines = self.run_tool("--client", "antigravity", "list").splitlines()
-        self.assertEqual([line.split()[3] for line in lines],
-                         ["agy-a", "agy-b", agy_id(stamp + 20000), agy_id(stamp + 30000)], lines)
-        self.assertIn("2 turns  Start the audit of the token code", lines[0])
-        self.assertIn("1 turns  Single prompt about tokens", lines[1])
-        shown = self.run_tool("show", "agy-a")
-        self.assertLess(shown.index("Start the audit"), shown.index("Go on with tokens"))
-        found = self.run_tool("--client", "antigravity", "search", "token")
-        for absent in ("agy-c1", "agy-c2", "agy-f", "agy-i", "agy-e", "Other project", "Internal"):
-            self.assertNotIn(absent, found)
-
     def test_client_column_fits_every_client(self):
         """The id starts at one column in list, search and the ambiguous-show choices, whatever the client."""
-        self.antigravity()
         folder = next((self.claude / "projects").iterdir())
-        (folder / "agy-0000.jsonl").write_text((folder / "aaaa1111.jsonl").read_text())
-        ids = ("aaaa1111", "bbbb2222", "ses_eeee", "agy-0000", "agy-1111", "agy-2222")
+        (folder / "bbbb0000.jsonl").write_text((folder / "aaaa1111.jsonl").read_text())
+        ids = ("aaaa1111", "bbbb0000", "bbbb2222")
         def offsets(lines):
             return {line.index(i) for line in lines for i in ids if i in line}
         listed = self.run_tool("list").splitlines()
         self.assertEqual(len(offsets(listed)), 1, listed)
         found = results(self.run_tool("search", "token|title"))
         self.assertEqual(len(offsets(found)), 1, found)
-        env = {"CLAUDE_CONFIG_DIR": str(self.claude), "CODEX_HOME": str(self.codex), "XDG_DATA_HOME": str(self.data),
+        env = {"CLAUDE_CONFIG_DIR": str(self.claude), "CODEX_HOME": str(self.codex),
                "HOME": self.tmp.name, "PATH": "/usr/bin:/bin"}
-        result = subprocess.run([sys.executable, "-B", str(SCRIPT), "--root", str(self.project), "show", "agy-"],
+        result = subprocess.run([sys.executable, "-B", str(SCRIPT), "--root", str(self.project), "show", "bbbb"],
                                 capture_output=True, text=True, env=env)
         choices = [line for line in result.stderr.splitlines() if line.startswith("  ")]
         self.assertGreater(len({line.split()[0] for line in choices}), 1, result.stderr)

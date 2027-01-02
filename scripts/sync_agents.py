@@ -39,25 +39,15 @@ STATE = ".agents/agent-pack-state.json"
 RULES = ".agents/rules"
 MEMORY = "docs/agent-memory"
 LINKS = {".claude/skills": "../.agents/skills"}
-# Shell commands a readonly OpenCode agent may run without asking ("X *" also matches a bare X); the last matching
-# rule wins. No rg or fd (fd -x and rg --pre run commands; OpenCode has its own grep and glob tools), and
-# READONLY_SHELL_ASK asks again for a redirection and for git's --output, also abbreviated, which write files.
-READONLY_SHELL = ("git status *", "git diff *", "git log *", "git show *", "python3 scripts/sync_agents.py --check *")
-READONLY_SHELL_ASK = ("*>*", "*--ou*")
-# The tool names that agy 1.5.17 gives a custom agent. An agent without a tools list gets neither a shell nor writing,
-# and without run_command it can neither search nor list, so a readonly agent keeps it and only loses the writing tools.
-ANTIGRAVITY_TOOLS = ("read_file", "edit_file", "write_file", "run_command", "manage_task", "search_web")
-ANTIGRAVITY_READONLY = ("read_file", "run_command", "manage_task")
 # The clients whose agent files take a subagent's `models` entry, with the efforts each takes: Claude Code's model and
-# effort frontmatter, Codex's model and model_reasoning_effort keys. agy 1.5.25 drops an agent whose file names a model
-# (probed 2026-12-07) and has no effort field; OpenCode subagents keep the session's model.
+# effort frontmatter, Codex's model and model_reasoning_effort keys. The pack writes no agent files for Antigravity and
+# OpenCode, which it only starts as reviewers.
 AGENT_EFFORTS = {"claude": ("low", "medium", "high", "xhigh", "max"),
                  "codex": ("minimal", "low", "medium", "high", "xhigh")}
 UNSUPPORTED_MODELS = {
-    "antigravity": "agy 1.5.25 agent files have no effort field and an agent file naming a model does not load; agy's "
-                   "model and effort come from clients.antigravity of config/agents.json, passed as --model and "
-                   "--effort where the pack starts agy",
-    "opencode": "OpenCode subagents use the session's model; cross-check's OpenCode model is clients.opencode of "
+    "antigravity": "the pack writes no agent files for Antigravity; the model and effort of its reviews are "
+                   "clients.antigravity of config/agents.json",
+    "opencode": "the pack writes no agent files for OpenCode; the model of its reviews is clients.opencode of "
                 "config/agents.json"}
 # A model id: letters, digits and . _ : / @ -, not ending in : and not a YAML word for true, false or null (it is
 # written quoted anyway).
@@ -106,18 +96,15 @@ def legacy_codex_hook(text: str) -> bool:
     return any(PACK_CLAUDE_HOOK.match(command) for command in commands(data))
 
 
-# Antigravity workspace hooks: context thresholds and first-prompt loading before model calls, and the irreversible-action
-# gate before run_command (its PreToolUse input and result as the hooks reference built into agy documents them; not
-# live-tested). agy runs a hook command with sh -c in the folder that holds hooks.json (.agents/), so the script is one
-# level up; elsewhere the command prints {} (agy 1.5.30, live test 2026-12-14).
-ANTIGRAVITY_HOOKS = {"agent-pack-context": {"PreInvocation": [{
+# Antigravity workspace hook: the irreversible-action gate before run_command (its PreToolUse input and result as the
+# hooks reference built into agy documents them; not live-tested). agy runs a hook command with sh -c in the
+# folder that holds hooks.json (.agents/), so the script is one level up; elsewhere the command prints {} (agy 1.5.30,
+# live test 2026-12-14).
+ANTIGRAVITY_HOOKS = {"agent-pack-irreversible-guard": {"PreToolUse": [{"matcher": "run_command", "hooks": [{
     "type": "command", "timeout": 10,
-    "command": '[ -f ../scripts/context_watch.py ] && exec python3 ../scripts/context_watch.py --hook --client '
-               'antigravity; echo "{}"'}]},
-    "agent-pack-irreversible-guard": {"PreToolUse": [{"matcher": "run_command", "hooks": [{
-        "type": "command", "timeout": 10,
-        "command": '[ -f ../scripts/irreversible_guard.py ] && exec python3 ../scripts/irreversible_guard.py --hook '
-                   '--client antigravity; echo "{}"'}]}]}}
+    "command": '[ -f ../scripts/irreversible_guard.py ] && exec python3 ../scripts/irreversible_guard.py --hook '
+               '--client antigravity; echo "{}"'}]}]}}
+# Also the .opencode/agents and .agents/agents files an older pack wrote, so that sync deletes them.
 MANAGED = re.compile(r"(?:\.claude/agents/[a-z][a-z0-9-]*\.md|\.opencode/agents/[a-z][a-z0-9-]*\.md|\.codex/agents/[a-z][a-z0-9-]*\.toml"
                      r"|\.agents/agents/[a-z][a-z0-9-]*\.md|\.agents/skills/[a-z0-9-]+/(?:SKILL\.md|agents/openai\.yaml))")
 LOCK = "config/agent-pack.lock.json"
@@ -530,20 +517,6 @@ def desired(root: Path, pack: Path | None = None, kept: Iterable[str] = ()) -> d
         md = ("---\nname: " + name + "\ndescription: " + json.dumps(description) + "\n" + chosen + native + "---\n\n"
               + prompt + "\n")
         files[f".claude/agents/{name}.md"] = md
-        mode = "mode: subagent\n"
-        if agent.get("readonly"):
-            rules = [rule("edit", "*", "deny"), rule("shell", "*", "ask"),
-                     *(rule("shell", command, "allow") for command in READONLY_SHELL),
-                     *(rule("shell", command, "ask") for command in READONLY_SHELL_ASK)]
-            mode += "permissions:\n" + "".join(
-                f"  - action: {r['action']}\n    resource: {json.dumps(r['resource'])}\n    effect: {r['effect']}\n" for r in rules)
-        files[f".opencode/agents/{name}.md"] = ("---\nname: " + name + "\ndescription: " + json.dumps(description)
-                                                + "\n" + mode + "---\n\n" + prompt + "\n")
-        tools = ANTIGRAVITY_READONLY if agent.get("readonly") else ANTIGRAVITY_TOOLS
-        native = "inheritMcp: false\n" if agent.get("readonly") else ""
-        files[f".agents/agents/{name}.md"] = ("---\nname: " + name + "\ndescription: " + json.dumps(description)
-                                              + "\nmainAgent: false\nsubagent: true\n" + native
-                                              + "tools: [" + ", ".join(tools) + "]\n---\n\n" + prompt + "\n")
         codex_keys = {"model": "model", "effort": "model_reasoning_effort"}
         files[f".codex/agents/{name}.toml"] = "\n".join(["name = " + toml_value(name),
             "description = " + toml_value(description),

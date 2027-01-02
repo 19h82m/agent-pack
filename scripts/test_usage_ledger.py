@@ -1,11 +1,9 @@
-"""The usage ledger: session discovery, the Codex and OpenCode readers and the detail breakdown's helpers. Client
+"""The usage ledger: session discovery, the Codex reader, the runner records and the detail breakdown's helpers. Client
 homes are temporary folders; no real transcripts are read."""
 
-import contextlib
 import io
 import json
 import os
-import sqlite3
 import stat
 import tempfile
 import unittest
@@ -233,34 +231,30 @@ class Clients(unittest.TestCase):
         self.assertEqual(dict(native), {})
         self.assertEqual(dict(usage_ledger.cross_check_runner_usage(after_midnight, rows, seen)), {})
 
-    def test_opencode_uses_prior_session_ids_and_excludes_kept_reviews(self):
+    def test_opencode_and_antigravity_runs_count_once_from_their_records(self):
         self.record_attempts([
-            {'client': 'opencode', 'session': 'ses_previous', 'model': 'm1', 'fresh': 10, 'output': 5},
-            {'client': 'opencode', 'session': 'ses_missing', 'model': 'm1', 'fresh': 7, 'output': 2},
+            {'client': 'opencode', 'session': 'ses_1', 'model': 'm1', 'fresh': 10, 'output': 5},
+            {'client': 'opencode', 'model': 'm1', 'fresh': 7, 'cached': 3, 'output': 2},   # no session key
+            {'client': 'opencode', 'model': 'm1'},                                         # no tokens: not counted
+            {'client': 'opencode', 'role': 'review', 'model': 'm1', 'fresh': 999},         # in review-usage.jsonl
+            {'client': 'antigravity', 'model': 'g1', 'fresh': 4, 'output': 1},
+            {'client': 'codex', 'fresh': 60, 'cached': 40, 'output': 5},                   # native history has it
         ])
+        self.rollout('native', 'cx-1', str(self.proj), [self.token('2026-12-10T11:00:00Z', 100, 100, 40, 5)])
         log = self.proj / 'reports/cross-check/review-usage.jsonl'
-        log.write_text(json.dumps({'client': 'opencode', 'session': 'ses_review', 'at': '2026-12-10T12:00:00Z',
-                                   'model': 'm1', 'input': 10, 'output': 5}) + '\n')
-        db = self.home / 'data/opencode/opencode.db'
-        db.parent.mkdir(parents=True)
-        with contextlib.closing(sqlite3.connect(db)) as con:
-            con.execute('create table session_v2 (id text, parent_id text, directory text)')
-            con.execute('create table session_message (session_id text, type text, data text, time_created int)')
-            con.executemany('insert into session_v2 values (?, ?, ?)', [
-                ('ses_previous', None, '/tmp/old-opencode-start'), ('ses_review', None, str(self.proj))])
-            msg = json.dumps({'model': {'id': 'm1'}, 'tokens': {'input': 10, 'output': 5}})
-            ms = int(datetime(2026, 12, 10, 12, tzinfo=ZoneInfo('UTC')).timestamp() * 1000)
-            con.executemany('insert into session_message values (?, ?, ?, ?)', [
-                (sid, 'assistant', msg, ms) for sid in ('ses_previous', 'ses_review')])
-            con.commit()
-        rows = usage_ledger.cross_check_runner_rows([self.proj])
-        seen = set()
-        native = usage_ledger.opencode_usage(self.keep, self.since, [self.proj], rows, seen)
-        fallback = usage_ledger.cross_check_runner_usage(self.keep, rows, seen)
-        self.assertEqual(native[(date(2026, 12, 10), 'm1')], [1, 10, 0, 0, 5])
-        self.assertEqual(fallback[(date(2026, 12, 10), 'opencode', 'm1')], [1, 7, 0, 0, 2])
-        self.assertEqual(usage_ledger.review_usage(self.keep, [self.proj], root=self.proj)[
-            (date(2026, 12, 10), 'opencode', 'm1')], [1, 10, 0, 0, 5])
+        log.write_text(json.dumps({'client': 'opencode', 'at': '2026-12-10T12:00:00Z', 'model': 'm1', 'input': 20,
+                                   'output': 1}) + '\n')
+        out = self.home / 'usage'
+        with mock.patch.object(usage_ledger, 'OUT', out), mock.patch.object(usage_ledger, 'ROOT', self.proj), \
+                mock.patch.object(usage_ledger, 'project_paths', lambda: [self.proj]), \
+                mock.patch.object(usage_ledger, 'claude_transcripts', lambda paths: iter(())), \
+                mock.patch.object(usage_ledger, 'fleet_run_rows', return_value=[]), \
+                mock.patch.object(usage_ledger, 'last_day', lambda: date(2026, 12, 9)), mock.patch('sys.stdout', io.StringIO()):
+            usage_ledger.update()
+        rows = [list(row.values())[1:] for row in usage_ledger.read(out / 'clients.csv') if row['date'] == '2026-12-10']
+        self.assertEqual(rows, [['antigravity', 'g1', '1', '4', '0', '0', '1'],
+                                ['codex', 'gpt-x', '1', '60', '40', '0', '5'],
+                                ['opencode', 'm1', '3', '37', '3', '0', '8']])
 
     def test_codex_input_leaves_out_the_cache_write_part(self):
         ev = self.token("2026-12-10T10:00:00Z", 110, 100, 40, 10)
@@ -297,37 +291,6 @@ class Clients(unittest.TestCase):
         got = usage_ledger.codex_usage(self.keep, self.since, [self.proj])
         self.assertEqual(got[(date(2026, 12, 10), "gpt-x")][0], 1)
 
-    def test_opencode_unreadable_database_stops_update_and_old_schema_is_skipped(self):
-        db = self.home / "data/opencode/opencode.db"
-        db.parent.mkdir(parents=True)
-        db.write_bytes(b"not a database" * 100)
-        with self.assertRaises(SystemExit):
-            usage_ledger.opencode_usage(self.keep, self.since, [self.proj])
-        db.unlink()
-        sqlite3.connect(db).execute("create table message (id text)").connection.close()
-        with mock.patch("sys.stderr"):
-            self.assertEqual(dict(usage_ledger.opencode_usage(self.keep, self.since, [self.proj])), {})
-
-    def test_opencode_counts_project_and_cross_check_sessions_with_children(self):
-        db = self.home / "data/opencode/opencode.db"
-        db.parent.mkdir(parents=True)
-        con = sqlite3.connect(db)
-        con.execute("create table session_v2 (id text, parent_id text, directory text)")
-        con.execute("create table session_message (session_id text, type text, data text, time_created int)")
-        con.executemany("insert into session_v2 values (?, ?, ?)", [
-            ("ses_p", None, str(self.proj)), ("ses_cc", None, "/tmp/cross-check-x/start"),
-            ("ses_child", "ses_cc", "/tmp/cross-check-x/start"), ("ses_other", None, "/elsewhere")])
-        msg = json.dumps({"model": {"id": "m1"}, "tokens": {"input": 10, "output": 3, "reasoning": 2,
-                                                            "cache": {"read": 50, "write": 1}}})
-        ms = int(datetime(2026, 12, 10, 12, tzinfo=ZoneInfo("UTC")).timestamp() * 1000)
-        con.executemany("insert into session_message values (?, ?, ?, ?)", [
-            (sid, "assistant", msg, ms) for sid in ("ses_p", "ses_cc", "ses_child", "ses_other")
-        ] + [("ses_p", "user", msg, ms)])
-        con.commit()
-        con.close()
-        got = usage_ledger.opencode_usage(self.keep, self.since, [self.proj])
-        self.assertEqual(dict(got), {(date(2026, 12, 10), "m1"): [3, 30, 150, 3, 15]})
-
 
 class Update(unittest.TestCase):
     def setUp(self):
@@ -337,7 +300,6 @@ class Update(unittest.TestCase):
                         mock.patch.object(usage_ledger, "project_paths", lambda: [self.out]),
                         mock.patch.object(usage_ledger, "claude_transcripts", lambda paths: iter(())),
                         mock.patch.object(usage_ledger, "codex_usage", lambda *a: {}),
-                        mock.patch.object(usage_ledger, "opencode_usage", lambda *a: {}),
                         mock.patch.object(usage_ledger, "review_usage", lambda *a, **k: {})]
         for patcher in self.patches:
             patcher.start()
@@ -366,7 +328,7 @@ class Update(unittest.TestCase):
     def test_a_failing_reader_leaves_the_ledger_unchanged(self):
         (self.out / "segments.csv").write_text("end_date,start_ctx,peak_ctx,requests\n2000-01-01,1,2,5\n")
         before = {f.name: f.read_text() for f in self.out.iterdir()}
-        with mock.patch.object(usage_ledger, "opencode_usage", side_effect=SystemExit("cannot read")), \
+        with mock.patch.object(usage_ledger, "codex_usage", side_effect=SystemExit("cannot read")), \
                 self.assertRaises(SystemExit):
             usage_ledger.update()
         self.assertEqual({f.name: f.read_text() for f in self.out.iterdir()}, before)
@@ -590,7 +552,6 @@ class ReworkAndFleetMetrics(unittest.TestCase):
             mock.patch.object(usage_ledger, "project_paths", return_value=[tmp]),
             mock.patch.object(usage_ledger, "claude_transcripts", return_value=[(f1, False), (f2, False)]),
             mock.patch.object(usage_ledger, "codex_usage", return_value={}),
-            mock.patch.object(usage_ledger, "opencode_usage", return_value={}),
             mock.patch.object(usage_ledger, "review_usage", return_value={}),
             mock.patch.object(usage_ledger, "fleet_run_rows", return_value=[]),
             mock.patch("sys.stdout", io.StringIO()),
