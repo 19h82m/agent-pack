@@ -44,7 +44,7 @@ Talk without a result is left out. Rules:
 
 ## 4. Check against the project and write the cards
 
-- Check what already exists: `python3 -B scripts/sessions.py issues` (when it reads a tracker), and for each task `python3 -B scripts/search_index.py find "<words>"` (issues and PRs, open and closed, handoffs, notes, commits); open the sources that match. An item that is already an issue (`#N`) or already done (with the trace) gets no card, only a line under what was left out; of a partly done one the card holds the rest. When the input adds something to an open issue (a decision, a limit, a criterion), propose that difference as a comment on `#N`.
+- Check what already exists: `python3 -B scripts/sessions.py issues` (when it reads a tracker), and for each task `python3 -B scripts/search_index.py find "<words>"` (issues and PRs, open and closed, handoffs, notes, commits); open the sources that match. An item that is already an issue (`#N`) or already done (with the trace) gets no card, only a line under what was left out; of a partly done one the card holds the rest. When the input adds something to an open issue (a decision, a limit, a criterion), the draft shows the text of a comment on `#N` with that difference, among the cards, to be confirmed like them.
 - Look up each task in the code: how it works now and where the work starts. For many tasks give groups of them to read-only subagents (`ap-explorer` where it exists) and check the places you keep. What the code contradicts becomes an open question.
 - Write each task as a card that stands on its own, without this conversation or the other cards; leave out a line that has nothing to say, and keep a small task to two or three lines:
 
@@ -78,15 +78,15 @@ Ask once, with the question tool (Claude Code: AskUserQuestion; other clients: t
 - **all, with your recommended answers:** when there are open questions; the question names those answers, and they become decisions;
 - **all as drafted:** a task that waits is created too, with its question in the body;
 - **only the ready ones:** when some are ready and some wait;
-- **edit** (the free-text answer): the user names the changes, the answers or another destination, or asks to go through the cards one at a time. Then show one card per message with create, skip or change; do none of the tasks.
+- **edit** (always offered, details in free text): the user names the changes, the answers or another destination, or asks to go through the cards one at a time. Then show one card per message with create, skip or change; do none of the tasks.
 
 After an edit or a walk repeat points 1 to 3 for what changed, show the changed cards and ask again. Open questions the user answers become decisions or change their cards; the rest stay open.
 
 ## 6. Create what was confirmed
 
-The confirmation covers what the draft showed and the recommended answers the user took with it, so do not ask again; write those answers into the cards and repeat the check of step 5, point 3 on the final text. Anything else new or changed needs a new yes.
+The confirmation covers what the draft showed and the recommended answers the user took with it, so do not ask again; write those answers into the cards and repeat points 1 to 3 of step 5 on the final text. When that changes a destination, match or label, or anything else is new, show it and ask again.
 
-- **issues:** one per confirmed task, the card as its body, in the repository's language; with the confirmed labels, or a comment or skip where the draft said so; report each `#N` and put the real numbers in `Depends on`.
+- **issues:** one per confirmed task, the card as its body, in the repository's language; with the confirmed labels; a comment on `#N` or skip where the draft said so; report each `#N` and put the real numbers in `Depends on`.
 - **queue:** print the tasks as a list the shared `ap-parallel` command takes with `--queue` (or `ap-one-by-one`, to decide on them one at a time): the whole card on each, `Acceptance:` included; a task that waits is listed apart with its question.
 - **file:** `docs/specs/<YYYY-MM-DD>-<topic>.md` with every confirmed item and its source, only when the user asks for a file. Do not commit it unless the user asks.
 - **this answer only:** nothing is written.
