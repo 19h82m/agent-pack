@@ -209,7 +209,7 @@ Rules live in `.agents/rules/` (the only copy) and synchronize into `.claude/rul
 
 | Rule | Scope | What it enforces |
 |------|-------|------------------|
-| `karpathy-guidelines` | Always on | Think before coding, **Decision Ladder** (drop unnecessary scope → reuse project code → stdlib/platform → installed dependency → small readable code → new abstraction only when justified), surgical changes, goal-driven verification, and **`shortcut: <limitation>; <upgrade trigger>`** local debt comments. Full guide: `ap-karpathy-guidelines`. |
+| `karpathy-guidelines` | Always on | Think before coding, **Decision Ladder** (drop unnecessary scope → reuse project code → stdlib/platform → installed dependency → small readable code → new abstraction only when justified), surgical changes, goal-driven verification, and **`shortcut: <limitation>; <upgrade trigger>`** local debt comments. |
 | `docs-and-skills-sync` | Always on | Keep docs, rules, skills, changelog and adapters in sync in the same change set; follow `ap-docs-sync-before-push` before every push/PR; never commit secrets. |
 | `agent-memory` | Always on | Skim `docs/agent-memory/README.md` at session start, read matching handoffs and `Paths:`-governed notes before editing, enforce `candidate`/`approved`/`deprecated` lifecycle, isolate parallel sessions in Git worktrees. |
 | `linux-cli-modern` | Always on | Prefer `rg`, `fd`, `jq`/`yq`; keep outputs short; batch independent reads/commands into one tool call to reduce context resends. |
@@ -245,8 +245,7 @@ All clients can use the pack's shared guidance in addition to the commands liste
 
 | Skill | Purpose |
 |---|---|
-| `ap-karpathy-guidelines` | Practical engineering examples covering problem definition, reuse, minimal changes and testable acceptance criteria. |
-| `ap-linux-cli-modern` | Common command-line tools and output-size guidance for efficient searches and deterministic shell operations. |
+| `ap-linux-cli-modern` | The shell commands agents use most, with the flags that keep their output short. |
 | `ap-docs-sync-before-push` | Step-by-step documentation, synchronization, testing, conflict and review requirements before publication. |
 | `ap-ui-mockup` | Text mockups for UI proposals: draw the closest existing element's real frame, mark states and buttons, list numbered open decisions, and compare screenshots after building. |
 
@@ -466,8 +465,8 @@ The default configuration uses a **400,000-token planning reference**, with two 
 
 | Checkpoint | Context at default reference | Expected action |
 |---|---:|---|
-| 40% | 160,000 tokens | Prepare or update the handoff while continuing the active task. |
-| 45% | 180,000 tokens | Finish the active step, settle outstanding work, then prepare the transition to a fresh conversation. |
+| 50% | 200,000 tokens | Prepare or update the handoff while continuing the active task. |
+| 60% | 240,000 tokens | Finish the active step, settle outstanding work, then prepare the transition to a fresh conversation. |
 
 The planning reference controls reminders. Actual context capacity is set by the selected model and provider. Use a smaller reference when the model has a smaller window.
 
@@ -475,7 +474,7 @@ The planning reference controls reminders. Actual context capacity is set by the
 {
   "context": {
     "window_tokens": 400000,
-    "handoff_at_percent": [40, 45],
+    "handoff_at_percent": [50, 60],
     "subagent_handoff_at_tokens": 200000,
     "transition": "auto_clear"
   }
@@ -551,7 +550,7 @@ After installing the Claude Code plugin as described in the [installation guide]
 | `sync_agents.py` (after Edit, Write, Bash) | Claude Code | Synchronizes generated adapters and reports failures without blocking. |
 | `note_context.py` (before Read / edits) | Claude Code | Surfaces the memory note whose `Paths:` match the file, once per session. |
 | `session_guard.py` (before edits and Bash; session start and user messages in Claude Code only) | Claude Code, Codex | Keeps parallel sessions apart: a second live session gets a worktree of its own instead of editing in the first one's folder, a file changed in another worktree is named before the edit, and an issue belongs to one branch: every client takes it with `session_guard.py claim N`, Claude Code and Codex also from a branch name such as `fix/123-title`. Claude Code sessions see what each other live session does now, plans next and has done (`sessions` in `config/agent-pack.json`, `AGENT_PACK_SESSION_GUARD=0` disables). |
-| `context_watch.py`, `clear_handoff.py` (main session) | Claude Code, Codex CLI | Prepares the handoff at 40% and asks for a clean conversation after work settles at 45%. Loads the selected Resume once after reset. With `new_session`, Codex gets the same two marks, ending with the handoff's Resume text instead. Arming refuses a handoff over the length limit of `check_memory.py` and names the Open items without an issue. |
+| `context_watch.py`, `clear_handoff.py` (main session) | Claude Code, Codex CLI | Prepares the handoff at 50% and asks for a clean conversation after work settles at 60%. Loads the selected Resume once after reset. With `new_session`, Codex gets the same two marks, ending with the handoff's Resume text instead. Arming refuses a handoff over the length limit of `check_memory.py` and names the Open items without an issue. |
 | `context_watch.py` (subagent watch) | Claude Code, Codex (`.codex/hooks.json`) | At `context.subagent_handoff_at_tokens` of `config/agent-pack.json` (default `200000`), tells a subagent whose commit is not yet made to save a partial patch and exit with `STATUS: PARTIAL`, so the parent continues with a fresh worker instead of letting context bloat. |
 | `agent_model_guard.py` (before Agent calls) | Claude Code | Blocks general-purpose subagents without an explicit `model` and typed subagents asked for a stronger model than configured (`AGENT_PACK_MODEL_GUARD=0` disables). |
 | `irreversible_guard.py` (before shell commands) | Claude Code, Codex (`.codex/hooks.json`), Antigravity (`.agents/hooks.json`), OpenCode (`.opencode/plugins/agent-pack-irreversible-guard/index.ts`) | Holds irreversible commands for a person even in auto mode and under allow rules: a push to the default branch, a force push (`--force-with-lease` to another branch passes), publish, deploy, outbound messages and destructive SQL (`config/guard.json`). Claude Code and Antigravity ask; Codex, OpenCode and Claude Code in auto mode (where a hook's `ask` goes to the auto mode classifier) cannot ask from a hook, so they refuse and tell the agent to hand the command to the user (`AGENT_PACK_IRREVERSIBLE_GUARD=0` disables). |
@@ -629,4 +628,4 @@ Explicit non-goals: Windows support, a distributed scheduler or remote workers (
 
 - **Contributing:** [CONTRIBUTING.md](CONTRIBUTING.md)
 - **Security policy & private reporting:** [SECURITY.md](SECURITY.md)
-- **License:** MIT ([LICENSE](LICENSE)). The vendored third-party skill keeps its own MIT license: [ap-karpathy-guidelines](.agents/skills/ap-karpathy-guidelines/LICENSE).
+- **License:** MIT ([LICENSE](LICENSE)). The rule `karpathy-guidelines` is adapted from an MIT project: [notice](.agents/rules/karpathy-guidelines.LICENSE).

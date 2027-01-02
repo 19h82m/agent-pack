@@ -4,7 +4,7 @@
 The pack's .claude/settings.json calls it on PostToolUse (every tool) and UserPromptSubmit. It reads
 the usage of the last main-conversation reply in the session's transcript (input, cache read, cache
 creation and output tokens: what the context holds now; synthetic replies with no usage are skipped) and compares it with the context window. When
-the context first reaches a level of context.handoff_at_percent (default 40 and 45), the agent
+the context first reaches a level of context.handoff_at_percent (default 50 and 60), the agent
 gets added context. In clear mode the first mark prepares a handoff and the second mark finishes only the
 active step, waits for running work, and prepares /clear with automatic Resume loading. Existing projects
 without a transition retain the new-session launcher rules (AGENT_PACK_NEW_SESSION, invocation.new_session);
@@ -47,7 +47,7 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_WINDOW = 400_000
-DEFAULT_LEVELS = (40, 45)
+DEFAULT_LEVELS = (50, 60)
 DEFAULT_SUBAGENT_AT = 200_000
 TAIL_BYTES = 4 * 1024 * 1024
 LOCK_WAIT = 1.0  # seconds a hook waits for a parallel one to write the state

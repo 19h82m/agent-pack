@@ -8,6 +8,7 @@ Paths: `config/commands/ap-handoff.md`
 
 ## Validation
 
+- 2027-01-02: User decided that the marks are 50 % and 60 % of the 400k reference (200k and 240k), since starting a session costs more than the longer context saves below about 250k; step texts of config/commands/ap-handoff.md changed with them.
 - 2027-01-02: The pack removed `/ap-day` (user decision 2027-01-02); the handoffs move with `sessions.py archive --apply` only.
 - 2027-01-02: Checked the review-only change on config/commands/ap-handoff.md (user decision 2027-01-02): steps 1, 9 and 10 name only Claude Code and Codex for reading sessions, reminders and arming; OpenCode and Antigravity use the manual Resume. The decisions of this note hold.
 - 2026-12-31: Checked 10d0186 and 7b6f41b (#361) on config/commands/ap-handoff.md: step 5 lets only the manager session add the section of `config/commands/ap-handoff/manager.md`, and step 10 is skipped there, since `/ap-manager` step 7 starts its successor. The other section names stay; the decisions of this note hold.

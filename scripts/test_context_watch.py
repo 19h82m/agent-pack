@@ -51,33 +51,33 @@ class ContextWatchTests(unittest.TestCase):
                 "hook_event_name": "PostToolUse", **extra}
 
     def test_below_the_first_level_says_nothing(self):
-        self.write(reply(150_000))
+        self.write(reply(199_999))
         self.assertIsNone(context_watch.context(self.event()))
 
-    def test_default_levels_are_40_and_45(self):
-        self.write(reply(165_000))
-        self.assertIn("41 %", context_watch.context(self.event()))
-        self.write(reply(179_999))
+    def test_default_levels_are_50_and_60(self):
+        self.write(reply(205_000))
+        self.assertIn("51 %", context_watch.context(self.event()))
+        self.write(reply(239_999))
         self.assertIsNone(context_watch.context(self.event()))   # Just below the second threshold
-        self.write(reply(180_000))
+        self.write(reply(240_000))
         text = context_watch.context(self.event())
-        self.assertIn("45 %", text)
+        self.assertIn("60 %", text)
         self.assertIn("start no new work", text)
 
     def test_a_single_level_is_the_final_one_in_every_transition(self):
-        with patch.dict(os.environ, {"AGENT_PACK_HANDOFF_AT": "45"}):
+        with patch.dict(os.environ, {"AGENT_PACK_HANDOFF_AT": "60"}):
             for mode in ("manual", "new_session", "clear", "auto_clear"):
                 for client in ("claude", "codex"):
                     if client == "codex" and mode == "manual":
                         continue  # silent by design
                     with self.subTest(mode=mode, client=client):
                         (self.dir / "config/agent-pack.json").write_text(json.dumps({"context": {"transition": mode}}))
-                        text = context_watch.main_context(self.event(), client, f"{mode}-{client}", 180_000)
+                        text = context_watch.main_context(self.event(), client, f"{mode}-{client}", 240_000)
                         self.assertIn("start no new work", text)
                         self.assertNotIn("mid-task, go on", text.lower())
 
     def test_parallel_hooks_name_a_level_once(self):
-        self.write(reply(180_000))
+        self.write(reply(240_000))
         real, together = context_watch.read_state, threading.Barrier(4)
 
         def slow(path):
@@ -93,20 +93,20 @@ class ContextWatchTests(unittest.TestCase):
         self.assertEqual(len([text for text in said if text]), 1, said)
 
     def test_a_lock_that_stays_taken_does_not_hold_the_hook(self):
-        self.write(reply(180_000))
+        self.write(reply(240_000))
         path = context_watch.state_file(self.session)
         with context_watch.state_lock(path), patch.object(context_watch, "LOCK_WAIT", 0.05):
             self.assertIn("start no new work", context_watch.context(self.event()))
 
-    def test_clear_mode_prepares_at_160k_and_arms_at_180k(self):
+    def test_clear_mode_prepares_at_200k_and_arms_at_240k(self):
         config = self.dir / "config/agent-pack.json"
         config.write_text(json.dumps({"context": {"transition": "clear"}}))
         os.environ["AGENT_PACK_NEW_SESSION"] = "ap-launch --"
-        self.write(reply(160_000))
+        self.write(reply(200_000))
         first = context_watch.context(self.event())
         self.assertIn("Prepare or update", first)
         self.assertNotIn("--arm", first)
-        self.write(reply(180_000))
+        self.write(reply(240_000))
         second = context_watch.context(self.event())
         self.assertIn("start no new work", second)
         self.assertIn("clear_handoff.py --arm", second)
@@ -131,7 +131,7 @@ class ContextWatchTests(unittest.TestCase):
         for mode in ("clear", "auto_clear"):
             config.write_text(json.dumps({"context": {"transition": mode}}))
             self.session = f"s-{mode}"
-            self.write(reply(180_000))
+            self.write(reply(240_000))
             texts[mode] = context_watch.context(self.event())
             self.assertIn("clear_handoff.py --arm", texts[mode])
         self.assertIn("tell the user to run /clear and then send Continue", texts["clear"])
@@ -144,11 +144,11 @@ class ContextWatchTests(unittest.TestCase):
         (self.dir / "config/agent-pack.json").write_text(json.dumps({"context": {"transition": "clear"}}))
         self.assertIsNone(context_watch.context(self.codex_event(159_999), "codex"))
         with patch.dict(os.environ, {"AGENT_PACK_CONTEXT_HEADLESS": "1"}):
-            self.assertIsNone(context_watch.context(self.codex_event(180_000), "codex"))
-        self.assertIn("Prepare or update", context_watch.context(self.codex_event(160_000), "codex"))
-        handoff = context_watch.context(self.codex_event(180_000), "codex")
+            self.assertIsNone(context_watch.context(self.codex_event(240_000), "codex"))
+        self.assertIn("Prepare or update", context_watch.context(self.codex_event(200_000), "codex"))
+        handoff = context_watch.context(self.codex_event(240_000), "codex")
         self.assertIn(f"--client codex --session {self.session}", handoff)
-        self.assertIsNone(context_watch.context(self.codex_event(180_000), "codex"))
+        self.assertIsNone(context_watch.context(self.codex_event(240_000), "codex"))
 
     def codex_event(self, tokens):
         return self.event(transcript_path=self.codex_rollout(tokens, name=f"codex-{self.session}-{tokens}.jsonl"))
@@ -162,15 +162,15 @@ class ContextWatchTests(unittest.TestCase):
             with self.subTest(config=written):
                 self.session = f"s-{len(written)}"
                 say = lambda tokens: context_watch.context(self.codex_event(tokens), "codex")
-                self.assertIsNone(say(159_999))
+                self.assertIsNone(say(199_999))
                 with patch.dict(os.environ, {"AGENT_PACK_CONTEXT_HEADLESS": "1"}):
-                    self.assertIsNone(say(180_000))
-                first = say(160_000)
+                    self.assertIsNone(say(240_000))
+                first = say(200_000)
                 self.assertIn("If the current task is finished", first)
                 self.assertIn("mid-task, go on", first)
                 self.assertNotIn("start no new work", first)
-                self.assertIsNone(say(170_000))
-                second = say(180_000)
+                self.assertIsNone(say(210_000))
+                second = say(240_000)
                 self.assertIn("start no new work", second)
                 self.assertIn("end the reply with the handoff's Resume text", second)
                 self.assertIsNone(say(200_000))
@@ -179,7 +179,7 @@ class ContextWatchTests(unittest.TestCase):
                 self.assertIn("start no new work", both)
                 self.assertIsNone(say(250_000))
                 self.assertIsNone(say(100_000))
-                self.assertIn("mid-task, go on", say(165_000))
+                self.assertIn("mid-task, go on", say(205_000))
                 for text in (first, second, both):
                     self.assertIn("scripts/sessions.py resume <handoff file>", text)
                     for forbidden in ("new_session", "/clear", "clear_handoff", "--confirmed"):
@@ -211,7 +211,7 @@ class ContextWatchTests(unittest.TestCase):
 
     def test_a_new_session_command_alone_is_manual(self):
         os.environ["AGENT_PACK_NEW_SESSION"] = "ap-launch --"
-        self.write(reply(165_000))
+        self.write(reply(205_000))
         text = context_watch.context(self.event(cwd=str(self.dir)))
         self.assertNotIn("new_session.py", text)
         self.assertIn("/clear", text)
@@ -219,7 +219,7 @@ class ContextWatchTests(unittest.TestCase):
     def test_propose_asks_the_person_before_new_session_py(self):
         os.environ["AGENT_PACK_NEW_SESSION"] = "ap-launch --"
         self.mode("propose")
-        self.write(reply(165_000))
+        self.write(reply(205_000))
         text = context_watch.context(self.event(cwd=str(self.dir)))
         self.assertIn("ask the person in one line", text)
         self.assertIn("scripts/new_session.py --handoff <file> --confirmed", text)
@@ -229,7 +229,7 @@ class ContextWatchTests(unittest.TestCase):
     def test_a_failing_mode_lookup_still_gives_the_reminder(self):
         os.environ["AGENT_PACK_NEW_SESSION"] = "ap-launch --"
         self.mode("auto")
-        self.write(reply(165_000))
+        self.write(reply(205_000))
         with patch("new_session.session_mode", side_effect=ImportError("boom")):
             text = context_watch.context(self.event(cwd=str(self.dir)))
         self.assertIn("/clear", text)
@@ -237,7 +237,7 @@ class ContextWatchTests(unittest.TestCase):
 
     def test_auto_names_new_session_py_at_both_levels(self):
         self.mode("auto")
-        self.write(reply(165_000))
+        self.write(reply(205_000))
         self.assertNotIn("new_session.py", context_watch.context(self.event(cwd=str(self.dir))))   # no launcher
         os.environ["AGENT_PACK_NEW_SESSION"] = "ap-launch --"
         self.session += "-relaunch"
@@ -255,11 +255,11 @@ class ContextWatchTests(unittest.TestCase):
         self.assertNotIn("Resume text.", text)
 
     def test_each_level_is_named_once(self):
-        self.write(reply(165_000))
+        self.write(reply(205_000))
         first = context_watch.context(self.event())
         self.assertIn("If the current task is finished", first)
         self.assertIn("/clear", first)
-        self.assertIn("41 %", first)
+        self.assertIn("51 %", first)
         self.assertIsNone(context_watch.context(self.event()))
         self.write(reply(310_000))
         second = context_watch.context(self.event())
@@ -276,7 +276,7 @@ class ContextWatchTests(unittest.TestCase):
         self.assertIsNotNone(context_watch.context(self.event()))
         self.write(reply(40_000))
         self.assertIsNone(context_watch.context(self.event()))
-        self.write(reply(165_000))
+        self.write(reply(205_000))
         self.assertIn("/clear", context_watch.context(self.event()))
 
     def test_synthetic_replies_do_not_start_the_levels_over(self):
@@ -312,10 +312,10 @@ class ContextWatchTests(unittest.TestCase):
         self.assertIsNone(context_watch.context(self.event(agent_id="a1")))
 
     def test_subagent_event_leaves_the_main_state_alone(self):
-        self.write(reply(165_000))
+        self.write(reply(205_000))
         self.sub_write(reply(210_000, sidechain=True))
         self.assertIn("STATUS: PARTIAL", context_watch.context(self.event(agent_id="a1")))
-        self.assertIn("41 %", context_watch.context(self.event()))
+        self.assertIn("51 %", context_watch.context(self.event()))
         self.assertIsNone(context_watch.context(self.event()))
         self.sub_write(reply(210_000, sidechain=True), agent="a2")
         self.assertIn("STATUS: PARTIAL", context_watch.context(self.event(agent_id="a2")))
@@ -452,7 +452,7 @@ class ContextWatchTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, patch.object(context_watch, "ROOT", Path(folder)), \
                 patch.dict(os.environ, clean, clear=True):
             read = lambda: (context_watch.window(), context_watch.levels(), context_watch.subagent_threshold())
-            self.assertEqual(read(), (400_000, (40, 45), 200_000))  # no file
+            self.assertEqual(read(), (400_000, (50, 60), 200_000))  # no file
             (Path(folder) / "config").mkdir()
             config = Path(folder) / "config/agent-pack.json"
             config.write_text(json.dumps({"context": {"window_tokens": 300_000, "handoff_at_percent": [60, 30],
@@ -464,7 +464,7 @@ class ContextWatchTests(unittest.TestCase):
                 self.assertEqual(read(), (300_000, (30, 60), 90_000))
             for bad in ({"window_tokens": 0}, {"handoff_at_percent": "40"}, {"subagent_handoff_at_tokens": True}):
                 config.write_text(json.dumps({"context": bad}))
-                self.assertEqual(read(), (400_000, (40, 45), 200_000), bad)  # a hook never fails
+                self.assertEqual(read(), (400_000, (50, 60), 200_000), bad)  # a hook never fails
                 with self.assertRaises(ValueError):  # the sync does
                     context_watch.context_settings({"context": bad})
 
