@@ -18,8 +18,6 @@
   ".codex/agents/ap-test-runner.toml": "3d2289179417d2d32d37ac1f5c806089143eaaf620a5d2b9f4c7605fef60b24d",
   ".claude/agents/ap-task-implementer.md": "403bdccd7829d32e277df2aa36a794e6b4678409a85ff87c2f730104495e4cc7",
   ".codex/agents/ap-task-implementer.toml": "82f0f908b00d705a412ebda3ad55f924c686bcf2a619aa0f7d7b08ca494ea741",
-  ".agents/skills/ap-brainstorm/SKILL.md": "1cc80fa961745052f048911e18771cc45eca7279f467d3fe400cc72f20d00683",
-  ".agents/skills/ap-brainstorm/agents/openai.yaml": "8619a54e8c098122a7f3881394f84ca89b684366e848233a29ad18b6ec363935",
   ".agents/skills/ap-cross-check/SKILL.md": "3f8cd511045a9a4b30fe08da3c15065225d4c22fb0e8addcad4d3af2614c2809",
   ".agents/skills/ap-cross-check/agents/openai.yaml": "a1499d95abd8447558c535fe5554adcc3c9b988a0a39264a6283d430effe1e94",
   ".agents/skills/ap-handoff/SKILL.md": "35a798321a6ebbdd28f0b34c02dacc82ab276d4d32f9dc9e5c73a1f3e5fbf1a4",
@@ -30,11 +28,11 @@
   ".agents/skills/ap-one-by-one/agents/openai.yaml": "8619a54e8c098122a7f3881394f84ca89b684366e848233a29ad18b6ec363935",
   ".agents/skills/ap-parallel/SKILL.md": "35018ce1c7c925a866f3a4c062c917075b4d5834ad428d4202ac92321c4c206e",
   ".agents/skills/ap-parallel/agents/openai.yaml": "8619a54e8c098122a7f3881394f84ca89b684366e848233a29ad18b6ec363935",
-  ".agents/skills/ap-tasks-from-notes/SKILL.md": "7f913471ef02c2ce145eb7e942d876036a647a1b26947412b2c8fd0f2395b609",
+  ".agents/skills/ap-tasks-from-notes/SKILL.md": "39a9dc7c859cc9c66bbf0ca0d8232810f4328755d28dae241c5257b4a0144485",
   ".agents/skills/ap-tasks-from-notes/agents/openai.yaml": "8619a54e8c098122a7f3881394f84ca89b684366e848233a29ad18b6ec363935",
   ".agents/skills/ap-usage/SKILL.md": "1c6b6ab3084d079b99b34e09ee91edda5cde930298915ff3f07bdbff272ac901",
   ".agents/skills/ap-usage/agents/openai.yaml": "a1499d95abd8447558c535fe5554adcc3c9b988a0a39264a6283d430effe1e94",
   ".agents/skills/ap-whats-left/SKILL.md": "920a41b4f0f795f2743960a092690b379127cd0e0ab7b7f66f4aa13f8a4574f9",
   ".agents/skills/ap-whats-left/agents/openai.yaml": "8619a54e8c098122a7f3881394f84ca89b684366e848233a29ad18b6ec363935",
-  "opencode.json": "349d24ff5b2c42885e3e6f2faea4cc22a65597eeda50db26c18510190dea9265"
+  "opencode.json": "1cdcc1fcd52f6e67f116efa3dffce6c487222de6ec8b5f2fd6d410da9524bf4b"
 }
